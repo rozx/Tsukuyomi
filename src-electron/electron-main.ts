@@ -21,10 +21,8 @@ import {
   buildDebugErrorScript,
   createPendingExportRegistry,
   createRemoteAddressGuard,
-  hasConfiguredSystemProxy,
   installScraperSessionGuards,
   isAllowedMainWindowUrl,
-  parseProxyEndpoints,
 } from './electron-security';
 import { createScraperPinningProxy } from './scraper-pinning-proxy';
 import { trustedDesktopSender } from './trusted-sender';
@@ -739,13 +737,10 @@ function attachRemoteAddressGuard(
   };
 }
 
-async function setupScraperProxy(window: BrowserWindow, url: string) {
-  const systemProxy = await session.defaultSession.resolveProxy(url);
-  if (hasConfiguredSystemProxy(systemProxy)) {
-    const allowedProxyEndpoints = await parseProxyEndpoints(systemProxy);
-    return { allowedProxyEndpoints, dispose: () => Promise.resolve() };
-  }
-  const pinningProxy = await createScraperPinningProxy();
+async function setupScraperProxy(window: BrowserWindow) {
+  const pinningProxy = await createScraperPinningProxy({
+    resolveProxyFn: (targetUrl) => session.defaultSession.resolveProxy(targetUrl),
+  });
   await window.webContents.session.setProxy({ proxyRules: pinningProxy.proxyRules });
   return {
     allowedProxyEndpoints: new Set([`127.0.0.1:${pinningProxy.port}`]),
@@ -806,7 +801,7 @@ async function performElectronFetch(
   const window = createScrapingWindow();
   let disposeProxy: (() => Promise<void>) | null = null;
   try {
-    const scraperProxy = await setupScraperProxy(window, url);
+    const scraperProxy = await setupScraperProxy(window);
     disposeProxy = scraperProxy.dispose;
     const response = await fetchUrlViaPuppeteer(
       url,

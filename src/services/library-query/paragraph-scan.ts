@@ -151,12 +151,13 @@ function stepCloseGroup(
   const innerRisk = popped?.hasBacktrackRisk ?? false;
   const quantifier = readQuantifier(source, pos + 1);
   if (innerRisk && quantifier?.repeats) return { nextPos: pos + 1, nested: true, adjacent: false };
-  const isRepeated = Boolean(quantifier?.repeats || popped?.lastWasRepeated);
-  const adjacent = isRepeated && getLastRepeatedFlag(state);
+  // 仅追踪可变重复（* / + / {n,} / {n,m}）以检测相邻多项式回溯，避免误判 \d{4}\d{2} 等定长重复
+  const isVariableRepeated = Boolean(quantifier?.variable || popped?.lastWasRepeated);
+  const adjacent = isVariableRepeated && getLastRepeatedFlag(state);
   if (quantifier?.variable) state.variableCount += 1;
   else if (quantifier?.optional) state.optionalCount += 1;
   if (innerRisk || quantifier?.variable || quantifier?.optional) markTopGroupRisk(state);
-  setLastRepeatedFlag(state, isRepeated);
+  setLastRepeatedFlag(state, isVariableRepeated);
   return { nextPos: pos + 1 + (quantifier?.length ?? 0), nested: false, adjacent };
 }
 
@@ -167,8 +168,8 @@ function stepPlainToken(
 ): { nextPos: number; adjacent: boolean } {
   const quantifier = readQuantifier(source, pos);
   if (quantifier) {
-    const isRepeated = quantifier.repeats;
-    const adjacent = isRepeated && getLastRepeatedFlag(state);
+    const isVariableRepeated = quantifier.variable;
+    const adjacent = isVariableRepeated && getLastRepeatedFlag(state);
     if (quantifier.variable) {
       state.variableCount += 1;
       markTopGroupRisk(state);
@@ -176,12 +177,12 @@ function stepPlainToken(
       state.optionalCount += 1;
       markTopGroupRisk(state);
     }
-    setLastRepeatedFlag(state, isRepeated);
+    setLastRepeatedFlag(state, isVariableRepeated);
     return { nextPos: pos + quantifier.length, adjacent };
   }
-  // 紧跟量词的单个原子会在下一个字符处消费其量词，保持前序重复标记以检测相邻重复项（如 a+a+）
+  // 紧跟可变重复量词的单个原子会在下一个字符处消费其量词，保持前序标记以检测相邻可变重复项（如 a+a+）
   const nextQuantifier = readQuantifier(source, pos + 1);
-  if (!nextQuantifier?.repeats) {
+  if (!nextQuantifier?.variable) {
     setLastRepeatedFlag(state, false);
   }
   return { nextPos: pos + 1, adjacent: false };
@@ -219,7 +220,7 @@ function stepEscapeToken(
   if (!state.inClass && next && (/[1-9]/.test(next) || next === 'k')) {
     return { nextPos: pos + 2, failure: 'backreference' };
   }
-  if (!state.inClass && !readQuantifier(source, pos + 2)?.repeats) {
+  if (!state.inClass && !readQuantifier(source, pos + 2)?.variable) {
     setLastRepeatedFlag(state, false);
   }
   return { nextPos: pos + 2 };
@@ -228,7 +229,7 @@ function stepEscapeToken(
 function stepClassChar(source: string, pos: number, state: RepetitionScanState): number {
   if (source[pos] === ']') {
     state.inClass = false;
-    if (!readQuantifier(source, pos + 1)?.repeats) {
+    if (!readQuantifier(source, pos + 1)?.variable) {
       setLastRepeatedFlag(state, false);
     }
   }

@@ -14,36 +14,40 @@ import {
 import { LocalizedError } from 'src/utils/localized-error';
 
 const MAX_ANTHROPIC_MODEL_PAGES = 20;
-const MAX_SAME_ORIGIN_REDIRECTS = 3;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 /**
- * 发起携带认证头（x-goog-api-key / x-api-key / Authorization）的模型列表请求：
- * 禁用自动跨源重定向，仅允许同源跳转（最多 3 次），防止自定义 API Key 头在跨源跳转时泄露给第三方。
+ * 发起携带认证头的模型列表请求：
+ * 浏览器 Fetch 在 `redirect: 'manual'` 下会把同源 30x 包装为不可读的 `opaqueredirect`（status=0），
+ * 因此保持正常同源跟随，并校验最终 `response.url`（直连）与显式 3xx 重定向不得跨源；
+ * 受控代理层的跨源 3xx 校验在服务端代理（如 dynamic-ai-proxy）中执行。
  */
 async function fetchModelListSafe(
   fetchFn: typeof fetch,
   initialUrl: string,
   init: RequestInit,
+  useCorsProxy?: boolean,
 ): Promise<Response> {
   const initialOrigin = new URL(initialUrl).origin;
-  let currentUrl = initialUrl;
-  for (let hop = 0; hop <= MAX_SAME_ORIGIN_REDIRECTS; hop++) {
-    const response = await fetchFn(currentUrl, { ...init, redirect: 'manual' });
-    if (!REDIRECT_STATUSES.has(response.status)) {
-      return response;
-    }
+  const response = await fetchFn(initialUrl, init);
+  if (REDIRECT_STATUSES.has(response.status)) {
     const location = response.headers.get('location');
-    if (!location) {
-      throw new Error(`Unexpected redirect (${response.status}) without Location header`);
-    }
-    const nextUrl = new URL(location, currentUrl);
-    if (nextUrl.origin !== initialOrigin) {
+    if (!location || new URL(location, initialUrl).origin !== initialOrigin) {
       throw new Error('Blocked cross-origin redirect on credentialed model list request');
     }
-    currentUrl = nextUrl.href;
   }
-  throw new Error('Too many redirects on model list request');
+  if (!useCorsProxy && response.url) {
+    try {
+      if (new URL(response.url).origin !== initialOrigin) {
+        throw new Error('Blocked cross-origin redirect on credentialed model list request');
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('Blocked cross-origin redirect')) {
+        throw error;
+      }
+    }
+  }
+  return response;
 }
 
 type ListConfig = Pick<
@@ -92,6 +96,7 @@ async function listAnthropicModels(config: ListConfig): Promise<ModelInfo[]> {
         },
         ...(config.signal ? { signal: config.signal } : {}),
       },
+      config.useCorsProxy,
     );
     if (!response.ok) await listFailed(response, secrets);
     const page = (await response.json()) as AnthropicModelPage;
@@ -135,6 +140,7 @@ export async function listModels(provider: AIProvider, config: ListConfig): Prom
       },
       ...(config.signal ? { signal: config.signal } : {}),
     },
+    config.useCorsProxy,
   );
   if (!response.ok) await listFailed(response, secrets);
   const data = (await response.json()) as ModelList;

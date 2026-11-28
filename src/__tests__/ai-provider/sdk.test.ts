@@ -422,8 +422,29 @@ describe('AI SDK 唯一实现与厂商行为', () => {
     expect(fetchSpy.mock.calls.length).toBeLessThanOrEqual(3);
   });
 
-  it('Gemini 与 Anthropic 模型列表请求拒绝跨源 302 重定向转发凭证', async () => {
-    const fetchMock = vi.fn(() =>
+  it('模型列表请求允许浏览器正常同源重定向，并拒绝跨源重定向或跨源最终响应 URL', async () => {
+    // 1. 不使用 redirect: 'manual'（避免浏览器把同源重定向变成 opaqueredirect），且同源最终 URL 放行
+    const sameOriginRes = new Response(JSON.stringify({ data: [{ id: 'gpt-same' }] }), {
+      status: 200,
+    });
+    Object.defineProperty(sameOriginRes, 'url', {
+      value: 'https://api.openai.com/v1/models/',
+    });
+    const okFetch = vi.fn((_input?: RequestInfo | URL, _init?: RequestInit) =>
+      Promise.resolve(sameOriginRes),
+    );
+    vi.stubGlobal('fetch', okFetch);
+
+    const sameOriginModels = await listModels('openai', {
+      apiKey: 'sk-test-same-origin',
+      baseUrl: 'https://api.openai.com/v1',
+      useCorsProxy: false,
+    });
+    expect(sameOriginModels).toHaveLength(1);
+    expect(okFetch.mock.calls[0]?.[1]?.redirect).toBeUndefined();
+
+    // 2. 显式跨源 302 或跨源最终 response.url 一律拦截
+    const crossOrigin302 = vi.fn(() =>
       Promise.resolve(
         new Response(null, {
           status: 302,
@@ -431,7 +452,7 @@ describe('AI SDK 唯一实现与厂商行为', () => {
         }),
       ),
     );
-    vi.stubGlobal('fetch', fetchMock);
+    vi.stubGlobal('fetch', crossOrigin302);
 
     await expect(
       listModels('gemini', {
@@ -440,9 +461,17 @@ describe('AI SDK 唯一实现与厂商行为', () => {
         useCorsProxy: false,
       }),
     ).rejects.toThrow(/redirect/i);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
 
-    fetchMock.mockClear();
+    const crossOriginFinal = new Response(JSON.stringify({ data: [{ id: 'fake' }] }), {
+      status: 200,
+    });
+    Object.defineProperty(crossOriginFinal, 'url', {
+      value: 'https://attacker.example.com/v1/models',
+    });
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(crossOriginFinal)),
+    );
     await expect(
       listModels('anthropic', {
         apiKey: 'sk-ant-secret1234567890',
@@ -450,7 +479,6 @@ describe('AI SDK 唯一实现与厂商行为', () => {
         useCorsProxy: false,
       }),
     ).rejects.toThrow(/redirect/i);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it('sanitizeSensitiveText 与 providerError 丢弃 responseBody 并脱敏前缀与不透明密钥', () => {

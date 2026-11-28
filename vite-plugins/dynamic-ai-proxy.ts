@@ -151,6 +151,25 @@ async function handleAiProxyRequest(
 }
 
 /**
+ * 检查代理上游返回的 3xx Location：仅放行同源（且非私网）重定向，
+ * 拦截跨源或指向私网的重定向，避免浏览器携带凭证跳转到第三方。
+ */
+export function isSafeUpstreamRedirectLocation(
+  locationHeader: string | undefined,
+  upstreamTargetOrigin: string,
+): boolean {
+  if (!locationHeader) return true;
+  try {
+    const base = new URL(upstreamTargetOrigin);
+    const resolved = new URL(locationHeader, base);
+    if (resolved.origin !== base.origin) return false;
+    return !isLocalHostname(resolved.hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
  * 动态 AI API 代理插件
  * 根据路径中的 hostname 动态设置代理目标
  */
@@ -182,10 +201,26 @@ export function dynamicAIProxy(): Plugin {
             proxyReq.removeHeader('x-forwarded-host');
             proxyReq.removeHeader('x-forwarded-proto');
           },
-          proxyRes: (proxyRes) => {
+          proxyRes: (proxyRes, req) => {
             // 代理仅承载 API 响应，强制沙箱与禁嗅探，阻止上游 HTML 在开发服务器同源执行脚本
             proxyRes.headers['x-content-type-options'] = 'nosniff';
             proxyRes.headers['content-security-policy'] = "default-src 'none'; sandbox";
+            const status = proxyRes.statusCode ?? 0;
+            const targetOrigin = (req as ExtendedIncomingMessage)._dynamicProxyTarget;
+            if (
+              status >= 300 &&
+              status < 400 &&
+              targetOrigin &&
+              !isSafeUpstreamRedirectLocation(
+                Array.isArray(proxyRes.headers.location)
+                  ? proxyRes.headers.location[0]
+                  : proxyRes.headers.location,
+                targetOrigin,
+              )
+            ) {
+              delete proxyRes.headers.location;
+              proxyRes.statusCode = 502;
+            }
           },
           error: (err, _req, res) => {
             if (res && 'headersSent' in res && !res.headersSent) {

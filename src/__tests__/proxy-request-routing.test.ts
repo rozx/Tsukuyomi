@@ -5,6 +5,7 @@ import { isLocalHostname } from '../services/proxy-url-policy';
 import {
   createValidatedPublicLookup,
   isAllowedProxyHostname,
+  isSafeUpstreamRedirectLocation,
 } from '../../vite-plugins/dynamic-ai-proxy';
 import { HttpStatusError } from '../services/proxy-fetch-plan';
 import { listModels } from '../services/ai/providers/ai-sdk/models';
@@ -164,15 +165,46 @@ describe('CORS 请求路由', () => {
     );
   });
 
-  it('isLocalHostname 同时识别裸 IPv6 地址与 IPv4 映射地址', () => {
-    expect(isLocalHostname('::1')).toBe(true);
-    expect(isLocalHostname('::')).toBe(true);
-    expect(isLocalHostname('fe80::1')).toBe(true);
-    expect(isLocalHostname('fc00::1')).toBe(true);
-    expect(isLocalHostname('::ffff:127.0.0.1')).toBe(true);
-    expect(isLocalHostname('::ffff:10.0.0.5')).toBe(true);
+  it('isLocalHostname 按字节精确识别裸 IPv6、非规范写法与内嵌 IPv4 私网地址', () => {
+    for (const priv of [
+      '::1',
+      '::',
+      '0:0:0:0:0:0:0:1',
+      '0000::1',
+      '0:0:0:0:0:0:0:0',
+      'fe80::1',
+      'fe80::1%en0',
+      'fc00::1',
+      'fd12:3456::1',
+      '::ffff:127.0.0.1',
+      '::ffff:7f00:1',
+      '0:0:0:0:0:ffff:0a00:0001',
+      '::ffff:0:127.0.0.1',
+      '::127.0.0.1',
+      '64:ff9b::127.0.0.1',
+      '2002:7f00:0001::1',
+      '::ffff:10.0.0.5',
+      '0177.0.0.1',
+      '2130706433',
+    ]) {
+      expect(isLocalHostname(priv), `should classify ${priv} as local/private`).toBe(true);
+    }
     expect(isLocalHostname('93.184.216.34')).toBe(false);
     expect(isLocalHostname('2606:2800:220:1:248:1893:25c8:1946')).toBe(false);
+    expect(isLocalHostname('::ffff:8.8.8.8')).toBe(false);
+  });
+
+  it('dynamicAIProxy 拦截跨源或指向私网的上游 3xx Location，放行同源重定向', () => {
+    expect(isSafeUpstreamRedirectLocation('/v1/models/', 'https://api.openai.com')).toBe(true);
+    expect(
+      isSafeUpstreamRedirectLocation('https://api.openai.com/v1/models/', 'https://api.openai.com'),
+    ).toBe(true);
+    expect(
+      isSafeUpstreamRedirectLocation('https://attacker.example/steal', 'https://api.openai.com'),
+    ).toBe(false);
+    expect(
+      isSafeUpstreamRedirectLocation('http://127.0.0.1:8080/internal', 'https://api.openai.com'),
+    ).toBe(false);
   });
 
   it('dynamicAIProxy 规范化校验权威段并经 Agent lookup 绑定已校验公网 IP', async () => {

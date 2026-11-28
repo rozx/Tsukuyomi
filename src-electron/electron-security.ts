@@ -1,5 +1,4 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
-import { isIP } from 'node:net';
 import { isLocalHostname, isPublicHttpUrl } from '../src/services/proxy-url-policy';
 
 const DEFAULT_MAX_PENDING_EXPORTS = 32;
@@ -172,6 +171,11 @@ interface RemoteAddressGuardOptions {
   onViolation?: (ip: string, url: string) => void;
 }
 
+export type PacProxyRoute =
+  | { type: 'direct' }
+  | { type: 'http-proxy'; host: string; port: number }
+  | { type: 'unsupported'; scheme: string };
+
 const DEFAULT_PROXY_PORTS: Record<string, number> = {
   PROXY: 80,
   HTTP: 80,
@@ -213,62 +217,30 @@ function parsePacHostPort(
 }
 
 /**
- * 判断 `session.resolveProxy(url)` 返回的 PAC 结果是否配置了非 DIRECT 系统代理。
+ * 将 Electron `session.resolveProxy(url)` 返回的 PAC 字符串解析为有序路由列表。
+ * 仅 `DIRECT` 与 `PROXY`/`HTTP` 支持在上游建连时锁定已校验公网 IP，其余方案标记为 `unsupported`。
  */
-export function hasConfiguredSystemProxy(proxyString: string | null | undefined): boolean {
-  if (!proxyString) return false;
-  return proxyString
-    .split(';')
-    .map((part) => part.trim())
-    .some((part) => {
-      if (!part) return false;
-      const scheme = part.split(/\s+/)[0]?.toUpperCase();
-      return Boolean(scheme && scheme !== 'DIRECT' && scheme in DEFAULT_PROXY_PORTS);
-    });
-}
-
-/**
- * 解析 `session.resolveProxy(url)` 返回的 PAC 代理列表，得到精确的 `ip:port` 合法代理端点集合，
- * 使本地/局域网系统代理（如 Clash / v2ray）不会误触发私网远端 IP 阻断，同时仍拦截其他私网端口。
- */
-export async function parseProxyEndpoints(
-  proxyString: string | null | undefined,
-  lookupFn: DnsLookupFn = defaultDnsLookup,
-): Promise<Set<string>> {
-  const endpoints = new Set<string>();
-  if (!proxyString) return endpoints;
-
+export function parsePacRoutes(proxyString: string | null | undefined): PacProxyRoute[] {
+  if (!proxyString || !proxyString.trim()) return [{ type: 'direct' }];
+  const routes: PacProxyRoute[] = [];
   for (const rawEntry of proxyString.split(';')) {
     const entry = rawEntry.trim();
     if (!entry) continue;
     const [rawScheme, rawHostPort] = entry.split(/\s+/);
     const scheme = rawScheme?.toUpperCase();
-    if (!scheme || scheme === 'DIRECT' || !rawHostPort) continue;
-    const defaultPort = DEFAULT_PROXY_PORTS[scheme];
-    if (!defaultPort) continue;
-    const parsed = parsePacHostPort(rawHostPort, defaultPort);
-    if (!parsed) continue;
-
-    if (parsed.host === 'localhost') {
-      endpoints.add(`127.0.0.1:${parsed.port}`);
-      endpoints.add(`::1:${parsed.port}`);
+    if (!scheme) continue;
+    if (scheme === 'DIRECT') {
+      routes.push({ type: 'direct' });
       continue;
     }
-    if (isIP(parsed.host) !== 0) {
-      endpoints.add(`${parsed.host}:${parsed.port}`);
+    if ((scheme === 'PROXY' || scheme === 'HTTP') && rawHostPort) {
+      const parsed = parsePacHostPort(rawHostPort, DEFAULT_PROXY_PORTS[scheme] ?? 80);
+      if (parsed) routes.push({ type: 'http-proxy', host: parsed.host, port: parsed.port });
       continue;
     }
-    try {
-      const records = await lookupFn(parsed.host);
-      for (const record of records) {
-        const ip = normalizeIpLiteral(record?.address);
-        if (ip) endpoints.add(`${ip}:${parsed.port}`);
-      }
-    } catch {
-      // 无法解析的代理主机名不加入白名单
-    }
+    routes.push({ type: 'unsupported', scheme });
   }
-  return endpoints;
+  return routes.length > 0 ? routes : [{ type: 'direct' }];
 }
 
 function isAllowedProxyPeer(
@@ -285,7 +257,7 @@ function isAllowedProxyPeer(
 
 /**
  * 监控 Chromium/Puppeteer 实际建立连接后收到的远端 IP 地址：
- * 放行与已配置代理精确匹配的 `ip:port` peer，拦截任何未授权的本机/私网地址并在交付内容前中止返回。
+ * 仅放行本进程管理的受控固定代理端口，拦截任何未授权的本机/私网地址并在交付内容前中止返回。
  */
 export function createRemoteAddressGuard(
   optionsOrCallback?: RemoteAddressGuardOptions | ((ip: string, url: string) => void),
