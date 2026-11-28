@@ -40,4 +40,44 @@ describe('CoverService.getCoverUrl', () => {
       expect(atob(url.split(',')[1]!)).toContain('Untitled');
     }
   });
+
+  it('generateDefaultCover 先分行再转义，不截断 &amp; 且不拆断换行边界的 emoji 代理对', () => {
+    const entityTitle = '一二三四五六七八九十甲&乙丙丁';
+    const entityUrl = CoverService.generateDefaultCover(entityTitle, 'A & B <C>');
+    const entitySvg = decodeURIComponent(escape(atob(entityUrl.split(',')[1]!)));
+    expect(entitySvg).not.toMatch(/&(?!amp;|lt;|gt;|quot;|#039;)/);
+    expect(entitySvg).toContain('&amp;');
+
+    const emojiUrl = CoverService.generateDefaultCover('A&B Story😀');
+    expect(emojiUrl).toMatch(/^data:image\/svg\+xml;base64,/);
+    const emojiSvg = decodeURIComponent(escape(atob(emojiUrl.split(',')[1]!)));
+    expect(emojiSvg).toContain('😀');
+    expect(emojiSvg).toContain('&amp;');
+  });
+
+  it('getCoverUrl 拒绝危险协议、根目录逃逸、反斜杠 UNC 与路径穿越，放行应用内资源路径', () => {
+    for (const badUrl of [
+      'javascript:alert(1)',
+      'file:///etc/passwd',
+      'data:text/html,<script>alert(1)</script>',
+      'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+      '/etc/passwd',
+      '/\\evil\\share\\cover.png',
+      './../../secret.png',
+      '/icons/../../etc/passwd',
+      '/C:/Users/secret.png',
+      '/%2e%2e/secret.png',
+    ]) {
+      const resolved = CoverService.getCoverUrl({ ...book, cover: { url: badUrl } });
+      expect(resolved, `should block ${badUrl}`).toMatch(/^data:image\/svg\+xml;base64,/);
+      expect(resolved).not.toBe(badUrl);
+    }
+
+    expect(CoverService.getCoverUrl({ ...book, cover: { url: './icons/cover.png' } })).toBe(
+      './icons/cover.png',
+    );
+    expect(
+      CoverService.getCoverUrl({ ...book, cover: { url: '/assets/default-cover.webp' } }),
+    ).toBe('/assets/default-cover.webp');
+  });
 });

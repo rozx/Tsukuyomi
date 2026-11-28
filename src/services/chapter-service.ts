@@ -10,6 +10,8 @@ import { hasNonEmptyTranslation } from 'src/utils/text-utils';
 import { formatTranslationForDisplay } from 'src/utils/translation-utils';
 import { getLanguageTranslation } from './localization/selection';
 import { ChapterContentService } from './chapter-content-service';
+import { validateSafeRegexPattern } from './library-query/paragraph-scan';
+import { matchTextsByRegexWithDeadline } from './library-query/regex-worker-matcher';
 import { LocalizedError } from 'src/utils/localized-error';
 import type { ParagraphSearchResult } from 'src/models/paragraph-search';
 
@@ -620,79 +622,31 @@ function collectChaptersNeedingLoad(
   return chaptersToLoad;
 }
 
-/**
- * pass 2：在指定范围内逐段落匹配、收集结果；超过 maxParagraphs 时提前退出。
- */
-async function scanChaptersForMatches(
-  volumes: Volume[],
-  startVolumeIndex: number,
-  endVolumeIndex: number,
-  targetChapterIndex: number | null,
-  match: (paragraph: Paragraph) => boolean,
-  onlyWithTranslation: boolean,
-  maxParagraphs: number,
-): Promise<ParagraphSearchResult[]> {
-  const results: ParagraphSearchResult[] = [];
-  // 预加载未加载的章节（pass 2 之前可能有新章节未 pass 1 扫描到）
-  for (let vIndex = startVolumeIndex; vIndex <= endVolumeIndex; vIndex++) {
-    const volume = volumes[vIndex];
-    if (!volume || !volume.chapters) continue;
-    const { start: startC, end: endC } = resolveChapterRange(volume, targetChapterIndex);
-    let reachedLimit = false;
-    for (let cIndex = startC; cIndex <= endC; cIndex++) {
-      const chapter = volume.chapters[cIndex];
-      if (!chapter) continue;
-      // 如果仍未加载，按需加载（可能是在第一遍之后添加的新章节）
-      await ensureSingleChapterContentLoaded(chapter);
-      reachedLimit = collectParagraphMatchesInChapter(
-        chapter,
-        volume,
-        vIndex,
-        cIndex,
-        match,
-        onlyWithTranslation,
-        maxParagraphs,
-        results,
-      );
-      if (reachedLimit) break;
-    }
-    if (results.length >= maxParagraphs) break;
-  }
-  return results;
-}
+type ChapterMatchCollector = (
+  chapter: Chapter,
+  volume: Volume,
+  vIndex: number,
+  cIndex: number,
+  results: ParagraphSearchResult[],
+) => boolean | Promise<boolean>;
 
 /**
- * `searchParagraphsByKeywordAsync` / `searchParagraphsByRegexAsync` 共享的扫描逻辑。
- * 负责：
- *   1. 根据 chapterId 定位目标卷/章索引（若提供）
- *   2. 批量按需加载未加载的章节内容
- *   3. 遍历指定范围的章节，对每个段落调用 `match(paragraph)` 决定是否命中
- *   4. 应用 `onlyWithTranslation` 过滤、收集结果并在达到 `maxParagraphs` 时提前退出
- *
- * 行为与原内联实现完全等价；不同的匹配策略通过 `match` 回调注入。
+ * 在指定范围内批量预加载并逐章执行匹配收集；达到 maxParagraphs 时提前退出。
  */
-async function searchParagraphsAsyncShared(
+async function runChapterParagraphScanAsync(
   novel: Novel,
   chapterId: string | undefined,
   maxParagraphs: number,
-  onlyWithTranslation: boolean,
-  match: (paragraph: Paragraph) => boolean,
+  collectInChapter: ChapterMatchCollector,
 ): Promise<ParagraphSearchResult[]> {
-  // 调用方已保证 novel.volumes 非空（两个调用点都做了前置判断）
   const volumes = novel.volumes ?? [];
-
-  // 如果提供了 chapterId，需要找到该章节的位置
   const target = locateSearchTarget(volumes, chapterId);
   if (!target) return [];
   const { targetVolumeIndex, targetChapterIndex } = target;
-
-  // 计算卷遍历范围（若指定 chapterId 则退化为单卷）
   const { start: startVolumeIndex, end: endVolumeIndex } = computeScanRange(
     volumes.length,
     targetVolumeIndex,
   );
-
-  // pass 1：收集需要加载的章节并批量加载
   const chaptersToLoad = collectChaptersNeedingLoad(
     volumes,
     startVolumeIndex,
@@ -701,15 +655,137 @@ async function searchParagraphsAsyncShared(
   );
   await bulkLoadMissingChapters(chaptersToLoad);
 
-  // pass 2：在加载的章节中搜索
-  return scanChaptersForMatches(
-    volumes,
-    startVolumeIndex,
-    endVolumeIndex,
-    targetChapterIndex,
-    match,
-    onlyWithTranslation,
+  const results: ParagraphSearchResult[] = [];
+  for (let vIndex = startVolumeIndex; vIndex <= endVolumeIndex; vIndex++) {
+    const volume = volumes[vIndex];
+    if (!volume || !volume.chapters) continue;
+    const { start: startC, end: endC } = resolveChapterRange(volume, targetChapterIndex);
+    for (let cIndex = startC; cIndex <= endC; cIndex++) {
+      const chapter = volume.chapters[cIndex];
+      if (!chapter) continue;
+      await ensureSingleChapterContentLoaded(chapter);
+      const reachedLimit = await collectInChapter(chapter, volume, vIndex, cIndex, results);
+      if (reachedLimit || results.length >= maxParagraphs) return results;
+    }
+  }
+  return results;
+}
+
+/**
+ * 为正则检索解析某段应参与匹配的文本；若段落不满足前置过滤条件（如缺少所需译文）则返回 null。
+ */
+function resolveParagraphRegexSearchText(
+  paragraph: Paragraph,
+  onlyWithTranslation: boolean,
+  searchInTranslation: boolean,
+  language?: AppLocale,
+): string | null {
+  if (onlyWithTranslation) {
+    if (language) {
+      if (!getLanguageTranslation(paragraph, language)) return null;
+    } else if (!hasNonEmptyTranslation(paragraph)) {
+      return null;
+    }
+  }
+  if (!searchInTranslation) {
+    return paragraph.text;
+  }
+  if (language) {
+    const selectedTranslation = getLanguageTranslation(paragraph, language);
+    return selectedTranslation ? selectedTranslation.translation : null;
+  }
+  if (!paragraph.translations?.length) return null;
+  const selectedTranslation = paragraph.translations.find(
+    (t) => t.id === paragraph.selectedTranslationId,
+  );
+  return selectedTranslation?.translation || paragraph.translations[0]?.translation || '';
+}
+
+interface ChapterRegexScanOptions {
+  pattern: string;
+  onlyWithTranslation: boolean;
+  searchInTranslation: boolean;
+  language?: AppLocale;
+  maxParagraphs: number;
+}
+
+/**
+ * 对单个章节通过隔离 Worker + 硬超时执行正则匹配并收集结果；达到 maxParagraphs 时返回 true。
+ */
+async function collectRegexMatchesInChapter(
+  chapter: Chapter,
+  volume: Volume,
+  vIndex: number,
+  cIndex: number,
+  options: ChapterRegexScanOptions,
+  results: ParagraphSearchResult[],
+): Promise<boolean> {
+  if (!chapter.content || results.length >= options.maxParagraphs) {
+    return results.length >= options.maxParagraphs;
+  }
+
+  const candidates: Array<{ paragraph: Paragraph; pIndex: number; text: string }> = [];
+  for (let pIndex = 0; pIndex < chapter.content.length; pIndex++) {
+    const paragraph = chapter.content[pIndex];
+    if (!paragraph) continue;
+    const text = resolveParagraphRegexSearchText(
+      paragraph,
+      options.onlyWithTranslation,
+      options.searchInTranslation,
+      options.language,
+    );
+    if (text === null) continue;
+    candidates.push({ paragraph, pIndex, text });
+  }
+  if (candidates.length === 0) return false;
+
+  const matchedIndexes = await matchTextsByRegexWithDeadline(
+    candidates.map((item) => item.text),
+    options.pattern,
+    '',
+  );
+
+  for (const candidateIndex of matchedIndexes) {
+    const hit = candidates[candidateIndex];
+    if (!hit) continue;
+    results.push({
+      paragraph: hit.paragraph,
+      paragraphIndex: hit.pIndex,
+      chapter,
+      chapterIndex: cIndex,
+      volume,
+      volumeIndex: vIndex,
+    });
+    if (results.length >= options.maxParagraphs) return true;
+  }
+  return false;
+}
+
+/**
+ * `searchParagraphsByKeywordAsync` 使用的异步扫描逻辑。
+ */
+function searchParagraphsAsyncShared(
+  novel: Novel,
+  chapterId: string | undefined,
+  maxParagraphs: number,
+  onlyWithTranslation: boolean,
+  match: (paragraph: Paragraph) => boolean,
+): Promise<ParagraphSearchResult[]> {
+  return runChapterParagraphScanAsync(
+    novel,
+    chapterId,
     maxParagraphs,
+    (chapter, volume, vIndex, cIndex, results) =>
+      collectParagraphMatchesInChapter(
+        chapter,
+        volume,
+        vIndex,
+        cIndex,
+        match,
+        onlyWithTranslation,
+        maxParagraphs,
+        results,
+      ),
   );
 }
 
@@ -1479,47 +1555,31 @@ export class ChapterService {
       return [];
     }
 
-    // 验证并编译正则表达式（不使用 'g' 标志，因为我们只是测试匹配，不提取）
-    let regex: RegExp;
+    // 校验正则安全性并验证语法（不使用 'g' 标志，因为我们只是测试匹配，不提取）
+    const trimmed = regexPattern.trim();
     try {
-      regex = new RegExp(regexPattern.trim());
+      validateSafeRegexPattern(trimmed);
+      new RegExp(trimmed);
     } catch (error) {
-      // 如果正则表达式无效，返回空结果
+      // 如果正则表达式无效或不安全，返回空结果
       console.error('Invalid regex pattern:', regexPattern, error);
       return [];
     }
 
-    return searchParagraphsAsyncShared(
+    const regexOptions: ChapterRegexScanOptions = {
+      pattern: trimmed,
+      onlyWithTranslation,
+      searchInTranslation,
+      ...(language ? { language } : {}),
+      maxParagraphs,
+    };
+
+    return runChapterParagraphScanAsync(
       novel,
       chapterId,
       maxParagraphs,
-      language ? false : onlyWithTranslation,
-      (paragraph) => {
-        if (language && onlyWithTranslation && !getLanguageTranslation(paragraph, language))
-          return false;
-        // 确定要搜索的文本
-        let searchText: string;
-        if (searchInTranslation) {
-          if (language) {
-            const selectedTranslation = getLanguageTranslation(paragraph, language);
-            if (!selectedTranslation) return false;
-            searchText = selectedTranslation.translation;
-          } else {
-            if (!paragraph.translations?.length) return false;
-            const selectedTranslation = paragraph.translations.find(
-              (t) => t.id === paragraph.selectedTranslationId,
-            );
-            searchText =
-              selectedTranslation?.translation || paragraph.translations[0]?.translation || '';
-          }
-        } else {
-          // 在原文中搜索
-          searchText = paragraph.text;
-        }
-
-        // 使用正则表达式测试
-        return regex.test(searchText);
-      },
+      (chapter, volume, vIndex, cIndex, results) =>
+        collectRegexMatchesInChapter(chapter, volume, vIndex, cIndex, regexOptions, results),
     );
   }
 

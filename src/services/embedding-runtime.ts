@@ -69,6 +69,7 @@ export class EmbeddingRuntime {
   private static inferenceRunning = false;
   private static nextBackgroundAt = 0;
   private static wakeCooldown: (() => void) | null = null;
+  private static cancelRetryWait: (() => void) | null = null;
   private static readonly idleWaiters: Array<() => void> = [];
   private static pipeline: FeatureExtractionPipeline | null = null;
   private static status: EmbeddingStatus = 'idle';
@@ -237,7 +238,18 @@ export class EmbeddingRuntime {
             retryCount: this.retryCount,
           });
           console.info(`[EmbeddingService] 将在 ${delay / 1000}s 后重试...`);
-          await new Promise((r) => setTimeout(r, delay));
+          const cancelled = await new Promise<boolean>((resolve) => {
+            const timer = setTimeout(() => {
+              this.cancelRetryWait = null;
+              resolve(false);
+            }, delay);
+            this.cancelRetryWait = () => {
+              clearTimeout(timer);
+              this.cancelRetryWait = null;
+              resolve(true);
+            };
+          });
+          if (cancelled) return;
           this.initPromise = null;
           await this.init(); // 等待本次重试完成，保持并发调用共享同一初始化过程
           return;
@@ -259,6 +271,8 @@ export class EmbeddingRuntime {
    * 模型文件已被浏览器 Cache API 缓存,重新加载不需要重新下载。
    */
   static async reload(): Promise<void> {
+    // 若正在退避等待重试，立刻打断等待而非阻塞长达 20 秒
+    this.cancelRetryWait?.();
     if (this.initPromise) await this.initPromise;
     this.setStatus('idle');
     this.clearQueryCache();
@@ -304,11 +318,13 @@ export class EmbeddingRuntime {
     text: string,
     task: EmbeddingTask,
   ): Promise<Float32Array | null> {
-    const pipeline = this.pipeline!;
+    const pipeline = this.pipeline;
+    if (!pipeline) return null;
     try {
-      const output = await this.scheduleInference(task, () =>
-        pipeline(prepareTaskText(text, task), { pooling: POOLING, normalize: false }),
-      );
+      const output = await this.scheduleInference(task, () => {
+        if (!this.isReady() || this.pipeline !== pipeline) return Promise.resolve(null);
+        return pipeline(prepareTaskText(text, task), { pooling: POOLING, normalize: false });
+      });
       return this.extractFirstVector(output);
     } catch (error) {
       console.warn('[EmbeddingService] embed 失败:', error);
@@ -589,6 +605,7 @@ export class EmbeddingRuntime {
   static __resetForTesting(): void {
     this.downloadProgress.reset();
     this.clearQueryCache();
+    this.cancelRetryWait?.();
     this.wakeCooldown?.();
     this.nextBackgroundAt = 0;
     this.inferenceQueue.length = 0;

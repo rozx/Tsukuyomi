@@ -15,7 +15,7 @@ function elements($: CheerioAPI, name: string) {
 }
 
 /** URI 中的父目录仅可在 EPUB 根内解析，不映射为真实本地路径。 */
-export function resolveEpubPath(
+function resolveEpubPath(
   base: string,
   href: string,
 ): { path: string; anchor?: string } | undefined {
@@ -208,11 +208,14 @@ export async function parseImportEpub(
     .filter((path): path is string => Boolean(path));
   if (!packagePaths.length)
     throw importError('EPUB_STRUCTURE', 'epubStructureTheContainerHasNoOPF', {});
-  const packages = packagePaths.map((path) => ({
-    path: validateArchivePath(path),
-    ...packageMetadata(readXml(files, path, work.limits.textCharacters)),
-  }));
-  const packagePath = packagePaths[0]!;
+  const packages = packagePaths.map((path) => {
+    const normalized = validateArchivePath(path);
+    return {
+      path: normalized,
+      ...packageMetadata(readXml(files, normalized, work.limits.textCharacters)),
+    };
+  });
+  const packagePath = packages[0]!.path;
   const $ = readXml(files, packagePath, work.limits.textCharacters);
   const info = packageMetadata($);
   const warnings: ImportNotice[] =

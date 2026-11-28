@@ -108,10 +108,10 @@ export class EmbeddingWorkerClient {
     const pending = this.pending.get(id);
     if (!pending) return;
     if (pending.timer) clearTimeout(pending.timer);
-    // 下载进度重置初始化的无活动计时；正常慢速下载不会被固定总时长打断。
+    // 下载进度重置初始化的无活动计时；单次推理放宽至 60s 并在同批次完成时为排队项续期。
     pending.timer = setTimeout(
       () => this.fail(new Error('嵌入 Worker 长时间未响应，请重新加载模型')),
-      pending.action === 'embed' ? 30_000 : 120_000,
+      pending.action === 'embed' ? 60_000 : 120_000,
     );
   }
   private receive(message: EmbeddingWorkerMessage): void {
@@ -125,6 +125,12 @@ export class EmbeddingWorkerClient {
     if (!pending) return;
     if (pending.timer) clearTimeout(pending.timer);
     this.pending.delete(message.id);
+    // 任意 embed 完成表明 Worker 仍在推进队列：为仍在排队的 embed 请求续期，防止排队饥饿误杀
+    if (pending.action === 'embed') {
+      for (const [id, item] of this.pending) {
+        if (item.action === 'embed') this.armTimeout(id);
+      }
+    }
     if (message.success) pending.resolve(message.data);
     else pending.reject(errorFrom(message.error));
   }

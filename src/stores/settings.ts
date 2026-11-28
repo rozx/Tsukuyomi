@@ -42,6 +42,7 @@ import { LocalizedError } from 'src/utils/localized-error';
 import { normalizeTaskModelSettings } from 'src/services/settings/task-default-models';
 import { pruneDeletionStateForImport } from 'src/services/settings/import-deletion-state';
 import { API_KEY_FIELDS, normalizeApiKeySettings } from 'src/services/settings/api-keys';
+import { isPrivateGistVerified } from 'src/services/gist-sync-incremental';
 
 // localStorage 仅用于向后兼容读取（历史版本曾使用 localStorage 存储 settings/syncs）
 const SETTINGS_STORAGE_KEY = 'tsukuyomi-settings';
@@ -1281,7 +1282,10 @@ export const useSettingsStore = defineStore('settings', {
      * 更新上次远程 Gist 响应的 ETag（用于条件 GET 与伪 CAS）
      */
     async updateLastRemoteETag(etag: string): Promise<void> {
-      await this.updateGistSync({ lastRemoteETag: etag });
+      const gistId = this.gistSync.syncParams.gistId?.trim();
+      const verifiedUpdate =
+        gistId && isPrivateGistVerified(gistId) ? { verifiedPrivateGistId: gistId } : {};
+      await this.updateGistSync({ lastRemoteETag: etag, ...verifiedUpdate });
     },
 
     /**

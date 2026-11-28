@@ -112,8 +112,19 @@ function errorText(data: unknown): string {
 }
 
 function secondsToMs(raw: unknown): number | undefined {
-  const seconds = typeof raw === 'string' || typeof raw === 'number' ? Number(raw) : NaN;
-  return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : undefined;
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw >= 0 ? raw * 1000 : undefined;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return undefined;
+    const seconds = Number(trimmed);
+    if (Number.isFinite(seconds) && seconds >= 0) return seconds * 1000;
+    // 兼容 RFC 7231 HTTP-date 格式的 Retry-After 头
+    const targetTime = Date.parse(trimmed);
+    if (Number.isFinite(targetTime)) return Math.max(0, targetTime - Date.now());
+  }
+  return undefined;
 }
 
 /** 等待时间：优先 Retry-After 头，其次响应体 retry_after_seconds（keyless 限额用后者） */

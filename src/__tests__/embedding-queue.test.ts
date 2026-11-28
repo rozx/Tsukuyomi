@@ -1021,4 +1021,21 @@ describe('EmbeddingQueue - applySyncGate', () => {
     EmbeddingQueue.applySyncGate(false);
     expect(EmbeddingQueue.isPaused()).toBe(false);
   });
+
+  test('单条 memory 持久化偶发失败时会重新入队重试', async () => {
+    spyOn(memoryEmbeddingLookup, 'getMemoryByIdFromDB').mockResolvedValue(
+      makeMemory('mem-retry-1'),
+    );
+    spyOn(EmbeddingService, 'embedBatch').mockResolvedValue([
+      new Float32Array([1, 0]),
+      new Float32Array([0, 1]),
+    ]);
+    const updateSpy = spyOn(memoryEmbeddingLookup, 'updateMemoryEmbeddingInDB')
+      .mockRejectedValueOnce(new Error('transient IDB error'))
+      .mockResolvedValueOnce(true);
+
+    EmbeddingQueue.enqueueMemory('mem-retry-1', 'book-1');
+    await waitForIdle();
+    expect(updateSpy).toHaveBeenCalledTimes(2);
+  });
 });

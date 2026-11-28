@@ -172,10 +172,14 @@ export interface AgentMcpPageContext {
   activeConnectTab: Ref<AgentMcpConnectTab>;
   connectTabs: ComputedRef<AgentMcpConnectTab[]>;
   activeSnippet: ComputedRef<string>;
+  /** 用于页面预览的片段：未开启「显示令牌」时自动遮蔽桌面端明文令牌 */
+  maskedActiveSnippet: ComputedRef<string>;
   /** 当前客户端的配置片段该放在哪里、如何确认已连接 */
   snippetPlacementHint: ComputedRef<string>;
   /** 给外部 Agent 的快速上手指南（Markdown），可直接粘贴或放进其项目说明 */
   quickStartGuide: ComputedRef<string>;
+  /** 用于页面预览的快速上手指南：未开启「显示令牌」时自动遮蔽桌面端明文令牌 */
+  maskedQuickStartGuide: ComputedRef<string>;
   exposedTools: ComputedRef<LocalizedAgentMcpToolDescriptor[]>;
   toolGroups: ComputedRef<AgentMcpToolGroup[]>;
   expandedToolCategories: Ref<string[]>;
@@ -352,6 +356,12 @@ function createAgentMcpPageContext(): AgentMcpPageContext {
     return `${token.slice(0, 6)}••••••••••••••••${token.slice(-6)}`;
   });
 
+  const redactTokenInPreview = (content: string): string => {
+    const token = settings.value.desktopAuthToken;
+    if (!isElectronEnv.value || tokenRevealed.value || !token) return content;
+    return content.split(token).join(maskedToken.value);
+  };
+
   const activeSnippet = computed(() =>
     buildClientSnippet(
       activeConnectTab.value,
@@ -360,6 +370,7 @@ function createAgentMcpPageContext(): AgentMcpPageContext {
       pageOrigin,
     ),
   );
+  const maskedActiveSnippet = computed(() => redactTokenInPreview(activeSnippet.value));
 
   const activeChannel = computed<ExternalAgentChannel>(() =>
     isElectronEnv.value ? 'desktop-mcp' : 'webmcp',
@@ -436,6 +447,7 @@ function createAgentMcpPageContext(): AgentMcpPageContext {
         : { kind: 'relay', pageOrigin },
     }),
   );
+  const maskedQuickStartGuide = computed(() => redactTokenInPreview(quickStartGuide.value));
 
   const prompts = computed<LocalizedAgentMcpPromptDescriptor[]>(() => {
     const locale = settingsStore.uiLocale;
@@ -480,39 +492,51 @@ function createAgentMcpPageContext(): AgentMcpPageContext {
     return true;
   };
 
-  const toggleDesktopServer = async (enabled: boolean): Promise<void> => {
-    const bridge = getActiveDesktopMcpBridge();
-    if (enabled) {
-      const startConfig = await settingsStore.getDesktopMcpStartConfig();
-      await settingsStore.updateAgentMcpSettings({ desktopServerEnabled: true });
-      if (bridge) {
-        const nextStatus = await bridge.start(startConfig);
-        await handleDesktopStartError(nextStatus);
-      }
-    } else {
-      await settingsStore.updateAgentMcpSettings({ desktopServerEnabled: false });
-      await bridge?.stop();
-    }
+  /** 串行执行桌面端启停与端口变更，避免快速连续点击导致旧调用晚返回覆写新状态 */
+  let desktopOpQueue: Promise<unknown> = Promise.resolve();
+  const runDesktopServerOp = <T>(operation: () => Promise<T>): Promise<T> => {
+    const run = desktopOpQueue.then(operation, operation);
+    desktopOpQueue = run.catch(() => undefined);
+    return run;
   };
 
-  const applyPort = async (): Promise<void> => {
-    const updated = await settingsStore.updateAgentMcpSettings({ desktopPort: portDraft.value });
-    portDraft.value = updated.desktopPort;
-    const bridge = getActiveDesktopMcpBridge();
-    if (bridge && updated.desktopServerEnabled) {
-      const nextStatus = await bridge.updateConfig(await settingsStore.getDesktopMcpStartConfig());
-      if (await handleDesktopStartError(nextStatus)) {
-        return;
+  const toggleDesktopServer = (enabled: boolean): Promise<void> =>
+    runDesktopServerOp(async () => {
+      const bridge = getActiveDesktopMcpBridge();
+      if (enabled) {
+        const startConfig = await settingsStore.getDesktopMcpStartConfig();
+        await settingsStore.updateAgentMcpSettings({ desktopServerEnabled: true });
+        if (bridge) {
+          const nextStatus = await bridge.start(startConfig);
+          await handleDesktopStartError(nextStatus);
+        }
+      } else {
+        await settingsStore.updateAgentMcpSettings({ desktopServerEnabled: false });
+        await bridge?.stop();
       }
-    }
-    toast.add({
-      severity: 'success',
-      summary: translateText(settingsStore.uiLocale, 'agentMcp.notify.portSaved', {
-        port: updated.desktopPort,
-      }),
-      life: 2400,
     });
-  };
+
+  const applyPort = (): Promise<void> =>
+    runDesktopServerOp(async () => {
+      const updated = await settingsStore.updateAgentMcpSettings({ desktopPort: portDraft.value });
+      portDraft.value = updated.desktopPort;
+      const bridge = getActiveDesktopMcpBridge();
+      if (bridge && updated.desktopServerEnabled) {
+        const nextStatus = await bridge.updateConfig(
+          await settingsStore.getDesktopMcpStartConfig(),
+        );
+        if (await handleDesktopStartError(nextStatus)) {
+          return;
+        }
+      }
+      toast.add({
+        severity: 'success',
+        summary: translateText(settingsStore.uiLocale, 'agentMcp.notify.portSaved', {
+          port: updated.desktopPort,
+        }),
+        life: 2400,
+      });
+    });
 
   const regenerateArmed = ref(false);
   const requestRegenerateToken = (): void => {
@@ -559,6 +583,9 @@ function createAgentMcpPageContext(): AgentMcpPageContext {
         life: 3000,
       });
       return;
+    }
+    if (isElectronEnv.value) {
+      await settingsStore.ensureAgentMcpAuthToken();
     }
     await copyText(activeSnippet.value);
   };
@@ -612,6 +639,9 @@ function createAgentMcpPageContext(): AgentMcpPageContext {
   };
 
   const copyQuickStartGuide = async (): Promise<void> => {
+    if (isElectronEnv.value) {
+      await settingsStore.ensureAgentMcpAuthToken();
+    }
     await copyText(quickStartGuide.value);
   };
 
@@ -714,8 +744,10 @@ function createAgentMcpPageContext(): AgentMcpPageContext {
     activeConnectTab,
     connectTabs,
     activeSnippet,
+    maskedActiveSnippet,
     snippetPlacementHint,
     quickStartGuide,
+    maskedQuickStartGuide,
     exposedTools,
     toolGroups,
     expandedToolCategories,

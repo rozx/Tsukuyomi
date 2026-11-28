@@ -2,11 +2,14 @@ import { describe, expect, it, afterEach, mock, spyOn } from 'bun:test';
 import './setup';
 
 import {
+  clearVerifiedPrivateGistsForTesting,
   uploadIncremental,
   conditionalGetGist,
   downloadWithManifest,
   type UploadPayload,
 } from '../services/gist-sync-incremental';
+import { assertPrivateGist, assertValidGistId } from '../services/gist-file-snapshot';
+import { GistSyncService } from '../services/gist-sync-service';
 import type { SyncConfig } from '../models/sync';
 import { SyncType } from '../models/sync';
 import {
@@ -28,6 +31,7 @@ function makeConfig(overrides: Partial<SyncConfig> = {}): SyncConfig {
     secret: 'test-secret',
     apiEndpoint: '',
     lastRemoteETag: 'etag-v1',
+    verifiedPrivateGistId: 'test-gist-id',
     knownRemoteHashes: {},
     knownRemoteSchemaVersion: MANIFEST_SCHEMA_VERSION,
     ...overrides,
@@ -807,5 +811,84 @@ describe('大书库 v4 升级：先写围栏 manifest 再分批', () => {
     if (result.skipped) throw new Error('unexpected skipped');
     expect(result.needsSchemaUpgrade).toBe(true);
     expect(result.changedEntries['novel:fenced']).toBeDefined();
+  });
+});
+
+describe('Gist ID 与私密性安全校验', () => {
+  it('assertValidGistId 拦截路径遍历与查询注入字符', () => {
+    expect(assertValidGistId('a1b2c3d4e5f6')).toBe('a1b2c3d4e5f6');
+    expect(assertValidGistId('test-gist_1')).toBe('test-gist_1');
+    for (const bad of ['', '../user/emails', 'a/b', 'a?b=1', 'a#b', 'a%2fb', 'a@b']) {
+      expect(() => assertValidGistId(bad)).toThrow();
+    }
+  });
+
+  it('assertPrivateGist 拒绝 public: true 的公开 Gist', () => {
+    expect(() => assertPrivateGist({ public: false })).not.toThrow();
+    expect(() => assertPrivateGist({})).not.toThrow();
+    expect(() => assertPrivateGist({ public: true })).toThrow(/公开|public/i);
+  });
+
+  it('conditionalGetGist 在发请求前拒绝非法 gistId，并拦截公开 Gist 响应', async () => {
+    const { expect: check } = await import('vitest');
+    const fetchSpy = spyOn(globalThis, 'fetch');
+    await check(conditionalGetGist('tok', '../user/emails')).rejects.toThrow();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ public: true, files: {}, updated_at: '2026-01-01T00:00:00Z' }),
+        { status: 200, headers: { 'content-type': 'application/json' } },
+      ),
+    );
+    await check(conditionalGetGist('tok', 'abc12345')).rejects.toThrow(/公开|public/i);
+  });
+
+  it('升级前旧配置遇到 304 时强制拉取元数据校验私有性，拒绝公开 Gist 下载与上传', async () => {
+    const { expect: check } = await import('vitest');
+    clearVerifiedPrivateGistsForTesting();
+    spyOn(globalThis, 'fetch').mockImplementation(((
+      _input: RequestInfo | URL,
+      init?: RequestInit,
+    ) => {
+      const headers = new Headers(init?.headers);
+      if (headers.has('If-None-Match')) {
+        return Promise.resolve(
+          new Response(null, { status: 304, headers: { etag: '"etag-old"' } }),
+        );
+      }
+      return Promise.resolve(
+        new Response(JSON.stringify({ id: 'gist-public-123', public: true, files: {} }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', etag: '"etag-old"' },
+        }),
+      );
+    }) as unknown as typeof fetch);
+
+    const unverifiedConfig: SyncConfig = {
+      enabled: true,
+      lastSyncTime: 0,
+      syncInterval: 0,
+      syncType: SyncType.Gist,
+      syncParams: { gistId: 'gist-public-123', username: 'tester' },
+      secret: 'ghp_testtoken123456',
+      apiEndpoint: '',
+      lastRemoteETag: '"etag-old"',
+      knownRemoteSchemaVersion: MANIFEST_SCHEMA_VERSION,
+      knownRemoteHashes: {},
+    };
+
+    await check(downloadWithManifest(unverifiedConfig)).rejects.toThrow(/公开|public/i);
+    const service = new GistSyncService();
+    await check(service.verifyRemoteUnchanged(unverifiedConfig)).rejects.toThrow(/公开|public/i);
+
+    const patches: unknown[] = [];
+    const octokit = makeOctokit((params) => patches.push(params));
+    await check(
+      uploadIncremental(octokit, unverifiedConfig, makePayload(), {}, undefined, 'zh-CN', {
+        checkConcurrency: true,
+      }),
+    ).rejects.toThrow(/公开|public/i);
+    expect(patches).toEqual([]);
   });
 });

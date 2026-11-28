@@ -17,6 +17,11 @@ function clampAgentMcpPort(port: unknown, fallback = DEFAULT_AGENT_MCP_PORT): nu
   return Math.min(65535, Math.max(1024, Math.trunc(num)));
 }
 
+function sanitizeAgentMcpToken(raw: string): string {
+  // 仅保留安全可见令牌字符，剥离引号、空白、换行与 shell 元字符，防止污染 CLI 命令片段与 HTTP 头
+  return raw.trim().replace(/[^A-Za-z0-9._~+-]/g, '');
+}
+
 export function normalizeAgentMcpSettings(
   raw: Partial<AgentMcpSettings> | undefined,
   base: AgentMcpSettings = DEFAULT_AGENT_MCP_SETTINGS,
@@ -43,7 +48,7 @@ export function normalizeAgentMcpSettings(
         : base.desktopPort,
     desktopAuthToken:
       typeof raw.desktopAuthToken === 'string'
-        ? raw.desktopAuthToken.trim()
+        ? sanitizeAgentMcpToken(raw.desktopAuthToken)
         : base.desktopAuthToken,
     webMcpEnabled: typeof raw.webMcpEnabled === 'boolean' ? raw.webMcpEnabled : base.webMcpEnabled,
     permissionMode,

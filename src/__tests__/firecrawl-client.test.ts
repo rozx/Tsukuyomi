@@ -249,6 +249,26 @@ describe('429 重试', () => {
     expect(post).toHaveBeenCalledTimes(11);
   });
 
+  it('解析 RFC 7231 HTTP-date 格式的 Retry-After 头', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-11-28T12:00:00Z'));
+    apiKey = 'fc-abc';
+    const futureDate = new Date(Date.now() + 45_000).toUTCString();
+    const post = mockPost(
+      reply(429, ERROR_429_RATE, { 'retry-after': futureDate }),
+      reply(200, SCRAPE_OK_RAW_HTML),
+    );
+
+    const pending = FirecrawlClient.scrape('https://a.test/date', { format: 'rawHtml' });
+    await vi.waitFor(() => expect(post).toHaveBeenCalledTimes(1));
+    const pausedMs = FirecrawlClient.pauseRemainingMs();
+    expect(pausedMs).toBeGreaterThan(35_000);
+    expect(pausedMs).toBeLessThanOrEqual(46_000);
+
+    await vi.advanceTimersByTimeAsync(46_000);
+    await expect(pending).resolves.toMatchObject({ statusCode: 200 });
+  });
+
   it('429 未给出等待时间时暂停 20 秒（3 次重试覆盖一分钟的限速窗口）', async () => {
     vi.useFakeTimers();
     apiKey = 'fc-abc';

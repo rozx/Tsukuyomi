@@ -157,7 +157,9 @@ describe('TodoListTools', () => {
         await tool!.handler({}, context);
         expect(true).toBe(false);
       } catch (error) {
-        expect(error instanceof Error && error.message).toContain('必须提供 text 或 items 参数之一');
+        expect(error instanceof Error && error.message).toContain(
+          '必须提供 text 或 items 参数之一',
+        );
       }
     });
 
@@ -595,6 +597,39 @@ describe('TodoListTools', () => {
         (act) => act.type === 'update' && act.data.id === b.id && act.data.status === 'working',
       );
       expect(advanceAction).toBeDefined();
+    });
+  });
+
+  describe('任务/会话作用域隔离', () => {
+    const getTool = (name: string) =>
+      todoListTools.find((t) => t.definition.function.name === name)!;
+
+    test('拒绝跨 taskId / sessionId 修改、打卡或删除其他任务的待办事项', () => {
+      const todoB = TodoListService.createTodo('任务 B 待办', 'task-B', 'session-B');
+      const ctxA: ToolContext = { taskId: 'task-A', sessionId: 'session-A' };
+
+      expect(() => getTool('update_todos').handler({ id: todoB.id, text: '篡改' }, ctxA)).toThrow();
+      expect(() => getTool('mark_todo_done').handler({ id: todoB.id }, ctxA)).toThrow();
+      expect(() => getTool('mark_todo_working').handler({ id: todoB.id }, ctxA)).toThrow();
+      expect(() => getTool('delete_todo').handler({ id: todoB.id }, ctxA)).toThrow();
+
+      const stillB = TodoListService.getTodoById(todoB.id);
+      expect(stillB?.text).toBe('任务 B 待办');
+      expect(stillB?.status).toBe('pending');
+    });
+
+    test('taskId 与 sessionId 均缺失时拒绝修改、打卡或删除已有任务的待办', () => {
+      const otherTodo = TodoListService.createTodo('其他任务的待办', 'task-other', 'session-other');
+
+      expect(() =>
+        getTool('update_todos').handler({ id: otherTodo.id, text: '篡改' }, {}),
+      ).toThrow();
+      expect(() => getTool('mark_todo_done').handler({ id: otherTodo.id }, {})).toThrow();
+      expect(() => getTool('mark_todo_working').handler({ id: otherTodo.id }, {})).toThrow();
+      expect(() => getTool('delete_todo').handler({ id: otherTodo.id }, {})).toThrow();
+
+      expect(TodoListService.getTodoById(otherTodo.id)?.text).toBe('其他任务的待办');
+      expect(TodoListService.getTodoById(otherTodo.id)?.status).toBe('pending');
     });
   });
 });

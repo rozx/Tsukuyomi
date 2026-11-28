@@ -5,7 +5,12 @@ import {
   InvalidSearchPatternError,
   countKeywordOccurrences,
   searchParagraphs,
+  validateSafeRegexPattern,
 } from 'src/services/library-query/paragraph-scan';
+import {
+  matchTextsByRegexWithDeadline,
+  RegexWorkerUnavailableError,
+} from 'src/services/library-query/regex-worker-matcher';
 import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';
 
@@ -151,5 +156,100 @@ describe('段落扫描（站内工具与外部工具共用）', () => {
       fuzzy: true,
     });
     expect(fuzzy).toMatchObject({ totalCount: 1, paragraphCount: 1 });
+  });
+
+  it.each([
+    '(a|a)+$',
+    '(\\w|\\d)+$',
+    '([a-z]?)+$',
+    '(?:a?)+',
+    '(a?){25}a{25}',
+    `${'a?'.repeat(25)}${'a'.repeat(25)}`,
+    '(a+)+$',
+    '(?:\\w+)(?:\\w+)!',
+    '(.+)(.+)x',
+    '(a+)\\1+',
+    '.*.*.*.*.*!',
+    'a'.repeat(301),
+  ])('正则安全校验：拒绝高回溯风险模式 %s', (pattern) => {
+    expect(() => validateSafeRegexPattern(pattern)).toThrow(InvalidSearchPatternError);
+  });
+
+  it.each([
+    '^第[0-9]+話',
+    'アリス|ボブ',
+    '「[^」]+」',
+    'さん?',
+    '(?:魔導|魔法)師',
+    '(?:abc)+',
+    '(?:\\r\\n){2}',
+    '\\d{4}\\d{2}',
+    '[0-9]{2}[A-Z]{2}',
+    '(?:ab){2}(?:cd){2}',
+    '(?<word>foo)+',
+    '(?i:bar)+',
+    '(?=abc)def+',
+  ])('正则安全校验：放行安全常规模式、相邻定长重复与分组前缀 %s', (pattern) => {
+    expect(() => validateSafeRegexPattern(pattern)).not.toThrow();
+  });
+
+  it('正则 Worker 匹配支持硬超时中止（terminate），正常匹配返回命中下标', async () => {
+    let terminated = false;
+    class HangingWorker {
+      onmessage: ((ev: { data: unknown }) => void) | null = null;
+      onerror: ((ev: { message?: string }) => void) | null = null;
+      postMessage() {
+        // 故意不回复，模拟超长回溯
+      }
+      terminate() {
+        terminated = true;
+      }
+    }
+
+    await expect(
+      matchTextsByRegexWithDeadline(['hello world'], 'hello', 'i', {
+        timeoutMs: 25,
+        WorkerCtor: HangingWorker as never,
+      }),
+    ).rejects.toThrow(/timed out/i);
+    expect(terminated).toBe(true);
+
+    class FastWorker {
+      onmessage: ((ev: { data: unknown }) => void) | null = null;
+      onerror: ((ev: { message?: string }) => void) | null = null;
+      postMessage(payload: { source: string; flags: string; texts: string[] }) {
+        const re = new RegExp(payload.source, payload.flags);
+        const matched: number[] = [];
+        payload.texts.forEach((text, index) => {
+          if (re.test(text)) matched.push(index);
+        });
+        queueMicrotask(() => this.onmessage?.({ data: { matched } }));
+      }
+      terminate() {
+        // no-op
+      }
+    }
+
+    const hits = await matchTextsByRegexWithDeadline(['foo', 'bar', 'FOO2'], 'foo', 'i', {
+      timeoutMs: 500,
+      WorkerCtor: FastWorker as never,
+    });
+    expect(hits).toEqual([0, 2]);
+
+    // Worker 启动失败或浏览器强制隔离模式缺少 Worker 时报错，不静默回退到无超时主线程
+    class FailingWorker {
+      constructor() {
+        throw new Error('CSP blocked worker');
+      }
+    }
+    await expect(
+      matchTextsByRegexWithDeadline(['foo'], 'foo', 'i', {
+        WorkerCtor: FailingWorker as never,
+      }),
+    ).rejects.toBeInstanceOf(RegexWorkerUnavailableError);
+
+    await expect(
+      matchTextsByRegexWithDeadline(['foo'], 'foo', 'i', { requireWorker: true }),
+    ).rejects.toBeInstanceOf(RegexWorkerUnavailableError);
   });
 });

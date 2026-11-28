@@ -43,6 +43,8 @@ export interface SyncConfig {
   lastRemoteUpdatedAt?: string;
   // 上次成功同步时远程 Gist 响应的 ETag，用于条件 GET 与伪 CAS
   lastRemoteETag?: string;
+  // 已确认非公开（public === false）的远端 Gist ID，用于防止升级后缓存 304 跳过公开 Gist 校验
+  verifiedPrivateGistId?: string;
   // 上次已知的远程 manifest 条目哈希表（entryKey -> sha256 hex）
   // 用于增量上传/下载的 diff 计算
   knownRemoteHashes?: Record<string, string>;

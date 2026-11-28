@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import './setup';
 import { ProxyService } from '../services/proxy-service';
+import { isLocalHostname } from '../services/proxy-url-policy';
+import {
+  createValidatedPublicLookup,
+  isAllowedProxyHostname,
+  rewriteSafeUpstreamRedirectLocation,
+} from '../../vite-plugins/dynamic-ai-proxy';
 import { HttpStatusError } from '../services/proxy-fetch-plan';
 import { listModels } from '../services/ai/providers/ai-sdk/models';
 import { useSettingsStore } from '../stores/settings';
@@ -36,6 +42,10 @@ describe('CORS 请求路由', () => {
     'http://127.0.0.1:1234/v1/models',
     'http://127.0.0.2:1234/v1/models',
     'http://0.0.0.0:1234/v1/models',
+    'http://0.1.2.3:1234/v1/models',
+    'http://100.64.0.1:1234/v1/models',
+    'http://100.127.255.254:1234/v1/models',
+    'http://[::ffff:100.64.0.1]:1234/v1/models',
     'http://[::1]:1234/v1/models',
     'http://[::]:1234/v1/models',
     'http://[::ffff:127.0.0.1]:1234/v1/models',
@@ -96,6 +106,8 @@ describe('CORS 请求路由', () => {
     'https://localhost.example.com/v1/models',
     'http://172.15.0.2/v1/models',
     'http://172.32.0.2/v1/models',
+    'http://100.63.0.1/v1/models',
+    'http://100.128.0.1/v1/models',
     'http://192.169.1.2/v1/models',
     'http://[2001:4860::1]/v1/models',
     'http://[::ffff:8.8.8.8]/v1/models',
@@ -151,5 +163,128 @@ describe('CORS 请求路由', () => {
         headers: expect.objectContaining({ Authorization: 'Bearer fixture-key' }),
       }),
     );
+  });
+
+  it('isLocalHostname 按字节精确识别裸 IPv6、非规范写法与内嵌 IPv4 私网地址', () => {
+    for (const priv of [
+      '::1',
+      '::',
+      '0:0:0:0:0:0:0:1',
+      '0000::1',
+      '0:0:0:0:0:0:0:0',
+      'fe80::1',
+      'fe80::1%en0',
+      'fc00::1',
+      'fd12:3456::1',
+      '::ffff:127.0.0.1',
+      '::ffff:7f00:1',
+      '0:0:0:0:0:ffff:0a00:0001',
+      '::ffff:0:127.0.0.1',
+      '::127.0.0.1',
+      '64:ff9b::127.0.0.1',
+      '2002:7f00:0001::1',
+      '::ffff:10.0.0.5',
+      '0177.0.0.1',
+      '2130706433',
+    ]) {
+      expect(isLocalHostname(priv), `should classify ${priv} as local/private`).toBe(true);
+    }
+    expect(isLocalHostname('93.184.216.34')).toBe(false);
+    expect(isLocalHostname('2606:2800:220:1:248:1893:25c8:1946')).toBe(false);
+    expect(isLocalHostname('::ffff:8.8.8.8')).toBe(false);
+  });
+
+  it('dynamicAIProxy 基于完整上游请求 URL 重写同源 3xx Location 并拦截跨源/私网重定向', () => {
+    expect(
+      rewriteSafeUpstreamRedirectLocation('/v1/models/', 'https://api.openai.com/v1/models'),
+    ).toBe('/api/ai/api.openai.com/v1/models/');
+    expect(
+      rewriteSafeUpstreamRedirectLocation(
+        'https://api.openai.com/v1/models?x=1',
+        'https://api.openai.com/v1/models',
+      ),
+    ).toBe('/api/ai/api.openai.com/v1/models?x=1');
+    // 路径相对 Location（如 `next`）基于完整上游路径解析，绝不错误落回根路径切到其他租户
+    expect(
+      rewriteSafeUpstreamRedirectLocation(
+        'next',
+        'https://gateway.example.com/tenant-a/v1/chat/completions',
+      ),
+    ).toBe('/api/ai/gateway.example.com/tenant-a/v1/chat/next');
+    // 根相对路径企图切换到另一上游主机时，被牢牢锁定在原上游前缀下
+    expect(
+      rewriteSafeUpstreamRedirectLocation(
+        '/api/ai/victim.example.com/v1',
+        'https://evil.example.com/v1/models',
+      ),
+    ).toBe('/api/ai/evil.example.com/api/ai/victim.example.com/v1');
+    expect(
+      rewriteSafeUpstreamRedirectLocation(
+        'https://attacker.example/steal',
+        'https://api.openai.com/v1/models',
+      ),
+    ).toBeNull();
+    expect(
+      rewriteSafeUpstreamRedirectLocation(
+        'http://127.0.0.1:8080/internal',
+        'https://api.openai.com/v1/models',
+      ),
+    ).toBeNull();
+  });
+
+  it('dynamicAIProxy 规范化校验权威段并经 Agent lookup 绑定已校验公网 IP', async () => {
+    for (const bad of [
+      '127.0.0.1',
+      'localhost',
+      '169.254.169.254',
+      '10.0.0.1',
+      '100.64.0.1',
+      'service.local:8443',
+      'app.localhost:8080',
+      '127.1:443',
+      '0177.0.0.1',
+      '[::1]:8080',
+      'user@api.openai.com',
+    ]) {
+      expect(isAllowedProxyHostname(bad), `should reject ${bad}`).toBe(false);
+    }
+    expect(isAllowedProxyHostname('api.openai.com')).toBe(true);
+    expect(isAllowedProxyHostname('api.openai.com:443')).toBe(true);
+
+    const lookup = vi.fn((host: string) =>
+      Promise.resolve(
+        host === 'internal.corp.example'
+          ? [{ address: '10.0.0.8', family: 4 }]
+          : [{ address: '104.18.7.192', family: 4 }],
+      ),
+    );
+    const agentLookup = createValidatedPublicLookup(lookup);
+
+    await expect(
+      new Promise((resolve, reject) => {
+        agentLookup('internal.corp.example', {}, (err, address, family) => {
+          if (err) reject(err);
+          else resolve({ address, family });
+        });
+      }),
+    ).rejects.toThrow(/private|local/i);
+
+    await expect(
+      new Promise((resolve, reject) => {
+        agentLookup('api.openai.com', {}, (err, address, family) => {
+          if (err) reject(err);
+          else resolve({ address, family });
+        });
+      }),
+    ).resolves.toEqual({ address: '104.18.7.192', family: 4 });
+
+    await expect(
+      new Promise((resolve, reject) => {
+        agentLookup('api.openai.com', { all: true }, (err, records) => {
+          if (err) reject(err);
+          else resolve(records);
+        });
+      }),
+    ).resolves.toEqual([{ address: '104.18.7.192', family: 4 }]);
   });
 });

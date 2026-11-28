@@ -5,6 +5,7 @@ import { load } from 'cheerio';
 import type { BookUpdateRecipe, CatalogEntry, SyncCatalog } from 'src/models/book-sync';
 import { NovelScraperFactory } from 'src/services/scraper/novel-scraper-factory';
 import { fetchScraperPage } from 'src/services/scraper/core/page-transport';
+import { isPublicHttpUrl } from 'src/services/proxy-url-policy';
 import { parseImportHtml } from 'src/services/import/import-html-parser';
 import { ImportParsingClient } from 'src/services/import/import-parsing-client';
 import { filterImportItems } from 'src/services/import/import-pattern-filter';
@@ -103,19 +104,24 @@ export async function parseCatalog(
   } catch (error) {
     cleanupError(error);
   }
+  const isSafeSameSiteLink = (href: string) => isPublicHttpUrl(href) && sameSite(href, [url]);
+  links = links.filter((link) => isSafeSameSiteLink(link.href));
   const meta = parsed.metadata;
+  const safeMetaCover = meta.cover && isPublicHttpUrl(meta.cover) ? meta.cover : undefined;
   return {
     catalog: {
       meta: {
         title: meta.title ?? '未命名书籍',
         ...(meta.author ? { author: meta.author } : {}),
         ...(meta.description ? { description: meta.description } : {}),
-        ...(meta.cover ? { cover: { url: meta.cover } } : {}),
+        ...(safeMetaCover ? { cover: { url: safeMetaCover } } : {}),
       },
       entries: links.map((link) => ({ url: link.href, title: link.name })),
     },
     nextUrls: recipe.engine.followNext
-      ? parsed.links.filter((link) => link.relation === 'next').map((link) => link.href)
+      ? parsed.links
+          .filter((link) => link.relation === 'next' && isSafeSameSiteLink(link.href))
+          .map((link) => link.href)
       : [],
   };
 }
@@ -178,6 +184,9 @@ export class BookSyncReplay {
 
   private fetch(url: string, signal?: AbortSignal) {
     signal?.throwIfAborted();
+    if (!isPublicHttpUrl(url)) {
+      throw new BookSyncError('INVALID_URL', 'bookSync.invalidUrl');
+    }
     return this.recipe.engine.kind === 'builtin'
       ? adapter(url).fetchPageSnapshot(url, signal)
       : fetchScraperPage(url, signal ? { signal } : {});

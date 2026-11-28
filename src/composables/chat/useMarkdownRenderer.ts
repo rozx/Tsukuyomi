@@ -12,12 +12,26 @@ marked.setOptions({
 // （如帮助页）对默认实例的 sanitize 行为。
 const purifier = DOMPurify(window);
 
+const SAFE_CODE_LANG_CLASS = /^language-[a-zA-Z0-9_-]{1,32}$/;
+
 // 外部链接安全：强制在新窗口打开并携带 noopener noreferrer，
-// 防止聊天内容里的链接直接导航 Electron 主窗口（或 SPA 页面）。
+// 防止聊天内容里的链接直接导航 Electron 主窗口（或 SPA 页面）；
+// 同时剥离非代码标签上的任意 class，防止模型输出 Tailwind 全屏遮挡样式实施 UI 欺骗。
 purifier.addHook('afterSanitizeAttributes', (node) => {
   if (node.tagName === 'A') {
     node.setAttribute('target', '_blank');
     node.setAttribute('rel', 'noopener noreferrer');
+  }
+  if (node.hasAttribute('class')) {
+    if (node.tagName === 'CODE' || node.tagName === 'PRE') {
+      const safeClasses = (node.getAttribute('class') ?? '')
+        .split(/\s+/)
+        .filter((cls) => SAFE_CODE_LANG_CLASS.test(cls));
+      if (safeClasses.length > 0) node.setAttribute('class', safeClasses.join(' '));
+      else node.removeAttribute('class');
+    } else {
+      node.removeAttribute('class');
+    }
   }
 });
 

@@ -118,29 +118,56 @@ export function createAgentMcpKernel(options: CreateAgentMcpKernelOptions): Agen
 
   /**
    * 标记了 serializeWritesPerBook 的工具对同一本书按调用顺序一个接一个执行（整个 execute，
-   * 包括写入前读取的快照）：Agent 并发提交同一章的多批译文时，每次写入后的书库刷新与返回的
-   * 剩余计数都按顺序反映前面的写入。前一个调用迟迟不结束时最多等 writeQueueMaxWaitMs，
-   * 之后照常执行（存储层本身能处理并发写入），避免一个卡住的调用堵住这本书之后的所有写入。
+   * 包括写入前读取的快照）：并发提交同一本书的多次写入时，每次写入都在前一次完成后独占执行。
+   * 前一个调用迟迟不结束时最多等 writeQueueMaxWaitMs，超时后返回可重试的 BOOK_WRITE_BUSY，
+   * 绝不降级为无锁并发覆盖，同时保持队列链完整直到前序调用真正结束。
    */
   const writeQueueMaxWaitMs = options.writeQueueMaxWaitMs ?? DEFAULT_WRITE_QUEUE_MAX_WAIT_MS;
   const writeQueues = new Map<string, Promise<unknown>>();
-  const waitAtMost = (previous: Promise<unknown>): Promise<void> =>
+  const waitAtMost = (previous: Promise<unknown>): Promise<boolean> =>
     new Promise((resolve) => {
-      const timer = setTimeout(resolve, writeQueueMaxWaitMs);
+      const timer = setTimeout(() => resolve(false), writeQueueMaxWaitMs);
       void previous.then(() => {
         clearTimeout(timer);
-        resolve();
+        resolve(true);
       });
     });
-  const runInBookOrder = <T>(key: string, task: () => Promise<T>): Promise<T> => {
+  const runInBookOrder = <T>(
+    key: string,
+    task: () => Promise<T>,
+  ): Promise<T | ReturnType<typeof agentMcpError>> => {
     const previous = writeQueues.get(key);
-    const run = previous ? waitAtMost(previous).then(task) : task();
-    const tail = run.catch(() => undefined);
-    writeQueues.set(key, tail);
-    void tail.then(() => {
-      if (writeQueues.get(key) === tail) writeQueues.delete(key);
+    let releaseCurrent!: () => void;
+    const currentDone = new Promise<void>((resolve) => {
+      releaseCurrent = resolve;
     });
-    return run;
+    // 队列尾同时等待 previous 与 currentDone：即使当前调用超时放弃执行，
+    // 后续排队者仍会等待仍在运行中的 previous 真正完成，保证严格互斥。
+    const nextTail = previous ? previous.then(() => currentDone) : currentDone;
+    writeQueues.set(key, nextTail);
+    void nextTail.then(() => {
+      if (writeQueues.get(key) === nextTail) writeQueues.delete(key);
+    });
+
+    const executeLocked = async (): Promise<T | ReturnType<typeof agentMcpError>> => {
+      if (previous) {
+        const ready = await waitAtMost(previous);
+        if (!ready) {
+          releaseCurrent();
+          return agentMcpError(
+            'BOOK_WRITE_BUSY',
+            `Book "${key}" is busy with another write operation. Retry shortly.`,
+            { book_id: key, retryable: true },
+          );
+        }
+      }
+      try {
+        return await task();
+      } finally {
+        releaseCurrent();
+      }
+    };
+    return executeLocked();
   };
 
   const listTools = (channel: ExternalAgentChannel): AgentMcpToolDescriptor[] => {
@@ -264,12 +291,26 @@ export function createAgentMcpKernel(options: CreateAgentMcpKernelOptions): Agen
     };
 
     try {
-      const execute = () => Promise.resolve(spec.execute(args, execContext));
       const bookKey = resolveBookId(args.book_id as string | undefined);
-      const output =
-        spec.serializeWritesPerBook && bookKey.ok
-          ? await runInBookOrder(bookKey.bookId, execute)
-          : await execute();
+      let output: unknown;
+      if (spec.serializeWritesPerBook && bookKey.ok) {
+        // 入队前固定目标书籍 ID：防止调用省略 book_id 在排队等待期间用户切换页面导致写入落到另一本书
+        const pinnedBookId = bookKey.bookId;
+        const explicitBookId = typeof args.book_id === 'string' ? args.book_id.trim() : '';
+        const pinnedArgs = explicitBookId ? args : { ...args, book_id: pinnedBookId };
+        const pinnedContext: AgentMcpExecutionContext = {
+          ...execContext,
+          resolveBookId: (requested) => {
+            const explicit = typeof requested === 'string' ? requested.trim() : '';
+            return explicit ? { ok: true, bookId: explicit } : { ok: true, bookId: pinnedBookId };
+          },
+        };
+        output = await runInBookOrder(pinnedBookId, () =>
+          Promise.resolve(spec.execute(pinnedArgs, pinnedContext)),
+        );
+      } else {
+        output = await Promise.resolve(spec.execute(args, execContext));
+      }
       if (isAgentMcpToolError(output)) {
         return fail('error', output.code, output.message, output.details);
       }

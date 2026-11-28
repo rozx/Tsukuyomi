@@ -20,7 +20,10 @@ const WIDGET_FRAME_SELECTOR = '[data-webmcp-relay]';
 
 export interface WebMcpPageRuntime {
   initializeWebModelContext: (options?: {
-    transport?: { tabServer?: { allowedOrigins: string[] } | false };
+    transport?: {
+      tabServer?: { allowedOrigins: string[] } | false;
+      iframeServer?: { allowedOrigins: string[] } | false;
+    };
   }) => void;
   cleanupWebModelContext: () => void;
 }
@@ -128,6 +131,34 @@ export function createWebMcpRelayBridge(
   let disableCount = 0;
   /** 进行中的开启；同一时间只跑一个 */
   let inFlight: Promise<WebMcpRelayEnableResult> | null = null;
+  /** 关闭后短时间监听 DOM，防止异步加载中的 embed.js 晚到插入幽灵 iframe */
+  let lateFrameObserver: MutationObserver | null = null;
+  let lateFrameTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const stopLateFrameCleanup = (): void => {
+    lateFrameObserver?.disconnect();
+    lateFrameObserver = null;
+    if (lateFrameTimer !== null) {
+      clearTimeout(lateFrameTimer);
+      lateFrameTimer = null;
+    }
+  };
+
+  const watchLateRelayFrames = (): void => {
+    stopLateFrameCleanup();
+    if (typeof MutationObserver === 'undefined' || typeof document === 'undefined') return;
+    const root = document.documentElement ?? document.body;
+    if (!root) return;
+    lateFrameObserver = new MutationObserver(() => {
+      if (enabled) {
+        stopLateFrameCleanup();
+        return;
+      }
+      document.querySelectorAll(WIDGET_FRAME_SELECTOR).forEach((el) => el.remove());
+    });
+    lateFrameObserver.observe(root, { childList: true, subtree: true });
+    lateFrameTimer = setTimeout(stopLateFrameCleanup, 15_000);
+  };
 
   const removeRelayElements = (): void => {
     document.querySelectorAll(`script[${SCRIPT_MARKER}]`).forEach((el) => el.remove());
@@ -143,9 +174,20 @@ export function createWebMcpRelayBridge(
     document.head.appendChild(script);
   };
 
+  const isFramedWindow = (): boolean => {
+    try {
+      return window.top !== window;
+    } catch {
+      return true;
+    }
+  };
+
   const runEnable = async (): Promise<WebMcpRelayEnableResult> => {
-    // 运行时与浏览器都只在安全上下文（HTTPS / localhost）提供 WebMCP
-    if (typeof window === 'undefined' || window.isSecureContext === false) return 'insecure';
+    // 运行时与浏览器都只在顶层安全上下文（HTTPS / localhost，且未被嵌入 iframe）提供 WebMCP
+    if (typeof window === 'undefined' || window.isSecureContext === false || isFramedWindow()) {
+      return 'insecure';
+    }
+    stopLateFrameCleanup();
     const startedAt = disableCount;
     try {
       if (!nativeChecked) {
@@ -169,7 +211,10 @@ export function createWebMcpRelayBridge(
       // 探测与加载都要等待；期间被关闭的话到此为止，不初始化运行时、不注入中继脚本
       if (startedAt !== disableCount) return 'idle';
       runtime.initializeWebModelContext({
-        transport: { tabServer: { allowedOrigins: [window.location.origin] } },
+        transport: {
+          tabServer: { allowedOrigins: [window.location.origin] },
+          iframeServer: false,
+        },
       });
       injectRelayScript();
       enabled = true;
@@ -203,6 +248,7 @@ export function createWebMcpRelayBridge(
     if (!enabled) return;
     enabled = false;
     removeRelayElements();
+    watchLateRelayFrames();
     runtime?.cleanupWebModelContext();
   };
 

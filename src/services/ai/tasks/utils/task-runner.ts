@@ -454,6 +454,7 @@ class TaskLoopSession {
       ...(this.config.enableOriginalTextValidation !== undefined
         ? { enableOriginalTextValidation: this.config.enableOriginalTextValidation }
         : {}),
+      ...(this.config.aiServiceConfig.signal ? { signal: this.config.aiServiceConfig.signal } : {}),
     });
     recordToolCall(this.metrics, Date.now() - start);
 
@@ -702,8 +703,12 @@ class TaskLoopSession {
     }
   }
 
-  private collectPlanningInfo(toolName: string, content: string, toolCall: AIToolCall): boolean {
-    if (this.currentStatus !== 'planning') return false;
+  private collectPlanningInfo(
+    toolName: string,
+    content: string,
+    toolCall: AIToolCall,
+  ): ChatMessage | undefined {
+    if (this.currentStatus !== 'planning') return undefined;
 
     const keyTools = new Set([
       'list_terms',
@@ -718,20 +723,18 @@ class TaskLoopSession {
       if (this.config.isBriefPlanning) {
         console.warn(`[${this.config.logLabel}] ⚠️ 简短规划模式下检测到重复工具调用: ${toolName}`);
         const warning = this.promptPolicy.getBriefPlanningToolWarningPrompt();
-        // 验证 content 不为空
         const toolResultContent = content || '';
-        this.config.history.push({
+        // 返回带警告的 tool 消息，交由 ToolDispatcher 按 tool_calls 原始顺序统一入栈，避免乱序
+        return {
           role: 'tool',
           content: toolResultContent + warning,
           tool_call_id: toolCall.id,
           name: toolName,
-        });
-        // 返回 true 表示已处理，processToolCalls 不应再推入
-        return true;
+        };
       }
       this.planningToolResults.push({ tool: toolName, result: content });
     }
-    return false;
+    return undefined;
   }
 
   private isValidTransition(prev: TaskStatus, next: TaskStatus): boolean {

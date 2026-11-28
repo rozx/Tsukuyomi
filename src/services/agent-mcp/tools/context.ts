@@ -21,6 +21,13 @@ import {
 
 /** 页面上划选的文字最多带回的长度 */
 const MAX_SELECTED_TEXT_LENGTH = 2000;
+/** 这些页面可能展示 API 密钥、同步令牌或 MCP 认证令牌，未知路由也默认不暴露页面划选文本 */
+const SENSITIVE_SELECTION_PAGES = new Set<AppPage['kind']>([
+  'agent_mcp',
+  'settings',
+  'ai_models',
+  'unknown',
+]);
 
 type AppPage =
   | { kind: 'unknown'; path: string | null }
@@ -49,26 +56,36 @@ const SIMPLE_PAGES: Record<string, 'home' | 'books' | 'ai_models' | 'agent_mcp' 
   settings: 'settings',
 };
 
-/** 把应用内路径翻译成外部 Agent 能看懂的「用户在哪个页面」（与 src/router/routes.ts 对应） */
+const SENSITIVE_ROOT_PAGES: Record<string, 'ai_models' | 'agent_mcp' | 'settings'> = {
+  ai: 'ai_models',
+  mcp: 'agent_mcp',
+  settings: 'settings',
+};
+
+/** 把应用内路径翻译成外部 Agent 能看懂的「用户在哪个页面」（与 src/router/routes.ts 对应，大小写不敏感） */
 function describeAppPage(rawPath: string | null): AppPage {
   if (rawPath === null) return { kind: 'unknown', path: null };
   const path = rawPath.split(/[?#]/)[0] ?? '';
   const segments = path.split('/').filter((segment) => segment.length > 0);
   const [first = '', second, third, fourth] = segments;
+  const firstLower = first.toLowerCase();
 
-  if (segments.length <= 1 && first in SIMPLE_PAGES) {
-    return { kind: SIMPLE_PAGES[first]!, path };
+  if (firstLower in SENSITIVE_ROOT_PAGES) {
+    return { kind: SENSITIVE_ROOT_PAGES[firstLower]!, path };
   }
-  if (first === 'help') {
+  if (segments.length <= 1 && firstLower in SIMPLE_PAGES) {
+    return { kind: SIMPLE_PAGES[firstLower]!, path };
+  }
+  if (firstLower === 'help') {
     return { kind: 'help', path, ...(second ? { help_doc_id: second } : {}) };
   }
-  if (first === 'import') {
+  if (firstLower === 'import') {
     return { kind: 'import', path, ...(second ? { import_task_id: second } : {}) };
   }
-  if (first === 'books' && second) {
-    if (second === 'new') return { kind: 'book_import', path };
-    if (third === 'settings' && fourth) {
-      return { kind: 'book_settings', path, book_id: second, section: fourth };
+  if (firstLower === 'books' && second) {
+    if (second.toLowerCase() === 'new') return { kind: 'book_import', path };
+    if (third?.toLowerCase() === 'settings' && fourth) {
+      return { kind: 'book_settings', path, book_id: second, section: fourth.toLowerCase() };
     }
     if (segments.length === 2) return { kind: 'book', path, book_id: second };
   }
@@ -163,14 +180,17 @@ export const agentMcpContextTools: AgentMcpToolSpec[] = [
         contextStore.hoveredParagraphId,
       );
 
+      const page = describeAppPage(ctx.getCurrentPath?.() ?? null);
+      const selectedText = SENSITIVE_SELECTION_PAGES.has(page.kind) ? null : readSelectedText();
+
       return {
-        page: describeAppPage(ctx.getCurrentPath?.() ?? null),
+        page,
         current_book_id: contextStore.currentBookId,
         current_book_title: currentBook?.title ?? null,
         current_chapter_id: contextStore.currentChapterId,
         ...openChapter,
         selected_paragraph_id: contextStore.selectedParagraphId,
-        selected_text: readSelectedText(),
+        selected_text: selectedText,
         ui_locale: settingsStore.uiLocale,
         // 与快速上手指南开头的版本对比，可以发现保存的指南已经过期
         app_version: APP_VERSION,

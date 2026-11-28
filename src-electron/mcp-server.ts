@@ -161,20 +161,38 @@ function jsonRpcErrorResponse(
 }
 
 async function readBody(req: IncomingMessage): Promise<string> {
+  const rawLength = req.headers['content-length'];
+  const declaredLength = typeof rawLength === 'string' ? Number(rawLength) : NaN;
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) {
+    throw new McpJsonRpcError(-32600, 'Request body exceeds 10 MiB limit.', 413);
+  }
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
+    let settled = false;
     req.on('data', (chunk: Buffer) => {
+      if (settled) return;
       total += chunk.length;
       if (total > MAX_BODY_BYTES) {
+        settled = true;
+        req.pause();
         reject(new McpJsonRpcError(-32600, 'Request body exceeds 10 MiB limit.', 413));
-        req.destroy();
         return;
       }
       chunks.push(chunk);
     });
-    req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    req.on('error', reject);
+    req.on('end', () => {
+      if (!settled) {
+        settled = true;
+        resolve(Buffer.concat(chunks).toString('utf8'));
+      }
+    });
+    req.on('error', (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    });
   });
 }
 
@@ -186,6 +204,44 @@ function extractMetaProtocolVersion(
   if (!meta || typeof meta !== 'object') return undefined;
   const version = (meta as Record<string, unknown>)['io.modelcontextprotocol/protocolVersion'];
   return typeof version === 'string' ? version.trim() : undefined;
+}
+
+function parseJsonRpcPayload(
+  body: string,
+): { ok: true; rpc: JsonRpcRequest } | { ok: false; response: RawHttpResponse } {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return {
+      ok: false,
+      response: jsonRpcErrorResponse(400, null, -32700, 'Parse error: invalid JSON payload.'),
+    };
+  }
+  if (
+    !parsed ||
+    typeof parsed !== 'object' ||
+    Array.isArray(parsed) ||
+    (parsed as { jsonrpc?: unknown }).jsonrpc !== '2.0' ||
+    typeof (parsed as { method?: unknown }).method !== 'string'
+  ) {
+    return {
+      ok: false,
+      response: jsonRpcErrorResponse(400, null, -32600, 'Invalid JSON-RPC 2.0 request.'),
+    };
+  }
+  const rawParams = (parsed as { params?: unknown }).params;
+  if (
+    rawParams !== undefined &&
+    (typeof rawParams !== 'object' || rawParams === null || Array.isArray(rawParams))
+  ) {
+    const rawId = (parsed as { id?: string | number | null }).id ?? null;
+    return {
+      ok: false,
+      response: jsonRpcErrorResponse(400, rawId, -32602, 'Invalid params: expected JSON object.'),
+    };
+  }
+  return { ok: true, rpc: parsed as JsonRpcRequest };
 }
 
 export function createElectronMcpServer(
@@ -246,7 +302,8 @@ export function createElectronMcpServer(
       );
     }
 
-    const params = rpc.params && typeof rpc.params === 'object' ? rpc.params : {};
+    const params =
+      rpc.params && typeof rpc.params === 'object' && !Array.isArray(rpc.params) ? rpc.params : {};
     if (rpc.method === 'tools/call' || rpc.method === 'prompts/get') {
       const bodyName = typeof params.name === 'string' ? params.name : '';
       if (!headerName || headerName !== bodyName) {
@@ -317,7 +374,8 @@ export function createElectronMcpServer(
     }
 
     const id = rpc.id ?? null;
-    const params = rpc.params && typeof rpc.params === 'object' ? rpc.params : {};
+    const params =
+      rpc.params && typeof rpc.params === 'object' && !Array.isArray(rpc.params) ? rpc.params : {};
 
     if (rpc.method === 'initialize') {
       return jsonResponse(200, {
@@ -354,7 +412,11 @@ export function createElectronMcpServer(
     return jsonRpcErrorResponse(200, id, -32601, `Method not found: ${rpc.method}`);
   };
 
-  const handleRawRequest = async (req: RawHttpRequest): Promise<RawHttpResponse> => {
+  const validateRequestHead = (req: {
+    method: string;
+    url: string;
+    headers: Record<string, string | string[] | undefined>;
+  }): RawHttpResponse | null => {
     // 1. Host 与 Origin 防 DNS Rebinding / CSRF
     if (
       !isLoopbackHost(getHeader(req.headers, 'host')) ||
@@ -372,8 +434,13 @@ export function createElectronMcpServer(
       );
     }
 
-    // 3. 路径检查
-    const pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname;
+    // 3. 路径检查（畸形 URL 返回 400，避免抛出 500）
+    let pathname: string;
+    try {
+      pathname = new URL(req.url || '/', 'http://127.0.0.1').pathname;
+    } catch {
+      return jsonResponse(400, { error: 'Bad Request: malformed URL.' });
+    }
     if (pathname !== '/mcp') {
       return jsonResponse(404, { error: 'Not Found' });
     }
@@ -384,22 +451,17 @@ export function createElectronMcpServer(
       return jsonResponse(405, { error: 'Method Not Allowed. Use POST /mcp.' }, { Allow: 'POST' });
     }
 
+    return null;
+  };
+
+  const handleRawRequest = async (req: RawHttpRequest): Promise<RawHttpResponse> => {
+    const headRejection = validateRequestHead(req);
+    if (headRejection) return headRejection;
+
     // 5. 解析 JSON-RPC 2.0 载荷
-    let rpc: JsonRpcRequest;
-    try {
-      const parsed: unknown = JSON.parse(req.body);
-      if (
-        !parsed ||
-        typeof parsed !== 'object' ||
-        (parsed as { jsonrpc?: unknown }).jsonrpc !== '2.0' ||
-        typeof (parsed as { method?: unknown }).method !== 'string'
-      ) {
-        return jsonRpcErrorResponse(400, null, -32600, 'Invalid JSON-RPC 2.0 request.');
-      }
-      rpc = parsed as JsonRpcRequest;
-    } catch {
-      return jsonRpcErrorResponse(400, null, -32700, 'Parse error: invalid JSON payload.');
-    }
+    const parsed = parseJsonRpcPayload(req.body);
+    if (!parsed.ok) return parsed.response;
+    const { rpc } = parsed;
 
     // 6. 按双代规则分流处理
     try {
@@ -426,24 +488,55 @@ export function createElectronMcpServer(
     }
   };
 
+  const endAndClose = (
+    req: IncomingMessage,
+    res: ServerResponse,
+    response: RawHttpResponse,
+  ): void => {
+    // 立即丢弃客户端继续写入的剩余字节（不入内存缓冲），并带 Connection: close 发送响应，
+    // 避免立刻 destroy socket 导致客户端收到 RST 而丢失 401/413 响应体
+    req.resume();
+    res.writeHead(response.status, { ...response.headers, Connection: 'close' });
+    res.end(response.body, () => {
+      const killer = setTimeout(() => {
+        if (!req.socket?.destroyed) req.socket?.destroy();
+      }, 1_000);
+      killer.unref?.();
+    });
+  };
+
   const handleHttpRequest = async (req: IncomingMessage, res: ServerResponse): Promise<void> => {
     try {
-      const body = (req.method ?? 'GET').toUpperCase() === 'POST' ? await readBody(req) : '';
+      const method = req.method ?? 'GET';
+      const url = req.url ?? '/';
+      // 在读取请求体之前先执行 Host/Origin/Bearer/路径/方法校验，拒绝未授权大包消耗内存
+      const headRejection = validateRequestHead({ method, url, headers: req.headers });
+      if (headRejection) {
+        endAndClose(req, res, headRejection);
+        return;
+      }
+
+      const body = await readBody(req);
       const response = await handleRawRequest({
-        method: req.method ?? 'GET',
-        url: req.url ?? '/',
+        method,
+        url,
         headers: req.headers,
         body,
       });
       res.writeHead(response.status, response.headers);
       res.end(response.body);
     } catch (error) {
+      const isPayloadTooLarge = error instanceof McpJsonRpcError && error.httpStatus === 413;
       const response =
         error instanceof McpJsonRpcError
           ? jsonRpcErrorResponse(error.httpStatus, null, error.code, error.message, error.data)
           : jsonRpcErrorResponse(500, null, -32603, 'Internal server error.');
-      res.writeHead(response.status, response.headers);
-      res.end(response.body);
+      if (isPayloadTooLarge) {
+        endAndClose(req, res, response);
+      } else {
+        res.writeHead(response.status, response.headers);
+        res.end(response.body);
+      }
     }
   };
 
@@ -466,6 +559,9 @@ export function createElectronMcpServer(
     }
     await new Promise<void>((resolve) => {
       current.close(() => resolve());
+      // 主动关闭空闲与活跃 Keep-Alive 连接，避免 server.close() 被长连接挂住
+      current.closeIdleConnections?.();
+      current.closeAllConnections?.();
     });
     return setStatus({ state: 'stopped', port: null, error: null });
   };
@@ -479,6 +575,13 @@ export function createElectronMcpServer(
   ): Promise<DesktopMcpServerStatus> => {
     if (server) {
       await stopNow();
+    }
+    if (!Number.isInteger(config.port) || config.port < 0 || config.port > 65535) {
+      return setStatus({
+        state: 'error',
+        port: null,
+        error: `Invalid port number: ${String(config.port)}.`,
+      });
     }
     // 启动排队期间令牌被更换过的话，以更换后的为准，不能用启动请求里的旧令牌盖回去
     if (tokenUpdates === tokenUpdatesWhenRequested) {
@@ -503,6 +606,10 @@ export function createElectronMcpServer(
 
       const onListening = () => {
         nextServer.removeListener('error', onError);
+        // 挂载运行期 error 监听器，防止底层 socket 异常造成未捕获异常崩溃主进程
+        nextServer.on('error', (runtimeErr) => {
+          console.error('[Electron MCP] Runtime HTTP server error:', runtimeErr);
+        });
         server = nextServer;
         const address = nextServer.address() as AddressInfo | null;
         const boundPort = address?.port ?? config.port;
@@ -511,7 +618,11 @@ export function createElectronMcpServer(
 
       nextServer.once('error', onError);
       nextServer.once('listening', onListening);
-      nextServer.listen(config.port, '127.0.0.1');
+      try {
+        nextServer.listen(config.port, '127.0.0.1');
+      } catch (err) {
+        onError(err as NodeJS.ErrnoException);
+      }
     });
   };
 

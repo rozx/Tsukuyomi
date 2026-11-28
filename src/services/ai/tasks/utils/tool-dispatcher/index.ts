@@ -15,10 +15,13 @@ export type { ToolExecutionResult, ToolHandler, ToolHandlerContext } from './typ
 const DATA_WRITE_TOOL_NAMES = new Set([
   'create_term',
   'update_term',
+  'delete_term',
   'create_character',
   'update_character',
+  'delete_character',
   'create_memory',
   'update_memory',
+  'delete_memory',
 ]);
 
 interface DispatcherConstructorOptions {
@@ -52,6 +55,9 @@ export class ToolDispatcher {
     let hasProductiveTool = false;
 
     for (const toolCall of toolCalls) {
+      if (this.options.context.config?.aiServiceConfig?.signal?.aborted) {
+        break;
+      }
       const maybeResult = await this.dispatchSingleTool(toolCall, assistantText);
       if (!maybeResult) {
         continue;

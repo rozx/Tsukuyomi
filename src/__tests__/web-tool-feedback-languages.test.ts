@@ -52,7 +52,9 @@ describe('网页工具自有反馈为简中单源', () => {
     });
     const page = JSON.parse(await fetch.handler({ url: 'https://source.test/' }, context));
     expect(page.title).toBe('来源标题');
-    expect(page.content).toBe('<title>来源标题</title><p>原文内容</p>');
+    // 网页正文统一返回去除脚本/注释并截断后的纯文本 text，不再附带未截断的原始 HTML content
+    expect(page.content).toBeUndefined();
+    expect(page.text).toContain('原文内容');
     expect(page.provider).toBe('tavily');
   });
   it('Tavily鉴权失败的搜索与网页说明在三种执行语言下相同并保持固定code', async () => {

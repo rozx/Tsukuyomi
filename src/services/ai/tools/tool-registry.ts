@@ -339,6 +339,20 @@ export class ToolRegistry {
     options: HandleToolCallOptions,
   ): Promise<AIToolCallResult> {
     const functionName = toolCall.function.name;
+    if (options.allowedToolNames && !options.allowedToolNames.has(functionName)) {
+      console.warn(`[ToolRegistry] ⛔ 拒绝未授权工具调用: ${functionName}`);
+      return {
+        tool_call_id: toolCall.id,
+        role: 'tool',
+        name: functionName,
+        content: JSON.stringify({
+          success: false,
+          error_code: 'TOOL_NOT_ALLOWED',
+          error: `Tool "${functionName}" is not allowed in the current task.`,
+        }),
+      };
+    }
+
     const tool = this.getAllToolDefinitions().find(
       (t) => t.definition.function.name === functionName,
     );

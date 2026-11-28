@@ -6,6 +6,7 @@ import { describeTool, stringToolParameter, toolDefinition } from './tool-locali
 import axios from 'axios';
 import type { ToolDefinition, ToolContext } from './types';
 import { GlobalConfig } from 'src/services/global-config-cache';
+import { isPublicHttpUrl } from 'src/services/proxy-url-policy';
 import { FirecrawlClient } from 'src/services/firecrawl/firecrawl-client';
 import {
   FirecrawlError,
@@ -106,15 +107,10 @@ function isTavilyFallbackEligible(error: unknown): boolean {
 }
 
 /**
- * 校验字符串是否为合法 URL
+ * 校验字符串是否为合法公网 HTTP(S) URL
  */
 function isValidUrl(url: string): boolean {
-  try {
-    new URL(url);
-    return true;
-  } catch {
-    return false;
-  }
+  return isPublicHttpUrl(url);
 }
 
 /**
@@ -270,7 +266,11 @@ export async function searchWeb(query: string, signal?: AbortSignal): Promise<Se
   return firecrawlSearch(query, signal);
 }
 
-async function tavilyExtract(apiKey: string, url: string): Promise<FetchWebpageResult> {
+async function tavilyExtract(
+  apiKey: string,
+  url: string,
+  signal?: AbortSignal,
+): Promise<FetchWebpageResult> {
   const response = await axios.post(
     `${TAVILY_API_URL}/extract`,
     {
@@ -281,6 +281,7 @@ async function tavilyExtract(apiKey: string, url: string): Promise<FetchWebpageR
     },
     {
       timeout: 30000,
+      ...(signal ? { signal } : {}),
       headers: {
         'Content-Type': 'application/json',
       },
@@ -293,6 +294,8 @@ async function tavilyExtract(apiKey: string, url: string): Promise<FetchWebpageR
   }
   const rawContent = firstResult.rawContent || '';
   const text = rawContent
+    .replace(/<!--[\s\S]*?-->/g, ' ')
+    .replace(/<(script|style|noscript)\b[^>]*>[\s\S]*?<\/\1>/gi, ' ')
     .replace(/<[^>]*>/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
@@ -301,7 +304,6 @@ async function tavilyExtract(apiKey: string, url: string): Promise<FetchWebpageR
     provider: 'tavily',
     title: extractHtmlTitle(rawContent, url),
     text: text.substring(0, WEBPAGE_TEXT_LIMIT),
-    content: rawContent,
   };
 }
 
@@ -312,9 +314,13 @@ function tavilyExtractFailure(error: unknown, url: string): FetchWebpageResult {
   return rawFailure('WEB_FETCH_FAILED', detail, 'fetchFailed', { url, detail });
 }
 
-async function firecrawlExtract(url: string): Promise<FetchWebpageResult> {
+async function firecrawlExtract(url: string, signal?: AbortSignal): Promise<FetchWebpageResult> {
   try {
-    const page = await FirecrawlClient.scrape(url, { format: 'markdown', onlyMainContent: true });
+    const page = await FirecrawlClient.scrape(url, {
+      format: 'markdown',
+      onlyMainContent: true,
+      ...(signal ? { signal } : {}),
+    });
     return {
       success: true,
       provider: 'firecrawl',
@@ -322,6 +328,7 @@ async function firecrawlExtract(url: string): Promise<FetchWebpageResult> {
       text: page.content.substring(0, WEBPAGE_TEXT_LIMIT),
     };
   } catch (error) {
+    if (signal?.aborted) throw error;
     console.error('[WebPage] ❌ Firecrawl 网页读取失败', { url, error: errorMessageOf(error) });
     return firecrawlFailure(error);
   }
@@ -330,7 +337,7 @@ async function firecrawlExtract(url: string): Promise<FetchWebpageResult> {
 /**
  * 读取指定网页内容（Tavily Extract 优先，按条件回退 Firecrawl）
  */
-async function fetchWebpage(url: string): Promise<FetchWebpageResult> {
+async function fetchWebpage(url: string, signal?: AbortSignal): Promise<FetchWebpageResult> {
   if (!isValidUrl(url)) {
     return webFailure('WEB_URL_INVALID', 'urlInvalid', 'urlParse', {
       url,
@@ -342,8 +349,9 @@ async function fetchWebpage(url: string): Promise<FetchWebpageResult> {
 
   if (apiKey) {
     try {
-      return await tavilyExtract(apiKey, url);
+      return await tavilyExtract(apiKey, url, signal);
     } catch (error) {
+      if (signal?.aborted) throw error;
       console.error('[WebPage] ❌ Tavily 网页获取失败', { url, error: errorMessageOf(error) });
       if (!fallbackEnabled || !isTavilyFallbackEligible(error)) {
         return tavilyExtractFailure(error, url);
@@ -352,7 +360,7 @@ async function fetchWebpage(url: string): Promise<FetchWebpageResult> {
   } else if (!fallbackEnabled) {
     return webFailure('WEB_FETCH_NOT_CONFIGURED', 'fetchMissing', 'fetchConfigure');
   }
-  return firecrawlExtract(url);
+  return firecrawlExtract(url, signal);
 }
 
 export const webSearchTools: ToolDefinition[] = [
@@ -366,13 +374,13 @@ export const webSearchTools: ToolDefinition[] = [
     }),
     handler: async (args, context: ToolContext) => {
       const { query } = args;
-      const { onAction } = context;
+      const { onAction, signal } = context;
 
       if (!validToolQuery(query, 'WebSearch')) {
         return toolErrorJson('WEB_QUERY_REQUIRED', 'aiWebFeedback.queryRequired');
       }
 
-      const result = await searchWeb(query, undefined);
+      const result = await searchWeb(query, signal);
 
       // 报告操作
       if (onAction) {
@@ -402,7 +410,7 @@ export const webSearchTools: ToolDefinition[] = [
     }),
     handler: async (args, context: ToolContext) => {
       const { url } = args;
-      const { onAction } = context;
+      const { onAction, signal } = context;
 
       if (!url || typeof url !== 'string') {
         console.error('[WebPage] ❌ 无效的 URL', {
@@ -412,7 +420,7 @@ export const webSearchTools: ToolDefinition[] = [
         return toolErrorJson('WEB_URL_REQUIRED', 'aiWebFeedback.urlRequired');
       }
 
-      const result = await fetchWebpage(url);
+      const result = await fetchWebpage(url, signal);
 
       // 报告操作
       if (onAction) {

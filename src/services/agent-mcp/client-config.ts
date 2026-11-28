@@ -5,9 +5,10 @@
 
 /** 桌面端本地 MCP 服务在客户端里的服务名 */
 const DESKTOP_MCP_SERVER_NAME = 'tsukuyomi';
-/** 浏览器端经本地中继接入时的服务名与 npm 包 */
+/** 浏览器端经本地中继接入时的服务名与 npm 包（锁定精确版本，与 package.json 及 vendored widget 一致） */
 const RELAY_MCP_SERVER_NAME = 'webmcp-local-relay';
-const RELAY_PACKAGE = '@mcp-b/webmcp-local-relay@latest';
+export const WEBMCP_RELAY_PACKAGE = '@mcp-b/webmcp-local-relay@6.2.0';
+const RELAY_PACKAGE = WEBMCP_RELAY_PACKAGE;
 
 /** 没有令牌时片段里显示的占位 */
 export const TOKEN_PLACEHOLDER = '<YOUR_BEARER_TOKEN>';

@@ -24,7 +24,7 @@ export function normalizeCompatibleStream(response: Response, toolCallOrder: str
   if (
     !response.ok ||
     !response.body ||
-    !response.headers.get('content-type')?.includes('text/event-stream')
+    !response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')
   )
     return response;
   const calls = new Map<number | string, { id: string; name: string; arguments: string }>();

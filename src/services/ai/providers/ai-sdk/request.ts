@@ -1,7 +1,7 @@
 import { ProxyService } from 'src/services/proxy-service';
 import { APICallError } from 'ai';
 import type { TextGenerationRequest } from 'src/services/ai/types/ai-service';
-import { providerError } from 'src/services/ai/providers/ai-sdk/errors';
+import { providerError, sanitizeSensitiveText } from 'src/services/ai/providers/ai-sdk/errors';
 
 interface WireMessage {
   role?: string;
@@ -61,6 +61,7 @@ export function transformOpenAIRequest(request: TextGenerationRequest) {
 export function createProxyFetch(
   useCorsProxy?: boolean,
   transformResponse?: (response: Response) => Response,
+  secrets?: readonly (string | undefined)[],
 ): typeof fetch {
   // SDK 只调用 fetch；Bun 的全局类型额外声明了浏览器不存在的 preconnect。
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -79,8 +80,8 @@ export function createProxyFetch(
         /failed to fetch|fetch failed|networkerror|load failed/i.test(error.message)
       ) {
         throw new APICallError({
-          message: error.message,
-          url,
+          message: sanitizeSensitiveText(error.message, secrets),
+          url: sanitizeSensitiveText(url, secrets),
           requestBodyValues: undefined,
           cause: error,
           isRetryable: true,
@@ -93,12 +94,13 @@ export function createProxyFetch(
       throw providerError(
         new APICallError({
           message: response.statusText,
-          url,
+          url: sanitizeSensitiveText(url, secrets),
           requestBodyValues: undefined,
           statusCode: response.status,
           responseBody: await response.text(),
           isRetryable: false,
         }),
+        secrets,
       );
     }
     return transformResponse ? transformResponse(response) : response;

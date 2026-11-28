@@ -112,19 +112,22 @@ export class CoverService {
   }
 
   /**
-   * 将文本分行（每行最多指定字符数）
+   * 将文本分行（每行最多指定码点数，按 Unicode code point 遍历避免截断代理对）
    */
   private static splitTextIntoLines(text: string, maxLength: number): string[] {
     const lines: string[] = [];
-    const chars = text.split('');
+    const chars = Array.from(text);
     let currentLine = '';
+    let currentLength = 0;
 
     for (const char of chars) {
-      if (char && currentLine.length >= maxLength && char !== ' ') {
+      if (char && currentLength >= maxLength && char !== ' ') {
         lines.push(currentLine.trim());
         currentLine = char;
+        currentLength = 1;
       } else if (char) {
         currentLine += char;
+        currentLength += 1;
       }
     }
 
@@ -177,6 +180,51 @@ export class CoverService {
     return this.createTextElement(centerX, titleY, tspanElements, size, weight, fill);
   }
 
+  private static readonly ALLOWED_RELATIVE_ASSET_PREFIXES = ['/icons/', '/images/', '/assets/'];
+
+  private static isSafeRelativeCoverPath(trimmed: string): boolean {
+    if (trimmed.startsWith('//') || trimmed.includes('\\')) return false;
+    for (let i = 0; i < trimmed.length; i++) {
+      if (trimmed.charCodeAt(i) < 0x20) return false;
+    }
+    if (/(?:^|\/)\.\.(?:\/|$)|%2e|%2f|%5c/i.test(trimmed)) return false;
+    if (/^\/[a-zA-Z]:/.test(trimmed)) return false;
+    try {
+      const normalized = new URL(trimmed, 'https://app.local/');
+      if (normalized.origin !== 'https://app.local') return false;
+      return this.ALLOWED_RELATIVE_ASSET_PREFIXES.some((prefix) =>
+        normalized.pathname.startsWith(prefix),
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * 仅允许 http(s)、应用内受控静态资源相对路径以及安全位图 data URL 作为封面源；
+   * 拒绝 javascript: / file: / data:text/html / data:image/svg+xml、目录穿越与 UNC 路径。
+   */
+  private static isSafeCoverUrl(url: string): boolean {
+    const trimmed = url.trim();
+    if (!trimmed) return false;
+    if (trimmed.startsWith('/') || trimmed.startsWith('./')) {
+      return this.isSafeRelativeCoverPath(trimmed);
+    }
+    if (
+      /^data:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp|x-icon|vnd\.microsoft\.icon);base64,/i.test(
+        trimmed,
+      )
+    ) {
+      return true;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }
+
   /**
    * 生成默认封面 SVG（基于书籍标题和作者）
    * @param title 书籍标题
@@ -185,15 +233,13 @@ export class CoverService {
    * @returns 默认封面的 data URL
    */
   static generateDefaultCover(title: string, author?: string, locale: AppLocale = 'zh-CN'): string {
-    // 转义 HTML 特殊字符
-    const escapedTitle = this.escapeHtml(title || translateText(locale, 'bookUi.export.untitled'));
+    // 先按原始标题分行，再对每行单独转义 XML 特殊字符，避免截断 &amp; / &lt; 实体破坏 SVG
+    const rawTitle = title || translateText(locale, 'bookUi.export.untitled');
     const escapedAuthor = author ? this.escapeHtml(author) : '';
 
-    // 将标题分行
-    const titleLines = this.splitTextIntoLines(escapedTitle, this.TEXT.maxLineLength).slice(
-      0,
-      this.TEXT.maxLines,
-    );
+    const titleLines = this.splitTextIntoLines(rawTitle, this.TEXT.maxLineLength)
+      .slice(0, this.TEXT.maxLines)
+      .map((line) => this.escapeHtml(line));
 
     // 创建 SVG
     const { width, height } = this.COVER_SIZE;
@@ -238,7 +284,7 @@ export class CoverService {
    * @returns 封面 URL
    */
   static getCoverUrl(book: Novel, locale: AppLocale = 'zh-CN'): string {
-    if (book.cover?.url) {
+    if (book.cover?.url && this.isSafeCoverUrl(book.cover.url)) {
       return book.cover.url;
     }
     // 生成默认封面

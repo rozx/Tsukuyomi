@@ -45,7 +45,10 @@ describe('WebMCP local relay bridge', () => {
 
     expect(await bridge.enable()).toBe('enabled');
     expect(runtime.initializeWebModelContext).toHaveBeenCalledWith({
-      transport: { tabServer: { allowedOrigins: [window.location.origin] } },
+      transport: {
+        tabServer: { allowedOrigins: [window.location.origin] },
+        iframeServer: false,
+      },
     });
     const scripts = document.querySelectorAll<HTMLScriptElement>('script[data-agent-mcp-relay]');
     expect(scripts).toHaveLength(1);
@@ -154,6 +157,36 @@ describe('WebMCP local relay bridge', () => {
     expect(loadRuntime).not.toHaveBeenCalled();
     expect(document.querySelector('script[data-agent-mcp-relay]')).toBeNull();
     expect(bridge.isEnabled()).toBe(false);
+  });
+
+  it('页面被嵌入 iframe（window.top !== window）时拒绝启用 WebMCP，避免跨帧暴露', async () => {
+    const originalTop = Object.getOwnPropertyDescriptor(window, 'top');
+    Object.defineProperty(window, 'top', { value: {}, configurable: true });
+    try {
+      const loadRuntime = vi.fn(() => Promise.resolve(fakeRuntime()));
+      const bridge = createWebMcpRelayBridge({ loadRuntime });
+      expect(await bridge.enable()).toBe('insecure');
+      expect(loadRuntime).not.toHaveBeenCalled();
+      expect(bridge.isEnabled()).toBe(false);
+    } finally {
+      if (originalTop) Object.defineProperty(window, 'top', originalTop);
+    }
+  });
+
+  it('关闭后若异步 embed.js 才把隐藏 iframe 插入 DOM，也会被自动清理不留幽灵节点', async () => {
+    const runtime = fakeRuntime();
+    const bridge = createWebMcpRelayBridge({ loadRuntime: () => Promise.resolve(runtime) });
+    await bridge.enable();
+    bridge.disable();
+
+    // 模拟 embed.js 晚到的异步插入
+    const lateFrame = document.createElement('iframe');
+    lateFrame.setAttribute('data-webmcp-relay', '1');
+    document.body.appendChild(lateFrame);
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(document.querySelector('[data-webmcp-relay]')).toBeNull();
   });
 
   it('运行时加载或初始化失败时返回 failed，不留下中继脚本', async () => {

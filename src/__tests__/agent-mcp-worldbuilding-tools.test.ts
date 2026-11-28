@@ -852,4 +852,21 @@ describe('AgentMcp worldbuilding tools', () => {
     }
     expect(kernel.listTools('desktop-mcp').map((t) => t.name)).toContain('list_memories');
   });
+
+  it('upsert_memory 在指定不存在的 memory_id 时返回结构化 MEMORY_NOT_FOUND 错误', async () => {
+    const kernel = createAgentMcpKernel({ tools: agentMcpWorldbuildingTools });
+    await useSettingsStore().updateAgentMcpSettings({ permissionMode: 'translate_and_edit' });
+    const res = await kernel.callTool(
+      'upsert_memory',
+      {
+        book_id: 'book-wb-1',
+        memory_id: 'nonexistent-mem-id',
+        summary: '摘要',
+        content: '正文',
+      },
+      { channel: 'desktop-mcp' },
+    );
+    expect(res.isError).toBe(true);
+    expect(res.errorCode).toBe('MEMORY_NOT_FOUND');
+  });
 });

@@ -112,7 +112,7 @@
           </div>
           <pre
             class="amcp-pre amcp-pre--wrap guide-text"
-          ><code>{{ ctx.quickStartGuide.value }}</code></pre>
+          ><code>{{ ctx.maskedQuickStartGuide.value }}</code></pre>
 
           <!-- 手动添加 MCP：把指南交给 Agent 时不需要，默认收起 -->
           <button
@@ -162,7 +162,7 @@
             <pre
               class="amcp-pre"
               :class="{ 'snippet--locked': snippetLocked }"
-            ><code>{{ ctx.activeSnippet.value }}</code></pre>
+            ><code>{{ ctx.maskedActiveSnippet.value }}</code></pre>
             <p class="amcp-hint">{{ ctx.snippetPlacementHint.value }}</p>
           </div>
         </div>

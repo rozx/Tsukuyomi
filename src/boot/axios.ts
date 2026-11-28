@@ -14,7 +14,7 @@ declare module 'vue' {
 // good idea to move this instance creation inside of the
 // "export default () => {}" function below (which runs individually
 // for each client)
-const api = axios.create({ baseURL: 'https://api.example.com' });
+const api = axios.create();
 
 export default defineBoot(({ app }: any) => {
   // for use inside Vue files (Options API) through this.$axios and this.$api

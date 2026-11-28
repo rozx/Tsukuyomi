@@ -1270,8 +1270,12 @@ describe('AgentMcp context & library tools', () => {
     });
   });
 
-  it('get_app_context 带上用户在页面上划选的文字；没有接入路由时页面为未知', async () => {
-    const kernel = createAgentMcpKernel({ tools: agentMcpContextTools });
+  it('get_app_context 在安全页面带上用户划选的文字；未接入路由（unknown）时默认隐藏', async () => {
+    let currentPath: string | null = '/books/book-1';
+    const kernel = createAgentMcpKernel({
+      tools: agentMcpContextTools,
+      getCurrentPath: () => currentPath,
+    });
     vi.spyOn(window, 'getSelection').mockReturnValue({
       toString: () => '  划选的一句话  ',
     } as Selection);
@@ -1279,12 +1283,54 @@ describe('AgentMcp context & library tools', () => {
     const data = (await kernel.callTool('get_app_context', {}, { channel: 'desktop-mcp' }))
       .data as Record<string, unknown>;
     expect(data.selected_text).toBe('划选的一句话');
-    expect(data.page).toEqual({ kind: 'unknown', path: null });
+    expect(data.page).toEqual({ kind: 'book', path: '/books/book-1', book_id: 'book-1' });
 
+    currentPath = null;
+    const unknownPage = (await kernel.callTool('get_app_context', {}, { channel: 'desktop-mcp' }))
+      .data as Record<string, unknown>;
+    expect(unknownPage.page).toEqual({ kind: 'unknown', path: null });
+    expect(unknownPage.selected_text).toBeNull();
+
+    currentPath = '/books/book-1';
     vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => '' } as Selection);
     const none = (await kernel.callTool('get_app_context', {}, { channel: 'desktop-mcp' }))
       .data as Record<string, unknown>;
     expect(none.selected_text).toBeNull();
+  });
+
+  it('get_app_context 在敏感页面（含混合大小写与子路径）及未知路由下隐藏划选文本', async () => {
+    let currentPath: string | null = '/mcp';
+    const kernel = createAgentMcpKernel({
+      tools: agentMcpContextTools,
+      getCurrentPath: () => currentPath,
+    });
+    vi.spyOn(window, 'getSelection').mockReturnValue({
+      toString: () => 'sk-secret-api-key-123456',
+    } as Selection);
+
+    for (const sensitivePath of [
+      '/mcp',
+      '/MCP',
+      '/mcp/extra',
+      '/settings',
+      '/Settings',
+      '/ai',
+      '/AI',
+      '/unknown-route',
+      null,
+    ]) {
+      currentPath = sensitivePath;
+      const res = await kernel.callTool('get_app_context', {}, { channel: 'desktop-mcp' });
+      expect(res.isError).toBe(false);
+      expect((res.data as { selected_text: string | null }).selected_text).toBeNull();
+    }
+
+    currentPath = '/Books/book-1';
+    const normalRes = await kernel.callTool('get_app_context', {}, { channel: 'desktop-mcp' });
+    expect(normalRes.isError).toBe(false);
+    expect((normalRes.data as { selected_text: string | null }).selected_text).toBe(
+      'sk-secret-api-key-123456',
+    );
   });
 
   it('delete_book 在 translate_and_edit 被拦截，仅在 full 模式下允许删除', async () => {

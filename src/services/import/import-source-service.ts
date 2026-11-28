@@ -2,6 +2,7 @@ import { importError } from './import-error';
 import type { ImportDiscovery, ImportResource, ImportSource } from 'src/models/import';
 import { ImportRepository, withImportWrite } from './import-repository';
 import type { ImportTaskMutationOptions, ImportTransaction } from './import-repository';
+import { isPublicHttpUrl } from 'src/services/proxy-url-policy';
 
 type InputFile = Blob & { name: string };
 type ObservedResource = Pick<ImportDiscovery, 'name' | 'kind' | 'locator' | 'relation'> & {
@@ -11,7 +12,12 @@ type ObservedResource = Pick<ImportDiscovery, 'name' | 'kind' | 'locator' | 'rel
 function networkLocation(input: string, base?: string): { url: string; anchor?: string } {
   try {
     const url = new URL(input, base);
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
+    if (
+      !['http:', 'https:'].includes(url.protocol) ||
+      url.username ||
+      url.password ||
+      !isPublicHttpUrl(url.href)
+    )
       throw new Error();
     const anchor = url.hash;
     url.hash = '';

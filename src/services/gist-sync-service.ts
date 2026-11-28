@@ -16,6 +16,7 @@ import {
   downloadWithManifest,
   uploadIncremental,
   conditionalGetGist,
+  ensurePrivateGistVerified,
   deserializeEntry,
   diagnoseRevisionEntryFailure,
   readFile,
@@ -35,7 +36,13 @@ import {
   parseGistManifest,
 } from 'src/utils/manifest-protocol';
 import { assembleChapterGroups } from './sync-chapter-layout';
-import { completeGistFileSnapshot, revisionSnapshotBookIds } from './gist-file-snapshot';
+import {
+  assertPrivateGist,
+  assertValidGistId,
+  completeGistFileSnapshot,
+  revisionSnapshotBookIds,
+} from './gist-file-snapshot';
+import { stripAppSettingsLocalFields } from 'src/utils/sync-strip';
 import { hashJson } from 'src/utils/content-hash';
 import { normalizeBookLanguages } from './localization/normalize';
 import type { AppLocale } from 'src/models/locale';
@@ -468,7 +475,7 @@ export class GistSyncService {
     return {
       username,
       token,
-      ...(gistId ? { gistId } : {}),
+      ...(gistId ? { gistId: assertValidGistId(gistId) } : {}),
     };
   }
 
@@ -557,6 +564,7 @@ export class GistSyncService {
       () => octokit.rest.gists.get({ gist_id: gistId }),
       '验证上传文件',
     );
+    assertPrivateGist(response.data);
     const remoteUpdatedAt = response.data.updated_at ?? undefined;
     const uploadedFiles = response.data.files;
     if (!uploadedFiles) {
@@ -848,10 +856,13 @@ export class GistSyncService {
 
     const files: Record<string, { content: string } | null> = {};
 
-    // 1. 设置文件
+    // 1. 设置文件（兜底剥离本地敏感字段，防止调用方遗漏）
+    const safeAppSettings = data.appSettings
+      ? stripAppSettingsLocalFields(data.appSettings)
+      : data.appSettings;
     const settingsData = {
       aiModels: this.serializeDates(data.aiModels),
-      appSettings: this.serializeDates(data.appSettings),
+      appSettings: this.serializeDates(safeAppSettings),
       coverHistory: data.coverHistory ? this.serializeDates(data.coverHistory) : undefined,
       memories: memoriesToUpload.length > 0 ? this.serializeDates(memoriesToUpload) : undefined,
     };
@@ -1179,6 +1190,7 @@ export class GistSyncService {
 
     try {
       const currentGist = await this.octokit.rest.gists.get({ gist_id: existingGistId });
+      assertPrivateGist(currentGist.data);
       await this.assertGistProtocol(currentGist.data.files ?? {});
       this.markOrphanedRemoteFilesForDeletion(files, currentGist.data.files || {});
 
@@ -1482,6 +1494,7 @@ export class GistSyncService {
         () => octokit.rest.gists.get({ gist_id: gistId }),
         '下载 Gist',
       );
+      assertPrivateGist(response.data);
 
       const remoteUpdatedAt = response.data.updated_at ?? undefined;
       const skipResult = this.maybeSkipDownload(lastRemoteUpdatedAt, remoteUpdatedAt);
@@ -2607,6 +2620,7 @@ export class GistSyncService {
     const token = config.secret || config.syncParams.token || '';
     const result = await conditionalGetGist(token, gistId, config.lastRemoteETag);
     if (result.notModified) {
+      await ensurePrivateGistVerified(token, gistId, config.verifiedPrivateGistId);
       return { status: 'unchanged', etag: result.etag };
     }
     return { status: 'changed', etag: result.etag, files: result.files };

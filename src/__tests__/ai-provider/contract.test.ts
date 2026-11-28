@@ -232,14 +232,13 @@ describe.each(providers)('$provider 契约', (fixture) => {
     expect(result.models ?? []).toEqual([]);
   });
 
-  it('模型列表失败遵守各提供商的退化契约', async () => {
+  it('模型列表失败时所有提供商均返回失败与错误说明', async () => {
     transport.responses.push(
       Response.json({ error: { message: 'listing denied' } }, { status: 401 }),
     );
     const result = await service.getAvailableModels(config);
-    expect(result.success).toBe(provider === 'gemini');
-    if (provider === 'gemini') expect(result.models).toEqual([]);
-    else expect(result.message).toContain('listing denied');
+    expect(result.success).toBe(false);
+    expect(result.message).toContain('listing denied');
   });
 
   it.each([

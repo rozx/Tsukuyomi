@@ -44,4 +44,23 @@ describe('图片上传请求路由', () => {
       { method: 'DELETE' },
     );
   });
+
+  it('拒绝不安全返回 URL 与内网 deleteUrl', async () => {
+    const { expect: check } = await import('vitest');
+    spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          data: { url: 'javascript:alert(1)', delete_url: 'http://127.0.0.1/del' },
+        }),
+        { status: 200 },
+      ),
+    );
+    const file = new File([new Uint8Array([1, 2, 3])], 'a.png', { type: 'image/png' });
+    await check(ImageUploadService.uploadImage(file)).rejects.toThrow();
+
+    const deleteFetch = spyOn(globalThis, 'fetch');
+    deleteFetch.mockClear();
+    await check(ImageUploadService.deleteImage('http://127.0.0.1:8080/del')).rejects.toThrow();
+    expect(deleteFetch).not.toHaveBeenCalled();
+  });
 });

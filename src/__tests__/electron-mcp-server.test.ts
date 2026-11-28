@@ -1,4 +1,5 @@
 // @vitest-environment node
+import { request as httpRequest } from 'node:http';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createElectronMcpServer,
@@ -460,5 +461,173 @@ describe('Electron Streamable HTTP MCP Server (dual-era)', () => {
     const conflictStatus = await conflictServer.start({ port, authToken: 'other' });
     expect(conflictStatus.state).toBe('error');
     expect(conflictStatus.error).toContain('already in use');
+  });
+
+  it('HTTP 层先鉴权再读 body、超 10 MiB 返回 413、拒绝非法端口/畸形 URL/数组 params，且 stop 在 Keep-Alive 下立即释放', async () => {
+    const { server, token, port } = await startTestServer('hardening-token-123');
+
+    // 非法端口不抛异常且不卡在 starting
+    const invalidPortServer = createElectronMcpServer({
+      version: '0.19.2',
+      dispatch: () => Promise.resolve({}),
+    });
+    servers.push(invalidPortServer);
+    const badPortStatus = await invalidPortServer.start({ port: 99999, authToken: 'tok' });
+    expect(badPortStatus.state).toBe('error');
+    expect(invalidPortServer.getStatus().state).toBe('error');
+
+    // params 为数组时返回 400 / -32602
+    const arrayParamsRes = await server.handleRawRequest({
+      method: 'POST',
+      url: '/mcp',
+      headers: {
+        host: `127.0.0.1:${port}`,
+        authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: [1, 2] }),
+    });
+    expect(arrayParamsRes.status).toBe(400);
+    expect((JSON.parse(arrayParamsRes.body).error as { code: number }).code).toBe(-32602);
+
+    // 畸形 req.url 返回 400 而非抛 500
+    const badUrlRes = await server.handleRawRequest({
+      method: 'POST',
+      url: 'http://[::invalid',
+      headers: {
+        host: `127.0.0.1:${port}`,
+        authorization: `Bearer ${token}`,
+      },
+      body: '{}',
+    });
+    expect(badUrlRes.status).toBe(400);
+
+    // 未鉴权请求即使声明超 10 MiB 且尚未发送 body，也会在读 body 前直接返回 401
+    const hugeBytes = 11 * 1024 * 1024;
+    const postHeadOnly = (headers: Record<string, string>) =>
+      new Promise<{ status: number; body: string }>((resolve, reject) => {
+        let settled = false;
+        const finish = (result: { status: number; body: string }) => {
+          if (settled) return;
+          settled = true;
+          resolve(result);
+        };
+        const req = httpRequest(
+          {
+            hostname: '127.0.0.1',
+            port,
+            path: '/mcp',
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              'content-length': hugeBytes,
+              ...headers,
+            },
+          },
+          (res) => {
+            const chunks: Buffer[] = [];
+            const status = res.statusCode ?? 0;
+            res.on('data', (c: Buffer) => chunks.push(c));
+            res.on('end', () => {
+              req.destroy();
+              finish({ status, body: Buffer.concat(chunks).toString('utf8') });
+            });
+          },
+        );
+        req.on('error', (err) => {
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+        });
+        req.flushHeaders();
+      });
+
+    const unauthHuge = await postHeadOnly({});
+    expect(unauthHuge.status).toBe(401);
+
+    // 已鉴权请求声明超过 10 MiB 时立即返回 413
+    const authDeclaredHuge = await postHeadOnly({ authorization: `Bearer ${token}` });
+    expect(authDeclaredHuge.status).toBe(413);
+
+    // 已鉴权 chunked 流式发送超过 10 MiB 时客户端同样能完整收到 413 JSON 响应
+    const postChunkedHuge = (headers: Record<string, string>, totalBytes: number) =>
+      new Promise<{ status: number; body: string }>((resolve, reject) => {
+        let settled = false;
+        let responseReceived = false;
+        const finish = (result: { status: number; body: string }) => {
+          if (settled) return;
+          settled = true;
+          resolve(result);
+        };
+        const req = httpRequest(
+          {
+            hostname: '127.0.0.1',
+            port,
+            path: '/mcp',
+            method: 'POST',
+            headers: {
+              'content-type': 'application/json',
+              ...headers,
+            },
+          },
+          (res) => {
+            responseReceived = true;
+            const chunks: Buffer[] = [];
+            const status = res.statusCode ?? 0;
+            res.on('data', (c: Buffer) => chunks.push(c));
+            res.on('end', () => {
+              req.destroy();
+              finish({ status, body: Buffer.concat(chunks).toString('utf8') });
+            });
+            res.on('close', () => finish({ status, body: Buffer.concat(chunks).toString('utf8') }));
+          },
+        );
+        req.on('error', (err: NodeJS.ErrnoException) => {
+          if (responseReceived && (err.code === 'EPIPE' || err.code === 'ECONNRESET')) return;
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
+        });
+        // 每块通过 setImmediate 让出事件循环，保证同进程服务端有足够机会返回 413 响应而不发生 RST 竞态
+        const chunk = Buffer.alloc(512 * 1024, 'a');
+        let remaining = totalBytes;
+        const writeNext = () => {
+          if (responseReceived || req.destroyed || settled) return;
+          if (remaining <= 0) {
+            if (!req.writableEnded) req.end();
+            return;
+          }
+          const slice = remaining >= chunk.length ? chunk : chunk.subarray(0, remaining);
+          remaining -= slice.length;
+          if (req.write(slice)) {
+            setImmediate(writeNext);
+          } else {
+            req.once('drain', () => setImmediate(writeNext));
+          }
+        };
+        writeNext();
+      });
+
+    const authHuge = await postChunkedHuge({ authorization: `Bearer ${token}` }, hugeBytes);
+    expect(authHuge.status).toBe(413);
+
+    // 保持一个 Keep-Alive 连接，随后 stop 必须在短时间内完成关闭而非被挂起
+    const okPing = await fetch(`http://127.0.0.1:${port}/mcp`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        connection: 'keep-alive',
+        authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 9, method: 'ping' }),
+    });
+    expect(okPing.status).toBe(200);
+    await okPing.text();
+
+    const stopStart = Date.now();
+    const stopped = await server.stop();
+    expect(stopped.state).toBe('stopped');
+    expect(Date.now() - stopStart).toBeLessThan(1500);
   });
 });

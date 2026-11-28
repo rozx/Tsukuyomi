@@ -574,6 +574,7 @@ export const agentMcpSearchTools: AgentMcpToolSpec[] = [
     permission: 'translate_and_edit',
     readOnlyHint: false,
     requiresBookStore: true,
+    serializeWritesPerBook: true,
     inputSchema: {
       type: 'object',
       properties: {

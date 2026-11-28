@@ -7,6 +7,15 @@ import { LocalizedError } from 'src/utils/localized-error';
 import { getErrorMessage } from 'src/utils/error-message';
 import { translateText } from 'src/i18n/translate';
 
+export function escapeHelpHtmlAttr(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 export function parseHelpHeading(text: string, level: number): HelpHeading {
   const explicit = text.match(/\s+\{#([a-zA-Z0-9_-]+)\}\s*$/);
   const visible = explicit ? text.slice(0, explicit.index).trim() : text;

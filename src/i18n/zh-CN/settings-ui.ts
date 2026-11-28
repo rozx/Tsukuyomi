@@ -142,7 +142,8 @@ export default {
       title: '代理设置',
       description: '配置 CORS 代理服务器，用于网页端的爬虫与 AI 请求',
       enable: '启用代理',
-      enableHint: '启用后，爬虫和网络工具将使用代理服务器访问网页',
+      enableHint:
+        '启用后，爬虫、网络工具以及已开启 CORS 代理的 AI 模型请求（包含 API Key）均会经过所选代理服务器，请仅使用可信代理',
       select: '选择代理服务',
       url: '代理 URL',
       list: '代理列表',
@@ -261,7 +262,8 @@ export default {
       preparingBadge: '正在准备重启更新',
       unavailableNow: '暂时无法更新',
       restartPending: '正在准备重启更新，请稍后再试',
-      pendingWork: '仍有操作或保存尚未完成，请稍后重试；如果有翻译任务在运行，可在任务中心暂停任务队列或全部停止后重试',
+      pendingWork:
+        '仍有操作或保存尚未完成，请稍后重试；如果有翻译任务在运行，可在任务中心暂停任务队列或全部停止后重试',
       interrupted: '准备期间有新的操作开始，请稍后重试',
     },
     backup: {

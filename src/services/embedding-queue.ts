@@ -38,6 +38,7 @@ import { splitTextForEmbedding } from 'src/utils/embedding-text-segments';
 
 const BATCH_SIZE = 8;
 const ETA_WINDOW_SIZE = 5;
+const MAX_MEMORY_PERSIST_RETRIES = 2;
 
 /**
  * 把一本书全部卷里的章节 ID 按顺序收进一个数组（跳过缺失卷/章节）。
@@ -138,6 +139,7 @@ export class EmbeddingQueue {
   private static completed = { memory: 0, chapter: 0 };
 
   private static recentTimings: BatchTiming[] = [];
+  private static memoryPersistRetryCounts = new Map<string, number>();
 
   private static readonly events = new EventTarget();
 
@@ -693,6 +695,7 @@ export class EmbeddingQueue {
           unpersisted.push(entry.id);
           continue;
         }
+        this.memoryPersistRetryCounts.delete(entry.id);
         const bookId = await lookupMemoryBookId(entry.id);
         if (bookId) {
           syncMemoryEmbeddingCaches(
@@ -706,6 +709,13 @@ export class EmbeddingQueue {
         }
       } catch (error) {
         console.warn(`[EmbeddingQueue] 持久化 memory embedding 失败 (${entry.id}):`, error);
+        const attempts = (this.memoryPersistRetryCounts.get(entry.id) ?? 0) + 1;
+        if (attempts <= MAX_MEMORY_PERSIST_RETRIES) {
+          this.memoryPersistRetryCounts.set(entry.id, attempts);
+          unpersisted.push(entry.id);
+        } else {
+          this.memoryPersistRetryCounts.delete(entry.id);
+        }
       }
     }
 
@@ -746,5 +756,6 @@ export class EmbeddingQueue {
     this.totalEnqueued = { memory: 0, chapter: 0 };
     this.completed = { memory: 0, chapter: 0 };
     this.recentTimings = [];
+    this.memoryPersistRetryCounts.clear();
   }
 }

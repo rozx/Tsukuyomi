@@ -473,6 +473,7 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
     permission: 'translate_and_edit',
     readOnlyHint: false,
     requiresBookStore: true,
+    serializeWritesPerBook: true,
     inputSchema: {
       type: 'object',
       properties: {
@@ -585,6 +586,7 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
     permission: 'translate_and_edit',
     readOnlyHint: false,
     requiresBookStore: true,
+    serializeWritesPerBook: true,
     inputSchema: {
       type: 'object',
       properties: {
@@ -642,6 +644,7 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
     permission: 'translate_and_edit',
     readOnlyHint: false,
     requiresBookStore: true,
+    serializeWritesPerBook: true,
     inputSchema: {
       type: 'object',
       properties: {

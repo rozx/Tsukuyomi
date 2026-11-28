@@ -1,5 +1,6 @@
 import { importFailure, importError } from './import-error';
 import type { ImportNotice } from 'src/models/import-feedback';
+import { isPublicHttpUrl } from 'src/services/proxy-url-policy';
 
 import { load } from 'cheerio';
 import type {
@@ -9,10 +10,25 @@ import type {
   ImportSource,
 } from 'src/models/import';
 
+/** 仅允许安全位图封面，禁止 image/svg+xml 以防内嵌脚本持久化 */
+const ALLOWED_COVER_IMAGE_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/jpg',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+]);
+
 function imageUrl(value: string, base?: string): string {
   try {
     const url = new URL(value, base);
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
+    if (
+      !['http:', 'https:'].includes(url.protocol) ||
+      url.username ||
+      url.password ||
+      !isPublicHttpUrl(url.href)
+    )
       throw new Error();
     return url.href;
   } catch {
@@ -50,7 +66,8 @@ function coverValue(
   resource?: ImportResource,
 ): string {
   if (resource?.kind === 'input') {
-    if (!resource.blob.type.startsWith('image/'))
+    const mime = resource.blob.type.toLowerCase().split(';', 1)[0]?.trim() ?? '';
+    if (!ALLOWED_COVER_IMAGE_TYPES.has(mime))
       throw importError('INVALID_COVER', 'invalidCoverTheSpecifiedResourceIsNotAn', {});
     return `resource:${resource.id}`;
   }

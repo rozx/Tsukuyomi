@@ -7,6 +7,7 @@ import type {
 } from 'src/services/scraper/types';
 import { BaseScraper, isNavigationText } from '../core';
 import { LocalizedError } from 'src/utils/localized-error';
+import { isPublicHttpUrl } from 'src/services/proxy-url-policy';
 import { visitCheerioContents } from '../core/cheerio-text-extract';
 
 /**
@@ -273,7 +274,7 @@ export class KakuyomuScraper extends BaseScraper<ParsedNovelInfo> {
     }
 
     const novelId = pageData.query?.workId;
-    if (!novelId) {
+    if (!novelId || !/^\d+$/.test(String(novelId))) {
       throw new LocalizedError('SCRAPER_PARSE_FAILED', 'bookUi.scraper.kakuyomuIdMissing');
     }
 
@@ -319,12 +320,15 @@ export class KakuyomuScraper extends BaseScraper<ParsedNovelInfo> {
     const toc = workData.tableOfContentsV2 ?? workData.tableOfContents ?? [];
     const { volumes, chapters } = this.parseTableOfContents(toc, apolloState, novelId);
 
+    const rawCover = workData.ogImageUrl?.replace(/\?.+$/, '');
+    const safeCover = rawCover && isPublicHttpUrl(rawCover) ? rawCover : undefined;
+
     return {
       title: workData.title || '未知标题',
       author: this.extractAuthorFromApollo(workData, apolloState) || this.extractAuthor($),
       description: this.buildNovelDescription(workData, $),
       tags: [...(workData.tagLabels || []), workData.genre].filter((t): t is string => !!t),
-      cover: workData.ogImageUrl?.replace(/\?.+$/, ''),
+      cover: safeCover,
       chapters,
       volumes,
       webUrl: baseUrl,
@@ -472,7 +476,7 @@ export class KakuyomuScraper extends BaseScraper<ParsedNovelInfo> {
       if (toc.episodeUnions) {
         toc.episodeUnions.forEach((episodeRef) => {
           const episode: KakuyomuEpisode = apolloState[episodeRef.__ref];
-          if (!episode) return;
+          if (!episode || !/^\d+$/.test(String(episode.id))) return;
 
           const chapterUrl = `${KakuyomuScraper.BASE_URL}/works/${novelId}/episodes/${episode.id}`;
 

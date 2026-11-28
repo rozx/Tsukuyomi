@@ -64,10 +64,31 @@ type UpdateTodoAction = {
 
 type TodoAction = CreateTodoAction | UpdateTodoAction;
 
-/** 自动推进的作用域（任务/会话），未提供时不推进 */
+/** 自动推进 / 归属校验的作用域（任务/会话） */
 interface AdvanceScope {
   taskId?: string | undefined;
   sessionId?: string | undefined;
+}
+
+/**
+ * 校验待办存在且属于当前任务/会话作用域，防止跨会话、跨任务或无作用域调用越权修改/删除待办。
+ */
+function assertTodoInScope(todoId: string, scope: AdvanceScope | undefined): TodoItem {
+  const todo = TodoListService.getTodoById(todoId);
+  if (!todo) {
+    throw new LocalizedError('TODO_NOT_FOUND', 'aiTodoFeedback.missing', { id: todoId });
+  }
+  if (!scope?.sessionId && !scope?.taskId) {
+    throw new LocalizedError('TODO_NOT_FOUND', 'aiTodoFeedback.missing', { id: todoId });
+  }
+  if (scope.sessionId) {
+    if (todo.sessionId !== scope.sessionId) {
+      throw new LocalizedError('TODO_NOT_FOUND', 'aiTodoFeedback.missing', { id: todoId });
+    }
+  } else if (todo.taskId !== scope.taskId) {
+    throw new LocalizedError('TODO_NOT_FOUND', 'aiTodoFeedback.missing', { id: todoId });
+  }
+  return todo;
 }
 
 /**
@@ -203,7 +224,8 @@ function runTodoStatusTransition(
   mutate: (id: string) => TodoItem,
   successMessage: string,
   onAction: ((action: UpdateTodoAction) => void) | undefined,
-  advanceScope: AdvanceScope | undefined,
+  ownershipScope: AdvanceScope | undefined,
+  autoAdvance: boolean,
 ): string {
   const targetIds = args.ids?.length ? args.ids : args.id ? [args.id] : [];
   if (targetIds.length === 0) {
@@ -219,7 +241,7 @@ function runTodoStatusTransition(
       continue;
     }
     try {
-      const previousTodo = TodoListService.getTodoById(todoId);
+      const previousTodo = assertTodoInScope(todoId, ownershipScope);
       const updatedTodo = mutate(todoId);
       dispatchTodoUpdated(previousTodo, updatedTodo, onAction);
       updatedTodos.push(updatedTodo);
@@ -237,7 +259,7 @@ function runTodoStatusTransition(
     });
   }
 
-  const promoted = autoAdvanceNextTodo(advanceScope, onAction);
+  const promoted = autoAdvance ? autoAdvanceNextTodo(ownershipScope, onAction) : null;
 
   return buildBatchTodoResponse(
     translateText(AGENT_LOCALE, 'aiTodoFeedback.statusCount', {
@@ -278,7 +300,8 @@ function createTodoStatusHandler(
       mutate,
       translateText(AGENT_LOCALE, successMessage),
       ctx.onAction,
-      autoAdvance ? { taskId: ctx.taskId, sessionId: ctx.sessionId } : undefined,
+      { taskId: ctx.taskId, sessionId: ctx.sessionId },
+      autoAdvance,
     );
   };
 }
@@ -286,6 +309,7 @@ function createTodoStatusHandler(
 function updateSingleTodoItem(
   item: { id: string; text?: string; status?: TodoStatus },
   onAction: ((action: UpdateTodoAction) => void) | undefined,
+  ownershipScope: AdvanceScope | undefined,
   errors: string[],
 ): TodoItem | null {
   if (!item.id) {
@@ -306,7 +330,7 @@ function updateSingleTodoItem(
     const updates: { text?: string; status?: TodoStatus } = {};
     if (item.text !== undefined) updates.text = item.text;
     if (item.status !== undefined) updates.status = item.status;
-    const previousTodo = TodoListService.getTodoById(item.id);
+    const previousTodo = assertTodoInScope(item.id, ownershipScope);
     const updatedTodo = TodoListService.updateTodo(item.id, updates);
     dispatchTodoUpdated(previousTodo, updatedTodo, onAction);
     return updatedTodo;
@@ -329,7 +353,7 @@ function updateBatchTodos(
   const updatedTodos: TodoItem[] = [];
   const errors: string[] = [];
   for (const item of items) {
-    const updated = updateSingleTodoItem(item, onAction, errors);
+    const updated = updateSingleTodoItem(item, onAction, advanceScope, errors);
     if (updated) updatedTodos.push(updated);
   }
   if (updatedTodos.length === 0) {
@@ -364,7 +388,7 @@ function updateOneTodo(
   const updates: { text?: string; status?: TodoStatus } = {};
   if (text !== undefined) updates.text = text;
   if (status !== undefined) updates.status = status;
-  const previousTodo = TodoListService.getTodoById(id);
+  const previousTodo = assertTodoInScope(id, advanceScope);
   const updatedTodo = TodoListService.updateTodo(id, updates);
   dispatchTodoUpdated(previousTodo, updatedTodo, onAction);
   const promoted = autoAdvanceNextTodo(advanceScope, onAction);
@@ -535,10 +559,7 @@ export const todoListTools: ToolDefinition[] = [
         throw new LocalizedError('TODO_ID_REQUIRED', 'aiTodoFeedback.idRequired', {});
       }
 
-      const todo = TodoListService.getTodoById(id);
-      if (!todo) {
-        throw new LocalizedError('TODO_NOT_FOUND', 'aiTodoFeedback.missing', { id });
-      }
+      const todo = assertTodoInScope(id, { taskId, sessionId });
 
       TodoListService.deleteTodo(id);
 

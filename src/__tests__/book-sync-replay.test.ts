@@ -268,4 +268,35 @@ describe('内置站点目录的更新日期', () => {
     expect(dated.length).toBeGreaterThan(0);
     for (const entry of dated) expect(Number.isNaN(entry.lastUpdated!.getTime())).toBe(false);
   });
+
+  it('非内置配方过滤跨站与内网章节/翻页链接', async () => {
+    const html = `
+      <html><head><title>示例小说</title></head><body>
+        <main>
+          <a href="/ch/1">第1话</a>
+          <a href="https://evil.example/ch/2">第2话</a>
+          <a href="http://127.0.0.1/ch/3">第3话</a>
+          <a rel="next" href="https://evil.example/page/2">下一页</a>
+        </main>
+      </body></html>`;
+    const parsed = await parseCatalog(
+      html,
+      'https://novel.example.com/book/1/',
+      {
+        version: 1,
+        catalogUrls: ['https://novel.example.com/book/1/'],
+        engine: {
+          kind: 'html',
+          followNext: true,
+          catalogSelector: 'main',
+          content: {},
+        },
+        verifiedChapterCount: 1,
+        recordedAt: 0,
+      },
+      {} as never,
+    );
+    expect(parsed.catalog.entries.map((e) => e.url)).toEqual(['https://novel.example.com/ch/1']);
+    expect(parsed.nextUrls).toEqual([]);
+  });
 });

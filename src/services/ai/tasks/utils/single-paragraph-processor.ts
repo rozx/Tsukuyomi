@@ -235,6 +235,8 @@ async function runSingleParagraphRound(
     return { text, done: true };
   }
 
+  const allowedToolNames = new Set(ctx.tools.map((tool) => tool.function.name));
+
   await runToolCallsForSingleParagraph(
     result,
     ctx.history,
@@ -248,6 +250,8 @@ async function runSingleParagraphRound(
     ctx.onToast,
     ctx.onParagraphResult,
     ctx.languages,
+    allowedToolNames,
+    ctx.finalSignal,
   );
 
   return { text, done: false };
@@ -269,6 +273,8 @@ async function runToolCallsForSingleParagraph(
   onToast: SingleParagraphOptions['onToast'],
   onParagraphResult: SingleParagraphOptions['onParagraphResult'],
   languages: ExecutionLanguages,
+  allowedToolNames: ReadonlySet<string>,
+  signal: AbortSignal,
 ): Promise<void> {
   if (!result.toolCalls || result.toolCalls.length === 0) return;
 
@@ -280,6 +286,9 @@ async function runToolCallsForSingleParagraph(
   });
 
   for (const toolCall of result.toolCalls) {
+    if (signal.aborted) {
+      throw Object.assign(new Error('Task aborted'), { name: 'AbortError' });
+    }
     console.log(`[${logLabel}] 处理工具调用: ${toolCall.function.name}`);
 
     const toolResult = await ToolRegistry.handleToolCall(toolCall, {
@@ -287,6 +296,7 @@ async function runToolCallsForSingleParagraph(
       bookId: bookId || '',
       paragraphIds: [paragraphId],
       aiModelId: model.id,
+      allowedToolNames,
       ...(onAction ? { onAction } : {}),
       ...(onToast ? { onToast } : {}),
       ...(taskId ? { taskId } : {}),
