@@ -56,11 +56,11 @@ function checkObject(schema: ArgumentSchema, value: Record<string, unknown>, pat
   const properties = schema.properties ?? {};
   for (const key of Object.keys(value)) {
     const child = path ? `${path}.${key}` : key;
-    if (!(key in properties)) throw invalid(child, 'argumentUnknown');
+    if (!Object.hasOwn(properties, key)) throw invalid(child, 'argumentUnknown');
     validate(properties[key]!, value[key], child);
   }
   for (const key of schema.required ?? [])
-    if (!(key in value)) throw invalid(path ? `${path}.${key}` : key, 'argumentMissing');
+    if (!Object.hasOwn(value, key)) throw invalid(path ? `${path}.${key}` : key, 'argumentMissing');
 }
 
 function checkArray(schema: ArgumentSchema, value: unknown[], path: string): void {

@@ -250,12 +250,25 @@
     </script>
 
     <!-- quasar:entry-point -->
-    <!-- Cloudflare Web Analytics -->
-    <script
-      defer
-      src="https://static.cloudflareinsights.com/beacon.min.js"
-      data-cf-beacon='{"token": "3ba81e5a0c2646c3b72b4cdecdb1df6b"}'
-    ></script>
+    <!-- Cloudflare Web Analytics（仅公开网页部署加载，桌面端 file:// 与本机开发不注入外部遥测） -->
+    <script>
+      (function () {
+        var proto = window.location.protocol;
+        var host = window.location.hostname;
+        if (
+          (proto === 'http:' || proto === 'https:') &&
+          host !== 'localhost' &&
+          host !== '127.0.0.1' &&
+          host !== '[::1]'
+        ) {
+          var s = document.createElement('script');
+          s.defer = true;
+          s.src = 'https://static.cloudflareinsights.com/beacon.min.js';
+          s.setAttribute('data-cf-beacon', '{"token": "3ba81e5a0c2646c3b72b4cdecdb1df6b"}');
+          document.body.appendChild(s);
+        }
+      })();
+    </script>
     <!-- End Cloudflare Web Analytics -->
   </body>
 </html>

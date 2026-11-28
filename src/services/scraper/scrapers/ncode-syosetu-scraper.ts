@@ -416,19 +416,21 @@ export class NcodeSyosetuScraper extends BaseScraper<ParsedNovelInfo> {
   }
 
   /**
-   * 对解析后的章节 URL 做宽松校验：URL 解析失败时保守接受。
+   * 对解析后的章节 URL 做同源与路径校验：拒绝非 HTTP(S)、跨站、内网或畸形 URL。
    */
   protected isValidChapterUrl(fullUrl: string, baseUrl: string): boolean {
     const novelId = this.extractNovelId(baseUrl);
     try {
       const u = new URL(fullUrl);
+      const base = new URL(baseUrl);
+      if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
+      if (u.hostname.toLowerCase() !== base.hostname.toLowerCase()) return false;
       const path = u.pathname;
       if (/\/\d+\/?$/.test(path)) return true;
       if (novelId && path.includes(`/${novelId}/`)) return true;
       return false;
     } catch {
-      // 解析失败则保守接受
-      return true;
+      return false;
     }
   }
 

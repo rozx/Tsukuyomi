@@ -152,8 +152,6 @@ export function useMainLayoutShell() {
 
     // 语义检索启用且模型已被缓存时，应用启动后自动预热（复用浏览器已缓存的模型文件，无需重新下载）
     // 首次安装/模型升级时需主动下载；只有当前模型文件已缓存才静默预热。
-    if (!settingsStore.isLoaded) await settingsStore.loadSettings();
-
     // 本地嵌入是总电源（默认 false），关闭或手机端时连模型缓存扫描都跳过，避免无意义 IO。
     const { isLocalEmbeddingEffectivelyEnabled } = await import('src/utils/local-embedding');
     if (!isLocalEmbeddingEffectivelyEnabled(settingsStore.settings.enableLocalEmbedding)) return;

@@ -33,7 +33,7 @@ import Button from 'primevue/button';
 import AdaptiveDialog from 'src/components/layout/AdaptiveDialog.vue';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { HelpService, parseHelpHeading } from 'src/services/help-service';
+import { escapeHelpHtmlAttr, HelpService, parseHelpHeading } from 'src/services/help-service';
 import { resolveAppLocale } from 'src/models/locale';
 import { localizedErrorMessage } from 'src/utils/localized-error';
 
@@ -68,11 +68,18 @@ const loadGuideContent = async (): Promise<void> => {
     const renderer = new marked.Renderer();
     renderer.heading = (token) => {
       const heading = parseHelpHeading(token.text, token.depth);
-      return `<h${heading.level} id="${heading.id}">${heading.text}</h${heading.level}>`;
+      return `<h${heading.level} id="${escapeHelpHtmlAttr(heading.id)}">${heading.text}</h${heading.level}>`;
+    };
+    renderer.link = (token) => {
+      const href = escapeHelpHtmlAttr(token.href);
+      const titleAttr = token.title ? ` title="${escapeHelpHtmlAttr(token.title)}"` : '';
+      const isExternal = /^https?:\/\//i.test(token.href) || /^mailto:/i.test(token.href);
+      const targetAttr = isExternal ? ' target="_blank" rel="noopener noreferrer"' : '';
+      return `<a href="${href}"${targetAttr}${titleAttr}>${token.text}</a>`;
     };
     const renderedHtml = await marked.parse(markdown, { renderer });
     if (!current()) return;
-    contentHtml.value = DOMPurify.sanitize(renderedHtml);
+    contentHtml.value = DOMPurify.sanitize(renderedHtml, { ADD_ATTR: ['target'] });
     loadedLocale = language;
   } catch (loadError) {
     console.error('Failed to load quick start guide:', loadError);

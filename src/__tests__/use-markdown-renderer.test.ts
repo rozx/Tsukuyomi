@@ -10,7 +10,10 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { effectScope, ref } from 'vue';
 import { marked } from 'marked';
-import { useMarkdownRenderer, useThrottledMarkdown } from 'src/composables/chat/useMarkdownRenderer';
+import {
+  useMarkdownRenderer,
+  useThrottledMarkdown,
+} from 'src/composables/chat/useMarkdownRenderer';
 
 describe('useMarkdownRenderer 缓存', () => {
   afterEach(() => {
@@ -66,6 +69,16 @@ describe('useMarkdownRenderer 链接安全属性', () => {
     expect(matches.length).toBe(2);
     expect((html.match(/rel="noopener noreferrer"/g) ?? []).length).toBe(2);
   });
+
+  it('剥离非代码元素上的任意 class（防止 Tailwind 覆盖界面），仅保留代码块 language-* 类名', () => {
+    const { renderMarkdown } = useMarkdownRenderer();
+    const html = renderMarkdown(
+      '<a href="https://a.example" class="fixed inset-0 z-50 bg-black">钓鱼</a>\n\n```ts\nconst x = 1;\n```',
+    );
+    expect(html).not.toContain('fixed');
+    expect(html).not.toContain('inset-0');
+    expect(html).toContain('class="language-ts"');
+  });
 });
 
 describe('useThrottledMarkdown 流式节流渲染', () => {
@@ -113,7 +126,11 @@ describe('useThrottledMarkdown 流式节流渲染', () => {
     const scope = effectScope();
     let html!: ReturnType<typeof useThrottledMarkdown>;
     scope.run(() => {
-      html = useThrottledMarkdown(() => text.value, (t) => `<p>${t}</p>`, 120);
+      html = useThrottledMarkdown(
+        () => text.value,
+        (t) => `<p>${t}</p>`,
+        120,
+      );
     });
     expect(html.value).toBe('<p>有内容</p>');
     text.value = '';

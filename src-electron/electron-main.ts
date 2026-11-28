@@ -1,8 +1,9 @@
 import { nativeText } from './native-text';
 import { registerNativeLocale } from './native-locale';
 import { app, BrowserWindow, ipcMain, Menu, shell, dialog } from 'electron';
-import { join, dirname } from 'path';
-import { fileURLToPath } from 'url';
+import { randomUUID } from 'node:crypto';
+import { join, dirname, resolve } from 'path';
+import { fileURLToPath, pathToFileURL } from 'url';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'fs';
 import puppeteer from 'puppeteer-extra';
 import type { Browser, Page } from 'puppeteer';
@@ -13,7 +14,14 @@ import { getCookieHeaderValue, omitCookieHeader, parseCookieHeader } from './pup
 import { trackMainFrameStatus } from './main-frame-status';
 import { findPageWithRetry } from './puppeteer-page-lookup';
 import { claimSingleInstance } from './single-instance';
-import { routeNewWindowsToSystemBrowser } from './external-links';
+import { guardMainWindowNavigation, routeNewWindowsToSystemBrowser } from './external-links';
+import {
+  assertSafeElectronFetchUrl,
+  buildDebugErrorScript,
+  createPendingExportRegistry,
+  isAllowedMainWindowUrl,
+} from './electron-security';
+import { trustedDesktopSender } from './trusted-sender';
 import { VelopackApp } from 'velopack';
 import { registerDesktopUpdates } from './desktop-update-ipc';
 import { registerElectronMcpIpc } from './mcp-ipc';
@@ -45,12 +53,13 @@ const isPrimaryInstance = claimSingleInstance(app, {
   createWindow: () => createWindow(),
 });
 
+const pendingExports = createPendingExportRegistry();
+
 if (isPrimaryInstance) {
-  // Initialize puppeteer-in-electron
+  // Initialize puppeteer-in-electron（内部会按 127.0.0.1 分配随机空闲端口，不再硬编码固定端口）
   console.log('[Electron] Initializing puppeteer-in-electron...');
   await pie.initialize(app);
   console.log('[Electron] puppeteer-in-electron initialized');
-  app.commandLine.appendSwitch('remote-debugging-port', '8315');
 }
 
 // 检测是否为开发环境
@@ -248,16 +257,17 @@ function showMissingIndexFallback(possiblePaths: string[]): void {
   if (!mainWindow) return;
   mainWindow.show();
   if (!isDebugMode) return;
-  void mainWindow.webContents.executeJavaScript(`
-    document.body.innerHTML = '<div style="padding: 20px; font-family: monospace; color: red;">
-      <h1>File Not Found</h1>
-      <p>index.html not found in any of the following paths:</p>
-      <ul>
-        ${possiblePaths.map((p) => `<li>${p}</li>`).join('')}
-      </ul>
-      <p>Check console for more details.</p>
-    </div>';
-  `);
+  void mainWindow.webContents.executeJavaScript(
+    buildDebugErrorScript(
+      'File Not Found',
+      [
+        'index.html not found in any of the following paths:',
+        ...possiblePaths,
+        'Check console for more details.',
+      ],
+      'red',
+    ),
+  );
 }
 
 function openDevToolsDelayed(delayMs: number): void {
@@ -306,8 +316,15 @@ function createWindow() {
     },
   });
 
-  // 外部链接（target="_blank" / window.open）改用系统默认浏览器打开，不再开应用内窗口
+  // 外部链接（target="_blank" / window.open）与顶层跳离导航改用系统默认浏览器打开，不再开应用内窗口
+  const devUrl = import.meta.env.QUASAR_APP_URL || 'http://localhost:9000';
+  const appFilePrefix = pathToFileURL(resolve(__dirname, '..')).href.replace(/\/?$/, '/');
   routeNewWindowsToSystemBrowser(mainWindow.webContents, (url) => shell.openExternal(url));
+  guardMainWindowNavigation(
+    mainWindow.webContents,
+    (url) => shell.openExternal(url),
+    (url) => isAllowedMainWindowUrl(url, { isDev: Boolean(isDev), devUrl, appFilePrefix }),
+  );
 
   if (isDev) loadDevServer();
   else loadProductionBuild();
@@ -367,15 +384,14 @@ function createWindow() {
           mainWindow.show(); // 即使加载失败也显示窗口，以便查看错误
           // 在调试模式下，显示错误页面
           if (isDebugMode) {
-            void mainWindow.webContents.executeJavaScript(`
-            document.body.innerHTML = '<div style="padding: 20px; font-family: monospace;">
-              <h1>Electron Load Error</h1>
-              <p><strong>Error Code:</strong> ${errorCode}</p>
-              <p><strong>Description:</strong> ${errorDescription}</p>
-              <p><strong>URL:</strong> ${validatedURL}</p>
-              <p>Check the console for more details.</p>
-            </div>';
-          `);
+            void mainWindow.webContents.executeJavaScript(
+              buildDebugErrorScript('Electron Load Error', [
+                `Error Code: ${errorCode}`,
+                `Description: ${errorDescription}`,
+                `URL: ${validatedURL}`,
+                'Check the console for more details.',
+              ]),
+            );
           }
         }
       } else {
@@ -480,6 +496,8 @@ function createMenu() {
               if (!result.canceled && result.filePath) {
                 // 重新检查 mainWindow 是否仍然存在（可能在对话框打开期间窗口被关闭）
                 if (!mainWindow) return;
+                // 仅允许渲染进程回传本次系统保存框选中的路径
+                pendingExports.register(result.filePath);
                 // 通过 IPC 请求渲染进程的设置数据
                 mainWindow.webContents.send('export-settings-request', result.filePath);
               }
@@ -617,16 +635,32 @@ const ensureBrowserPromise = () => {
   return browserPromise;
 };
 
-const createScrapingWindow = (): BrowserWindow =>
-  new BrowserWindow({
+const createScrapingWindow = (): BrowserWindow => {
+  const scrapingWindow = new BrowserWindow({
     show: false,
     webPreferences: {
       nodeIntegration: false,
       contextIsolation: true,
+      sandbox: true,
+      // 独立纯内存临时会话，避免与主窗口共享 Cookie / IndexedDB / localStorage
+      partition: `scraper-${randomUUID()}`,
       // 禁用 webSecurity 以允许爬虫服务绕过 CORS 限制
       webSecurity: false,
     },
   });
+  scrapingWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  const blockUnsafeNav = (event: Electron.Event, targetUrl: string) => {
+    if (targetUrl === 'about:blank') return;
+    try {
+      assertSafeElectronFetchUrl(targetUrl);
+    } catch {
+      event.preventDefault();
+    }
+  };
+  scrapingWindow.webContents.on('will-navigate', blockUnsafeNav);
+  scrapingWindow.webContents.on('will-redirect', blockUnsafeNav);
+  return scrapingWindow;
+};
 
 const isBrowserConnectionError = (err: unknown): boolean => {
   const message = getErrorMessage(err);
@@ -713,12 +747,20 @@ async function performElectronFetch(
 }
 
 // IPC handler for electron-fetch using Puppeteer (Stealth)
-ipcMain.handle('electron-fetch', (_event, url: string, options?: ElectronFetchOptions) =>
-  performElectronFetch(url, options),
-);
+ipcMain.handle('electron-fetch', (event, url: string, options?: ElectronFetchOptions) => {
+  if (!trustedDesktopSender(event, mainWindow)) {
+    throw new Error(nativeText('native.invalidSource'));
+  }
+  const safeUrl = assertSafeElectronFetchUrl(url);
+  return performElectronFetch(safeUrl.href, options);
+});
 
 // IPC handler for saving exported settings
-ipcMain.on('export-settings-save', (_event, filePath: string, data: string) => {
+ipcMain.on('export-settings-save', (event, filePath: string, data: string) => {
+  if (!trustedDesktopSender(event, mainWindow) || !pendingExports.consume(filePath)) {
+    console.warn('[Electron] Rejected unauthorized settings export save request');
+    return;
+  }
   try {
     writeFileSync(filePath, data, 'utf-8');
     if (mainWindow) {

@@ -468,6 +468,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     permission: 'translate_and_edit',
     readOnlyHint: false,
     requiresBookStore: true,
+    serializeWritesPerBook: true,
     inputSchema: {
       type: 'object',
       properties: {
@@ -534,6 +535,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     permission: 'translate_and_edit',
     readOnlyHint: false,
     requiresBookStore: true,
+    serializeWritesPerBook: true,
     inputSchema: {
       type: 'object',
       properties: {
@@ -691,6 +693,10 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
       }
 
       if (memoryId) {
+        const existing = await MemoryService.getMemory(book.id, memoryId);
+        if (!existing) {
+          return agentMcpError('MEMORY_NOT_FOUND', `Memory not found: ${memoryId}`);
+        }
         const updated = await MemoryService.updateMemory(book.id, memoryId, content, summary);
         return { book_id: book.id, id: updated.id, action: 'updated', summary: updated.summary };
       }
@@ -755,6 +761,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     permission: 'translate_and_edit',
     readOnlyHint: false,
     requiresBookStore: true,
+    serializeWritesPerBook: true,
     inputSchema: deleteIdsSchema('term_ids', 'terms'),
     execute: (args, ctx) =>
       executeDeleteBatch(args, ctx, 'term_ids', (bookId) =>
@@ -772,6 +779,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     permission: 'translate_and_edit',
     readOnlyHint: false,
     requiresBookStore: true,
+    serializeWritesPerBook: true,
     inputSchema: deleteIdsSchema('character_ids', 'characters'),
     execute: (args, ctx) =>
       executeDeleteBatch(args, ctx, 'character_ids', (bookId) =>
@@ -864,6 +872,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     permission: 'translate_and_edit',
     readOnlyHint: false,
     requiresBookStore: true,
+    serializeWritesPerBook: true,
     inputSchema: {
       type: 'object',
       properties: {

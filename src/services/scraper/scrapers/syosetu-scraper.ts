@@ -109,14 +109,20 @@ function detectSyosetuVolumeTitle(
 }
 
 /**
- * 将 href 解析为完整 URL。支持 http / 绝对 / ./ / 相对 四种形式。
+ * 将 href 解析为同源完整 URL，拒绝跨站、内网与非 HTTP(S) 链接。
  */
-function resolveSyosetuHref(href: string, baseUrl: string): string {
-  if (href.startsWith('http')) return href;
-  if (href.startsWith('/')) return `${SyosetuScraper.BASE_URL}${href}`;
-  // ./ 或相对路径都走同一解析分支
-  const baseUrlObj = new URL(baseUrl);
-  return new URL(href, baseUrlObj.href).href;
+function resolveSyosetuHref(href: string, baseUrl: string): string | null {
+  try {
+    const baseUrlObj = new URL(baseUrl);
+    const resolved = href.startsWith('/')
+      ? new URL(href, SyosetuScraper.BASE_URL)
+      : new URL(href, baseUrlObj.href);
+    if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return null;
+    if (resolved.hostname.toLowerCase() !== baseUrlObj.hostname.toLowerCase()) return null;
+    return resolved.href;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -167,7 +173,9 @@ function parseSyosetuEpisodeList(
     const href = link.attr('href');
     const title = link.find('.episode-list__title').text().trim() || link.text().trim();
     if (!href || !title) return;
-    const chapter: SyosetuChapter = { title, url: resolveSyosetuHref(href, baseUrl) };
+    const url = resolveSyosetuHref(href, baseUrl);
+    if (!url) return;
+    const chapter: SyosetuChapter = { title, url };
     const published = normalizeEpisodeListDate(link.find('time').first().text());
     const revised = normalizeEpisodeListDate(link.find('.episode-list__revision').attr('title'));
     if (published) chapter.date = published;
@@ -193,6 +201,7 @@ function parseSyosetuChapterRow(
   if (!href || !chapterTitle || href.includes('index.html')) return null;
 
   const fullUrl = resolveSyosetuHref(href, baseUrl);
+  if (!fullUrl) return null;
   const chapter: SyosetuChapter = { title: chapterTitle, url: fullUrl };
   const dates = extractSyosetuChapterDates(cells);
   if (dates.date) chapter.date = dates.date;
@@ -249,8 +258,7 @@ export class SyosetuScraper extends BaseScraper<SyosetuNovelInfo> {
    * 从小说主页 URL 拉取 HTML 并解析为 SyosetuNovelInfo
    */
   protected override async parseNovelInfoFromUrl(novelIndexUrl: string): Promise<SyosetuNovelInfo> {
-    // syosetu.org 在浏览器环境下通过 /api/syosetu 服务器代理访问
-    const html = await this.fetchPage(novelIndexUrl, '/api/syosetu');
+    const html = await this.fetchPage(novelIndexUrl);
     return this.parseNovelInfoFromSnapshot(html, novelIndexUrl);
   }
 
@@ -579,12 +587,14 @@ export class SyosetuScraper extends BaseScraper<SyosetuNovelInfo> {
           !href.includes('search') &&
           !href.includes('rank')
         ) {
-          // 构建完整 URL
-          const fullUrl = this.resolveChapterUrl(href, baseUrl);
-          chapters.push({
-            title: text,
-            url: fullUrl,
-          });
+          // 构建并校验完整 URL
+          const fullUrl = resolveSyosetuHref(href, baseUrl);
+          if (fullUrl) {
+            chapters.push({
+              title: text,
+              url: fullUrl,
+            });
+          }
         }
       });
     }
@@ -613,33 +623,6 @@ export class SyosetuScraper extends BaseScraper<SyosetuNovelInfo> {
     }
 
     return result;
-  }
-
-  /**
-   * 将章节链接的 href 解析为完整 URL
-   * 支持四种情况：
-   * - 已是完整 URL（以 http 开头）
-   * - 绝对路径（以 / 开头），基于 BASE_URL 拼接
-   * - 显式相对路径（以 ./ 开头），基于 baseUrl 解析
-   * - 其他相对路径（如 1.html），基于 baseUrl 解析
-   */
-  private resolveChapterUrl(href: string, baseUrl: string): string {
-    if (href.startsWith('http')) {
-      // 已经是完整 URL
-      return href;
-    }
-    if (href.startsWith('/')) {
-      // 绝对路径
-      return `${SyosetuScraper.BASE_URL}${href}`;
-    }
-    if (href.startsWith('./')) {
-      // 相对路径（如 ./1.html），需要基于 baseUrl 解析
-      const baseUrlObj = new URL(baseUrl);
-      return new URL(href, baseUrlObj.href).href;
-    }
-    // 相对路径（如 1.html），需要基于 baseUrl 解析
-    const baseUrlObj = new URL(baseUrl);
-    return new URL(href, baseUrlObj.href).href;
   }
 
   /**

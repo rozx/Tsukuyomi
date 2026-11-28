@@ -15,6 +15,13 @@ export interface WindowOpenWebContents {
   setWindowOpenHandler(handler: WindowOpenHandler): void;
 }
 
+export interface NavigationWebContents {
+  on(
+    event: 'will-navigate',
+    listener: (event: { preventDefault: () => void }, url: string) => void,
+  ): void;
+}
+
 export function isExternalUrl(url: string): boolean {
   try {
     return EXTERNAL_PROTOCOLS.has(new URL(url).protocol);
@@ -34,5 +41,25 @@ export function routeNewWindowsToSystemBrowser(
       });
     }
     return { action: 'deny' };
+  });
+}
+
+/**
+ * 阻止主窗口顶层导航跳离本应用页面：允许范围之外的 http(s)/mailto 交系统浏览器打开，
+ * 其余协议与非应用目录的 file:// 一律拦截丢弃。
+ */
+export function guardMainWindowNavigation(
+  webContents: NavigationWebContents,
+  openExternal: (url: string) => Promise<void>,
+  isAllowedAppUrl: (url: string) => boolean,
+): void {
+  webContents.on('will-navigate', (event, url) => {
+    if (isAllowedAppUrl(url)) return;
+    event.preventDefault();
+    if (isExternalUrl(url)) {
+      openExternal(url).catch((error: unknown) => {
+        console.warn('[Electron] Failed to open external navigation link:', url, error);
+      });
+    }
   });
 }

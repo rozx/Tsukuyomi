@@ -34,8 +34,14 @@ export function registerElectronMcpIpc(getWindow: () => BrowserWindow | null) {
 
   ipcMain.on('agent-mcp:ready', (event: IpcMainEvent) => coordinator.handleRendererReady(event));
 
-  app.on('will-quit', () => {
-    void coordinator.dispose();
+  let isDisposingOnQuit = false;
+  app.on('will-quit', (event) => {
+    if (isDisposingOnQuit) return;
+    isDisposingOnQuit = true;
+    event.preventDefault();
+    void coordinator.dispose().finally(() => {
+      app.quit();
+    });
   });
 
   return {

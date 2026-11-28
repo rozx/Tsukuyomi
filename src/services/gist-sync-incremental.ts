@@ -37,10 +37,13 @@ import type { MessageKey } from 'src/i18n/types';
 import { translateText } from 'src/i18n/translate';
 import { LocalizedError } from 'src/utils/localized-error';
 import {
+  assertPrivateGist,
+  assertValidGistId,
   completeGistFileSnapshot,
   LEGACY_FILE_INDEX_NAME,
   LEGACY_FILE_INDEX_FORMAT,
 } from './gist-file-snapshot';
+import { isPublicHttpUrl } from './proxy-url-policy';
 
 type SyncProgress = (progress: { current: number; total: number; message: string }) => void;
 
@@ -927,9 +930,10 @@ export async function conditionalGetGist(
       revision?: string;
     }
 > {
+  const safeGistId = assertValidGistId(gistId);
   const headers = buildGistRequestHeaders(token, lastETag);
 
-  const response = await fetch(`https://api.github.com/gists/${gistId}`, {
+  const response = await fetch(`https://api.github.com/gists/${encodeURIComponent(safeGistId)}`, {
     method: 'GET',
     headers,
   });
@@ -949,14 +953,16 @@ export async function conditionalGetGist(
   }
 
   const data = (await response.json()) as {
+    public?: boolean;
     files?: Record<string, GistFileLike>;
     updated_at?: string;
     html_url?: string;
     history?: Array<{ version?: string }>;
     truncated?: boolean;
   };
+  assertPrivateGist(data);
 
-  const files = await completeGistFileSnapshot(gistId, data, filenamesForEntry);
+  const files = await completeGistFileSnapshot(safeGistId, data, filenamesForEntry);
   return buildGistDataResult({ ...data, files }, etag);
 }
 
@@ -977,6 +983,7 @@ function createFetchRaw(): (url: string) => Promise<string> {
       active++;
     }
     try {
+      if (!isPublicHttpUrl(url)) throw new Error('Blocked unsafe Gist raw_url');
       const resp = await fetch(url);
       if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
       return await resp.text();

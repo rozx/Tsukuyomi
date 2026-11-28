@@ -36,7 +36,8 @@ export interface CreateRelayLinkMonitorOptions {
 
 export function createRelayLinkMonitor(options: CreateRelayLinkMonitorOptions): RelayLinkMonitor {
   const check = options.check ?? checkRelayLink;
-  let timers: Array<ReturnType<typeof setTimeout>> = [];
+  let firstTimer: ReturnType<typeof setTimeout> | null = null;
+  let pollTimer: ReturnType<typeof setInterval> | null = null;
   let running = false;
   /** 每次停止加一：检查途中发现它变了，说明结果已经过时 */
   let generation = 0;
@@ -76,10 +77,8 @@ export function createRelayLinkMonitor(options: CreateRelayLinkMonitorOptions): 
     start: () => {
       if (running) return;
       running = true;
-      timers = [
-        setTimeout(runScheduledCheck, RELAY_LINK_FIRST_CHECK_MS),
-        setInterval(runScheduledCheck, RELAY_LINK_POLL_MS),
-      ];
+      firstTimer = setTimeout(runScheduledCheck, RELAY_LINK_FIRST_CHECK_MS);
+      pollTimer = setInterval(runScheduledCheck, RELAY_LINK_POLL_MS);
     },
     stop: () => {
       if (!running) return;
@@ -88,8 +87,14 @@ export function createRelayLinkMonitor(options: CreateRelayLinkMonitorOptions): 
       relaySeen = false;
       // 还没返回的检查已经作废，重新开始后不等它
       inFlight = null;
-      for (const timer of timers) clearTimeout(timer);
-      timers = [];
+      if (firstTimer !== null) {
+        clearTimeout(firstTimer);
+        firstTimer = null;
+      }
+      if (pollTimer !== null) {
+        clearInterval(pollTimer);
+        pollTimer = null;
+      }
       options.onChange?.(null);
     },
     checkNow: runCheck,

@@ -149,7 +149,8 @@ export default {
       title: 'Proxy settings',
       description: 'Configure CORS proxy servers for scraping and AI requests in the web app',
       enable: 'Enable proxy',
-      enableHint: 'When enabled, scrapers and web tools use the proxy server to access pages',
+      enableHint:
+        'When enabled, scrapers, web tools, and AI model requests with CORS proxy enabled (including API keys) are routed through the selected proxy server. Only use a trusted proxy.',
       select: 'Choose a proxy service',
       url: 'Proxy URL',
       list: 'Proxy list',
@@ -268,7 +269,8 @@ export default {
       preparingBadge: 'Preparing to restart and update',
       unavailableNow: 'Cannot update right now',
       restartPending: 'Preparing to restart for an update. Try again later',
-      pendingWork: 'Some actions or saves have not finished. Try again later. If translation tasks are running, pause the task queue or stop all tasks in the task center first',
+      pendingWork:
+        'Some actions or saves have not finished. Try again later. If translation tasks are running, pause the task queue or stop all tasks in the task center first',
       interrupted: 'New work started during preparation. Try again later',
     },
     backup: {

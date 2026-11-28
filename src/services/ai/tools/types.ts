@@ -196,6 +196,8 @@ export interface ToolContext {
    * - false/undefined: 禁用校验（默认）
    */
   enableOriginalTextValidation?: boolean;
+  /** 可选取消信号，供网络请求类工具透传并在任务取消时中止 */
+  signal?: AbortSignal;
 }
 
 export type ToolHandler = (

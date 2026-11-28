@@ -275,4 +275,53 @@ describe('Electron MCP IPC Coordinator', () => {
 
     await coordinator.handleStop(event);
   });
+
+  it('非可信来源调用启停与更新配置时不泄露真实运行状态与端口，且限制最大并发挂起数', async () => {
+    const fakeWindow = {
+      isDestroyed: () => false,
+      webContents: { isLoading: () => false, send: vi.fn() },
+    };
+    const coordinator = createElectronMcpCoordinator({
+      getWindow: () => fakeWindow as never,
+      isTrusted: (event) => (event as { trusted?: boolean }).trusted === true,
+      version: '0.19.2',
+      defaultTimeoutMs: 2000,
+      maxPendingRequests: 2,
+    });
+
+    const trustedEvent = { trusted: true } as never;
+    const untrustedEvent = { trusted: false } as never;
+    const running = await coordinator.handleStart(trustedEvent, {
+      port: 0,
+      authToken: 'secret-tok',
+    });
+    expect(running.state).toBe('running');
+    expect(running.port).toBeGreaterThan(0);
+
+    // 非可信来源调用任何管理 IPC 都返回脱敏 stopped 状态
+    const redacted = { state: 'stopped', port: null, error: null };
+    expect(await coordinator.handleStart(untrustedEvent, { port: 0, authToken: 'x' })).toEqual(
+      redacted,
+    );
+    expect(await coordinator.handleStop(untrustedEvent)).toEqual(redacted);
+    expect(
+      await coordinator.handleUpdateConfig(untrustedEvent, { port: 0, authToken: 'x' }),
+    ).toEqual(redacted);
+    expect(coordinator.handleGetStatus(untrustedEvent)).toEqual(redacted);
+
+    // 真实服务仍处于运行状态
+    expect(coordinator.handleGetStatus(trustedEvent)).toEqual(running);
+
+    // 超过 maxPendingRequests=2 的并发请求立即拒绝
+    coordinator.handleRendererReady(trustedEvent);
+    const p1 = coordinator.dispatchToRenderer('tools/list', {});
+    const p2 = coordinator.dispatchToRenderer('tools/list', {});
+    await expect(coordinator.dispatchToRenderer('tools/list', {})).rejects.toThrow(
+      /concurrent|too many/i,
+    );
+
+    await coordinator.dispose();
+    await expect(p1).rejects.toThrow();
+    await expect(p2).rejects.toThrow();
+  });
 });

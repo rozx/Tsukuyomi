@@ -16,6 +16,12 @@ import {
 
 const DEFAULT_TIMEOUT_MS = 60_000;
 const LONG_OPERATION_TIMEOUT_MS = 180_000;
+const DEFAULT_MAX_PENDING_REQUESTS = 64;
+const UNTRUSTED_SERVER_STATUS: DesktopMcpServerStatus = {
+  state: 'stopped',
+  port: null,
+  error: null,
+};
 const LONG_OPERATION_TOOLS = new Set<string>(DESKTOP_MCP_LONG_OPERATION_TOOLS);
 
 interface PendingRequest {
@@ -30,6 +36,7 @@ export interface CreateElectronMcpCoordinatorOptions {
   version: string;
   defaultTimeoutMs?: number;
   longTimeoutMs?: number;
+  maxPendingRequests?: number;
   createServer?: typeof createElectronMcpServer;
 }
 
@@ -62,6 +69,7 @@ export function createElectronMcpCoordinator(
 ): ElectronMcpCoordinator {
   const defaultTimeout = options.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS;
   const longTimeout = options.longTimeoutMs ?? LONG_OPERATION_TIMEOUT_MS;
+  const maxPendingRequests = options.maxPendingRequests ?? DEFAULT_MAX_PENDING_REQUESTS;
   const pending = new Map<string, PendingRequest>();
   // 页面加载完成不代表 boot 已注册请求监听；只有收到可信就绪信号后才转发
   let rendererReady = false;
@@ -94,6 +102,9 @@ export function createElectronMcpCoordinator(
     }
     if (!rendererReady) {
       return Promise.reject(new McpJsonRpcError(-32002, 'Renderer is not ready yet.', 200));
+    }
+    if (pending.size >= maxPendingRequests) {
+      return Promise.reject(new McpJsonRpcError(-32002, 'Too many concurrent MCP requests.', 200));
     }
 
     const requestId = randomUUID();
@@ -140,14 +151,14 @@ export function createElectronMcpCoordinator(
     config: DesktopMcpStartConfig,
   ): Promise<DesktopMcpServerStatus> => {
     if (!options.isTrusted(event, options.getWindow())) {
-      return server.getStatus();
+      return { ...UNTRUSTED_SERVER_STATUS };
     }
     return server.start(config);
   };
 
   const handleStop = async (event: IpcMainInvokeEvent): Promise<DesktopMcpServerStatus> => {
     if (!options.isTrusted(event, options.getWindow())) {
-      return server.getStatus();
+      return { ...UNTRUSTED_SERVER_STATUS };
     }
     rejectAllPending('Local MCP server stopped.');
     return server.stop();
@@ -158,7 +169,7 @@ export function createElectronMcpCoordinator(
     config: DesktopMcpStartConfig,
   ): Promise<DesktopMcpServerStatus> => {
     if (!options.isTrusted(event, options.getWindow())) {
-      return server.getStatus();
+      return { ...UNTRUSTED_SERVER_STATUS };
     }
     // 是否需要重启由服务在轮到这次更新时决定：这里按调用那一刻的状态判断的话，
     // 服务还在启动时会拿到过时的状态，端口变化也会被忽略
@@ -167,7 +178,7 @@ export function createElectronMcpCoordinator(
 
   const handleGetStatus = (event: IpcMainInvokeEvent): DesktopMcpServerStatus => {
     if (!options.isTrusted(event, options.getWindow())) {
-      return { state: 'stopped', port: null, error: null };
+      return { ...UNTRUSTED_SERVER_STATUS };
     }
     return server.getStatus();
   };

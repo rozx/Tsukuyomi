@@ -2,7 +2,12 @@ import { translateText } from 'src/i18n/translate';
 import type { MessageKey } from 'src/i18n/types';
 import { useI18n } from 'vue-i18n';
 import { resolveAppLocale } from 'src/models/locale';
-import { HelpService, parseHelpHeading, resolveHelpSection } from 'src/services/help-service';
+import {
+  escapeHelpHtmlAttr,
+  HelpService,
+  parseHelpHeading,
+  resolveHelpSection,
+} from 'src/services/help-service';
 import {
   ref,
   onMounted,
@@ -140,11 +145,15 @@ function createHelpPageContext() {
   renderer.link = (token: Token) => {
     if (token.type !== 'link') return '';
     const linkToken = token as Token & { href: string; title?: string; text: string };
-    const href = linkToken.href;
-    const title = linkToken.title || '';
+    const href = escapeHelpHtmlAttr(linkToken.href);
+    const title = escapeHelpHtmlAttr(linkToken.title || '');
     const text = linkToken.text;
 
-    if (href.startsWith('./') || href.startsWith('../') || href.startsWith('#')) {
+    if (
+      linkToken.href.startsWith('./') ||
+      linkToken.href.startsWith('../') ||
+      linkToken.href.startsWith('#')
+    ) {
       return `<a href="${href}" class="doc-link" data-href="${href}">${text}</a>`;
     }
 
@@ -306,7 +315,7 @@ function createHelpPageContext() {
       if (!current()) return;
       currentDoc.value = resource.doc;
       toc.value = resource.headings.filter((heading) => heading.level >= 1 && heading.level <= 4);
-      content.value = DOMPurify.sanitize(html, { ADD_ATTR: ['data-href'] });
+      content.value = DOMPurify.sanitize(html, { ADD_ATTR: ['data-href', 'target'] });
       loadedKey = key;
       await nextTick();
       if (!current()) return;

@@ -7,7 +7,10 @@ import {
   ANTHROPIC_VERSION,
   anthropicHeaders,
 } from 'src/services/ai/providers/ai-sdk/anthropic';
+import { sanitizeSensitiveText } from 'src/services/ai/providers/ai-sdk/errors';
 import { LocalizedError } from 'src/utils/localized-error';
+
+const MAX_ANTHROPIC_MODEL_PAGES = 20;
 
 type ListConfig = Pick<
   AIServiceConfig,
@@ -28,7 +31,7 @@ interface AnthropicModelPage {
 async function listFailed(response: Response): Promise<never> {
   throw new LocalizedError('AI_MODEL_LIST_FAILED', 'settingsUi.models.errors.modelListFailed', {
     status: response.status,
-    detail: await response.text(),
+    detail: sanitizeSensitiveText(await response.text()),
   });
 }
 
@@ -37,8 +40,9 @@ async function listAnthropicModels(config: ListConfig): Promise<ModelInfo[]> {
   const base = normalizeBaseUrl(config.baseUrl, ANTHROPIC_BASE_URL);
   const fetch = createProxyFetch(config.useCorsProxy);
   const models: ModelInfo[] = [];
+  const seenCursors = new Set<string>();
   let after: string | null | undefined;
-  do {
+  for (let pageIndex = 0; pageIndex < MAX_ANTHROPIC_MODEL_PAGES; pageIndex++) {
     const response = await fetch(
       `${base}/models?limit=1000${after ? `&after_id=${encodeURIComponent(after)}` : ''}`,
       {
@@ -62,49 +66,47 @@ async function listAnthropicModels(config: ListConfig): Promise<ModelInfo[]> {
         ...(model.max_tokens ? { maxOutputTokens: model.max_tokens } : {}),
       });
     }
-    after = page.has_more ? page.last_id : undefined;
-  } while (after);
+    const nextCursor = page.has_more && page.last_id ? page.last_id : undefined;
+    if (!nextCursor || seenCursors.has(nextCursor)) break;
+    seenCursors.add(nextCursor);
+    after = nextCursor;
+  }
   return models;
 }
 
 export async function listModels(provider: AIProvider, config: ListConfig): Promise<ModelInfo[]> {
   if (provider === 'anthropic') return listAnthropicModels(config);
-  try {
-    const base = (config.baseUrl?.trim() || 'https://generativelanguage.googleapis.com').replace(
-      /\/+$/,
-      '',
-    );
-    const url =
-      provider === 'openai'
-        ? `${normalizeBaseUrl(config.baseUrl)}/models`
-        : `${base}/v1beta/models?key=${encodeURIComponent(config.apiKey)}`;
-    const response = await createProxyFetch(config.useCorsProxy)(url, {
-      headers: {
-        'Content-Type': 'application/json',
-        ...(provider === 'openai' ? { Authorization: `Bearer ${config.apiKey}` } : {}),
-        ...config.customHeaders,
-      },
-      ...(config.signal ? { signal: config.signal } : {}),
-    });
-    if (!response.ok) await listFailed(response);
-    const data = (await response.json()) as ModelList;
-    if (provider === 'openai')
-      return (data.data ?? []).map((model) => ({
-        id: model.id,
-        name: model.id,
-        displayName: model.id,
-        ...(model.owned_by ? { ownedBy: model.owned_by } : {}),
-      }));
-    return (data.models ?? [])
-      .filter((model) => model.supportedGenerationMethods?.includes('generateContent'))
-      .map((model) => ({
-        id: model.name.replace(/^models\//, ''),
-        name: model.name.replace(/^models\//, ''),
-        displayName: model.displayName || model.name.replace(/^models\//, ''),
-        ownedBy: 'Google',
-      }));
-  } catch (error) {
-    if (provider === 'gemini') return [];
-    throw error;
-  }
+  const base = (config.baseUrl?.trim() || 'https://generativelanguage.googleapis.com').replace(
+    /\/+$/,
+    '',
+  );
+  const url =
+    provider === 'openai' ? `${normalizeBaseUrl(config.baseUrl)}/models` : `${base}/v1beta/models`;
+  const response = await createProxyFetch(config.useCorsProxy)(url, {
+    headers: {
+      'Content-Type': 'application/json',
+      ...(provider === 'openai'
+        ? { Authorization: `Bearer ${config.apiKey}` }
+        : { 'x-goog-api-key': config.apiKey }),
+      ...config.customHeaders,
+    },
+    ...(config.signal ? { signal: config.signal } : {}),
+  });
+  if (!response.ok) await listFailed(response);
+  const data = (await response.json()) as ModelList;
+  if (provider === 'openai')
+    return (data.data ?? []).map((model) => ({
+      id: model.id,
+      name: model.id,
+      displayName: model.id,
+      ...(model.owned_by ? { ownedBy: model.owned_by } : {}),
+    }));
+  return (data.models ?? [])
+    .filter((model) => model.supportedGenerationMethods?.includes('generateContent'))
+    .map((model) => ({
+      id: model.name.replace(/^models\//, ''),
+      name: model.name.replace(/^models\//, ''),
+      displayName: model.displayName || model.name.replace(/^models\//, ''),
+      ownedBy: 'Google',
+    }));
 }

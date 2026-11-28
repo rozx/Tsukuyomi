@@ -27,6 +27,10 @@ export interface HandleToolCallOptions {
   submittedParagraphIds?: Set<string>;
   accumulatedParagraphs?: Map<string, string>;
   enableOriginalTextValidation?: boolean;
+  /** 可选工具白名单；提供时仅放行白名单内的工具调用 */
+  allowedToolNames?: ReadonlySet<string>;
+  /** 可选取消信号，供工具执行过程感知任务取消 */
+  signal?: AbortSignal;
 }
 
 function truncate(text: string, maxLength: number): string {
@@ -41,6 +45,17 @@ function previewForLog(value: unknown, maxLength = ARGS_PREVIEW_LIMIT): string {
   return truncate(str, maxLength);
 }
 
+function ensurePlainArgumentObject(parsed: unknown, functionName: string): Record<string, unknown> {
+  if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+    return parsed as Record<string, unknown>;
+  }
+  const errorMsg = agentText('aiToolFeedback.parseFailed', {
+    detail: 'Tool arguments must be a JSON object',
+  });
+  console.error(`[ToolRegistry] ❌ 工具参数不是 JSON 对象 [${functionName}]:`, parsed);
+  throw Object.assign(new Error(errorMsg), { code: 'TOOL_ARGUMENTS_INVALID' });
+}
+
 /**
  * 解析工具参数；JSON.parse 失败时尝试 jsonrepair 修复常见格式问题。
  */
@@ -51,8 +66,9 @@ function parseToolCallArguments(rawArgs: string, functionName: string): Record<s
     return {};
   }
   try {
-    return JSON.parse(rawArgs);
+    return ensurePlainArgumentObject(JSON.parse(rawArgs), functionName);
   } catch (e) {
+    if ((e as { code?: string })?.code === 'TOOL_ARGUMENTS_INVALID') throw e;
     // 截断检测：完整的工具参数必然是以 '}' 结尾的 JSON 对象。
     // 长输出（如整段译文）撞到模型输出 token 上限时，流式拼接的参数会在中途被切断；
     // jsonrepair 会把这种残缺 JSON“补全”成语法合法但内容缺失的对象（例如半截译文），
@@ -69,9 +85,9 @@ function parseToolCallArguments(rawArgs: string, functionName: string): Record<s
     }
     try {
       const repairedJson = jsonrepair(rawArgs);
-      const parsed = JSON.parse(repairedJson);
+      const parsed: unknown = JSON.parse(repairedJson);
       console.log(`[ToolRegistry] 🔧 使用 jsonrepair 修复了格式错误的 JSON [${functionName}]`);
-      return parsed;
+      return ensurePlainArgumentObject(parsed, functionName);
     } catch {
       const errorMsg = agentText('aiToolFeedback.parseFailed', {
         detail: e instanceof Error ? e.message : String(e),
@@ -114,6 +130,7 @@ const TRUTHY_CONTEXT_FIELDS = [
   'aiProcessingStore',
   'submittedParagraphIds',
   'accumulatedParagraphs',
+  'signal',
 ] as const;
 
 /**

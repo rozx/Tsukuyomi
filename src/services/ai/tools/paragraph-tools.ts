@@ -29,6 +29,7 @@ import {
   isEmptyOrSymbolOnly,
 } from 'src/utils/text-utils';
 import { UniqueIdGenerator } from 'src/utils/id-generator';
+import { validateSafeRegexPattern } from 'src/services/library-query/paragraph-scan';
 import type { Translation, Chapter, Novel, Volume, Paragraph } from 'src/models/novel';
 import type {
   ToolDefinition,
@@ -1255,7 +1256,8 @@ export const paragraphTools: ToolDefinition[] = [
             return JSON.stringify({
               success: true,
               message: agentText('aiParagraphFeedback.noVolumes'),
-              replaced_count: 0,
+              paragraphs: [],
+              count: 0,
             });
           }
         }
@@ -1339,27 +1341,34 @@ export const paragraphTools: ToolDefinition[] = [
 
       const book = resolveBookOrThrow(bookId);
 
-      // 验证正则表达式是否有效
+      // 验证正则表达式是否安全且有效（防主线程 ReDoS）
+      const trimmedPattern = regex_pattern.trim();
       try {
-        new RegExp(regex_pattern.trim());
+        validateSafeRegexPattern(trimmedPattern);
+        new RegExp(trimmedPattern);
       } catch (error) {
         return toolErrorJson('PARAGRAPH_REGEX_INVALID', 'aiParagraphFeedback.regexInvalid', {
           detail: error instanceof Error ? error.message : String(error),
         });
       }
 
+      const safeMaxParagraphs = Math.min(
+        Math.max(1, Number.isFinite(max_paragraphs) ? Math.trunc(max_paragraphs) : 1),
+        200,
+      );
+
       // 报告读取操作
       emitParagraphReadAction(onAction, 'search_paragraphs_by_regex', {
-        regex_pattern: regex_pattern.trim(),
+        regex_pattern: trimmedPattern,
         ...(chapter_id ? { chapter_id } : {}),
       });
 
       // 使用优化的异步方法，按需加载章节内容
       const results = await ChapterService.searchParagraphsByRegexAsync(
         book,
-        regex_pattern.trim(),
+        trimmedPattern,
         chapter_id || undefined,
-        max_paragraphs,
+        safeMaxParagraphs,
         only_with_translation,
         search_in_translation,
         language,

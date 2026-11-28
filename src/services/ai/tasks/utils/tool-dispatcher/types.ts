@@ -29,7 +29,11 @@ export interface ToolHandlerContext {
     toolCall: AIToolCall,
     toolResultContent: string,
   ) => Promise<void>;
-  collectPlanningInfo: (toolName: string, content: string, toolCall: AIToolCall) => boolean;
+  collectPlanningInfo: (
+    toolName: string,
+    content: string,
+    toolCall: AIToolCall,
+  ) => ChatMessage | undefined;
   executeToolCall: (toolCall: AIToolCall, toolName: string) => Promise<AIToolCallResult>;
   incrementWorkingRejectedWriteCount: () => void;
   logLabel: string;

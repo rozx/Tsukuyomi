@@ -71,90 +71,127 @@ export interface ParagraphSearchHit {
 
 /** 正则表达式的长度上限 */
 const MAX_PATTERN_LENGTH = 300;
-/** 不定次数的重复（* + {n,} {n,m}）最多出现几处：没有分组的一长串 a*a*a*… 同样会大量回溯 */
-const MAX_VARIABLE_QUANTIFIERS = 6;
+/** 不定次数的开放重复（* + {n,} {n,m}）最多出现几处：防止多项式回溯 */
+const MAX_VARIABLE_QUANTIFIERS = 4;
 
 /** 读出 pos 处的重复次数写法（* + ? {n} {n,} {n,m}）；不是的话返回 null */
 function readQuantifier(
   source: string,
   pos: number,
-): { length: number; repeats: boolean; variable: boolean } | null {
+): { length: number; repeats: boolean; variable: boolean; optional: boolean } | null {
   const lazy = (length: number) => (source[pos + length] === '?' ? length + 1 : length);
   const ch = source[pos];
-  if (ch === '*' || ch === '+') return { length: lazy(1), repeats: true, variable: true };
-  if (ch === '?') return { length: lazy(1), repeats: false, variable: false };
+  if (ch === '*' || ch === '+')
+    return { length: lazy(1), repeats: true, variable: true, optional: false };
+  if (ch === '?') return { length: lazy(1), repeats: false, variable: false, optional: true };
   const braces = /^\{(\d+)(,(\d*))?\}/.exec(source.slice(pos));
   if (!braces) return null;
   const min = Number(braces[1]);
   const max = braces[2] === undefined ? min : braces[3] === '' ? Infinity : Number(braces[3]);
-  return { length: lazy(braces[0].length), repeats: max > 1, variable: max !== min };
+  return {
+    length: lazy(braces[0].length),
+    repeats: max > 1,
+    variable: max !== min,
+    optional: false,
+  };
+}
+
+interface RepetitionScanState {
+  variableCount: number;
+  groups: Array<{ hasBacktrackRisk: boolean }>;
+  inClass: boolean;
+}
+
+function markTopGroupRisk(state: RepetitionScanState): void {
+  const top = state.groups[state.groups.length - 1];
+  if (top) top.hasBacktrackRisk = true;
+}
+
+function stepCloseGroup(
+  source: string,
+  pos: number,
+  state: RepetitionScanState,
+): { nextPos: number; nested: boolean } {
+  const innerRisk = state.groups.pop()?.hasBacktrackRisk ?? false;
+  const quantifier = readQuantifier(source, pos + 1);
+  if (innerRisk && quantifier?.repeats) return { nextPos: pos + 1, nested: true };
+  if (quantifier?.variable) state.variableCount += 1;
+  if (innerRisk || quantifier?.variable || quantifier?.optional) markTopGroupRisk(state);
+  return { nextPos: pos + 1 + (quantifier?.length ?? 0), nested: false };
+}
+
+function stepPlainToken(source: string, pos: number, state: RepetitionScanState): number {
+  const quantifier = readQuantifier(source, pos);
+  if (quantifier?.variable) {
+    state.variableCount += 1;
+    markTopGroupRisk(state);
+  } else if (quantifier?.optional) {
+    markTopGroupRisk(state);
+  }
+  return pos + (quantifier?.length ?? 1);
 }
 
 /**
  * 找出可能大量回溯的写法：
- * - nested：被重复的分组里又有不定次数的重复，如 (a+)+、(x*)*、(.*a){12}
- * - variableCount：不定次数的重复一共出现了几处
- * 遇到不匹配的文本时这类写法的回溯次数增长极快，同步执行会让整个页面卡死。
- * 只识别这两种常见写法，不保证拦住所有耗时的表达式。
+ * - nested：被重复的分组里包含不定次数/可选重复（如 (a+)+、(a?){25}）或交替分支（如 (a|a)+）
+ * - variableCount：开放式重复（* / + / {n,} / {n,m}）一共出现了几处
  */
 function inspectRepetition(source: string): { nested: boolean; variableCount: number } {
-  let variableCount = 0;
-  /** 各层分组里是否已经出现不定次数的重复 */
-  const groups: boolean[] = [];
-  const markVariable = (): void => {
-    if (groups.length > 0) groups[groups.length - 1] = true;
-  };
-  let inClass = false;
+  const state: RepetitionScanState = { variableCount: 0, groups: [], inClass: false };
   for (let i = 0; i < source.length; ) {
     const ch = source[i];
     if (ch === '\\') {
       i += 2;
-    } else if (inClass) {
-      inClass = ch !== ']';
+      continue;
+    }
+    if (state.inClass) {
+      state.inClass = ch !== ']';
       i += 1;
-    } else if (ch === '[') {
-      inClass = true;
+      continue;
+    }
+    if (ch === '[') {
+      state.inClass = true;
       i += 1;
     } else if (ch === '(') {
-      groups.push(false);
+      state.groups.push({ hasBacktrackRisk: false });
+      i += 1;
+    } else if (ch === '|') {
+      markTopGroupRisk(state);
       i += 1;
     } else if (ch === ')') {
-      const innerVariable = groups.pop() ?? false;
-      const quantifier = readQuantifier(source, i + 1);
-      if (innerVariable && quantifier?.repeats) return { nested: true, variableCount };
-      if (quantifier?.variable) variableCount += 1;
-      if (innerVariable || quantifier?.variable) markVariable();
-      i += 1 + (quantifier?.length ?? 0);
+      const step = stepCloseGroup(source, i, state);
+      if (step.nested) return { nested: true, variableCount: state.variableCount };
+      i = step.nextPos;
     } else {
-      const quantifier = readQuantifier(source, i);
-      if (quantifier?.variable) {
-        variableCount += 1;
-        markVariable();
-      }
-      i += quantifier?.length ?? 1;
+      i = stepPlainToken(source, i, state);
     }
   }
-  return { nested: false, variableCount };
+  return { nested: false, variableCount: state.variableCount };
+}
+
+/** 校验用户/模型提供的正则表达式是否安全（防主线程 ReDoS） */
+export function validateSafeRegexPattern(source: string): void {
+  if (source.length > MAX_PATTERN_LENGTH) {
+    throw new InvalidSearchPatternError(
+      `the pattern is longer than ${MAX_PATTERN_LENGTH} characters`,
+    );
+  }
+  const repetition = inspectRepetition(source);
+  if (repetition.nested) {
+    throw new InvalidSearchPatternError(
+      'a repeated group that itself contains alternation or repetition (such as "(a+)+", "(a|a)+", or "(a?){25}") can freeze the app; rewrite the pattern without nested backtracking',
+    );
+  }
+  if (repetition.variableCount > MAX_VARIABLE_QUANTIFIERS) {
+    throw new InvalidSearchPatternError(
+      `more than ${MAX_VARIABLE_QUANTIFIERS} open-ended repetitions (* / + / {n,}) in one pattern can freeze the app; split it into simpler searches`,
+    );
+  }
 }
 
 function compileExactMatcher(query: ParagraphSearchQuery): (text: string) => boolean {
   if (query.regex) {
-    if (query.query.length > MAX_PATTERN_LENGTH) {
-      throw new InvalidSearchPatternError(
-        `the pattern is longer than ${MAX_PATTERN_LENGTH} characters`,
-      );
-    }
-    const repetition = inspectRepetition(query.query);
-    if (repetition.nested) {
-      throw new InvalidSearchPatternError(
-        'a repeated group that itself contains * / + / {n,} (such as "(a+)+") can freeze the app; rewrite the pattern without nested repetition',
-      );
-    }
-    if (repetition.variableCount > MAX_VARIABLE_QUANTIFIERS) {
-      throw new InvalidSearchPatternError(
-        `more than ${MAX_VARIABLE_QUANTIFIERS} open-ended repetitions (* / + / {n,}) in one pattern can freeze the app; split it into simpler searches`,
-      );
-    }
+    validateSafeRegexPattern(query.query);
     try {
       const pattern = new RegExp(query.query, query.caseSensitive ? '' : 'i');
       return (text) => pattern.test(text);

@@ -5,6 +5,7 @@
  */
 
 import { ProxyService } from 'src/services/proxy-service';
+import { isPublicHttpUrl } from 'src/services/proxy-url-policy';
 import type { AppLocale } from 'src/models/locale';
 import { LocalizedError } from 'src/utils/localized-error';
 
@@ -112,11 +113,12 @@ export class ImageUploadService {
     locale: AppLocale,
   ): UploadResult {
     const imageUrl = result.data?.url;
-    if (!imageUrl) {
+    if (!imageUrl || !isPublicHttpUrl(imageUrl)) {
       console.error('上传响应:', result);
       throw new LocalizedError('IMAGE_URL_MISSING', 'coverUi.missingImageUrl', {}, locale);
     }
-    const deleteUrl = result.data?.delete_url;
+    const rawDeleteUrl = result.data?.delete_url;
+    const deleteUrl = rawDeleteUrl && isPublicHttpUrl(rawDeleteUrl) ? rawDeleteUrl : undefined;
     if (import.meta.env.DEV) {
       if (deleteUrl) console.log('找到删除 URL:', deleteUrl);
       else console.debug('未找到删除 URL，完整响应:', result);
@@ -164,7 +166,7 @@ export class ImageUploadService {
    * @throws {Error} 如果删除失败
    */
   static async deleteImage(deleteUrl: string, locale: AppLocale = 'zh-CN'): Promise<void> {
-    if (!deleteUrl) {
+    if (!deleteUrl || !isPublicHttpUrl(deleteUrl)) {
       throw new LocalizedError(
         'IMAGE_DELETE_URL_REQUIRED',
         'coverUi.deleteUrlRequired',

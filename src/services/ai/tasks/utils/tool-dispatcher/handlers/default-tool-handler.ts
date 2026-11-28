@@ -22,12 +22,15 @@ export function createDefaultToolHandler(): ToolHandler {
 
       await context.handleBatchExtraction(toolName, toolCall, toolResultContent);
 
-      const alreadyHandled = context.collectPlanningInfo(toolName, toolResultContent, toolCall);
-      if (alreadyHandled) {
-        return applyPendingMessage({}, pendingUserMessage);
-      }
-
-      return applyPendingMessage({ toolMessage }, pendingUserMessage);
+      const overrideToolMessage = context.collectPlanningInfo(
+        toolName,
+        toolResultContent,
+        toolCall,
+      );
+      return applyPendingMessage(
+        { toolMessage: overrideToolMessage ?? toolMessage },
+        pendingUserMessage,
+      );
     },
   };
 }

@@ -1,5 +1,5 @@
-function isLocalHostname(hostname: string): boolean {
-  let host = hostname.replace(/\.$/, '');
+export function isLocalHostname(hostname: string): boolean {
+  let host = hostname.trim().toLowerCase().replace(/\.$/, '');
   // URL 会把 IPv4 映射的 IPv6 地址规范化为十六进制，统一还原后判断网段。
   const mapped = /^\[::ffff:([\da-f]+):([\da-f]+)\]$/i.exec(host);
   if (mapped) {
@@ -11,12 +11,27 @@ function isLocalHostname(hostname: string): boolean {
     host === 'localhost' ||
     host.endsWith('.localhost') ||
     host.endsWith('.local') ||
-    host === '0.0.0.0' ||
     host === '[::1]' ||
     host === '[::]' ||
-    /^(?:10\.|127\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(host) ||
+    /^(?:0\.|10\.|127\.|192\.168\.|169\.254\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(
+      host,
+    ) ||
     /^\[(?:f[cd][\da-f]{2}|fe[89ab][\da-f]):/i.test(host)
   );
+}
+
+/** 仅放行公网 HTTP / HTTPS 目标（排除本地回环、私网、CGNAT 及非 HTTP 协议） */
+export function isPublicHttpUrl(url: string): boolean {
+  try {
+    const target = new URL(url);
+    return (
+      (target.protocol === 'http:' || target.protocol === 'https:') &&
+      Boolean(target.hostname) &&
+      !isLocalHostname(target.hostname)
+    );
+  } catch {
+    return false;
+  }
 }
 
 /** 同源请求无需代理；本机与局域网目标必须由当前设备访问，不能交给远端服务器。 */

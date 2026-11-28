@@ -50,3 +50,11 @@ yarn-error.log*
 # TypeScript incremental build info
 tsconfig.tsbuildinfo
 coverage/
+
+# Local AI agent tool states & worktrees
+.claude/settings.local.json
+.claude/worktrees/
+.kilo/
+.orca/
+.pi/
+.agentic-tools-mcp/

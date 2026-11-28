@@ -19,7 +19,7 @@ export default defineConfigWithVueTs(
     // 各自带独立的 .git。其中的 .ts/.vue 文件未被项目 tsconfig 包含，启用 type-checked
     // lint 会报 "parserOptions.project" 错误——整目录忽略即可。
     // `public/webmcp-relay/*` 是随应用分发的第三方构建产物（@mcp-b/webmcp-local-relay），不参与 lint。
-    ignores: ['.kilo/**', '.claude/**', 'public/webmcp-relay/**'],
+    ignores: ['.kilo/**', '.claude/**', '.orca/**', '.pi/**', 'public/webmcp-relay/**'],
   },
 
   pluginQuasar.configs.recommended(),
@@ -104,7 +104,10 @@ export default defineConfigWithVueTs(
     // add your custom rules here
     rules: {
       'prefer-promise-reject-errors': 'off',
-      '@typescript-eslint/no-unused-vars': ['warn'],
+      '@typescript-eslint/no-unused-vars': [
+        'warn',
+        { argsIgnorePattern: '^_', varsIgnorePattern: '^_' },
+      ],
       '@typescript-eslint/no-misused-promises': 'warn',
       '@typescript-eslint/no-unnecessary-type-assertion': 'warn',
       '@typescript-eslint/no-explicit-any': 'warn',

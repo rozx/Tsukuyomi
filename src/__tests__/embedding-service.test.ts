@@ -168,6 +168,36 @@ describe('EmbeddingService - 懒加载与状态', () => {
     }
   });
 
+  test('初始化进入重试退避等待时，调用 reload 可立即打断等待并重新初始化', async () => {
+    vi.useFakeTimers();
+    let attempts = 0;
+    const firstFailed = Promise.withResolvers<void>();
+    mockPipelineFactory = () => {
+      attempts += 1;
+      if (attempts === 1) {
+        firstFailed.resolve();
+        return Promise.reject(new Error('首次网络错误'));
+      }
+      return Promise.resolve(() => fakePooledOutput(1, 0.5));
+    };
+    try {
+      const firstInit = EmbeddingService.init();
+      await firstFailed.promise;
+      // 让 catch 分支进入退避等待
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(attempts).toBe(1);
+
+      // 不推进 3s 定时器，直接 reload 必须立即打断退避并完成第二次初始化
+      await EmbeddingService.reload();
+      await firstInit;
+      expect(attempts).toBe(2);
+      expect(EmbeddingService.isReady()).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   test('单条与批量查询共享正在计算及已完成的向量，文档推理独立', async () => {
     const entered = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();

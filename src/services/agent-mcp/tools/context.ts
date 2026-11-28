@@ -21,6 +21,8 @@ import {
 
 /** 页面上划选的文字最多带回的长度 */
 const MAX_SELECTED_TEXT_LENGTH = 2000;
+/** 这些页面可能展示 API 密钥、同步令牌或 MCP 认证令牌，不向外部 Agent 暴露页面划选文本 */
+const SENSITIVE_SELECTION_PAGES = new Set<AppPage['kind']>(['agent_mcp', 'settings', 'ai_models']);
 
 type AppPage =
   | { kind: 'unknown'; path: string | null }
@@ -163,14 +165,17 @@ export const agentMcpContextTools: AgentMcpToolSpec[] = [
         contextStore.hoveredParagraphId,
       );
 
+      const page = describeAppPage(ctx.getCurrentPath?.() ?? null);
+      const selectedText = SENSITIVE_SELECTION_PAGES.has(page.kind) ? null : readSelectedText();
+
       return {
-        page: describeAppPage(ctx.getCurrentPath?.() ?? null),
+        page,
         current_book_id: contextStore.currentBookId,
         current_book_title: currentBook?.title ?? null,
         current_chapter_id: contextStore.currentChapterId,
         ...openChapter,
         selected_paragraph_id: contextStore.selectedParagraphId,
-        selected_text: readSelectedText(),
+        selected_text: selectedText,
         ui_locale: settingsStore.uiLocale,
         // 与快速上手指南开头的版本对比，可以发现保存的指南已经过期
         app_version: APP_VERSION,

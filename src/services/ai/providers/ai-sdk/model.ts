@@ -14,6 +14,8 @@ import {
   anthropicOptions,
 } from 'src/services/ai/providers/ai-sdk/anthropic';
 
+const DEFAULT_PROVIDER_TIMEOUT_MS = 120_000;
+
 export function createModel(
   provider: AIProvider,
   config: AIServiceConfig,
@@ -23,7 +25,11 @@ export function createModel(
   const fetch = createProxyFetch(
     config.useCorsProxy,
     provider === 'openai'
-      ? (response) => normalizeCompatibleStream(response, responseMetadata.toolCallOrder)
+      ? (response) => {
+          // 每次新尝试（含 SDK 重试）前清空旧尝试累积的 toolCallOrder，避免脏数据串扰
+          responseMetadata.toolCallOrder.length = 0;
+          return normalizeCompatibleStream(response, responseMetadata.toolCallOrder);
+        }
       : undefined,
   );
   const observeMetadata: LanguageModelMiddleware = {
@@ -74,8 +80,8 @@ export function createModel(
     return {
       model: wrapLanguageModel({ model: anthropic(config.model), middleware: observeMetadata }),
       responseMetadata,
+      abortSignal: config.signal ?? AbortSignal.timeout(DEFAULT_PROVIDER_TIMEOUT_MS),
       providerOptions: { anthropic: anthropicOptions(config) },
-      ...(config.signal ? { abortSignal: config.signal } : {}),
     };
   }
   const compatible = createOpenAICompatible({
@@ -93,6 +99,6 @@ export function createModel(
       middleware: [observeMetadata, extractReasoningMiddleware({ tagName: 'think' })],
     }),
     responseMetadata,
-    ...(config.signal ? { abortSignal: config.signal } : {}),
+    abortSignal: config.signal ?? AbortSignal.timeout(DEFAULT_PROVIDER_TIMEOUT_MS),
   };
 }

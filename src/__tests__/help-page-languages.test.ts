@@ -420,4 +420,25 @@ Configure models.`,
     expect(ctx.toc.value.some((heading) => heading.id === 'front-settings')).toBe(true);
     expect(router.currentRoute.value.hash).toBe('#front-settings');
   });
+
+  it('帮助文档的外链经 DOMPurify 消毒后保留 target="_blank" 与 rel="noopener noreferrer"', async () => {
+    const get = resources();
+    const normal = get.getMockImplementation()!;
+    get.mockImplementation((url, options) => {
+      if (String(url).endsWith('front-page.md')) {
+        return Promise.resolve({
+          data: '# 快速开始 {#front-start}\n\n查看 [GitHub](https://github.com/rozx/Tsukuyomi "项目 \\"主页\\"") 仓库。',
+        });
+      }
+      return normal(url, options);
+    });
+    const { ctx } = await mount('/help/front-page');
+    const container = document.createElement('div');
+    container.innerHTML = ctx.content.value;
+    const externalLink = container.querySelector('a.doc-link-external');
+    expect(externalLink).not.toBeNull();
+    expect(externalLink?.getAttribute('href')).toBe('https://github.com/rozx/Tsukuyomi');
+    expect(externalLink?.getAttribute('target')).toBe('_blank');
+    expect(externalLink?.getAttribute('rel')).toBe('noopener noreferrer');
+  });
 });

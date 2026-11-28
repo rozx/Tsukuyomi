@@ -1,7 +1,7 @@
 import { ProxyService } from 'src/services/proxy-service';
 import { APICallError } from 'ai';
 import type { TextGenerationRequest } from 'src/services/ai/types/ai-service';
-import { providerError } from 'src/services/ai/providers/ai-sdk/errors';
+import { providerError, sanitizeSensitiveText } from 'src/services/ai/providers/ai-sdk/errors';
 
 interface WireMessage {
   role?: string;
@@ -79,8 +79,8 @@ export function createProxyFetch(
         /failed to fetch|fetch failed|networkerror|load failed/i.test(error.message)
       ) {
         throw new APICallError({
-          message: error.message,
-          url,
+          message: sanitizeSensitiveText(error.message),
+          url: sanitizeSensitiveText(url),
           requestBodyValues: undefined,
           cause: error,
           isRetryable: true,
@@ -93,7 +93,7 @@ export function createProxyFetch(
       throw providerError(
         new APICallError({
           message: response.statusText,
-          url,
+          url: sanitizeSensitiveText(url),
           requestBodyValues: undefined,
           statusCode: response.status,
           responseBody: await response.text(),

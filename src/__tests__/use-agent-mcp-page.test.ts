@@ -257,7 +257,7 @@ describe('useAgentMcpPage composable', () => {
     expect(ctx.connectTabs.value).toEqual(['relay-claude-code', 'relay-json']);
     expect(ctx.activeConnectTab.value).toBe('relay-claude-code');
     expect(ctx.activeSnippet.value).toContain('claude mcp add');
-    expect(ctx.activeSnippet.value).toContain('npx -y @mcp-b/webmcp-local-relay@latest');
+    expect(ctx.activeSnippet.value).toContain('npx -y @mcp-b/webmcp-local-relay@6.2.0');
     // 只允许本页来源连接中继，避免其他网站借中继暴露工具
     expect(ctx.activeSnippet.value).toContain(`--widget-origin ${window.location.origin}`);
     expect(ctx.snippetPlacementHint.value).toContain('webmcp_list_sources');
@@ -269,7 +269,7 @@ describe('useAgentMcpPage composable', () => {
     expect(parsed.mcpServers['webmcp-local-relay']!.command).toBe('npx');
     expect(parsed.mcpServers['webmcp-local-relay']!.args).toEqual([
       '-y',
-      '@mcp-b/webmcp-local-relay@latest',
+      '@mcp-b/webmcp-local-relay@6.2.0',
       '--widget-origin',
       window.location.origin,
     ]);

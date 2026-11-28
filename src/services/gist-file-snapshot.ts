@@ -82,6 +82,27 @@ async function readLegacyFileIndex(
   return files;
 }
 
+const VALID_GIST_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/;
+
+/** 校验 gistId 仅含安全标识字符，防止路径遍历或查询参数注入 */
+export function assertValidGistId(gistId: string): string {
+  const trimmed = typeof gistId === 'string' ? gistId.trim() : '';
+  if (!trimmed || !VALID_GIST_ID_PATTERN.test(trimmed)) {
+    throw new Error('Invalid GitHub Gist ID');
+  }
+  return trimmed;
+}
+
+/** 拒绝向公开 Gist 读写同步数据，避免明文 API 密钥泄露至公网 */
+export function assertPrivateGist(data: { public?: boolean } | null | undefined): void {
+  if (data?.public === true) {
+    throw Object.assign(
+      new Error('Refused to sync with a public GitHub Gist to protect API keys and private data.'),
+      { code: 'GIST_PUBLIC_FORBIDDEN' },
+    );
+  }
+}
+
 /** raw_url 中的修订可能是文件最后修改时间，必须替换成这次快照的修订。 */
 export function revisionRawRoot(
   gistId: string,

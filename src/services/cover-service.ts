@@ -178,6 +178,31 @@ export class CoverService {
   }
 
   /**
+   * 仅允许 http(s)、应用内相对路径以及安全位图 data URL 作为封面源；
+   * 拒绝 javascript: / file: / data:text/html / data:image/svg+xml 等风险协议。
+   */
+  private static isSafeCoverUrl(url: string): boolean {
+    const trimmed = url.trim();
+    if (!trimmed) return false;
+    if (trimmed.startsWith('/') || trimmed.startsWith('./')) {
+      return !trimmed.startsWith('//');
+    }
+    if (
+      /^data:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp|x-icon|vnd\.microsoft\.icon);base64,/i.test(
+        trimmed,
+      )
+    ) {
+      return true;
+    }
+    try {
+      const parsed = new URL(trimmed);
+      return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * 生成默认封面 SVG（基于书籍标题和作者）
    * @param title 书籍标题
    * @param author 作者（可选）
@@ -185,15 +210,13 @@ export class CoverService {
    * @returns 默认封面的 data URL
    */
   static generateDefaultCover(title: string, author?: string, locale: AppLocale = 'zh-CN'): string {
-    // 转义 HTML 特殊字符
-    const escapedTitle = this.escapeHtml(title || translateText(locale, 'bookUi.export.untitled'));
+    // 先按原始标题分行，再对每行单独转义 XML 特殊字符，避免截断 &amp; / &lt; 实体破坏 SVG
+    const rawTitle = title || translateText(locale, 'bookUi.export.untitled');
     const escapedAuthor = author ? this.escapeHtml(author) : '';
 
-    // 将标题分行
-    const titleLines = this.splitTextIntoLines(escapedTitle, this.TEXT.maxLineLength).slice(
-      0,
-      this.TEXT.maxLines,
-    );
+    const titleLines = this.splitTextIntoLines(rawTitle, this.TEXT.maxLineLength)
+      .slice(0, this.TEXT.maxLines)
+      .map((line) => this.escapeHtml(line));
 
     // 创建 SVG
     const { width, height } = this.COVER_SIZE;
@@ -238,7 +261,7 @@ export class CoverService {
    * @returns 封面 URL
    */
   static getCoverUrl(book: Novel, locale: AppLocale = 'zh-CN'): string {
-    if (book.cover?.url) {
+    if (book.cover?.url && this.isSafeCoverUrl(book.cover.url)) {
       return book.cover.url;
     }
     // 生成默认封面

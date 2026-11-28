@@ -81,7 +81,7 @@ describe('buildAgentQuickStartGuide', () => {
   it('浏览器通道的首次设置添加本地中继并限定为本页来源，说明中继的管理工具', () => {
     const guide = webGuide();
     expect(guide).toContain('claude mcp add --scope project webmcp-local-relay');
-    expect(guide).toContain('npx -y @mcp-b/webmcp-local-relay@latest');
+    expect(guide).toContain('npx -y @mcp-b/webmcp-local-relay@6.2.0');
     expect(guide).toContain('--widget-origin https://app.example');
     expect(guide).toContain('"mcpServers"');
     expect(guide).toMatch(/保持.*打开/);

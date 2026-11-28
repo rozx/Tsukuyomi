@@ -30,12 +30,34 @@ export function relayEndpointStorageKey(origin: string): string {
   return `__webmcp_relay_endpoint:${[origin, '', ''].map(encodeURIComponent).join(':')}`;
 }
 
-function readAcceptedPort(storage: Pick<Storage, 'getItem'>, origin: string): number | null {
+const ALLOWED_RELAY_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
+
+function normalizeRelayHost(host: unknown): string {
+  if (typeof host !== 'string') return '127.0.0.1';
+  const trimmed = host
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '');
+  return ALLOWED_RELAY_HOSTS.has(trimmed) ? trimmed : '127.0.0.1';
+}
+
+function formatRelayWsUrl(host: string, port: number): string {
+  const safeHost = normalizeRelayHost(host);
+  const hostLiteral = safeHost.includes(':') ? `[${safeHost}]` : safeHost;
+  return `ws://${hostLiteral}:${port}`;
+}
+
+function readAcceptedEndpoint(
+  storage: Pick<Storage, 'getItem'>,
+  origin: string,
+): { host: string; port: number } | null {
   try {
     const raw = storage.getItem(relayEndpointStorageKey(origin));
     if (!raw) return null;
-    const port = (JSON.parse(raw) as { port?: unknown }).port;
-    return typeof port === 'number' && Number.isInteger(port) && port > 0 ? port : null;
+    const parsed = JSON.parse(raw) as { host?: unknown; port?: unknown };
+    const port = parsed.port;
+    if (typeof port !== 'number' || !Number.isInteger(port) || port <= 0) return null;
+    return { host: normalizeRelayHost(parsed.host), port };
   } catch {
     return null;
   }
@@ -59,15 +81,17 @@ function isRelayGreeting(data: unknown): boolean {
 export function probeRelay(
   port: number,
   options: {
+    host?: string;
     timeoutMs?: number;
     createSocket?: (url: string, protocols: string[]) => ProbeSocket;
   } = {},
 ): Promise<boolean> {
   const createSocket = options.createSocket ?? ((url, protocols) => new WebSocket(url, protocols));
+  const wsUrl = formatRelayWsUrl(options.host ?? '127.0.0.1', port);
   return new Promise((resolve) => {
     let socket: ProbeSocket;
     try {
-      socket = createSocket(`ws://127.0.0.1:${port}`, [DISCOVERY_PROTOCOL]);
+      socket = createSocket(wsUrl, [DISCOVERY_PROTOCOL]);
     } catch {
       resolve(false);
       return;
@@ -96,15 +120,16 @@ export function probeRelay(
 export async function checkRelayLink(deps: {
   origin: string;
   storage: Pick<Storage, 'getItem'>;
-  probe?: (port: number) => Promise<boolean>;
+  probe?: (port: number, host?: string) => Promise<boolean>;
 }): Promise<RelayLinkStatus> {
-  const probe = deps.probe ?? ((port: number) => probeRelay(port));
-  const acceptedPort = readAcceptedPort(deps.storage, deps.origin);
-  if (acceptedPort !== null && (await probe(acceptedPort))) {
-    return { state: 'connected', port: acceptedPort };
+  const probe =
+    deps.probe ?? ((port: number, host?: string) => probeRelay(port, host ? { host } : undefined));
+  const accepted = readAcceptedEndpoint(deps.storage, deps.origin);
+  if (accepted !== null && (await probe(accepted.port, accepted.host))) {
+    return { state: 'connected', port: accepted.port };
   }
   // 没有接入记录，或记录里的中继已经停了：看默认端口上有没有中继
-  if (acceptedPort !== RELAY_DEFAULT_PORT && (await probe(RELAY_DEFAULT_PORT))) {
+  if (accepted?.port !== RELAY_DEFAULT_PORT && (await probe(RELAY_DEFAULT_PORT))) {
     return { state: 'not-linked', port: RELAY_DEFAULT_PORT };
   }
   return { state: 'not-found', port: null };

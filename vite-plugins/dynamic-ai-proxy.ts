@@ -1,6 +1,14 @@
 import type { Plugin } from 'vite';
 import { createProxyMiddleware } from 'http-proxy-middleware';
 import type { IncomingMessage, ServerResponse } from 'http';
+import { isLocalHostname } from '../src/services/proxy-url-policy';
+
+/** 校验开发代理目标主机名：拒绝空值、不含点号及本机/私网地址，防范 dev server SSRF */
+export function isAllowedProxyHostname(hostname: string): boolean {
+  const trimmed = hostname.trim();
+  if (!trimmed || !trimmed.includes('.') || /[\s/@\\]/.test(trimmed)) return false;
+  return !isLocalHostname(trimmed);
+}
 
 // 内联定义以避免声明 `connect` 依赖（运行期由 vite 传递带入 @types/connect）
 type NextFunction = (err?: unknown) => void;
@@ -54,14 +62,10 @@ async function handleAiProxyRequest(
   req: IncomingMessage,
   res: ServerResponse,
   next: NextFunction,
-  proxy: (
-    req: IncomingMessage,
-    res: ServerResponse,
-    next: NextFunction,
-  ) => Promise<void> | void,
+  proxy: (req: IncomingMessage, res: ServerResponse, next: NextFunction) => Promise<void> | void,
 ): Promise<void> {
   const parsed = parseHostnameAndRest(req.url || '');
-  if (!parsed || !parsed.hostname.includes('.')) {
+  if (!parsed || !isAllowedProxyHostname(parsed.hostname)) {
     writeProxyError(res, 404, 'Invalid proxy path format. Expected: /api/ai/{hostname}/...');
     return;
   }

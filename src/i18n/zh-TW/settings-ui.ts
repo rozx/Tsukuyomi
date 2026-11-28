@@ -142,7 +142,8 @@ export default {
       title: '代理設定',
       description: '設定 CORS 代理伺服器，用於網頁版的爬蟲與 AI 請求',
       enable: '啟用代理',
-      enableHint: '啟用後，爬蟲和網路工具將使用代理伺服器存取網頁',
+      enableHint:
+        '啟用後，爬蟲、網路工具以及已開啟 CORS 代理的 AI 模型請求（包含 API Key）均會經過所選代理伺服器，請僅使用可信代理',
       select: '選擇代理服務',
       url: '代理 URL',
       list: '代理清單',
@@ -261,7 +262,8 @@ export default {
       preparingBadge: '正在準備重新啟動更新',
       unavailableNow: '暫時無法更新',
       restartPending: '正在準備重新啟動更新，請稍後再試',
-      pendingWork: '仍有操作或儲存尚未完成，請稍後重試；如果有翻譯任務在執行，可在任務中心暫停任務佇列或全部停止後重試',
+      pendingWork:
+        '仍有操作或儲存尚未完成，請稍後重試；如果有翻譯任務在執行，可在任務中心暫停任務佇列或全部停止後重試',
       interrupted: '準備期間有新的操作開始，請稍後重試',
     },
     backup: {

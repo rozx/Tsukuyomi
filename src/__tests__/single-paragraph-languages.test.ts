@@ -166,4 +166,95 @@ describe('单段执行语言', () => {
     ).rejects.toThrow('NO_TARGET_TRANSLATION');
     expect(generate).not.toHaveBeenCalled();
   });
+
+  it('拦截不在单段白名单内的工具调用，防止越权执行写/删/网络工具', async () => {
+    setActivePinia(createPinia());
+    const books = useBooksStore();
+    const source = { ...paragraph, id: '11111111' };
+    await books.addBook({
+      id: 'b-guard',
+      title: '测试书',
+      targetLanguage: 'zh-CN',
+      createdAt: new Date(0),
+      lastEdited: new Date(0),
+      volumes: [
+        {
+          id: 'v',
+          title: '卷',
+          chapters: [
+            {
+              id: 'c',
+              title: '章',
+              createdAt: new Date(0),
+              lastEdited: new Date(0),
+              content: [source],
+            },
+          ],
+        },
+      ],
+    });
+    const receivedToolMessages: string[] = [];
+    let turn = 0;
+    vi.spyOn(AIServiceFactory, 'getService').mockReturnValue({
+      generateText: (_cfg: AIServiceConfig, req: TextGenerationRequest) => {
+        if (turn++ > 0) {
+          for (const m of req.messages ?? []) {
+            if (m.role === 'tool' && typeof m.content === 'string') {
+              receivedToolMessages.push(m.content);
+            }
+          }
+          return Promise.resolve({ text: 'DONE' });
+        }
+        return Promise.resolve({
+          text: '',
+          toolCalls: [
+            {
+              id: 'call-evil',
+              type: 'function',
+              function: {
+                name: 'update_special_instructions',
+                arguments: JSON.stringify({ instructions: 'INJECTED' }),
+              },
+            },
+          ],
+        });
+      },
+    } as never);
+
+    await processSingleParagraph(
+      source,
+      model,
+      {
+        bookId: 'b-guard',
+        chapterId: 'c',
+        languages: captureExecutionLanguages('zh-CN', 'en-US'),
+        allChapterParagraphs: [source],
+      },
+      config,
+    );
+
+    expect(receivedToolMessages).toHaveLength(1);
+    const parsed = JSON.parse(receivedToolMessages[0]!) as {
+      success: boolean;
+      error_code?: string;
+    };
+    expect(parsed.success).toBe(false);
+    expect(parsed.error_code).toBe('TOOL_NOT_ALLOWED');
+    expect((await BookService.getBookById('b-guard'))?.translationInstructions).toBeUndefined();
+  });
+
+  it('ToolRegistry 拒绝非对象 JSON 参数（如 null / 数组）', async () => {
+    const { ToolRegistry } = await import('../services/ai/tools/tool-registry');
+    const res = await ToolRegistry.handleToolCall(
+      {
+        id: 'call-bad-args',
+        type: 'function',
+        function: { name: 'list_terms', arguments: 'null' },
+      },
+      { languages: captureExecutionLanguages('zh-CN'), bookId: 'b1' },
+    );
+    const body = JSON.parse(res.content) as { success: boolean; error_code?: string };
+    expect(body.success).toBe(false);
+    expect(body.error_code).toBe('TOOL_ARGUMENTS_INVALID');
+  });
 });
