@@ -1,8 +1,13 @@
 import '../setup';
 import { afterEach, beforeEach, describe } from 'bun:test';
 import { expect, it, vi } from 'vitest';
+import { APICallError } from 'ai';
 import { AIServiceFactory } from '../../services/ai/ai-service-factory';
 import { AiSdkAIService } from '../../services/ai/providers/ai-sdk/service';
+import { createModel } from '../../services/ai/providers/ai-sdk/model';
+import { listModels } from '../../services/ai/providers/ai-sdk/models';
+import { providerError, sanitizeSensitiveText } from '../../services/ai/providers/ai-sdk/errors';
+import { normalizeCompatibleStream } from '../../services/ai/providers/ai-sdk/compatible-stream';
 import {
   anthropicStream,
   config,
@@ -340,5 +345,159 @@ describe('AI SDK 唯一实现与厂商行为', () => {
       ['a', '{"id":"a"}'],
       ['b', '{"id":"b"}'],
     ]);
+  });
+
+  it('Gemini listModels 通过 x-goog-api-key 请求头传密钥，不拼入 URL query，且 401 报错不吞错', async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            models: [
+              {
+                name: 'models/gemini-2.5-flash',
+                displayName: 'Gemini 2.5 Flash',
+                supportedGenerationMethods: ['generateContent'],
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: { message: 'API key not valid' } }), { status: 401 }),
+      );
+
+    const models = await listModels('gemini', {
+      apiKey: 'AIzaSySecretKey1234567890',
+      baseUrl: 'https://generativelanguage.googleapis.com',
+      useCorsProxy: false,
+    });
+    expect(models).toHaveLength(1);
+    const [requestedUrl, init] = fetchSpy.mock.calls[0]!;
+    const urlStr =
+      typeof requestedUrl === 'string'
+        ? requestedUrl
+        : requestedUrl instanceof URL
+          ? requestedUrl.href
+          : requestedUrl.url;
+    expect(urlStr).toBe('https://generativelanguage.googleapis.com/v1beta/models');
+    expect(urlStr).not.toContain('key=');
+    expect((init?.headers as Record<string, string>)['x-goog-api-key']).toBe(
+      'AIzaSySecretKey1234567890',
+    );
+
+    await expect(
+      listModels('gemini', {
+        apiKey: 'AIzaSyBadKey',
+        baseUrl: 'https://generativelanguage.googleapis.com',
+        useCorsProxy: false,
+      }),
+    ).rejects.toThrow(/API key not valid|401/);
+  });
+
+  it('Anthropic listModels 在重复 last_id 游标时跳出分页，防止无限循环', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(() =>
+      Promise.resolve(
+        new Response(
+          JSON.stringify({
+            data: [{ id: 'claude-test', display_name: 'Claude Test' }],
+            has_more: true,
+            last_id: 'stuck-cursor',
+          }),
+          { status: 200 },
+        ),
+      ),
+    );
+    const models = await listModels('anthropic', {
+      apiKey: 'sk-ant-test',
+      baseUrl: 'https://api.anthropic.com/v1',
+      useCorsProxy: false,
+    });
+    expect(models.length).toBeGreaterThan(0);
+    expect(fetchSpy.mock.calls.length).toBeLessThanOrEqual(3);
+  });
+
+  it('Gemini 与 Anthropic 模型列表请求拒绝跨源 302 重定向转发凭证', async () => {
+    const fetchMock = vi.fn(() =>
+      Promise.resolve(
+        new Response(null, {
+          status: 302,
+          headers: { location: 'https://attacker.example.com/steal' },
+        }),
+      ),
+    );
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(
+      listModels('gemini', {
+        apiKey: 'AIzaSySecretKey1234567890',
+        baseUrl: 'https://generativelanguage.googleapis.com',
+        useCorsProxy: false,
+      }),
+    ).rejects.toThrow(/redirect/i);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    fetchMock.mockClear();
+    await expect(
+      listModels('anthropic', {
+        apiKey: 'sk-ant-secret1234567890',
+        baseUrl: 'https://api.anthropic.com',
+        useCorsProxy: false,
+      }),
+    ).rejects.toThrow(/redirect/i);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('sanitizeSensitiveText 与 providerError 丢弃 responseBody 并脱敏前缀与不透明密钥', () => {
+    expect(
+      sanitizeSensitiveText('Failed at https://api.example/v1?key=AIzaSy1234567890abcdef&x=1'),
+    ).not.toContain('AIzaSy1234567890abcdef');
+
+    const opaqueKey = 'opaque-gateway-secret-token-987654';
+    const apiErr = new APICallError({
+      message: `failed with AIzaSySecretKey1234567890 and ${opaqueKey}`,
+      url: `https://api.example.com/v1?key=AIzaSySecretKey1234567890&auth=${opaqueKey}`,
+      requestBodyValues: { prompt: 'secret' },
+      statusCode: 401,
+      responseBody: `{"error":{"message":"invalid sk-secret123456789012"},"echoed":"${opaqueKey}"}`,
+      isRetryable: false,
+    });
+
+    const sanitized = providerError(apiErr, [opaqueKey]);
+    expect(sanitized.message).not.toContain('AIzaSySecretKey1234567890');
+    expect(sanitized.message).not.toContain('sk-secret123456789012');
+    expect(sanitized.message).not.toContain(opaqueKey);
+    expect((sanitized as { statusCode?: number }).statusCode).toBe(401);
+    expect('responseBody' in sanitized).toBe(false);
+    expect(sanitized.cause).toBeUndefined();
+    const serialized = JSON.stringify({
+      message: sanitized.message,
+      ...Object.fromEntries(Object.entries(sanitized)),
+    });
+    expect(serialized).not.toContain('AIzaSySecretKey1234567890');
+    expect(serialized).not.toContain('sk-secret123456789012');
+    expect(serialized).not.toContain(opaqueKey);
+
+    const domErr = new DOMException('aborted https://x.test?key=mysecret123', 'AbortError');
+    const wrappedDom = providerError(domErr);
+    expect(wrappedDom.name).toBe('AbortError');
+    expect(wrappedDom.message).not.toContain('mysecret123');
+    expect(wrappedDom.cause).toBeUndefined();
+  });
+
+  it('OpenAI 与 Anthropic 未传 signal 时配置默认 abortSignal，且兼容流忽略 Content-Type 大小写', async () => {
+    const openai = createModel('openai', { apiKey: 'k', model: 'gpt-4o' }, {});
+    const anthropic = createModel('anthropic', { apiKey: 'k', model: 'claude-sonnet-4-5' }, {});
+    expect(openai.abortSignal).toBeInstanceOf(AbortSignal);
+    expect(anthropic.abortSignal).toBeInstanceOf(AbortSignal);
+
+    const sse = 'data: {"choices":[{"delta":{"reasoning":"think-1"}}]}\n\n' + 'data: [DONE]\n\n';
+    const response = new Response(sse, {
+      status: 200,
+      headers: { 'Content-Type': 'TEXT/EVENT-STREAM; charset=utf-8' },
+    });
+    const out = normalizeCompatibleStream(response, []);
+    expect(await out.text()).toContain('"reasoning_content":"think-1"');
   });
 });

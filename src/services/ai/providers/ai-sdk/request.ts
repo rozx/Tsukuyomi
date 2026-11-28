@@ -61,6 +61,7 @@ export function transformOpenAIRequest(request: TextGenerationRequest) {
 export function createProxyFetch(
   useCorsProxy?: boolean,
   transformResponse?: (response: Response) => Response,
+  secrets?: readonly (string | undefined)[],
 ): typeof fetch {
   // SDK 只调用 fetch；Bun 的全局类型额外声明了浏览器不存在的 preconnect。
   return (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -79,8 +80,8 @@ export function createProxyFetch(
         /failed to fetch|fetch failed|networkerror|load failed/i.test(error.message)
       ) {
         throw new APICallError({
-          message: sanitizeSensitiveText(error.message),
-          url: sanitizeSensitiveText(url),
+          message: sanitizeSensitiveText(error.message, secrets),
+          url: sanitizeSensitiveText(url, secrets),
           requestBodyValues: undefined,
           cause: error,
           isRetryable: true,
@@ -93,12 +94,13 @@ export function createProxyFetch(
       throw providerError(
         new APICallError({
           message: response.statusText,
-          url: sanitizeSensitiveText(url),
+          url: sanitizeSensitiveText(url, secrets),
           requestBodyValues: undefined,
           statusCode: response.status,
           responseBody: await response.text(),
           isRetryable: false,
         }),
+        secrets,
       );
     }
     return transformResponse ? transformResponse(response) : response;

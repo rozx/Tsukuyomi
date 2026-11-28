@@ -1479,12 +1479,16 @@ export class ChapterService {
       return [];
     }
 
-    // 验证并编译正则表达式（不使用 'g' 标志，因为我们只是测试匹配，不提取）
+    // 校验正则安全性并编译（不使用 'g' 标志，因为我们只是测试匹配，不提取）
     let regex: RegExp;
     try {
-      regex = new RegExp(regexPattern.trim());
+      const trimmed = regexPattern.trim();
+      const { validateSafeRegexPattern } =
+        await import('src/services/library-query/paragraph-scan');
+      validateSafeRegexPattern(trimmed);
+      regex = new RegExp(trimmed);
     } catch (error) {
-      // 如果正则表达式无效，返回空结果
+      // 如果正则表达式无效或不安全，返回空结果
       console.error('Invalid regex pattern:', regexPattern, error);
       return [];
     }

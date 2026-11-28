@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import './setup';
 import { File } from 'node:buffer';
 import { ImportToolExecutor, importTools } from '../services/import/import-tool-executor';
+import { validateImportToolArguments } from '../services/import/import-tool-arguments';
 import { ImportRepository } from '../services/import/import-repository';
 import { ImportSourceService } from '../services/import/import-source-service';
 import { getDB } from '../utils/indexed-db';
@@ -406,5 +407,18 @@ describe('record_update_recipe', () => {
   it('草稿版本过时：DRAFT_CHANGED', async () => {
     const web = await webTask([{ n: 1 }]);
     await rejected(web, { base_draft_revision: web.revision - 1 }, 'DRAFT_CHANGED');
+  });
+
+  it('validateImportToolArguments 拒绝 constructor / toString 等原型链键名', () => {
+    const schema = {
+      type: 'object',
+      properties: { name: { type: 'string' } },
+      required: ['name'],
+    };
+    expect(() =>
+      validateImportToolArguments(schema, { name: 'ok', constructor: 'evil' }),
+    ).toThrow();
+    expect(() => validateImportToolArguments(schema, { name: 'ok', toString: 'evil' })).toThrow();
+    expect(() => validateImportToolArguments(schema, { name: 'ok' })).not.toThrow();
   });
 });

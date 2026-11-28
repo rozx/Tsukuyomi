@@ -134,4 +134,23 @@ describe('SyosetuScraper 新版目录（section.episode-list）', () => {
     const total = res.novel?.volumes?.reduce((n, v) => n + (v.chapters?.length ?? 0), 0);
     expect(total).toBe(36);
   });
+
+  it('过滤跨站与内网章节链接', () => {
+    const scraper = new SyosetuScraper();
+    const safeHtml = `
+      <html><body>
+        <span itemprop="name">测试书</span>
+        <section class="episode-list">
+          <ul>
+            <li class="episode-list__item"><a class="episode-list__link" href="./1.html">第一话</a></li>
+            <li class="episode-list__item"><a class="episode-list__link" href="https://evil.example/2.html">外域</a></li>
+            <li class="episode-list__item"><a class="episode-list__link" href="http://127.0.0.1/3.html">内网</a></li>
+          </ul>
+        </section>
+      </body></html>`;
+    const page = scraper.parseNovelSnapshot(safeHtml, 'https://syosetu.org/novel/12345/');
+    expect(page.info.chapters.map((c) => c.url)).toEqual([
+      'https://syosetu.org/novel/12345/1.html',
+    ]);
+  });
 });

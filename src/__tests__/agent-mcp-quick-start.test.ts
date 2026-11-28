@@ -1,5 +1,8 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ALL_AGENT_MCP_TOOLS } from 'src/services/agent-mcp';
+import { WEBMCP_RELAY_PACKAGE } from 'src/services/agent-mcp/client-config';
 import { buildAgentQuickStartGuide } from 'src/services/agent-mcp/agent-quick-start';
 import { translateText } from 'src/i18n/translate';
 import { getPhaseChecklist } from 'src/services/ai/tasks/utils/todo-workflow';
@@ -371,5 +374,14 @@ describe('buildAgentQuickStartGuide', () => {
     }
     expect(desktopGuide('en-US')).toMatch(/^# Tsukuyomi quick start guide/);
     expect(desktopGuide('en-US')).toMatch(/First-time setup/i);
+  });
+
+  it('WEBMCP_RELAY_PACKAGE 锁定到与 package.json 一致的精确版本，不使用浮动 @latest', () => {
+    const pkg = JSON.parse(readFileSync(resolve(__dirname, '../../package.json'), 'utf8')) as {
+      devDependencies: Record<string, string>;
+    };
+    const pinned = pkg.devDependencies['@mcp-b/webmcp-local-relay'];
+    expect(WEBMCP_RELAY_PACKAGE).not.toContain('@latest');
+    expect(WEBMCP_RELAY_PACKAGE).toBe(`@mcp-b/webmcp-local-relay@${pinned}`);
   });
 });

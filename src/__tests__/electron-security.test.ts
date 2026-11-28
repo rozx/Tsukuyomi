@@ -2,10 +2,14 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
+  assertResolvedPublicUrl,
   assertSafeElectronFetchUrl,
   buildDebugErrorScript,
   createPendingExportRegistry,
+  installScraperSessionGuards,
   isAllowedMainWindowUrl,
+  isSafeScraperRequestUrl,
+  isTrustedDesktopOriginUrl,
 } from '../../src-electron/electron-security';
 import {
   guardMainWindowNavigation,
@@ -148,6 +152,84 @@ describe('Electron 安全守卫', () => {
       expect(mainSource).toContain('guardMainWindowNavigation');
       expect(mainSource).toContain('createPendingExportRegistry');
       expect(mainSource).toContain('assertSafeElectronFetchUrl');
+      expect(mainSource).toContain('assertResolvedPublicUrl');
+      expect(mainSource).toContain('installScraperSessionGuards');
+    });
+  });
+
+  describe('动态开发端口、/api/ 路径阻断与爬虫会话 DNS 守卫', () => {
+    it('isTrustedDesktopOriginUrl 与 isAllowedMainWindowUrl 支持动态 PORT 并拒绝 /api/ 代理路径', () => {
+      expect(
+        isTrustedDesktopOriginUrl('http://localhost:9100/#/books', {
+          isPackaged: false,
+          devUrl: 'http://localhost:9100',
+        }),
+      ).toBe(true);
+      expect(
+        isTrustedDesktopOriginUrl('http://localhost:9000/api/ai/evil.example/page', {
+          isPackaged: false,
+          devUrl: 'http://localhost:9000',
+        }),
+      ).toBe(false);
+      expect(
+        isTrustedDesktopOriginUrl('http://localhost:9000/#/books', {
+          isPackaged: false,
+          devUrl: 'http://localhost:9100',
+        }),
+      ).toBe(false);
+      expect(
+        isAllowedMainWindowUrl('http://localhost:9000/api/ai/evil.example/page', {
+          isDev: true,
+          devUrl: 'http://localhost:9000',
+        }),
+      ).toBe(false);
+    });
+
+    it('爬虫会话拦截私网/本地子资源请求与 DNS 解析到内网地址的域名', async () => {
+      expect(isSafeScraperRequestUrl('https://ncode.syosetu.com/n1234ab/')).toBe(true);
+      expect(isSafeScraperRequestUrl('about:blank')).toBe(true);
+      expect(isSafeScraperRequestUrl('http://127.0.0.1:8080/secret')).toBe(false);
+      expect(isSafeScraperRequestUrl('http://169.254.169.254/latest/meta-data')).toBe(false);
+      expect(isSafeScraperRequestUrl('ws://localhost:9222/json')).toBe(false);
+      expect(isSafeScraperRequestUrl('file:///etc/passwd')).toBe(false);
+
+      const rebindLookup = vi.fn((host: string) =>
+        Promise.resolve(
+          host === 'rebind.example.com'
+            ? [{ address: '127.0.0.1', family: 4 }]
+            : [{ address: '93.184.216.34', family: 4 }],
+        ),
+      );
+
+      await expect(
+        assertResolvedPublicUrl('https://rebind.example.com/p', rebindLookup),
+      ).rejects.toThrow();
+      await expect(
+        assertResolvedPublicUrl('https://public.example.com/p', rebindLookup),
+      ).resolves.toBeInstanceOf(URL);
+
+      let registeredHandler:
+        | ((details: { url: string }, callback: (response: { cancel?: boolean }) => void) => void)
+        | undefined;
+      installScraperSessionGuards(
+        {
+          webRequest: {
+            onBeforeRequest: (handler) => {
+              registeredHandler = handler;
+            },
+          },
+        },
+        rebindLookup,
+      );
+
+      const runGuard = (url: string) =>
+        new Promise<{ cancel?: boolean }>((resolve) => {
+          registeredHandler!({ url }, resolve);
+        });
+
+      expect((await runGuard('http://127.0.0.1:3000/api')).cancel).toBe(true);
+      expect((await runGuard('https://rebind.example.com/sub.js')).cancel).toBe(true);
+      expect((await runGuard('https://public.example.com/sub.js')).cancel).toBe(false);
     });
   });
 });

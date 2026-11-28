@@ -1,12 +1,12 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
+import https from 'node:https';
+import type { LookupAddress } from 'node:dns';
 import type { Plugin } from 'vite';
 import { createProxyMiddleware } from 'http-proxy-middleware';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { isLocalHostname } from '../src/services/proxy-url-policy';
 
-export type ProxyDnsLookupFn = (
-  hostname: string,
-) => Promise<Array<{ address: string; family: number }>>;
+export type ProxyDnsLookupFn = (hostname: string) => Promise<LookupAddress[]>;
 
 const defaultProxyDnsLookup: ProxyDnsLookupFn = (hostname) => dnsLookup(hostname, { all: true });
 
@@ -31,23 +31,49 @@ export function isAllowedProxyHostname(hostname: string): boolean {
   return !isLocalHostname(parsed.hostname);
 }
 
-/** 在发起上游转发前校验目标主机名解析出的所有 IP 均非本机/私网地址，防止内网域名与 DNS 重绑定 */
-export async function assertResolvedPublicProxyHost(
-  authority: string,
+type NodeLookupCallback = (
+  err: NodeJS.ErrnoException | null,
+  address: string | LookupAddress[],
+  family?: number,
+) => void;
+
+type NodeLookupOptions = { all?: boolean; family?: number };
+
+/**
+ * 构造绑定到 `https.Agent` 的自定义 DNS lookup：
+ * 在建立真实 TCP 连接的同一刻校验解析结果，仅把已验证为公网的 IP 地址交给 socket 连接，
+ * 同时保持原始 hostname 用于 TLS SNI 与证书验证，彻底消除 DNS 重绑定 TOCTOU 竞态。
+ */
+export function createValidatedPublicLookup(
   lookupFn: ProxyDnsLookupFn = defaultProxyDnsLookup,
-): Promise<void> {
-  const parsed = parseCanonicalProxyAuthority(authority);
-  if (!parsed || isLocalHostname(parsed.hostname)) {
-    throw new Error('Blocked unsafe proxy target host');
-  }
-  const host = parsed.hostname.replace(/^\[|\]$/g, '');
-  const records = await lookupFn(host);
-  if (!Array.isArray(records) || records.length === 0) {
-    throw new Error('Unresolved proxy target host');
-  }
-  if (records.some((record) => !record?.address || isLocalHostname(record.address))) {
-    throw new Error('Blocked proxy target resolving to private/local address');
-  }
+): (hostname: string, options: NodeLookupOptions, callback: NodeLookupCallback) => void {
+  return (hostname, options, callback) => {
+    const cleanHost = hostname.trim().replace(/^\[|\]$/g, '');
+    if (!cleanHost || isLocalHostname(cleanHost)) {
+      callback(new Error('Blocked proxy target resolving to private/local address'), '');
+      return;
+    }
+    void lookupFn(cleanHost)
+      .then((records) => {
+        if (!Array.isArray(records) || records.length === 0) {
+          callback(new Error('Unresolved proxy target host'), '');
+          return;
+        }
+        if (records.some((record) => !record?.address || isLocalHostname(record.address))) {
+          callback(new Error('Blocked proxy target resolving to private/local address'), '');
+          return;
+        }
+        if (options && options.all) {
+          callback(null, records);
+          return;
+        }
+        const first = records[0]!;
+        callback(null, first.address, first.family);
+      })
+      .catch((error: unknown) => {
+        callback(error instanceof Error ? error : new Error(String(error)), '');
+      });
+  };
 }
 
 // 内联定义以避免声明 `connect` 依赖（运行期由 vite 传递带入 @types/connect）
@@ -110,13 +136,6 @@ async function handleAiProxyRequest(
     return;
   }
 
-  try {
-    await assertResolvedPublicProxyHost(parsed.hostname);
-  } catch {
-    writeProxyError(res, 403, 'Blocked proxy target resolving to private or local address');
-    return;
-  }
-
   req.url = ensureV1Prefix(parsed.restPath || '/');
   (req as ExtendedIncomingMessage)._dynamicProxyTarget = `https://${parsed.hostname}`;
 
@@ -139,9 +158,17 @@ export function dynamicAIProxy(): Plugin {
   return {
     name: 'dynamic-ai-proxy',
     configureServer(server) {
+      // 使用绑定已校验公网 IP 的 HTTPS Agent，在真实连接时校验 DNS 并保留原 hostname 做 TLS 校验证书
+      const publicOnlyAgent = new https.Agent({
+        keepAlive: false,
+        lookup: createValidatedPublicLookup() as unknown as NonNullable<
+          https.AgentOptions['lookup']
+        >,
+      });
       // 创建共享的代理中间件实例
       const proxy = createProxyMiddleware({
         target: 'http://localhost', // 默认目标，会被 router 覆盖
+        agent: publicOnlyAgent,
         changeOrigin: true,
         secure: true,
         router: (req) => {

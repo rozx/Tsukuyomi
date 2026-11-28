@@ -2,6 +2,7 @@ import './setup';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSettingsStore } from 'src/stores/settings';
 import { stripAppSettingsLocalFields } from 'src/utils/sync-strip';
+import { normalizeAgentMcpSettings } from 'src/utils/agent-mcp-settings';
 import { DEFAULT_AGENT_MCP_PORT, DEFAULT_AGENT_MCP_SETTINGS } from 'src/models/settings';
 import { SettingsService } from 'src/services/settings-service';
 import { useSettingsImportExport } from 'src/composables/settings/useSettingsImportExport';
@@ -197,5 +198,13 @@ describe('agentMcp 本机配置与同步隔离', () => {
     expect(store.agentMcp.desktopPort).toBe(48555);
     expect(store.agentMcp.desktopAuthToken).toBe(localToken);
     expect(store.agentMcp.permissionMode).toBe('full');
+  });
+
+  it('normalizeAgentMcpSettings 清洗 desktopAuthToken 中的 shell 与控制字符', () => {
+    const normalized = normalizeAgentMcpSettings({
+      desktopAuthToken: '  abc"$(rm -rf /)`\r\n;def_123-456.789  ',
+    });
+    expect(normalized.desktopAuthToken).toBe('abcrm-rfdef_123-456.789');
+    expect(normalized.desktopAuthToken).not.toMatch(/["'`$\s;\r\n]/);
   });
 });

@@ -6,8 +6,12 @@ import { useBooksStore } from 'src/stores/books';
 import { useContextStore } from 'src/stores/context';
 import { useAgentMcpStore } from 'src/stores/agent-mcp';
 import { createAgentMcpKernel } from 'src/services/agent-mcp/kernel';
+import { ALL_AGENT_MCP_TOOLS } from 'src/services/agent-mcp';
+import { agentMcpLibraryTools } from 'src/services/agent-mcp/tools/library';
+import { agentMcpSearchTools } from 'src/services/agent-mcp/tools/search';
 import { getAgentMcpPrompt, listAgentMcpPrompts } from 'src/services/agent-mcp/prompts';
 import type { AgentMcpToolSpec } from 'src/services/agent-mcp/types';
+import type { Novel } from 'src/models/novel';
 
 function makeTool(overrides: Partial<AgentMcpToolSpec>): AgentMcpToolSpec {
   return {
@@ -291,6 +295,116 @@ describe('AgentMcpKernel', () => {
       expect(started).toEqual(['stuck', 'after']);
       releases.get('after')!();
       expect((await after).isError).toBe(false);
+    });
+
+    it('会写回整书结构的 MCP 工具全部启用 serializeWritesPerBook', () => {
+      const requiredSerialized = [
+        'add_chapters',
+        'update_book',
+        'move_chapters',
+        'replace_in_translations',
+        'apply_book_updates',
+        'upsert_terms',
+        'upsert_characters',
+        'delete_terms',
+        'delete_characters',
+        'update_special_instructions',
+      ];
+      for (const name of requiredSerialized) {
+        const spec = ALL_AGENT_MCP_TOOLS.find((tool) => tool.name === name);
+        expect(spec, `tool ${name} should exist`).toBeDefined();
+        expect(spec?.serializeWritesPerBook, `tool ${name} must serializeWritesPerBook`).toBe(true);
+      }
+    });
+
+    it('省略 book_id 排队等待期间切换当前书籍，update_book 与 replace_in_translations 仍写入入队时的书籍', async () => {
+      const makeQueuedBook = (id: string, title: string, translation: string): Novel => ({
+        id,
+        title,
+        author: '原著者',
+        createdAt: new Date('2026-01-01'),
+        lastEdited: new Date('2026-01-01'),
+        volumes: [
+          {
+            id: `vol-${id}`,
+            title: '第一卷',
+            chapters: [
+              {
+                id: `ch-${id}`,
+                title: '第一章',
+                lastEdited: new Date('2026-01-01'),
+                createdAt: new Date('2026-01-01'),
+                content: [
+                  {
+                    id: `p-${id}`,
+                    text: '原文段落',
+                    selectedTranslationId: `t-${id}`,
+                    translations: [{ id: `t-${id}`, translation, aiModelId: 'model-1' }],
+                  },
+                ],
+              },
+            ],
+          },
+        ],
+      });
+
+      const booksStore = useBooksStore();
+      const contextStore = useContextStore();
+      booksStore.books = [
+        makeQueuedBook('book-a', '书 A', '旧词出现'),
+        makeQueuedBook('book-b', '书 B', '旧词出现'),
+      ];
+      booksStore.isLoaded = true;
+      contextStore.setCurrentBook('book-a');
+
+      let releaseFirstUpdate!: () => void;
+      const firstStarted = new Promise<void>((resolve) => {
+        let calls = 0;
+        vi.spyOn(booksStore, 'updateBook').mockImplementation(async (id, updates) => {
+          calls += 1;
+          if (calls === 1) {
+            resolve();
+            await new Promise<void>((r) => {
+              releaseFirstUpdate = r;
+            });
+          }
+          const target = booksStore.books.find((b) => b.id === id);
+          if (target) Object.assign(target, updates);
+        });
+      });
+
+      const kernel = createAgentMcpKernel({
+        tools: [...agentMcpLibraryTools, ...agentMcpSearchTools],
+      });
+      const first = kernel.callTool(
+        'update_book',
+        { author: '作者 A1' },
+        { channel: 'desktop-mcp' },
+      );
+      await firstStarted;
+
+      const second = kernel.callTool(
+        'update_book',
+        { description: '简介 A' },
+        { channel: 'desktop-mcp' },
+      );
+      const replaceCall = kernel.callTool(
+        'replace_in_translations',
+        { find: '旧词', replace_with: '新词', dry_run: true },
+        { channel: 'desktop-mcp' },
+      );
+
+      // 排队期间用户切换到另一本书
+      contextStore.setCurrentBook('book-b');
+      releaseFirstUpdate();
+
+      const [res1, res2, replaceRes] = await Promise.all([first, second, replaceCall]);
+      expect(res1.isError).toBe(false);
+      expect(res2.isError).toBe(false);
+      expect(booksStore.getBookById('book-a')?.description).toBe('简介 A');
+      expect(booksStore.getBookById('book-b')?.description).toBeUndefined();
+      expect(replaceRes.isError).toBe(false);
+      expect((replaceRes.data as { book_id: string }).book_id).toBe('book-a');
     });
   });
 

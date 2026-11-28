@@ -11,7 +11,7 @@ import { createModel } from 'src/services/ai/providers/ai-sdk/model';
 import { toModelMessages } from 'src/services/ai/providers/ai-sdk/messages';
 import { collectStream } from 'src/services/ai/providers/ai-sdk/stream';
 import { listModels } from 'src/services/ai/providers/ai-sdk/models';
-import { providerError } from 'src/services/ai/providers/ai-sdk/errors';
+import { providerError, sanitizeSensitiveText } from 'src/services/ai/providers/ai-sdk/errors';
 import { ANTHROPIC_CACHE_BREAKPOINT } from 'src/services/ai/providers/ai-sdk/anthropic';
 import { modelRejectsTemperature } from 'src/services/ai/core/temperature-support';
 import { LocalizedError } from 'src/utils/localized-error';
@@ -93,7 +93,7 @@ export class AiSdkAIService implements AIService {
         model.abortSignal,
       );
     } catch (error) {
-      throw providerError(error);
+      throw providerError(error, [config.apiKey]);
     }
   }
 
@@ -111,7 +111,10 @@ export class AiSdkAIService implements AIService {
         models: await listModels(this.provider, config),
       };
     } catch (error) {
-      return { success: false, message: getErrorMessage(error, '获取模型列表失败') };
+      return {
+        success: false,
+        message: sanitizeSensitiveText(getErrorMessage(error, '获取模型列表失败'), [config.apiKey]),
+      };
     }
   }
 }

@@ -92,4 +92,32 @@ describe('KakuyomuScraper', () => {
     // 验证描述长度应该足够长
     expect(novel?.description?.length).toBeGreaterThan(200);
   });
+
+  it('校验数字 ID 并忽略不安全 ogImageUrl', () => {
+    const nextData = {
+      query: { workId: '117735405488' },
+      props: {
+        pageProps: {
+          __APOLLO_STATE__: {
+            'Work:117735405488': {
+              title: '测试书',
+              ogImageUrl: 'http://127.0.0.1/evil.png',
+              tableOfContentsV2: [{ __ref: 'Toc:1' }],
+            },
+            'Toc:1': {
+              episodeUnions: [{ __ref: 'Ep:good' }, { __ref: 'Ep:bad' }],
+            },
+            'Ep:good': { id: '998877', title: '正常话' },
+            'Ep:bad': { id: '../../admin', title: '恶意话' },
+          },
+        },
+      },
+    };
+    const html = `<html><body><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(nextData)}</script></body></html>`;
+    const page = scraper.parseNovelSnapshot(html, 'https://kakuyomu.jp/works/117735405488');
+    expect(page.info.cover).toBeUndefined();
+    expect(page.info.chapters.map((c) => c.url)).toEqual([
+      'https://kakuyomu.jp/works/117735405488/episodes/998877',
+    ]);
+  });
 });

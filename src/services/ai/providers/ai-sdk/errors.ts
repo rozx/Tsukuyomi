@@ -3,10 +3,40 @@ import { RetryError } from 'ai';
 const SENSITIVE_QUERY_RE = /([?&](?:key|api_key|apikey|token|access_token)=)[^&#\s'"]+/gi;
 const SENSITIVE_TOKEN_RE =
   /\b(sk-[a-zA-Z0-9_-]{12,}|AIza[0-9A-Za-z_-]{12,}|tvly-[a-zA-Z0-9_-]{8,}|fc-[a-zA-Z0-9_-]{8,}|ghp_[a-zA-Z0-9]{12,}|github_pat_[a-zA-Z0-9_]{12,})\b/g;
+const MIN_OPAQUE_SECRET_LENGTH = 6;
 
-/** 脱敏错误文本和 URL 中的常见 API 密钥与查询参数凭据 */
-export function sanitizeSensitiveText(text: string): string {
-  return text.replace(SENSITIVE_QUERY_RE, '$1[REDACTED]').replace(SENSITIVE_TOKEN_RE, '[REDACTED]');
+function redactConfiguredSecrets(
+  text: string,
+  secrets: readonly (string | undefined)[] | undefined,
+): string {
+  if (!secrets || secrets.length === 0) return text;
+  const candidates = new Set<string>();
+  for (const raw of secrets) {
+    const trimmed = raw?.trim();
+    if (!trimmed || trimmed.length < MIN_OPAQUE_SECRET_LENGTH) continue;
+    candidates.add(trimmed);
+    const encoded = encodeURIComponent(trimmed);
+    if (encoded !== trimmed) candidates.add(encoded);
+  }
+  const sorted = [...candidates].sort((a, b) => b.length - a.length);
+  let output = text;
+  for (const secret of sorted) {
+    if (output.includes(secret)) {
+      output = output.split(secret).join('[REDACTED]');
+    }
+  }
+  return output;
+}
+
+/** 脱敏错误文本和 URL 中的常见 API 密钥、查询参数凭据及已配置的不透明密钥值 */
+export function sanitizeSensitiveText(
+  text: string,
+  secrets?: readonly (string | undefined)[],
+): string {
+  const patternRedacted = text
+    .replace(SENSITIVE_QUERY_RE, '$1[REDACTED]')
+    .replace(SENSITIVE_TOKEN_RE, '[REDACTED]');
+  return redactConfiguredSecrets(patternRedacted, secrets);
 }
 
 const SDK_SENSITIVE_ERROR_KEYS = [
@@ -29,16 +59,14 @@ function isErrorLike(value: unknown): value is { name?: unknown; message: string
   );
 }
 
-/** 部分兼容端点的错误 JSON 不满足 SDK 厂商 schema，仍保留厂商原文，同时彻底脱敏返回对象属性。 */
-export function providerError(error: unknown): Error {
-  if (RetryError.isInstance(error)) return providerError(error.lastError);
-  if (!isErrorLike(error)) return new Error(sanitizeSensitiveText(String(error)));
+/** 部分兼容端点的错误 JSON 不满足 SDK 厂商 schema，仍保留厂商原文，同时彻底脱敏且丢弃原始响应体。 */
+export function providerError(error: unknown, secrets?: readonly (string | undefined)[]): Error {
+  if (RetryError.isInstance(error)) return providerError(error.lastError, secrets);
+  if (!isErrorLike(error)) return new Error(sanitizeSensitiveText(String(error), secrets));
 
   let nextMessage = error.message;
-  let rawResponseBody: string | undefined;
   if ('responseBody' in error && typeof error.responseBody === 'string') {
-    rawResponseBody = error.responseBody;
-    let detail = rawResponseBody;
+    let detail = error.responseBody;
     try {
       const parsed = JSON.parse(detail) as { error?: { message?: unknown }; message?: unknown };
       const message = parsed.error?.message ?? parsed.message;
@@ -51,7 +79,7 @@ export function providerError(error: unknown): Error {
     }
   }
 
-  const sanitizedMessage = sanitizeSensitiveText(nextMessage);
+  const sanitizedMessage = sanitizeSensitiveText(nextMessage, secrets);
   const hasSensitiveSdkFields = SDK_SENSITIVE_ERROR_KEYS.some(
     (key) => key in error && (error as Record<string, unknown>)[key] !== undefined,
   );
@@ -64,7 +92,6 @@ export function providerError(error: unknown): Error {
     statusCode?: number;
     isRetryable?: boolean;
     url?: string;
-    responseBody?: string;
   };
   clean.name = typeof error.name === 'string' && error.name ? error.name : 'Error';
   if ('statusCode' in error && typeof error.statusCode === 'number') {
@@ -74,10 +101,7 @@ export function providerError(error: unknown): Error {
     clean.isRetryable = error.isRetryable;
   }
   if ('url' in error && typeof error.url === 'string') {
-    clean.url = sanitizeSensitiveText(error.url);
-  }
-  if (rawResponseBody !== undefined) {
-    clean.responseBody = sanitizeSensitiveText(rawResponseBody);
+    clean.url = sanitizeSensitiveText(error.url, secrets);
   }
   return clean;
 }

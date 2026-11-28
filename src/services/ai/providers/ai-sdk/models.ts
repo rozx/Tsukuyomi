@@ -59,17 +59,21 @@ interface AnthropicModelPage {
   last_id?: string | null;
 }
 
-async function listFailed(response: Response): Promise<never> {
+async function listFailed(
+  response: Response,
+  secrets?: readonly (string | undefined)[],
+): Promise<never> {
   throw new LocalizedError('AI_MODEL_LIST_FAILED', 'settingsUi.models.errors.modelListFailed', {
     status: response.status,
-    detail: sanitizeSensitiveText(await response.text()),
+    detail: sanitizeSensitiveText(await response.text(), secrets),
   });
 }
 
 /** GET /v1/models 按 after_id 翻页；上限字段来自官方，可直接填入模型配置。 */
 async function listAnthropicModels(config: ListConfig): Promise<ModelInfo[]> {
   const base = normalizeBaseUrl(config.baseUrl, ANTHROPIC_BASE_URL);
-  const fetch = createProxyFetch(config.useCorsProxy);
+  const secrets = [config.apiKey];
+  const fetch = createProxyFetch(config.useCorsProxy, undefined, secrets);
   const models: ModelInfo[] = [];
   const seenCursors = new Set<string>();
   let after: string | null | undefined;
@@ -86,7 +90,7 @@ async function listAnthropicModels(config: ListConfig): Promise<ModelInfo[]> {
         ...(config.signal ? { signal: config.signal } : {}),
       },
     );
-    if (!response.ok) await listFailed(response);
+    if (!response.ok) await listFailed(response, secrets);
     const page = (await response.json()) as AnthropicModelPage;
     for (const model of page.data ?? []) {
       models.push({
@@ -114,17 +118,22 @@ export async function listModels(provider: AIProvider, config: ListConfig): Prom
   );
   const url =
     provider === 'openai' ? `${normalizeBaseUrl(config.baseUrl)}/models` : `${base}/v1beta/models`;
-  const response = await fetchModelListSafe(createProxyFetch(config.useCorsProxy), url, {
-    headers: {
-      'Content-Type': 'application/json',
-      ...(provider === 'openai'
-        ? { Authorization: `Bearer ${config.apiKey}` }
-        : { 'x-goog-api-key': config.apiKey }),
-      ...config.customHeaders,
+  const secrets = [config.apiKey];
+  const response = await fetchModelListSafe(
+    createProxyFetch(config.useCorsProxy, undefined, secrets),
+    url,
+    {
+      headers: {
+        'Content-Type': 'application/json',
+        ...(provider === 'openai'
+          ? { Authorization: `Bearer ${config.apiKey}` }
+          : { 'x-goog-api-key': config.apiKey }),
+        ...config.customHeaders,
+      },
+      ...(config.signal ? { signal: config.signal } : {}),
     },
-    ...(config.signal ? { signal: config.signal } : {}),
-  });
-  if (!response.ok) await listFailed(response);
+  );
+  if (!response.ok) await listFailed(response, secrets);
   const data = (await response.json()) as ModelList;
   if (provider === 'openai')
     return (data.data ?? []).map((model) => ({

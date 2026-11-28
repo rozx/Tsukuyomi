@@ -3,6 +3,7 @@ import type { Chapter, Paragraph } from 'src/models/novel';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { getLanguageTranslation } from 'src/services/localization/selection';
 import { fuzzyMatchIndexes } from './keyword-match';
+import { matchTextsByRegexWithDeadline, RegexMatchTimeoutError } from './regex-worker-matcher';
 
 /**
  * 跨章节扫描段落：搜索与词频统计。站内 Agent 的工具与外部 Agent（MCP）的工具共用这一份。
@@ -120,8 +121,9 @@ function skipGroupPrefix(source: string, afterOpenParen: number): number {
 interface RepetitionScanState {
   variableCount: number;
   optionalCount: number;
-  groups: Array<{ hasBacktrackRisk: boolean }>;
+  groups: Array<{ hasBacktrackRisk: boolean; lastWasRepeated: boolean }>;
   inClass: boolean;
+  lastWasRepeated: boolean;
 }
 
 function markTopGroupRisk(state: RepetitionScanState): void {
@@ -129,88 +131,162 @@ function markTopGroupRisk(state: RepetitionScanState): void {
   if (top) top.hasBacktrackRisk = true;
 }
 
+function getLastRepeatedFlag(state: RepetitionScanState): boolean {
+  const top = state.groups[state.groups.length - 1];
+  return top ? top.lastWasRepeated : state.lastWasRepeated;
+}
+
+function setLastRepeatedFlag(state: RepetitionScanState, value: boolean): void {
+  const top = state.groups[state.groups.length - 1];
+  if (top) top.lastWasRepeated = value;
+  else state.lastWasRepeated = value;
+}
+
 function stepCloseGroup(
   source: string,
   pos: number,
   state: RepetitionScanState,
-): { nextPos: number; nested: boolean } {
-  const innerRisk = state.groups.pop()?.hasBacktrackRisk ?? false;
+): { nextPos: number; nested: boolean; adjacent: boolean } {
+  const popped = state.groups.pop();
+  const innerRisk = popped?.hasBacktrackRisk ?? false;
   const quantifier = readQuantifier(source, pos + 1);
-  if (innerRisk && quantifier?.repeats) return { nextPos: pos + 1, nested: true };
+  if (innerRisk && quantifier?.repeats) return { nextPos: pos + 1, nested: true, adjacent: false };
+  const isRepeated = Boolean(quantifier?.repeats || popped?.lastWasRepeated);
+  const adjacent = isRepeated && getLastRepeatedFlag(state);
   if (quantifier?.variable) state.variableCount += 1;
   else if (quantifier?.optional) state.optionalCount += 1;
   if (innerRisk || quantifier?.variable || quantifier?.optional) markTopGroupRisk(state);
-  return { nextPos: pos + 1 + (quantifier?.length ?? 0), nested: false };
+  setLastRepeatedFlag(state, isRepeated);
+  return { nextPos: pos + 1 + (quantifier?.length ?? 0), nested: false, adjacent };
 }
 
-function stepPlainToken(source: string, pos: number, state: RepetitionScanState): number {
+function stepPlainToken(
+  source: string,
+  pos: number,
+  state: RepetitionScanState,
+): { nextPos: number; adjacent: boolean } {
   const quantifier = readQuantifier(source, pos);
-  if (quantifier?.variable) {
-    state.variableCount += 1;
-    markTopGroupRisk(state);
-  } else if (quantifier?.optional) {
-    state.optionalCount += 1;
-    markTopGroupRisk(state);
+  if (quantifier) {
+    const isRepeated = quantifier.repeats;
+    const adjacent = isRepeated && getLastRepeatedFlag(state);
+    if (quantifier.variable) {
+      state.variableCount += 1;
+      markTopGroupRisk(state);
+    } else if (quantifier.optional) {
+      state.optionalCount += 1;
+      markTopGroupRisk(state);
+    }
+    setLastRepeatedFlag(state, isRepeated);
+    return { nextPos: pos + quantifier.length, adjacent };
   }
-  return pos + (quantifier?.length ?? 1);
+  // 紧跟量词的单个原子会在下一个字符处消费其量词，保持前序重复标记以检测相邻重复项（如 a+a+）
+  const nextQuantifier = readQuantifier(source, pos + 1);
+  if (!nextQuantifier?.repeats) {
+    setLastRepeatedFlag(state, false);
+  }
+  return { nextPos: pos + 1, adjacent: false };
+}
+
+type RepetitionFailure = 'nested' | 'adjacent' | 'backreference';
+
+interface RepetitionScanResult {
+  nested: boolean;
+  adjacent: boolean;
+  backreference: boolean;
+  variableCount: number;
+  optionalCount: number;
+}
+
+function buildScanResult(
+  state: RepetitionScanState,
+  failure?: RepetitionFailure,
+): RepetitionScanResult {
+  return {
+    nested: failure === 'nested',
+    adjacent: failure === 'adjacent',
+    backreference: failure === 'backreference',
+    variableCount: state.variableCount,
+    optionalCount: state.optionalCount,
+  };
+}
+
+function stepEscapeToken(
+  source: string,
+  pos: number,
+  state: RepetitionScanState,
+): { nextPos: number; failure?: RepetitionFailure } {
+  const next = source[pos + 1];
+  if (!state.inClass && next && (/[1-9]/.test(next) || next === 'k')) {
+    return { nextPos: pos + 2, failure: 'backreference' };
+  }
+  if (!state.inClass && !readQuantifier(source, pos + 2)?.repeats) {
+    setLastRepeatedFlag(state, false);
+  }
+  return { nextPos: pos + 2 };
+}
+
+function stepClassChar(source: string, pos: number, state: RepetitionScanState): number {
+  if (source[pos] === ']') {
+    state.inClass = false;
+    if (!readQuantifier(source, pos + 1)?.repeats) {
+      setLastRepeatedFlag(state, false);
+    }
+  }
+  return pos + 1;
+}
+
+function stepRepetitionToken(
+  source: string,
+  pos: number,
+  state: RepetitionScanState,
+): { nextPos: number; failure?: RepetitionFailure } {
+  const ch = source[pos];
+  if (ch === '\\') return stepEscapeToken(source, pos, state);
+  if (state.inClass) return { nextPos: stepClassChar(source, pos, state) };
+  if (ch === '[') {
+    state.inClass = true;
+    return { nextPos: pos + 1 };
+  }
+  if (ch === '(') {
+    state.groups.push({ hasBacktrackRisk: false, lastWasRepeated: false });
+    return { nextPos: skipGroupPrefix(source, pos + 1) };
+  }
+  if (ch === '|') {
+    markTopGroupRisk(state);
+    setLastRepeatedFlag(state, false);
+    return { nextPos: pos + 1 };
+  }
+  if (ch === ')') {
+    const step = stepCloseGroup(source, pos, state);
+    if (step.nested) return { nextPos: step.nextPos, failure: 'nested' };
+    if (step.adjacent) return { nextPos: step.nextPos, failure: 'adjacent' };
+    return { nextPos: step.nextPos };
+  }
+  const step = stepPlainToken(source, pos, state);
+  return step.adjacent ? { nextPos: step.nextPos, failure: 'adjacent' } : { nextPos: step.nextPos };
 }
 
 /**
  * 找出可能大量回溯的写法：
  * - nested：被重复的分组里包含不定次数/可选重复（如 (a+)+、(a?){25}）或交替分支（如 (a|a)+）
- * - variableCount：开放式重复（* / + / {n,} / {n,m}）一共出现了几处
- * - optionalCount：可选量词（?）一共出现了几处
+ * - adjacent：两个重复分组/可变重复项直接相邻（如 (?:\w+)(?:\w+)!、(.+)(.+)x）
+ * - backreference：反向引用（\1..\9 或 \k<name>）
+ * - variableCount / optionalCount：开放式与可选重复总数
  */
-function inspectRepetition(source: string): {
-  nested: boolean;
-  variableCount: number;
-  optionalCount: number;
-} {
+function inspectRepetition(source: string): RepetitionScanResult {
   const state: RepetitionScanState = {
     variableCount: 0,
     optionalCount: 0,
     groups: [],
     inClass: false,
+    lastWasRepeated: false,
   };
   for (let i = 0; i < source.length; ) {
-    const ch = source[i];
-    if (ch === '\\') {
-      i += 2;
-      continue;
-    }
-    if (state.inClass) {
-      state.inClass = ch !== ']';
-      i += 1;
-      continue;
-    }
-    if (ch === '[') {
-      state.inClass = true;
-      i += 1;
-    } else if (ch === '(') {
-      state.groups.push({ hasBacktrackRisk: false });
-      i = skipGroupPrefix(source, i + 1);
-    } else if (ch === '|') {
-      markTopGroupRisk(state);
-      i += 1;
-    } else if (ch === ')') {
-      const step = stepCloseGroup(source, i, state);
-      if (step.nested) {
-        return {
-          nested: true,
-          variableCount: state.variableCount,
-          optionalCount: state.optionalCount,
-        };
-      }
-      i = step.nextPos;
-    } else {
-      i = stepPlainToken(source, i, state);
-    }
+    const step = stepRepetitionToken(source, i, state);
+    if (step.failure) return buildScanResult(state, step.failure);
+    i = step.nextPos;
   }
-  return {
-    nested: false,
-    variableCount: state.variableCount,
-    optionalCount: state.optionalCount,
-  };
+  return buildScanResult(state);
 }
 
 /** 校验用户/模型提供的正则表达式是否安全（防主线程 ReDoS） */
@@ -221,9 +297,19 @@ export function validateSafeRegexPattern(source: string): void {
     );
   }
   const repetition = inspectRepetition(source);
+  if (repetition.backreference) {
+    throw new InvalidSearchPatternError(
+      'backreferences (such as "\\1" or "\\k<name>") can cause catastrophic backtracking; rewrite the pattern without backreferences',
+    );
+  }
   if (repetition.nested) {
     throw new InvalidSearchPatternError(
       'a repeated group that itself contains alternation or repetition (such as "(a+)+", "(a|a)+", or "(a?){25}") can freeze the app; rewrite the pattern without nested backtracking',
+    );
+  }
+  if (repetition.adjacent) {
+    throw new InvalidSearchPatternError(
+      'adjacent repeated expressions (such as "(?:\\w+)(?:\\w+)" or "(.+)(.+)") can cause polynomial backtracking; simplify or separate them',
     );
   }
   if (
@@ -236,28 +322,34 @@ export function validateSafeRegexPattern(source: string): void {
   }
 }
 
-function compileExactMatcher(query: ParagraphSearchQuery): (text: string) => boolean {
+interface CompiledExactMatcher {
+  regex?: { source: string; flags: string };
+  test?: (text: string) => boolean;
+}
+
+function compileExactMatcher(query: ParagraphSearchQuery): CompiledExactMatcher {
   if (query.regex) {
     validateSafeRegexPattern(query.query);
+    const flags = query.caseSensitive ? '' : 'i';
     try {
-      const pattern = new RegExp(query.query, query.caseSensitive ? '' : 'i');
-      return (text) => pattern.test(text);
+      new RegExp(query.query, flags);
+      return { regex: { source: query.query, flags } };
     } catch (error) {
       throw new InvalidSearchPatternError(error instanceof Error ? error.message : String(error));
     }
   }
-  if (query.caseSensitive) return (text) => text.includes(query.query);
+  if (query.caseSensitive) return { test: (text) => text.includes(query.query) };
   const lowered = query.query.toLowerCase();
-  return (text) => text.toLowerCase().includes(lowered);
+  return { test: (text) => text.toLowerCase().includes(lowered) };
 }
 
 /** 一章里命中的段落序号 */
-function matchChapterParagraphs(
+async function matchChapterParagraphs(
   paragraphs: readonly Paragraph[],
   language: AppLocale,
   query: ParagraphSearchQuery,
-  exact: (text: string) => boolean,
-): Set<number> {
+  exact: CompiledExactMatcher,
+): Promise<Set<number>> {
   const textsOf = (paragraph: Paragraph): string[] => [
     query.searchIn !== 'translation' ? paragraph.text : '',
     query.searchIn !== 'original' ? selectedTranslationText(paragraph, language) : '',
@@ -269,9 +361,39 @@ function matchChapterParagraphs(
       }),
     );
   }
+  if (exact.regex) {
+    const flatTexts: string[] = [];
+    const ownerIndexes: number[] = [];
+    paragraphs.forEach((paragraph, index) => {
+      for (const text of textsOf(paragraph)) {
+        if (text.length > 0) {
+          flatTexts.push(text);
+          ownerIndexes.push(index);
+        }
+      }
+    });
+    try {
+      const matchedFlat = await matchTextsByRegexWithDeadline(
+        flatTexts,
+        exact.regex.source,
+        exact.regex.flags,
+      );
+      const hits = new Set<number>();
+      for (const flatIndex of matchedFlat) {
+        const owner = ownerIndexes[flatIndex];
+        if (owner !== undefined) hits.add(owner);
+      }
+      return hits;
+    } catch (error) {
+      if (error instanceof RegexMatchTimeoutError) {
+        throw new InvalidSearchPatternError(error.message);
+      }
+      throw new InvalidSearchPatternError(error instanceof Error ? error.message : String(error));
+    }
+  }
   const hits = new Set<number>();
   paragraphs.forEach((paragraph, index) => {
-    if (textsOf(paragraph).some((text) => text.length > 0 && exact(text))) hits.add(index);
+    if (textsOf(paragraph).some((text) => text.length > 0 && exact.test!(text))) hits.add(index);
   });
   return hits;
 }
@@ -290,7 +412,7 @@ export async function searchParagraphs(
   let matchedSoFar = 0;
 
   for await (const { chapter, paragraphs } of scanChapters(chapters)) {
-    const matched = matchChapterParagraphs(paragraphs, language, query, exact);
+    const matched = await matchChapterParagraphs(paragraphs, language, query, exact);
     for (let index = 0; index < paragraphs.length; index++) {
       if (!matched.has(index)) continue;
       const paragraph = paragraphs[index]!;

@@ -1,6 +1,7 @@
 import './setup';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EmbeddingService, DIMENSIONS, MODEL_VERSION } from '../services/embedding-service';
+import { EmbeddingWorkerClient } from '../services/embedding-worker-client';
 
 const renderer = vi.hoisted(() => ({
   pipeline: vi.fn(() =>
@@ -211,5 +212,66 @@ describe('浏览器嵌入 Worker 接口', () => {
     expect(EmbeddingService.getLastError()?.message).toContain('worker blocked');
     expect(renderer.pipeline).not.toHaveBeenCalled();
     expect(await EmbeddingService.embed('查询', 'query')).toBeNull();
+  });
+
+  it('EmbeddingWorkerClient 在前序 embed 返回时为后续排队 embed 续期，避免排队饥饿误杀', async () => {
+    vi.useFakeTimers();
+    const workers: MockRenewWorker[] = [];
+    class MockRenewWorker {
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onerror: ((e: ErrorEvent) => void) | null = null;
+      onmessageerror: (() => void) | null = null;
+      requests: Array<{ id: number; generation: number; action: string }> = [];
+      constructor() {
+        workers.push(this);
+      }
+      postMessage(req: { id: number; generation: number; action: string }) {
+        this.requests.push(req);
+      }
+      terminate() {
+        // no-op
+      }
+    }
+    vi.stubGlobal('Worker', MockRenewWorker);
+
+    const onFatal = vi.fn();
+    const client = new EmbeddingWorkerClient({ onEvent: vi.fn(), onFatal });
+    const p1 = client.embed(['doc1'], 'document', 'document');
+    const p2 = client.embed(['doc2'], 'document', 'document');
+
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(onFatal).not.toHaveBeenCalled();
+    const lastWorker = workers.at(-1)!;
+    const req1 = lastWorker.requests[0]!;
+    const req2 = lastWorker.requests[1]!;
+    lastWorker.onmessage?.(
+      new MessageEvent('message', {
+        data: {
+          kind: 'response',
+          id: req1.id,
+          generation: req1.generation,
+          success: true,
+          data: [new Float32Array([1, 0])],
+        },
+      }),
+    );
+    await expect(p1).resolves.toHaveLength(1);
+
+    await vi.advanceTimersByTimeAsync(40_000);
+    expect(onFatal).not.toHaveBeenCalled();
+    lastWorker.onmessage?.(
+      new MessageEvent('message', {
+        data: {
+          kind: 'response',
+          id: req2.id,
+          generation: req2.generation,
+          success: true,
+          data: [new Float32Array([0, 1])],
+        },
+      }),
+    );
+    await expect(p2).resolves.toHaveLength(1);
+    client.dispose();
+    vi.useRealTimers();
   });
 });

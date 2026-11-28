@@ -88,4 +88,21 @@ describe('NcodeSyosetuScraper', () => {
       ),
     ).toBe(true);
   });
+
+  it('过滤跨站、内网与脚本协议章节链接', () => {
+    const html = `
+      <html><body>
+        <div class="l-container"><main><article>
+          <h1 class="p-novel__title">测试小说</h1>
+          <div class="p-eplist">
+            <div class="p-eplist__sublist"><a class="p-eplist__subtitle" href="/n1234ab/1/">正常第一话</a></div>
+            <div class="p-eplist__sublist"><a class="p-eplist__subtitle" href="https://evil.example/n1234ab/2/">跨站链接</a></div>
+            <div class="p-eplist__sublist"><a class="p-eplist__subtitle" href="http://127.0.0.1/n1234ab/3/">内网链接</a></div>
+            <div class="p-eplist__sublist"><a class="p-eplist__subtitle" href="javascript:alert(1)">脚本链接</a></div>
+          </div>
+        </article></main></div>
+      </body></html>`;
+    const page = scraper.parseNovelSnapshot(html, 'https://ncode.syosetu.com/n1234ab/');
+    expect(page.info.chapters.map((c) => c.url)).toEqual(['https://ncode.syosetu.com/n1234ab/1/']);
+  });
 });

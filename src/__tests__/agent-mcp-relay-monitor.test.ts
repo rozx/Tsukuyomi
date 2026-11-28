@@ -178,4 +178,14 @@ describe('中继连接监视：发现中继出现时叫醒页面上的中继组�
     expect(changes).toEqual([NOT_FOUND]);
     monitor.stop();
   });
+
+  it('stop() 分别调用 clearTimeout 与 clearInterval 清理初始延迟与周期轮询', () => {
+    const clearTimeoutSpy = vi.spyOn(globalThis, 'clearTimeout');
+    const clearIntervalSpy = vi.spyOn(globalThis, 'clearInterval');
+    const { monitor } = setup();
+    monitor.start();
+    monitor.stop();
+    expect(clearTimeoutSpy).toHaveBeenCalledTimes(1);
+    expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+  });
 });

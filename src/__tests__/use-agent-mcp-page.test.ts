@@ -637,4 +637,84 @@ describe('useAgentMcpPage composable', () => {
       expect((enUS.prompts as Record<string, string>)[prompt.name]).toBeTruthy();
     }
   });
+
+  it('默认掩码预览片段、复制指南前自动补齐令牌，且串行化桌面服启停', async () => {
+    platformState.isElectron = true;
+    const settings = useSettingsStore();
+    await settings.setUiLocale('zh-CN');
+    await settings.updateAgentMcpSettings({ desktopAuthToken: '' });
+
+    const writeText = vi.fn((_text: string) => Promise.resolve());
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
+
+    let resolveStart!: (status: { state: 'running'; port: number; error: null }) => void;
+    let notifyStartBegin!: () => void;
+    const startBegan = new Promise<void>((resolve) => {
+      notifyStartBegin = resolve;
+    });
+    const callOrder: string[] = [];
+    const { startAgentMcpRuntime } = await import('src/services/agent-mcp/runtime');
+    const runtime = await startAgentMcpRuntime({
+      isElectronEnv: true,
+      desktopApi: {
+        start: vi.fn(
+          () =>
+            new Promise<{ state: 'running'; port: number; error: null }>((resolve) => {
+              callOrder.push('start:begin');
+              notifyStartBegin();
+              resolveStart = (st) => {
+                callOrder.push('start:end');
+                resolve(st);
+              };
+            }),
+        ),
+        stop: vi.fn(() => {
+          callOrder.push('stop');
+          return Promise.resolve({ state: 'stopped' as const, port: null, error: null });
+        }),
+        updateConfig: vi.fn(() =>
+          Promise.resolve({ state: 'running' as const, port: 48321, error: null }),
+        ),
+        getStatus: vi.fn(() =>
+          Promise.resolve({ state: 'stopped' as const, port: null, error: null }),
+        ),
+        onStatus: vi.fn(() => () => undefined),
+        onRequest: vi.fn(() => () => undefined),
+        sendResponse: vi.fn(),
+        notifyReady: vi.fn(),
+      },
+      onDesktopStatusChange: (s) => useAgentMcpStore().setDesktopServerStatus(s),
+    });
+
+    const { unmount, getCtx } = mountHarness();
+    const captured = getCtx();
+
+    await settings.updateAgentMcpSettings({ desktopAuthToken: '' });
+    await captured.copyQuickStartGuide();
+    const copiedGuide = writeText.mock.calls.at(-1)?.[0] ?? '';
+    expect(copiedGuide).not.toContain('<YOUR_TOKEN>');
+    const realToken = settings.agentMcp.desktopAuthToken;
+    expect(realToken.length).toBeGreaterThan(16);
+    expect(copiedGuide).toContain(realToken);
+
+    expect(captured.tokenRevealed.value).toBe(false);
+    expect(captured.maskedQuickStartGuide.value).not.toContain(realToken);
+    expect(captured.maskedActiveSnippet.value).not.toContain(realToken);
+    captured.tokenRevealed.value = true;
+    await Promise.resolve();
+    expect(captured.maskedQuickStartGuide.value).toContain(realToken);
+    expect(captured.maskedActiveSnippet.value).toContain(realToken);
+
+    const t1 = captured.toggleDesktopServer(true);
+    const t2 = captured.toggleDesktopServer(false);
+    await startBegan;
+    expect(callOrder).toEqual(['start:begin']);
+    resolveStart({ state: 'running', port: 48321, error: null });
+    await Promise.all([t1, t2]);
+    expect(callOrder).toEqual(['start:begin', 'start:end', 'stop']);
+    expect(settings.agentMcp.desktopServerEnabled).toBe(false);
+
+    unmount();
+    runtime.dispose();
+  });
 });

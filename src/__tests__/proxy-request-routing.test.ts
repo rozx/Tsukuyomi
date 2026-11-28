@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import './setup';
 import { ProxyService } from '../services/proxy-service';
+import { isLocalHostname } from '../services/proxy-url-policy';
+import {
+  createValidatedPublicLookup,
+  isAllowedProxyHostname,
+} from '../../vite-plugins/dynamic-ai-proxy';
 import { HttpStatusError } from '../services/proxy-fetch-plan';
 import { listModels } from '../services/ai/providers/ai-sdk/models';
 import { useSettingsStore } from '../stores/settings';
@@ -157,5 +162,72 @@ describe('CORS 请求路由', () => {
         headers: expect.objectContaining({ Authorization: 'Bearer fixture-key' }),
       }),
     );
+  });
+
+  it('isLocalHostname 同时识别裸 IPv6 地址与 IPv4 映射地址', () => {
+    expect(isLocalHostname('::1')).toBe(true);
+    expect(isLocalHostname('::')).toBe(true);
+    expect(isLocalHostname('fe80::1')).toBe(true);
+    expect(isLocalHostname('fc00::1')).toBe(true);
+    expect(isLocalHostname('::ffff:127.0.0.1')).toBe(true);
+    expect(isLocalHostname('::ffff:10.0.0.5')).toBe(true);
+    expect(isLocalHostname('93.184.216.34')).toBe(false);
+    expect(isLocalHostname('2606:2800:220:1:248:1893:25c8:1946')).toBe(false);
+  });
+
+  it('dynamicAIProxy 规范化校验权威段并经 Agent lookup 绑定已校验公网 IP', async () => {
+    for (const bad of [
+      '127.0.0.1',
+      'localhost',
+      '169.254.169.254',
+      '10.0.0.1',
+      '100.64.0.1',
+      'service.local:8443',
+      'app.localhost:8080',
+      '127.1:443',
+      '0177.0.0.1',
+      '[::1]:8080',
+      'user@api.openai.com',
+    ]) {
+      expect(isAllowedProxyHostname(bad), `should reject ${bad}`).toBe(false);
+    }
+    expect(isAllowedProxyHostname('api.openai.com')).toBe(true);
+    expect(isAllowedProxyHostname('api.openai.com:443')).toBe(true);
+
+    const lookup = vi.fn((host: string) =>
+      Promise.resolve(
+        host === 'internal.corp.example'
+          ? [{ address: '10.0.0.8', family: 4 }]
+          : [{ address: '104.18.7.192', family: 4 }],
+      ),
+    );
+    const agentLookup = createValidatedPublicLookup(lookup);
+
+    await expect(
+      new Promise((resolve, reject) => {
+        agentLookup('internal.corp.example', {}, (err, address, family) => {
+          if (err) reject(err);
+          else resolve({ address, family });
+        });
+      }),
+    ).rejects.toThrow(/private|local/i);
+
+    await expect(
+      new Promise((resolve, reject) => {
+        agentLookup('api.openai.com', {}, (err, address, family) => {
+          if (err) reject(err);
+          else resolve({ address, family });
+        });
+      }),
+    ).resolves.toEqual({ address: '104.18.7.192', family: 4 });
+
+    await expect(
+      new Promise((resolve, reject) => {
+        agentLookup('api.openai.com', { all: true }, (err, records) => {
+          if (err) reject(err);
+          else resolve(records);
+        });
+      }),
+    ).resolves.toEqual([{ address: '104.18.7.192', family: 4 }]);
   });
 });

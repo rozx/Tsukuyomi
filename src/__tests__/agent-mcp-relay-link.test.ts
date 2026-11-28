@@ -170,4 +170,34 @@ describe('本机中继连接状态', () => {
     });
     expect(blocked).toBe(false);
   });
+
+  it('probeRelay 与 checkRelayLink 支持 IPv6 loopback (::1)', async () => {
+    const urls: string[] = [];
+    const ipv6CreateSocket = (url: string, protocols: string[]) => {
+      urls.push(url);
+      const socket = new FakeSocket(url, protocols);
+      queueMicrotask(() => {
+        socket.emit(
+          'message',
+          JSON.stringify({ type: 'server-hello', service: 'webmcp-local-relay' }),
+        );
+      });
+      return socket;
+    };
+
+    const ok = await probeRelay(9333, { host: '::1', createSocket: ipv6CreateSocket });
+    expect(ok).toBe(true);
+    expect(urls).toEqual(['ws://[::1]:9333']);
+
+    const probeSpy = vi.fn((_port: number, _host?: string) => Promise.resolve(true));
+    const status = await checkRelayLink({
+      origin: ORIGIN,
+      storage: storageWith({
+        [relayEndpointStorageKey(ORIGIN)]: JSON.stringify({ host: '::1', port: 9345 }),
+      }),
+      probe: probeSpy,
+    });
+    expect(status).toEqual({ state: 'connected', port: 9345 });
+    expect(probeSpy).toHaveBeenCalledWith(9345, '::1');
+  });
 });

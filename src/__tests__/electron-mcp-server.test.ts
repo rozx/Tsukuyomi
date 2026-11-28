@@ -501,8 +501,15 @@ describe('Electron Streamable HTTP MCP Server (dual-era)', () => {
     });
     expect(badUrlRes.status).toBe(400);
 
-    const postHuge = (headers: Record<string, string>, payload: string) =>
+    const postHuge = (headers: Record<string, string>, totalBytes: number) =>
       new Promise<{ status: number; body: string }>((resolve, reject) => {
+        let settled = false;
+        let responseReceived = false;
+        const finish = (result: { status: number; body: string }) => {
+          if (settled) return;
+          settled = true;
+          resolve(result);
+        };
         const req = httpRequest(
           {
             hostname: '127.0.0.1',
@@ -511,36 +518,53 @@ describe('Electron Streamable HTTP MCP Server (dual-era)', () => {
             method: 'POST',
             headers: {
               'content-type': 'application/json',
-              'content-length': Buffer.byteLength(payload),
+              'content-length': totalBytes,
               ...headers,
             },
           },
           (res) => {
+            responseReceived = true;
             const chunks: Buffer[] = [];
+            const status = res.statusCode ?? 0;
             res.on('data', (c: Buffer) => chunks.push(c));
-            res.on('end', () =>
-              resolve({
-                status: res.statusCode ?? 0,
-                body: Buffer.concat(chunks).toString('utf8'),
-              }),
-            );
+            res.on('end', () => finish({ status, body: Buffer.concat(chunks).toString('utf8') }));
+            res.on('close', () => finish({ status, body: Buffer.concat(chunks).toString('utf8') }));
           },
         );
         req.on('error', (err: NodeJS.ErrnoException) => {
           // 服务端提前拒绝并返回 401/413 关闭连接时，写入端可能收到 EPIPE/ECONNRESET，忽略即可
           if (err.code === 'EPIPE' || err.code === 'ECONNRESET') return;
-          reject(err);
+          if (!settled) {
+            settled = true;
+            reject(err);
+          }
         });
-        req.end(payload);
+        // 分块写入，一旦收到服务端 401/413 响应立即停止继续发送，避免大包写入与提前断连竞态
+        const chunk = Buffer.alloc(256 * 1024, 'a');
+        let remaining = totalBytes;
+        const writeNext = () => {
+          while (remaining > 0 && !responseReceived && !req.destroyed) {
+            const slice = remaining >= chunk.length ? chunk : chunk.subarray(0, remaining);
+            remaining -= slice.length;
+            if (!req.write(slice)) {
+              req.once('drain', writeNext);
+              return;
+            }
+          }
+          if (remaining === 0 && !req.writableEnded && !req.destroyed) {
+            req.end();
+          }
+        };
+        writeNext();
       });
 
-    // 未鉴权请求即使发送超过 10 MiB 也会在读 body 前直接返回 401
-    const hugeBody = 'a'.repeat(11 * 1024 * 1024);
-    const unauthHuge = await postHuge({}, hugeBody);
+    // 未鉴权请求即使声明并发送超过 10 MiB 也会在读 body 前直接返回 401
+    const hugeBytes = 11 * 1024 * 1024;
+    const unauthHuge = await postHuge({}, hugeBytes);
     expect(unauthHuge.status).toBe(401);
 
     // 已鉴权请求超过 10 MiB 时客户端能完整收到 413 JSON 响应
-    const authHuge = await postHuge({ authorization: `Bearer ${token}` }, hugeBody);
+    const authHuge = await postHuge({ authorization: `Bearer ${token}` }, hugeBytes);
     expect(authHuge.status).toBe(413);
 
     // 保持一个 Keep-Alive 连接，随后 stop 必须在短时间内完成关闭而非被挂起

@@ -5,6 +5,7 @@ import './setup';
 import { Blob, File } from 'node:buffer';
 import axios from 'axios';
 import { ImportMetadataService } from '../services/import/import-metadata-service';
+import { validateImportMetadata } from '../services/import/import-metadata-validation';
 import { ImportDraftService } from '../services/import/import-draft-service';
 import { ImportRepository } from '../services/import/import-repository';
 import { ImportSourceService } from '../services/import/import-source-service';
@@ -234,5 +235,37 @@ describe('元信息搜索经 Firecrawl 回退', () => {
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
     expect(received).toBe(controller.signal);
     expect((await ImportRepository.listSources(task.id)).items).toHaveLength(0);
+  });
+
+  it('validateImportMetadata 拒绝 SVG 封面资源和内网封面 URL，放行常见位图', () => {
+    const draft = { metadata: {}, novelScope: { candidates: [] } } as never;
+    const source = { id: 's1', inputResourceId: 'r1' } as never;
+    const svgResource = {
+      id: 'r1',
+      sourceId: 's1',
+      kind: 'input',
+      blob: new Blob(['<svg onload="alert(1)"/>'], { type: 'image/svg+xml' }),
+    } as never;
+    expect(() =>
+      validateImportMetadata(draft, 'cover', 'cover.svg', 'user', source, svgResource),
+    ).toThrow();
+
+    const pngResource = {
+      id: 'r1',
+      sourceId: 's1',
+      kind: 'input',
+      blob: new Blob([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], { type: 'image/png' }),
+    } as never;
+    expect(
+      validateImportMetadata(draft, 'cover', 'cover.png', 'user', source, pngResource).value.value,
+    ).toBe('resource:r1');
+
+    expect(() =>
+      validateImportMetadata(draft, 'cover', 'http://127.0.0.1:8080/cover.png', 'user'),
+    ).toThrow();
+    expect(
+      validateImportMetadata(draft, 'cover', 'https://cdn.example.com/cover.jpg', 'user').value
+        .value,
+    ).toBe('https://cdn.example.com/cover.jpg');
   });
 });

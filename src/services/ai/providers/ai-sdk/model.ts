@@ -31,6 +31,7 @@ export function createModel(
           return normalizeCompatibleStream(response, responseMetadata.toolCallOrder);
         }
       : undefined,
+    [config.apiKey],
   );
   const observeMetadata: LanguageModelMiddleware = {
     specificationVersion: 'v4',

@@ -3,6 +3,8 @@ import { captureExecutionLanguages } from 'src/services/ai/tasks/utils/execution
 import { describe, test, expect, spyOn, mock, afterEach } from 'bun:test';
 import type { ChatMessage, AIToolCall, AITool } from 'src/services/ai/types/ai-service';
 import { executeToolCallLoop } from 'src/services/ai/tasks/utils';
+import { ToolDispatcher } from 'src/services/ai/tasks/utils/tool-dispatcher';
+import type { ToolHandlerContext } from 'src/services/ai/tasks/utils/tool-dispatcher/types';
 import { ToolRegistry } from 'src/services/ai/tools';
 import { TodoListService } from 'src/services/todo-list-service';
 import type { AIProcessingStore } from 'src/services/ai/tasks/utils/task-types';
@@ -245,5 +247,145 @@ describe('task-runner 待办清单上下文', () => {
         m.content.includes('☐'),
     );
     expect(staleBlock).toBeUndefined();
+  });
+
+  test('briefPlanning 重复调用关键工具时不打乱 history 中 role: tool 消息顺序', async () => {
+    const history: ChatMessage[] = [];
+    let turn = 0;
+
+    spyOn(ToolRegistry, 'handleToolCall').mockImplementation((call) =>
+      Promise.resolve({
+        tool_call_id: call.id,
+        role: 'tool',
+        name: call.function.name,
+        content: JSON.stringify({ ok: true, name: call.function.name }),
+      }),
+    );
+
+    await executeToolCallLoop({
+      history,
+      tools: [
+        {
+          type: 'function',
+          function: {
+            name: 'get_term',
+            description: 'get term',
+            parameters: { type: 'object', properties: {} },
+          },
+        },
+        {
+          type: 'function',
+          function: {
+            name: 'list_terms',
+            description: 'list terms',
+            parameters: { type: 'object', properties: {} },
+          },
+        },
+      ],
+      aiServiceConfig: { apiKey: 'k', model: 'm' },
+      generateText: () => {
+        turn += 1;
+        if (turn === 1) {
+          return Promise.resolve({
+            text: '',
+            toolCalls: [
+              { id: 'call-1', type: 'function', function: { name: 'get_term', arguments: '{}' } },
+              {
+                id: 'call-2',
+                type: 'function',
+                function: { name: 'list_terms', arguments: '{}' },
+              },
+            ],
+          });
+        }
+        return Promise.resolve({ text: 'done' });
+      },
+      taskType: 'translation',
+      logLabel: 'test',
+      bookId: 'book-1',
+      chunkText: 'hello',
+      paragraphIds: undefined,
+      handleAction: mock(() => {}),
+      onToast: undefined,
+      taskId: undefined,
+      aiProcessingStore: undefined,
+      isBriefPlanning: true,
+      languages: { uiLocale: 'zh-CN', targetLanguage: 'zh-CN' },
+      maxTurns: 2,
+    }).catch(() => undefined);
+
+    const toolMessages = history.filter((m) => m.role === 'tool');
+    expect(toolMessages.map((m) => m.tool_call_id)).toEqual(['call-1', 'call-2']);
+    const secondToolContent = toolMessages[1]!.content ?? '';
+    expect(secondToolContent).toContain('list_terms');
+    expect(secondToolContent.length).toBeGreaterThan(30);
+  });
+
+  test('ToolDispatcher 在 working 阶段拦截删除类写工具，并在 signal 已取消时中止后续工具执行', async () => {
+    for (const toolName of ['delete_term', 'delete_character', 'delete_memory']) {
+      const executeToolCall = mock(() => Promise.resolve({}));
+      const incrementWorkingRejectedWriteCount = mock(() => {});
+      const dispatcher = new ToolDispatcher({
+        allowedToolNames: new Set([toolName]),
+        toolCallCounts: new Map(),
+        productiveTools: new Set(),
+        context: {
+          taskType: 'translation',
+          getCurrentStatus: () => 'working',
+          incrementWorkingRejectedWriteCount,
+          executeToolCall,
+          promptPolicy: {
+            getUnauthorizedToolPrompt: () => 'unauthorized',
+            getStatusRestrictedToolPrompt: () => 'restricted',
+            getToolLimitReachedPrompt: () => 'limit',
+          },
+        } as never,
+      });
+      const out = await dispatcher.dispatchToolCalls(
+        [{ id: 'c1', type: 'function', function: { name: toolName, arguments: '{}' } }],
+        '',
+      );
+      expect(executeToolCall).not.toHaveBeenCalled();
+      expect(incrementWorkingRejectedWriteCount).toHaveBeenCalledTimes(1);
+      expect(out.toolMessages[0]?.content).toBe('restricted');
+    }
+
+    const ac = new AbortController();
+    const executed: string[] = [];
+    const dispatcher = new ToolDispatcher({
+      context: {
+        config: { aiServiceConfig: { apiKey: 'k', model: 'm', signal: ac.signal } },
+        getCurrentStatus: () => 'planning',
+        executeToolCall: (call: AIToolCall, name: string) => {
+          executed.push(name);
+          ac.abort();
+          return Promise.resolve({
+            tool_call_id: call.id,
+            role: 'tool',
+            name,
+            content: '{}',
+          });
+        },
+        captureToolCallResult: mock(() => {}),
+        applyPendingStatusUpdate: () => undefined,
+        handleBatchExtraction: () => Promise.resolve(),
+        collectPlanningInfo: () => undefined,
+        incrementWorkingRejectedWriteCount: mock(() => {}),
+        logLabel: 'test',
+        taskType: 'translation',
+      } as unknown as ToolHandlerContext,
+      allowedToolNames: new Set(['tool_a', 'tool_b']),
+      toolCallCounts: new Map(),
+      productiveTools: new Set(),
+    });
+
+    await dispatcher.dispatchToolCalls(
+      [
+        { id: '1', type: 'function', function: { name: 'tool_a', arguments: '{}' } },
+        { id: '2', type: 'function', function: { name: 'tool_b', arguments: '{}' } },
+      ],
+      '',
+    );
+    expect(executed).toEqual(['tool_a']);
   });
 });
