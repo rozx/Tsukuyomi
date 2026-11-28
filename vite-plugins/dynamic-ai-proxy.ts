@@ -84,6 +84,7 @@ type NextFunction = (err?: unknown) => void;
  */
 interface ExtendedIncomingMessage extends IncomingMessage {
   _dynamicProxyTarget?: string;
+  _dynamicProxyUpstreamUrl?: string;
 }
 
 const OPENAI_V1_ENDPOINTS = [
@@ -138,6 +139,8 @@ async function handleAiProxyRequest(
 
   req.url = ensureV1Prefix(parsed.restPath || '/');
   (req as ExtendedIncomingMessage)._dynamicProxyTarget = `https://${parsed.hostname}`;
+  (req as ExtendedIncomingMessage)._dynamicProxyUpstreamUrl =
+    `https://${parsed.hostname}${req.url}`;
 
   try {
     await proxy(req, res, next);
@@ -152,22 +155,22 @@ async function handleAiProxyRequest(
 
 /**
  * 校验并重写代理上游返回的 3xx Location：
- * - 仅允许与当前上游主机同源且为公网的跳转目标；
- * - 将合法同源目标重写回 `/api/ai/<原上游主机><path><search>`，
- *   防止上游返回根相对路径（如 `/api/ai/other.example.com/...`）在浏览器同源解析时切换至其他上游并转发 Authorization；
+ * - 基于完整上游请求 URL（含原始路径，如 `/tenant-a/v1/chat/completions`）解析相对跳转，
+ *   防止路径相对 `Location`（如 `next`）被错误解析到根路径而切到其他租户/后端；
+ * - 仅允许与原上游同源且为公网的跳转目标，并重写回 `/api/ai/<原上游主机><path><search>`；
  * - 跨源、私网或无法解析的目标返回 null（由调用方移除 Location 并改为 502）。
  */
 export function rewriteSafeUpstreamRedirectLocation(
   locationHeader: string | undefined,
-  upstreamHost: string,
+  upstreamRequestUrl: string,
 ): string | null {
   if (!locationHeader) return null;
-  if (!isAllowedProxyHostname(upstreamHost)) return null;
   try {
-    const base = new URL(`https://${upstreamHost}`);
+    const base = new URL(upstreamRequestUrl);
+    if (base.protocol !== 'https:' || !isAllowedProxyHostname(base.host)) return null;
     const resolved = new URL(locationHeader, base);
     if (resolved.origin !== base.origin || isLocalHostname(resolved.hostname)) return null;
-    return `/api/ai/${upstreamHost}${resolved.pathname}${resolved.search}`;
+    return `/api/ai/${base.host}${resolved.pathname}${resolved.search}`;
   } catch {
     return null;
   }
@@ -210,13 +213,17 @@ export function dynamicAIProxy(): Plugin {
             proxyRes.headers['x-content-type-options'] = 'nosniff';
             proxyRes.headers['content-security-policy'] = "default-src 'none'; sandbox";
             const status = proxyRes.statusCode ?? 0;
-            const targetOrigin = (req as ExtendedIncomingMessage)._dynamicProxyTarget;
-            if (status >= 300 && status < 400 && targetOrigin) {
+            const extReq = req as ExtendedIncomingMessage;
+            const upstreamRequestUrl =
+              extReq._dynamicProxyUpstreamUrl ?? extReq._dynamicProxyTarget;
+            if (status >= 300 && status < 400 && upstreamRequestUrl) {
               const rawLocation = Array.isArray(proxyRes.headers.location)
                 ? proxyRes.headers.location[0]
                 : proxyRes.headers.location;
-              const upstreamHost = targetOrigin.replace(/^https:\/\//i, '');
-              const rewritten = rewriteSafeUpstreamRedirectLocation(rawLocation, upstreamHost);
+              const rewritten = rewriteSafeUpstreamRedirectLocation(
+                rawLocation,
+                upstreamRequestUrl,
+              );
               if (rewritten) {
                 proxyRes.headers.location = rewritten;
               } else {

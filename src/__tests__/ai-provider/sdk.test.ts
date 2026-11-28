@@ -443,7 +443,7 @@ describe('AI SDK 唯一实现与厂商行为', () => {
     expect(sameOriginModels).toHaveLength(1);
     expect(okFetch.mock.calls[0]?.[1]?.redirect).toBeUndefined();
 
-    // 2. 携带非标准认证头（x-goog-api-key / x-api-key）的直连请求强制 redirect: 'error'，避免重定向发送凭证
+    // 2. 携带非标准认证头（x-goog-api-key / x-api-key）的请求无论 useCorsProxy 如何均强制 redirect: 'error'
     const crossOrigin302 = vi.fn((_input?: RequestInfo | URL, _init?: RequestInit) =>
       Promise.resolve(
         new Response(null, {
@@ -458,7 +458,7 @@ describe('AI SDK 唯一实现与厂商行为', () => {
       listModels('gemini', {
         apiKey: 'AIzaSySecretKey1234567890',
         baseUrl: 'https://generativelanguage.googleapis.com',
-        useCorsProxy: false,
+        useCorsProxy: true,
       }),
     ).rejects.toThrow(/redirect/i);
     expect(crossOrigin302.mock.calls[0]?.[1]?.redirect).toBe('error');

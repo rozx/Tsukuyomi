@@ -156,10 +156,10 @@ function dialSingleDirect(
   port: number,
   deps: Required<PinningProxyDeps>,
   state: ProxyState,
-  isCancelled: () => boolean,
+  signal: AbortSignal,
 ): Promise<Duplex> {
   return new Promise<Duplex>((resolve, reject) => {
-    if (isCancelled()) {
+    if (state.closed || signal.aborted) {
       reject(new Error('Proxy request cancelled'));
       return;
     }
@@ -167,37 +167,39 @@ function dialSingleDirect(
     state.activeSockets.add(upstream);
     upstream.once('close', () => state.activeSockets.delete(upstream));
     let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      safeDestroy(upstream);
-      reject(new Error('Upstream connect timeout'));
-    }, UPSTREAM_TIMEOUT_MS);
-    timer.unref?.();
-
     const cleanupListeners = () => {
       clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
       upstream.off('connect', onConnect);
       upstream.off('error', onError);
     };
-    const onConnect = () => {
-      if (settled) return;
-      settled = true;
-      cleanupListeners();
-      if (isCancelled()) {
-        safeDestroy(upstream);
-        reject(new Error('Proxy request cancelled'));
-        return;
-      }
-      resolve(upstream);
-    };
-    const onError = (err: Error) => {
+    const fail = (err: Error) => {
       if (settled) return;
       settled = true;
       cleanupListeners();
       safeDestroy(upstream);
       reject(err);
     };
+    const onAbort = () => fail(new Error('Proxy request cancelled'));
+    const timer = setTimeout(
+      () => fail(new Error('Upstream connect timeout')),
+      UPSTREAM_TIMEOUT_MS,
+    );
+    timer.unref?.();
+
+    const onConnect = () => {
+      if (settled) return;
+      settled = true;
+      cleanupListeners();
+      if (state.closed || signal.aborted) {
+        safeDestroy(upstream);
+        reject(new Error('Proxy request cancelled'));
+        return;
+      }
+      resolve(upstream);
+    };
+    const onError = (err: Error) => fail(err);
+    signal.addEventListener('abort', onAbort, { once: true });
     upstream.once('connect', onConnect);
     upstream.once('error', onError);
   });
@@ -215,10 +217,10 @@ function dialSingleViaHttpProxy(
   targetPort: number,
   deps: Required<PinningProxyDeps>,
   state: ProxyState,
-  isCancelled: () => boolean,
+  signal: AbortSignal,
 ): Promise<{ upstream: Duplex; leftover: Buffer }> {
   return new Promise((resolve, reject) => {
-    if (isCancelled()) {
+    if (state.closed || signal.aborted) {
       reject(new Error('Proxy request cancelled'));
       return;
     }
@@ -227,22 +229,26 @@ function dialSingleViaHttpProxy(
     upstream.once('close', () => state.activeSockets.delete(upstream));
     let settled = false;
     let buf = Buffer.alloc(0);
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal.removeEventListener('abort', onAbort);
+      upstream.off('data', onData);
+      upstream.off('error', onError);
+      upstream.off('close', onClose);
+    };
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      safeDestroy(upstream);
+      reject(err);
+    };
+    const onAbort = () => fail(new Error('Proxy request cancelled'));
     const timer = setTimeout(
       () => fail(new Error('Upstream proxy handshake timeout')),
       UPSTREAM_TIMEOUT_MS,
     );
     timer.unref?.();
-
-    const fail = (err: Error) => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      upstream.off('data', onData);
-      upstream.off('error', onError);
-      upstream.off('close', onClose);
-      safeDestroy(upstream);
-      reject(err);
-    };
     const onError = (err: Error) => fail(err);
     const onClose = () => fail(new Error('Upstream proxy closed before tunnel established'));
     const onData = (chunk: Buffer) => {
@@ -255,8 +261,8 @@ function dialSingleViaHttpProxy(
       const statusLine = buf.subarray(0, headerEnd).toString('latin1').split('\r\n')[0] ?? '';
       const statusCode = parseProxyStatusCode(statusLine);
       if (statusCode !== 200) {
-        // 代理明确返回 4xx 策略拒绝或鉴权要求（如 403/407）时终结请求，绝不绕过策略回退到 DIRECT
-        if (statusCode >= 400 && statusCode < 500) {
+        // 代理明确返回 4xx 策略拒绝或鉴权要求（含 511 Network Authentication Required）时终结请求，绝不回退到 DIRECT
+        if ((statusCode >= 400 && statusCode < 500) || statusCode === 511) {
           fail(new ProxyTerminalError(`Upstream proxy denied CONNECT (${statusCode})`, statusCode));
           return;
         }
@@ -265,11 +271,8 @@ function dialSingleViaHttpProxy(
       }
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
-      upstream.off('data', onData);
-      upstream.off('error', onError);
-      upstream.off('close', onClose);
-      if (isCancelled()) {
+      cleanup();
+      if (state.closed || signal.aborted) {
         safeDestroy(upstream);
         reject(new Error('Proxy request cancelled'));
         return;
@@ -277,11 +280,12 @@ function dialSingleViaHttpProxy(
       resolve({ upstream, leftover: buf.subarray(headerEnd + 4) });
     };
 
+    signal.addEventListener('abort', onAbort, { once: true });
     upstream.once('error', onError);
     upstream.once('close', onClose);
     upstream.on('data', onData);
     upstream.once('connect', () => {
-      if (isCancelled()) {
+      if (state.closed || signal.aborted) {
         fail(new Error('Proxy request cancelled'));
         return;
       }
@@ -298,7 +302,7 @@ async function openPinnedConnectTunnel(
   targetPort: number,
   deps: Required<PinningProxyDeps>,
   state: ProxyState,
-  isCancelled: () => boolean,
+  signal: AbortSignal,
 ): Promise<{ upstream: Duplex; leftover: Buffer }> {
   const usableRoutes = routes.filter((r) => r.type !== 'unsupported');
   if (usableRoutes.length === 0) {
@@ -310,10 +314,10 @@ async function openPinnedConnectTunnel(
   let lastError: unknown = new Error('Failed to connect to verified public address');
   for (const route of usableRoutes) {
     for (const addr of addresses) {
-      if (isCancelled()) throw new Error('Proxy request cancelled');
+      if (state.closed || signal.aborted) throw new Error('Proxy request cancelled');
       try {
         if (route.type === 'direct') {
-          const upstream = await dialSingleDirect(addr, targetPort, deps, state, isCancelled);
+          const upstream = await dialSingleDirect(addr, targetPort, deps, state, signal);
           return { upstream, leftover: Buffer.alloc(0) };
         }
         if (route.type === 'http-proxy') {
@@ -324,7 +328,7 @@ async function openPinnedConnectTunnel(
             targetPort,
             deps,
             state,
-            isCancelled,
+            signal,
           );
         }
       } catch (err) {
@@ -343,10 +347,14 @@ function handleConnectTunnel(
   deps: Required<PinningProxyDeps>,
   state: ProxyState,
 ): void {
-  // 在进入任何解析或异步 DNS 之前立即注册 error 处理器，防止客户端提前 TCP RST 导致主进程未捕获崩溃
+  // 在进入任何解析或异步 DNS 之前立即注册 error 与取消控制器，防止提前断连崩溃或泄漏在途拨号 socket
   clientSocket.on('error', () => safeDestroy(clientSocket));
   state.activeSockets.add(clientSocket);
-  clientSocket.once('close', () => state.activeSockets.delete(clientSocket));
+  const controller = new AbortController();
+  clientSocket.once('close', () => {
+    state.activeSockets.delete(clientSocket);
+    controller.abort();
+  });
 
   const target = parseConnectTarget(req.url ?? '');
   if (!target) {
@@ -354,7 +362,7 @@ function handleConnectTunnel(
     return;
   }
 
-  const isCancelled = () => state.closed || clientSocket.destroyed;
+  const isCancelled = () => state.closed || controller.signal.aborted || clientSocket.destroyed;
   const targetUrl = `https://${formatIpAuthority(target.host, target.port)}/`;
 
   void (async () => {
@@ -377,7 +385,7 @@ function handleConnectTunnel(
         target.port,
         deps,
         state,
-        isCancelled,
+        controller.signal,
       );
       if (isCancelled()) {
         safeDestroy(upstream);
@@ -399,7 +407,9 @@ function handleConnectTunnel(
           ? 'Forbidden'
           : statusCode === 407
             ? 'Proxy Authentication Required'
-            : 'Bad Gateway';
+            : statusCode === 511
+              ? 'Network Authentication Required'
+              : 'Bad Gateway';
       if (!clientSocket.destroyed && !clientSocket.writableEnded) {
         clientSocket.end(`HTTP/1.1 ${statusCode} ${reason}\r\n\r\n`);
       }
@@ -576,8 +586,19 @@ function handlePlainHttpProxy(
     return;
   }
 
+  // 在拨号/代理握手之前即绑定客户端关闭事件，客户端提前取消时立即销毁在途 upstream socket 防止 FD 泄漏
+  const dialController = new AbortController();
+  const onClientAbort = () => {
+    if (!res.writableEnded) dialController.abort();
+  };
+  res.once('close', onClientAbort);
+
   const isCancelled = () =>
-    state.closed || res.destroyed || res.writableEnded || (req.destroyed && !req.complete);
+    state.closed ||
+    dialController.signal.aborted ||
+    res.destroyed ||
+    res.writableEnded ||
+    (req.destroyed && !req.complete);
   const targetPort = parsed.port ? Number(parsed.port) : 80;
 
   void (async () => {
@@ -601,7 +622,7 @@ function handlePlainHttpProxy(
         targetPort,
         deps,
         state,
-        isCancelled,
+        dialController.signal,
       );
       upstreamSocket = tunnel.upstream;
       if (tunnel.leftover.length > 0) upstreamSocket.unshift(tunnel.leftover);
@@ -609,6 +630,8 @@ function handlePlainHttpProxy(
       const statusCode = err instanceof ProxyTerminalError ? err.statusCode : 502;
       endPlainError(res, statusCode, statusCode === 403 ? 'Forbidden' : 'Bad Gateway');
       return;
+    } finally {
+      res.off('close', onClientAbort);
     }
 
     if (isCancelled()) {

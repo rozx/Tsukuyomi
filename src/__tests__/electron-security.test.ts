@@ -336,17 +336,22 @@ describe('Electron 安全守卫', () => {
       await new Promise<void>((resolve) => mockHttpOrigin.listen(0, '127.0.0.1', resolve));
       const mockHttpPort = (mockHttpOrigin.address() as { port: number }).port;
 
-      // 模拟上游企业 HTTP 代理：放行 :443（回声）与 :80（透传至 mockHttpOrigin），对 denied 目标返回 403
+      // 模拟上游企业 HTTP 代理：放行 :443（回声）与 :80（透传至 mockHttpOrigin），支持 403/511 策略拒绝
       const upstreamProxyConnectLines: string[] = [];
-      let denyNextProxyConnect = false;
+      let nextProxyDenyStatus: number | null = null;
       const mockCorpProxy = createNetServer((sock) => {
         trackSocket(sock);
         sock.once('data', (chunk) => {
           const firstLine = chunk.toString('latin1').split('\r\n')[0] ?? '';
           upstreamProxyConnectLines.push(firstLine);
-          if (denyNextProxyConnect) {
-            denyNextProxyConnect = false;
-            sock.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+          if (nextProxyDenyStatus !== null) {
+            const code = nextProxyDenyStatus;
+            nextProxyDenyStatus = null;
+            sock.end(
+              code === 511
+                ? 'HTTP/1.1 511 Network Authentication Required\r\n\r\n'
+                : `HTTP/1.1 ${code} Forbidden\r\n\r\n`,
+            );
             return;
           }
           sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
@@ -367,6 +372,7 @@ describe('Electron 安全守卫', () => {
       const corpProxyPort = (mockCorpProxy.address() as { port: number }).port;
 
       const dialedTargets: Array<{ host: string; port: number; family?: number }> = [];
+      let stalledDialDestroyed = false;
       const slowDnsDeferred = Promise.withResolvers<Array<{ address: string; family: number }>>();
 
       const proxy = await createScraperPinningProxy({
@@ -393,9 +399,15 @@ describe('Electron 安全守卫', () => {
             host === 'public.example.com' ||
             host === 'corp.example.com' ||
             host === 'corp-denied.example.com' ||
-            host === 'socks-only.example.com'
+            host === 'socks-only.example.com' ||
+            host === 'stalled-dial.example.com'
           ) {
-            return Promise.resolve([{ address: '93.184.216.34', family: 4 }]);
+            return Promise.resolve([
+              {
+                address: host === 'stalled-dial.example.com' ? '93.184.216.99' : '93.184.216.34',
+                family: 4,
+              },
+            ]);
           }
           if (host === 'slow-dns.example.com') {
             return slowDnsDeferred.promise;
@@ -435,6 +447,22 @@ describe('Electron 安全守卫', () => {
             queueMicrotask(() =>
               fake.emit('error', Object.assign(new Error('ENETUNREACH'), { code: 'ENETUNREACH' })),
             );
+            return fake as unknown as ReturnType<typeof netConnect>;
+          }
+          // 模拟挂起的 TCP 拨号，验证客户端取消明文 HTTP 请求时立刻销毁在途 socket 而非等 30s 超时
+          if (opts.host === '93.184.216.99') {
+            const state = { destroyed: false };
+            const fake = Object.assign(new EventEmitter(), {
+              get destroyed() {
+                return state.destroyed;
+              },
+              destroy() {
+                state.destroyed = true;
+                stalledDialDestroyed = true;
+                fake.emit('close');
+                return fake;
+              },
+            });
             return fake as unknown as ReturnType<typeof netConnect>;
           }
           if (opts.host === '127.0.0.1' && opts.port === corpProxyPort) {
@@ -530,10 +558,15 @@ describe('Electron 安全守卫', () => {
         expect(upstreamProxyConnectLines[0]).toBe('CONNECT 93.184.216.34:443 HTTP/1.1');
 
         const dialsBeforeDeny = dialedTargets.length;
-        denyNextProxyConnect = true;
+        nextProxyDenyStatus = 403;
         expect(await sendRawConnect('corp-denied.example.com:443')).toContain('403 Forbidden');
-        // 只连接了代理一次，绝未回退直连 93.184.216.34
-        expect(dialedTargets.slice(dialsBeforeDeny).map((d) => d.host)).toEqual(['127.0.0.1']);
+        nextProxyDenyStatus = 511;
+        expect(await sendRawConnect('corp-denied.example.com:443')).toContain('511');
+        // 只连接了代理，403 与 511 均绝未回退直连 93.184.216.34
+        expect(dialedTargets.slice(dialsBeforeDeny).map((d) => d.host)).toEqual([
+          '127.0.0.1',
+          '127.0.0.1',
+        ]);
 
         expect(await sendRawConnect('socks-only.example.com:443')).toContain('403 Forbidden');
 
@@ -577,6 +610,23 @@ describe('Electron 安全守卫', () => {
         );
         expect(resetPost.status).toBe(502);
         expect(resetOnceHits).toBe(1);
+
+        // 8b. 客户端在明文 HTTP 拨号阶段提前取消连接时，立即销毁在途 upstream socket（不等 30s 超时）
+        const cancelledReq = httpRequest({
+          host: '127.0.0.1',
+          port: proxy.port,
+          method: 'GET',
+          path: 'http://stalled-dial.example.com/cancel',
+          headers: { host: 'stalled-dial.example.com' },
+        });
+        cancelledReq.on('error', () => {
+          /* 客户端主动取消 */
+        });
+        cancelledReq.end();
+        await new Promise((r) => setTimeout(r, 25));
+        cancelledReq.destroy();
+        await new Promise((r) => setTimeout(r, 30));
+        expect(stalledDialDestroyed).toBe(true);
 
         // 9. 发起慢明文 HTTP 请求后调用 close() 立即中止上游请求不泄漏连接
         const slowReq = httpRequest({

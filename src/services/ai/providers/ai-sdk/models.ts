@@ -35,8 +35,8 @@ function hasNonStandardCredentialHeaders(headers: RequestInit['headers']): boole
 
 /**
  * 发起携带认证头的模型列表请求：
- * - 浏览器直连携带自定义认证头（x-api-key / x-goog-api-key / 自定义网关头）时，
- *   Fetch 规范不会在跨源重定向时自动剥离这些头，故强制 `redirect: 'error'` 在发出第二跳前直接阻断；
+ * - 携带自定义认证头（x-api-key / x-goog-api-key / 自定义网关头）时，
+ *   无论代理开关如何（Electron 或全局代理关闭时仍会直连），均强制 `redirect: 'error'` 在发出第二跳前直接阻断；
  * - 仅携带标准 `Authorization` 的直连请求由 Fetch 规范保证跨源剥离 `Authorization`，允许同源跳转并复核最终 `response.url`；
  * - 经受控代理请求时，由服务端代理层（dynamic-ai-proxy）重写或拦截重定向目标。
  */
@@ -47,7 +47,7 @@ async function fetchModelListSafe(
   useCorsProxy?: boolean,
 ): Promise<Response> {
   const initialOrigin = new URL(initialUrl).origin;
-  const mustBlockRedirects = !useCorsProxy && hasNonStandardCredentialHeaders(init.headers);
+  const mustBlockRedirects = hasNonStandardCredentialHeaders(init.headers);
   const requestInit: RequestInit = mustBlockRedirects ? { ...init, redirect: 'error' } : init;
   const response = await fetchFn(initialUrl, requestInit);
   if (REDIRECT_STATUSES.has(response.status)) {

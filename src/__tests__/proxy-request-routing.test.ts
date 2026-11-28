@@ -194,22 +194,41 @@ describe('CORS 请求路由', () => {
     expect(isLocalHostname('::ffff:8.8.8.8')).toBe(false);
   });
 
-  it('dynamicAIProxy 重写同源上游 3xx Location 到原代理前缀并拦截跨源/私网重定向', () => {
-    expect(rewriteSafeUpstreamRedirectLocation('/v1/models/', 'api.openai.com')).toBe(
-      '/api/ai/api.openai.com/v1/models/',
-    );
+  it('dynamicAIProxy 基于完整上游请求 URL 重写同源 3xx Location 并拦截跨源/私网重定向', () => {
     expect(
-      rewriteSafeUpstreamRedirectLocation('https://api.openai.com/v1/models?x=1', 'api.openai.com'),
+      rewriteSafeUpstreamRedirectLocation('/v1/models/', 'https://api.openai.com/v1/models'),
+    ).toBe('/api/ai/api.openai.com/v1/models/');
+    expect(
+      rewriteSafeUpstreamRedirectLocation(
+        'https://api.openai.com/v1/models?x=1',
+        'https://api.openai.com/v1/models',
+      ),
     ).toBe('/api/ai/api.openai.com/v1/models?x=1');
+    // 路径相对 Location（如 `next`）基于完整上游路径解析，绝不错误落回根路径切到其他租户
+    expect(
+      rewriteSafeUpstreamRedirectLocation(
+        'next',
+        'https://gateway.example.com/tenant-a/v1/chat/completions',
+      ),
+    ).toBe('/api/ai/gateway.example.com/tenant-a/v1/chat/next');
     // 根相对路径企图切换到另一上游主机时，被牢牢锁定在原上游前缀下
     expect(
-      rewriteSafeUpstreamRedirectLocation('/api/ai/victim.example.com/v1', 'evil.example.com'),
+      rewriteSafeUpstreamRedirectLocation(
+        '/api/ai/victim.example.com/v1',
+        'https://evil.example.com/v1/models',
+      ),
     ).toBe('/api/ai/evil.example.com/api/ai/victim.example.com/v1');
     expect(
-      rewriteSafeUpstreamRedirectLocation('https://attacker.example/steal', 'api.openai.com'),
+      rewriteSafeUpstreamRedirectLocation(
+        'https://attacker.example/steal',
+        'https://api.openai.com/v1/models',
+      ),
     ).toBeNull();
     expect(
-      rewriteSafeUpstreamRedirectLocation('http://127.0.0.1:8080/internal', 'api.openai.com'),
+      rewriteSafeUpstreamRedirectLocation(
+        'http://127.0.0.1:8080/internal',
+        'https://api.openai.com/v1/models',
+      ),
     ).toBeNull();
   });
 
