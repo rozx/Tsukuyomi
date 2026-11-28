@@ -16,6 +16,7 @@ import {
   downloadWithManifest,
   uploadIncremental,
   conditionalGetGist,
+  ensurePrivateGistVerified,
   deserializeEntry,
   diagnoseRevisionEntryFailure,
   readFile,
@@ -2619,6 +2620,7 @@ export class GistSyncService {
     const token = config.secret || config.syncParams.token || '';
     const result = await conditionalGetGist(token, gistId, config.lastRemoteETag);
     if (result.notModified) {
+      await ensurePrivateGistVerified(token, gistId, config.verifiedPrivateGistId);
       return { status: 'unchanged', etag: result.etag };
     }
     return { status: 'changed', etag: result.etag, files: result.files };

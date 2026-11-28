@@ -71,19 +71,21 @@ interface AdvanceScope {
 }
 
 /**
- * 校验待办存在且属于当前任务/会话作用域，防止跨会话或跨任务误改、误删其他任务的待办。
- * 兼容未提供 taskId/sessionId 的直接调用。
+ * 校验待办存在且属于当前任务/会话作用域，防止跨会话、跨任务或无作用域调用越权修改/删除待办。
  */
 function assertTodoInScope(todoId: string, scope: AdvanceScope | undefined): TodoItem {
   const todo = TodoListService.getTodoById(todoId);
   if (!todo) {
     throw new LocalizedError('TODO_NOT_FOUND', 'aiTodoFeedback.missing', { id: todoId });
   }
-  if (scope?.sessionId) {
+  if (!scope?.sessionId && !scope?.taskId) {
+    throw new LocalizedError('TODO_NOT_FOUND', 'aiTodoFeedback.missing', { id: todoId });
+  }
+  if (scope.sessionId) {
     if (todo.sessionId !== scope.sessionId) {
       throw new LocalizedError('TODO_NOT_FOUND', 'aiTodoFeedback.missing', { id: todoId });
     }
-  } else if (scope?.taskId && todo.taskId !== scope.taskId) {
+  } else if (todo.taskId !== scope.taskId) {
     throw new LocalizedError('TODO_NOT_FOUND', 'aiTodoFeedback.missing', { id: todoId });
   }
   return todo;

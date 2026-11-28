@@ -73,6 +73,8 @@ export interface ParagraphSearchHit {
 const MAX_PATTERN_LENGTH = 300;
 /** 不定次数的开放重复（* + {n,} {n,m}）最多出现几处：防止多项式回溯 */
 const MAX_VARIABLE_QUANTIFIERS = 4;
+/** 含可选量词（?）在内的总可变回溯量词上限：防止 a?a?a?... 组外组合回溯冻结渲染进程 */
+const MAX_TOTAL_BACKTRACK_QUANTIFIERS = 6;
 
 /** 读出 pos 处的重复次数写法（* + ? {n} {n,} {n,m}）；不是的话返回 null */
 function readQuantifier(
@@ -96,8 +98,28 @@ function readQuantifier(
   };
 }
 
+/**
+ * 跳过分组起始 `(` 后的语法前缀（`(?:`、`(?=`、`(?!`、`(?<=`、`(?<!`、`(?<name>`、`(?ims-ims:`），
+ * 避免前缀里的 `?` 被误识别为可选量词导致合法非捕获/命名分组被错误拒绝。
+ */
+function skipGroupPrefix(source: string, afterOpenParen: number): number {
+  if (source[afterOpenParen] !== '?') return afterOpenParen;
+  const next = source[afterOpenParen + 1];
+  if (next === ':' || next === '=' || next === '!') return afterOpenParen + 2;
+  if (next === '<') {
+    const afterLt = source[afterOpenParen + 2];
+    if (afterLt === '=' || afterLt === '!') return afterOpenParen + 3;
+    const closeAngle = source.indexOf('>', afterOpenParen + 2);
+    if (closeAngle !== -1) return closeAngle + 1;
+  }
+  const modifierMatch = /^\?[a-zA-Z-]*:/.exec(source.slice(afterOpenParen));
+  if (modifierMatch) return afterOpenParen + modifierMatch[0].length;
+  return afterOpenParen + 1;
+}
+
 interface RepetitionScanState {
   variableCount: number;
+  optionalCount: number;
   groups: Array<{ hasBacktrackRisk: boolean }>;
   inClass: boolean;
 }
@@ -116,6 +138,7 @@ function stepCloseGroup(
   const quantifier = readQuantifier(source, pos + 1);
   if (innerRisk && quantifier?.repeats) return { nextPos: pos + 1, nested: true };
   if (quantifier?.variable) state.variableCount += 1;
+  else if (quantifier?.optional) state.optionalCount += 1;
   if (innerRisk || quantifier?.variable || quantifier?.optional) markTopGroupRisk(state);
   return { nextPos: pos + 1 + (quantifier?.length ?? 0), nested: false };
 }
@@ -126,6 +149,7 @@ function stepPlainToken(source: string, pos: number, state: RepetitionScanState)
     state.variableCount += 1;
     markTopGroupRisk(state);
   } else if (quantifier?.optional) {
+    state.optionalCount += 1;
     markTopGroupRisk(state);
   }
   return pos + (quantifier?.length ?? 1);
@@ -135,9 +159,19 @@ function stepPlainToken(source: string, pos: number, state: RepetitionScanState)
  * 找出可能大量回溯的写法：
  * - nested：被重复的分组里包含不定次数/可选重复（如 (a+)+、(a?){25}）或交替分支（如 (a|a)+）
  * - variableCount：开放式重复（* / + / {n,} / {n,m}）一共出现了几处
+ * - optionalCount：可选量词（?）一共出现了几处
  */
-function inspectRepetition(source: string): { nested: boolean; variableCount: number } {
-  const state: RepetitionScanState = { variableCount: 0, groups: [], inClass: false };
+function inspectRepetition(source: string): {
+  nested: boolean;
+  variableCount: number;
+  optionalCount: number;
+} {
+  const state: RepetitionScanState = {
+    variableCount: 0,
+    optionalCount: 0,
+    groups: [],
+    inClass: false,
+  };
   for (let i = 0; i < source.length; ) {
     const ch = source[i];
     if (ch === '\\') {
@@ -154,19 +188,29 @@ function inspectRepetition(source: string): { nested: boolean; variableCount: nu
       i += 1;
     } else if (ch === '(') {
       state.groups.push({ hasBacktrackRisk: false });
-      i += 1;
+      i = skipGroupPrefix(source, i + 1);
     } else if (ch === '|') {
       markTopGroupRisk(state);
       i += 1;
     } else if (ch === ')') {
       const step = stepCloseGroup(source, i, state);
-      if (step.nested) return { nested: true, variableCount: state.variableCount };
+      if (step.nested) {
+        return {
+          nested: true,
+          variableCount: state.variableCount,
+          optionalCount: state.optionalCount,
+        };
+      }
       i = step.nextPos;
     } else {
       i = stepPlainToken(source, i, state);
     }
   }
-  return { nested: false, variableCount: state.variableCount };
+  return {
+    nested: false,
+    variableCount: state.variableCount,
+    optionalCount: state.optionalCount,
+  };
 }
 
 /** 校验用户/模型提供的正则表达式是否安全（防主线程 ReDoS） */
@@ -182,9 +226,12 @@ export function validateSafeRegexPattern(source: string): void {
       'a repeated group that itself contains alternation or repetition (such as "(a+)+", "(a|a)+", or "(a?){25}") can freeze the app; rewrite the pattern without nested backtracking',
     );
   }
-  if (repetition.variableCount > MAX_VARIABLE_QUANTIFIERS) {
+  if (
+    repetition.variableCount > MAX_VARIABLE_QUANTIFIERS ||
+    repetition.variableCount + repetition.optionalCount > MAX_TOTAL_BACKTRACK_QUANTIFIERS
+  ) {
     throw new InvalidSearchPatternError(
-      `more than ${MAX_VARIABLE_QUANTIFIERS} open-ended repetitions (* / + / {n,}) in one pattern can freeze the app; split it into simpler searches`,
+      `more than ${MAX_VARIABLE_QUANTIFIERS} open-ended repetitions (* / + / {n,}) or ${MAX_TOTAL_BACKTRACK_QUANTIFIERS} total optional/variable quantifiers in one pattern can freeze the app; split it into simpler searches`,
     );
   }
 }

@@ -29,7 +29,8 @@
     "@intlify/message-compiler",
     "unplugin-auto-import",
     "vite-plugin-checker",
-    "vite"
+    "vite",
+    "openspec"
   ],
   "rules": {
     "unused-files": "error",

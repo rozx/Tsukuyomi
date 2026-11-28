@@ -11,6 +11,37 @@ import { sanitizeSensitiveText } from 'src/services/ai/providers/ai-sdk/errors';
 import { LocalizedError } from 'src/utils/localized-error';
 
 const MAX_ANTHROPIC_MODEL_PAGES = 20;
+const MAX_SAME_ORIGIN_REDIRECTS = 3;
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * 发起携带认证头（x-goog-api-key / x-api-key / Authorization）的模型列表请求：
+ * 禁用自动跨源重定向，仅允许同源跳转（最多 3 次），防止自定义 API Key 头在跨源跳转时泄露给第三方。
+ */
+async function fetchModelListSafe(
+  fetchFn: typeof fetch,
+  initialUrl: string,
+  init: RequestInit,
+): Promise<Response> {
+  const initialOrigin = new URL(initialUrl).origin;
+  let currentUrl = initialUrl;
+  for (let hop = 0; hop <= MAX_SAME_ORIGIN_REDIRECTS; hop++) {
+    const response = await fetchFn(currentUrl, { ...init, redirect: 'manual' });
+    if (!REDIRECT_STATUSES.has(response.status)) {
+      return response;
+    }
+    const location = response.headers.get('location');
+    if (!location) {
+      throw new Error(`Unexpected redirect (${response.status}) without Location header`);
+    }
+    const nextUrl = new URL(location, currentUrl);
+    if (nextUrl.origin !== initialOrigin) {
+      throw new Error('Blocked cross-origin redirect on credentialed model list request');
+    }
+    currentUrl = nextUrl.href;
+  }
+  throw new Error('Too many redirects on model list request');
+}
 
 type ListConfig = Pick<
   AIServiceConfig,
@@ -43,7 +74,8 @@ async function listAnthropicModels(config: ListConfig): Promise<ModelInfo[]> {
   const seenCursors = new Set<string>();
   let after: string | null | undefined;
   for (let pageIndex = 0; pageIndex < MAX_ANTHROPIC_MODEL_PAGES; pageIndex++) {
-    const response = await fetch(
+    const response = await fetchModelListSafe(
+      fetch,
       `${base}/models?limit=1000${after ? `&after_id=${encodeURIComponent(after)}` : ''}`,
       {
         headers: {
@@ -82,7 +114,7 @@ export async function listModels(provider: AIProvider, config: ListConfig): Prom
   );
   const url =
     provider === 'openai' ? `${normalizeBaseUrl(config.baseUrl)}/models` : `${base}/v1beta/models`;
-  const response = await createProxyFetch(config.useCorsProxy)(url, {
+  const response = await fetchModelListSafe(createProxyFetch(config.useCorsProxy), url, {
     headers: {
       'Content-Type': 'application/json',
       ...(provider === 'openai'

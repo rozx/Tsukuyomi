@@ -268,21 +268,29 @@ describe('AgentMcpKernel', () => {
       expect(results.map((r) => r.isError)).toEqual([false, false, false, false]);
     });
 
-    it('前一个调用迟迟不结束时，后面的调用最多等待一段时间就照常执行，不会被一直卡住', async () => {
+    it('前一个调用迟迟不结束时，后面的调用超时返回可重试 BOOK_WRITE_BUSY 且绝不并发覆盖', async () => {
       const kernel = createQueueKernel(20);
       const call = (label: string) =>
         kernel.callTool('queued_write', { book_id: 'A', label }, { channel: 'desktop-mcp' });
 
-      void call('stuck');
+      const first = call('stuck');
       const next = call('next');
       await flush();
       expect(started).toEqual(['stuck']);
 
-      await new Promise((resolve) => setTimeout(resolve, 40));
-      expect(started).toEqual(['stuck', 'next']);
-      releases.get('next')!();
-      expect((await next).isError).toBe(false);
+      const nextResult = await next;
+      expect(nextResult.isError).toBe(true);
+      expect(nextResult.errorCode).toBe('BOOK_WRITE_BUSY');
+      expect(started).toEqual(['stuck']);
+
       releases.get('stuck')!();
+      expect((await first).isError).toBe(false);
+
+      const after = call('after');
+      await flush();
+      expect(started).toEqual(['stuck', 'after']);
+      releases.get('after')!();
+      expect((await after).isError).toBe(false);
     });
   });
 

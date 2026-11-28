@@ -16,9 +16,11 @@ import { findPageWithRetry } from './puppeteer-page-lookup';
 import { claimSingleInstance } from './single-instance';
 import { guardMainWindowNavigation, routeNewWindowsToSystemBrowser } from './external-links';
 import {
+  assertResolvedPublicUrl,
   assertSafeElectronFetchUrl,
   buildDebugErrorScript,
   createPendingExportRegistry,
+  installScraperSessionGuards,
   isAllowedMainWindowUrl,
 } from './electron-security';
 import { trustedDesktopSender } from './trusted-sender';
@@ -198,13 +200,19 @@ function resolvePreloadPath(): string | null {
   return null;
 }
 
+function resolveConfiguredDevUrl(): string {
+  if (import.meta.env.QUASAR_APP_URL) return import.meta.env.QUASAR_APP_URL;
+  const port = Number(process.env.PORT) || 9000;
+  return `http://localhost:${port}`;
+}
+
 function loadDevServer(): void {
   if (!mainWindow) return;
-  const devUrl = import.meta.env.QUASAR_APP_URL || 'http://localhost:9000';
+  const devUrl = resolveConfiguredDevUrl();
   console.log(`[Electron] Loading dev server: ${devUrl}`);
   void mainWindow.loadURL(devUrl).catch((err) => {
     console.error('[Electron] Failed to load dev server:', err);
-    console.error('[Electron] Make sure Vite dev server is running on port 9000');
+    console.error(`[Electron] Make sure Vite dev server is running at ${devUrl}`);
     if (!mainWindow) return;
     const indexPath = join(__dirname, '../index.html');
     console.log(`[Electron] Falling back to: ${indexPath}`);
@@ -317,7 +325,7 @@ function createWindow() {
   });
 
   // 外部链接（target="_blank" / window.open）与顶层跳离导航改用系统默认浏览器打开，不再开应用内窗口
-  const devUrl = import.meta.env.QUASAR_APP_URL || 'http://localhost:9000';
+  const devUrl = resolveConfiguredDevUrl();
   const appFilePrefix = pathToFileURL(resolve(__dirname, '..')).href.replace(/\/?$/, '/');
   routeNewWindowsToSystemBrowser(mainWindow.webContents, (url) => shell.openExternal(url));
   guardMainWindowNavigation(
@@ -644,11 +652,12 @@ const createScrapingWindow = (): BrowserWindow => {
       sandbox: true,
       // 独立纯内存临时会话，避免与主窗口共享 Cookie / IndexedDB / localStorage
       partition: `scraper-${randomUUID()}`,
-      // 禁用 webSecurity 以允许爬虫服务绕过 CORS 限制
-      webSecurity: false,
+      // 保持同源策略启用，防止被抓取页面的脚本跨域读取本地/内网响应
+      webSecurity: true,
     },
   });
   scrapingWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  installScraperSessionGuards(scrapingWindow.webContents.session);
   const blockUnsafeNav = (event: Electron.Event, targetUrl: string) => {
     if (targetUrl === 'about:blank') return;
     try {
@@ -747,11 +756,11 @@ async function performElectronFetch(
 }
 
 // IPC handler for electron-fetch using Puppeteer (Stealth)
-ipcMain.handle('electron-fetch', (event, url: string, options?: ElectronFetchOptions) => {
+ipcMain.handle('electron-fetch', async (event, url: string, options?: ElectronFetchOptions) => {
   if (!trustedDesktopSender(event, mainWindow)) {
     throw new Error(nativeText('native.invalidSource'));
   }
-  const safeUrl = assertSafeElectronFetchUrl(url);
+  const safeUrl = await assertResolvedPublicUrl(url);
   return performElectronFetch(safeUrl.href, options);
 });
 

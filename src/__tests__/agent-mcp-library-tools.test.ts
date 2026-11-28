@@ -1270,8 +1270,12 @@ describe('AgentMcp context & library tools', () => {
     });
   });
 
-  it('get_app_context 带上用户在页面上划选的文字；没有接入路由时页面为未知', async () => {
-    const kernel = createAgentMcpKernel({ tools: agentMcpContextTools });
+  it('get_app_context 在安全页面带上用户划选的文字；未接入路由（unknown）时默认隐藏', async () => {
+    let currentPath: string | null = '/books/book-1';
+    const kernel = createAgentMcpKernel({
+      tools: agentMcpContextTools,
+      getCurrentPath: () => currentPath,
+    });
     vi.spyOn(window, 'getSelection').mockReturnValue({
       toString: () => '  划选的一句话  ',
     } as Selection);
@@ -1279,8 +1283,15 @@ describe('AgentMcp context & library tools', () => {
     const data = (await kernel.callTool('get_app_context', {}, { channel: 'desktop-mcp' }))
       .data as Record<string, unknown>;
     expect(data.selected_text).toBe('划选的一句话');
-    expect(data.page).toEqual({ kind: 'unknown', path: null });
+    expect(data.page).toEqual({ kind: 'book', path: '/books/book-1', book_id: 'book-1' });
 
+    currentPath = null;
+    const unknownPage = (await kernel.callTool('get_app_context', {}, { channel: 'desktop-mcp' }))
+      .data as Record<string, unknown>;
+    expect(unknownPage.page).toEqual({ kind: 'unknown', path: null });
+    expect(unknownPage.selected_text).toBeNull();
+
+    currentPath = '/books/book-1';
     vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => '' } as Selection);
     const none = (await kernel.callTool('get_app_context', {}, { channel: 'desktop-mcp' }))
       .data as Record<string, unknown>;

@@ -904,6 +904,36 @@ function buildGistDataResult(
   };
 }
 
+/** 已通过 200 元数据响应确认非公开（public !== true）的 Gist ID 集合（当前运行期缓存） */
+const verifiedPrivateGistIds = new Set<string>();
+
+/** 仅供测试重置已验证私密 Gist 缓存 */
+export function clearVerifiedPrivateGistsForTesting(): void {
+  verifiedPrivateGistIds.clear();
+}
+
+/** 判断指定 Gist ID 是否已在当前运行期通过非公开（public !== true）校验 */
+export function isPrivateGistVerified(gistId: string | undefined): boolean {
+  if (!gistId) return false;
+  return verifiedPrivateGistIds.has(gistId.trim());
+}
+
+/**
+ * 在收到 304 Not Modified 时确认该 Gist 已经过非公开校验：
+ * 若旧配置升级后携带历史 ETag、尚未确认非公开，强制发起一次无 If-None-Match 请求拉取元数据并执行 assertPrivateGist。
+ */
+export async function ensurePrivateGistVerified(
+  token: string,
+  gistId: string,
+  verifiedPrivateGistId?: string,
+): Promise<void> {
+  const safeGistId = assertValidGistId(gistId);
+  if (verifiedPrivateGistIds.has(safeGistId) || verifiedPrivateGistId === safeGistId) {
+    return;
+  }
+  await conditionalGetGist(token, safeGistId, undefined);
+}
+
 /**
  * 条件 GET：使用 `If-None-Match` 头检查远端是否有变化
  *
@@ -961,6 +991,7 @@ export async function conditionalGetGist(
     truncated?: boolean;
   };
   assertPrivateGist(data);
+  verifiedPrivateGistIds.add(safeGistId);
 
   const files = await completeGistFileSnapshot(safeGistId, data, filenamesForEntry);
   return buildGistDataResult({ ...data, files }, etag);
@@ -1166,6 +1197,7 @@ export async function downloadWithManifest(
     config.knownRemoteSchemaVersion === MANIFEST_SCHEMA_VERSION ? config.lastRemoteETag : undefined,
   );
   if (result.notModified) {
+    await ensurePrivateGistVerified(token, gistId, config.verifiedPrivateGistId);
     return { success: true, skipped: true, remoteETag: result.etag };
   }
 
@@ -1664,12 +1696,11 @@ async function executePatchBatches(
   ): Promise<void> => {
     if (guardedConfig) {
       // Gist PATCH 没有条件写入；每批写入前重查，发现变化立即停止。
-      const current = await conditionalGetGist(
-        resolveGistToken(guardedConfig),
-        gistId,
-        expectedETag,
-      );
-      if (!current.notModified) {
+      const token = resolveGistToken(guardedConfig);
+      const current = await conditionalGetGist(token, gistId, expectedETag);
+      if (current.notModified) {
+        await ensurePrivateGistVerified(token, gistId, guardedConfig.verifiedPrivateGistId);
+      } else {
         if (isFirst) {
           const content = await readFile(MANIFEST_FILE_NAME, current.files, createFetchRaw());
           if (!content || !manifestMatchesKnownState(parseGistManifest(content), guardedConfig))

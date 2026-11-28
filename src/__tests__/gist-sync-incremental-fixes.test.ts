@@ -28,6 +28,7 @@ function makeConfig(overrides: Partial<SyncConfig> = {}): SyncConfig {
     secret: 'test-secret',
     apiEndpoint: '',
     lastRemoteETag: 'etag-v1',
+    verifiedPrivateGistId: 'test-gist-id',
     knownRemoteHashes: {},
     knownRemoteSchemaVersion: MANIFEST_SCHEMA_VERSION,
     ...overrides,

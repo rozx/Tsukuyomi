@@ -1,13 +1,53 @@
+import { lookup as dnsLookup } from 'node:dns/promises';
 import type { Plugin } from 'vite';
 import { createProxyMiddleware } from 'http-proxy-middleware';
 import type { IncomingMessage, ServerResponse } from 'http';
 import { isLocalHostname } from '../src/services/proxy-url-policy';
 
-/** 校验开发代理目标主机名：拒绝空值、不含点号及本机/私网地址，防范 dev server SSRF */
+export type ProxyDnsLookupFn = (
+  hostname: string,
+) => Promise<Array<{ address: string; family: number }>>;
+
+const defaultProxyDnsLookup: ProxyDnsLookupFn = (hostname) => dnsLookup(hostname, { all: true });
+
+function parseCanonicalProxyAuthority(authority: string): URL | null {
+  const trimmed = authority.trim();
+  if (!trimmed || /[\s/@\\?#]/.test(trimmed)) return null;
+  try {
+    const parsed = new URL(`https://${trimmed}`);
+    if (parsed.username || parsed.password) return null;
+    if (parsed.pathname !== '/' || parsed.search || parsed.hash) return null;
+    if (!parsed.hostname || !parsed.hostname.includes('.')) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+/** 校验开发代理目标权威段（host 或 host:port）：经 URL 规范化后拒绝本机/私网及非规范 IP，防范 dev server SSRF */
 export function isAllowedProxyHostname(hostname: string): boolean {
-  const trimmed = hostname.trim();
-  if (!trimmed || !trimmed.includes('.') || /[\s/@\\]/.test(trimmed)) return false;
-  return !isLocalHostname(trimmed);
+  const parsed = parseCanonicalProxyAuthority(hostname);
+  if (!parsed) return false;
+  return !isLocalHostname(parsed.hostname);
+}
+
+/** 在发起上游转发前校验目标主机名解析出的所有 IP 均非本机/私网地址，防止内网域名与 DNS 重绑定 */
+export async function assertResolvedPublicProxyHost(
+  authority: string,
+  lookupFn: ProxyDnsLookupFn = defaultProxyDnsLookup,
+): Promise<void> {
+  const parsed = parseCanonicalProxyAuthority(authority);
+  if (!parsed || isLocalHostname(parsed.hostname)) {
+    throw new Error('Blocked unsafe proxy target host');
+  }
+  const host = parsed.hostname.replace(/^\[|\]$/g, '');
+  const records = await lookupFn(host);
+  if (!Array.isArray(records) || records.length === 0) {
+    throw new Error('Unresolved proxy target host');
+  }
+  if (records.some((record) => !record?.address || isLocalHostname(record.address))) {
+    throw new Error('Blocked proxy target resolving to private/local address');
+  }
 }
 
 // 内联定义以避免声明 `connect` 依赖（运行期由 vite 传递带入 @types/connect）
@@ -70,6 +110,13 @@ async function handleAiProxyRequest(
     return;
   }
 
+  try {
+    await assertResolvedPublicProxyHost(parsed.hostname);
+  } catch {
+    writeProxyError(res, 403, 'Blocked proxy target resolving to private or local address');
+    return;
+  }
+
   req.url = ensureV1Prefix(parsed.restPath || '/');
   (req as ExtendedIncomingMessage)._dynamicProxyTarget = `https://${parsed.hostname}`;
 
@@ -107,6 +154,11 @@ export function dynamicAIProxy(): Plugin {
             proxyReq.removeHeader('x-forwarded-for');
             proxyReq.removeHeader('x-forwarded-host');
             proxyReq.removeHeader('x-forwarded-proto');
+          },
+          proxyRes: (proxyRes) => {
+            // 代理仅承载 API 响应，强制沙箱与禁嗅探，阻止上游 HTML 在开发服务器同源执行脚本
+            proxyRes.headers['x-content-type-options'] = 'nosniff';
+            proxyRes.headers['content-security-policy'] = "default-src 'none'; sandbox";
           },
           error: (err, _req, res) => {
             if (res && 'headersSent' in res && !res.headersSent) {

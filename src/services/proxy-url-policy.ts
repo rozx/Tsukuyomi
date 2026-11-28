@@ -1,22 +1,26 @@
 export function isLocalHostname(hostname: string): boolean {
-  let host = hostname.trim().toLowerCase().replace(/\.$/, '');
-  // URL 会把 IPv4 映射的 IPv6 地址规范化为十六进制，统一还原后判断网段。
-  const mapped = /^\[::ffff:([\da-f]+):([\da-f]+)\]$/i.exec(host);
-  if (mapped) {
-    const high = parseInt(mapped[1]!, 16);
-    const low = parseInt(mapped[2]!, 16);
+  const raw = hostname.trim().toLowerCase().replace(/\.$/, '');
+  const unwrapped = raw.startsWith('[') && raw.endsWith(']') ? raw.slice(1, -1) : raw;
+  let host = unwrapped;
+  // IPv4 映射的 IPv6 地址可能是十六进制（URL 规范化结果）或点分十进制（dns.lookup 结果）
+  const mappedHex = /^::ffff:([\da-f]+):([\da-f]+)$/i.exec(host);
+  if (mappedHex) {
+    const high = parseInt(mappedHex[1]!, 16);
+    const low = parseInt(mappedHex[2]!, 16);
     host = [high >> 8, high & 255, low >> 8, low & 255].join('.');
+  } else if (/^::ffff:\d+\.\d+\.\d+\.\d+$/i.test(host)) {
+    host = host.slice('::ffff:'.length);
   }
   return (
     host === 'localhost' ||
     host.endsWith('.localhost') ||
     host.endsWith('.local') ||
-    host === '[::1]' ||
-    host === '[::]' ||
+    host === '::1' ||
+    host === '::' ||
     /^(?:0\.|10\.|127\.|192\.168\.|169\.254\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|172\.(?:1[6-9]|2\d|3[01])\.)/.test(
       host,
     ) ||
-    /^\[(?:f[cd][\da-f]{2}|fe[89ab][\da-f]):/i.test(host)
+    /^(?:f[cd][\da-f]{2}|fe[89ab][\da-f]):/i.test(host)
   );
 }
 

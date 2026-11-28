@@ -112,19 +112,22 @@ export class CoverService {
   }
 
   /**
-   * 将文本分行（每行最多指定字符数）
+   * 将文本分行（每行最多指定码点数，按 Unicode code point 遍历避免截断代理对）
    */
   private static splitTextIntoLines(text: string, maxLength: number): string[] {
     const lines: string[] = [];
-    const chars = text.split('');
+    const chars = Array.from(text);
     let currentLine = '';
+    let currentLength = 0;
 
     for (const char of chars) {
-      if (char && currentLine.length >= maxLength && char !== ' ') {
+      if (char && currentLength >= maxLength && char !== ' ') {
         lines.push(currentLine.trim());
         currentLine = char;
+        currentLength = 1;
       } else if (char) {
         currentLine += char;
+        currentLength += 1;
       }
     }
 
@@ -177,15 +180,35 @@ export class CoverService {
     return this.createTextElement(centerX, titleY, tspanElements, size, weight, fill);
   }
 
+  private static readonly ALLOWED_RELATIVE_ASSET_PREFIXES = ['/icons/', '/images/', '/assets/'];
+
+  private static isSafeRelativeCoverPath(trimmed: string): boolean {
+    if (trimmed.startsWith('//') || trimmed.includes('\\')) return false;
+    for (let i = 0; i < trimmed.length; i++) {
+      if (trimmed.charCodeAt(i) < 0x20) return false;
+    }
+    if (/(?:^|\/)\.\.(?:\/|$)|%2e|%2f|%5c/i.test(trimmed)) return false;
+    if (/^\/[a-zA-Z]:/.test(trimmed)) return false;
+    try {
+      const normalized = new URL(trimmed, 'https://app.local/');
+      if (normalized.origin !== 'https://app.local') return false;
+      return this.ALLOWED_RELATIVE_ASSET_PREFIXES.some((prefix) =>
+        normalized.pathname.startsWith(prefix),
+      );
+    } catch {
+      return false;
+    }
+  }
+
   /**
-   * 仅允许 http(s)、应用内相对路径以及安全位图 data URL 作为封面源；
-   * 拒绝 javascript: / file: / data:text/html / data:image/svg+xml 等风险协议。
+   * 仅允许 http(s)、应用内受控静态资源相对路径以及安全位图 data URL 作为封面源；
+   * 拒绝 javascript: / file: / data:text/html / data:image/svg+xml、目录穿越与 UNC 路径。
    */
   private static isSafeCoverUrl(url: string): boolean {
     const trimmed = url.trim();
     if (!trimmed) return false;
     if (trimmed.startsWith('/') || trimmed.startsWith('./')) {
-      return !trimmed.startsWith('//');
+      return this.isSafeRelativeCoverPath(trimmed);
     }
     if (
       /^data:image\/(?:png|jpeg|jpg|webp|gif|avif|bmp|x-icon|vnd\.microsoft\.icon);base64,/i.test(

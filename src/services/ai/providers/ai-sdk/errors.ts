@@ -9,13 +9,36 @@ export function sanitizeSensitiveText(text: string): string {
   return text.replace(SENSITIVE_QUERY_RE, '$1[REDACTED]').replace(SENSITIVE_TOKEN_RE, '[REDACTED]');
 }
 
-/** 部分兼容端点的错误 JSON 不满足 SDK 厂商 schema，仍保留厂商原文。 */
+const SDK_SENSITIVE_ERROR_KEYS = [
+  'responseBody',
+  'url',
+  'requestBodyValues',
+  'requestHeaders',
+  'responseHeaders',
+  'data',
+  'cause',
+] as const;
+
+function isErrorLike(value: unknown): value is { name?: unknown; message: string } {
+  return (
+    value instanceof Error ||
+    (typeof value === 'object' &&
+      value !== null &&
+      'message' in value &&
+      typeof (value as { message?: unknown }).message === 'string')
+  );
+}
+
+/** 部分兼容端点的错误 JSON 不满足 SDK 厂商 schema，仍保留厂商原文，同时彻底脱敏返回对象属性。 */
 export function providerError(error: unknown): Error {
   if (RetryError.isInstance(error)) return providerError(error.lastError);
-  if (!(error instanceof Error)) return new Error(sanitizeSensitiveText(String(error)));
+  if (!isErrorLike(error)) return new Error(sanitizeSensitiveText(String(error)));
+
   let nextMessage = error.message;
+  let rawResponseBody: string | undefined;
   if ('responseBody' in error && typeof error.responseBody === 'string') {
-    let detail = error.responseBody;
+    rawResponseBody = error.responseBody;
+    let detail = rawResponseBody;
     try {
       const parsed = JSON.parse(detail) as { error?: { message?: unknown }; message?: unknown };
       const message = parsed.error?.message ?? parsed.message;
@@ -27,16 +50,34 @@ export function providerError(error: unknown): Error {
       nextMessage = [nextMessage, detail].filter(Boolean).join(': ');
     }
   }
-  const sanitized = sanitizeSensitiveText(nextMessage);
-  if (sanitized !== error.message) {
-    try {
-      error.message = sanitized;
-    } catch {
-      // DOMException（如 AbortError）的 message 为只读 getter，不可原地改写时包装为新 Error
-      const wrapped = new Error(sanitized, { cause: error });
-      wrapped.name = error.name;
-      return wrapped;
-    }
+
+  const sanitizedMessage = sanitizeSensitiveText(nextMessage);
+  const hasSensitiveSdkFields = SDK_SENSITIVE_ERROR_KEYS.some(
+    (key) => key in error && (error as Record<string, unknown>)[key] !== undefined,
+  );
+  // 纯应用内错误子类（如 AIEmptyResponseError）不含敏感 SDK 字段且消息无需脱敏时，原样保留原型链
+  if (error instanceof Error && !hasSensitiveSdkFields && sanitizedMessage === error.message) {
+    return error;
   }
-  return error;
+
+  const clean = new Error(sanitizedMessage) as Error & {
+    statusCode?: number;
+    isRetryable?: boolean;
+    url?: string;
+    responseBody?: string;
+  };
+  clean.name = typeof error.name === 'string' && error.name ? error.name : 'Error';
+  if ('statusCode' in error && typeof error.statusCode === 'number') {
+    clean.statusCode = error.statusCode;
+  }
+  if ('isRetryable' in error && typeof error.isRetryable === 'boolean') {
+    clean.isRetryable = error.isRetryable;
+  }
+  if ('url' in error && typeof error.url === 'string') {
+    clean.url = sanitizeSensitiveText(error.url);
+  }
+  if (rawResponseBody !== undefined) {
+    clean.responseBody = sanitizeSensitiveText(rawResponseBody);
+  }
+  return clean;
 }
