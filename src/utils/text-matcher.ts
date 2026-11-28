@@ -820,6 +820,10 @@ function isKatakanaChar(char: string | undefined): boolean {
   return char !== undefined && KATAKANA_CHAR.test(char);
 }
 
+function isHiraganaChar(char: string | undefined): boolean {
+  return char !== undefined && HIRAGANA_CHAR.test(char);
+}
+
 /** 纯片假名名称不超过这个长度时，首字不同的写法不算近似：共用词尾的词太多 */
 const SHORT_KATAKANA_NAME_LENGTH = 4;
 
@@ -828,15 +832,51 @@ function isAllKatakana(name: string): boolean {
 }
 
 /**
- * 等长的片段与名称相比是不是整体错开了一位（原文多一个字或少一个字）。
+ * 等长的片段与名称相比是不是整体错开了一位：原文多一个字（extra）或少一个字（missing）。
  * 这时片段从出错的位置起全部对不上，逐字对比没有意义。
  */
-function isShiftedVariant(candidate: string, name: string, firstMismatch: number): boolean {
+function shiftedVariantKind(
+  candidate: string,
+  name: string,
+  firstMismatch: number,
+): 'extra' | 'missing' | null {
   const last = name.length - 1;
-  return (
-    candidate.slice(firstMismatch + 1) === name.slice(firstMismatch, last) ||
-    candidate.slice(firstMismatch, last) === name.slice(firstMismatch + 1)
-  );
+  if (candidate.slice(firstMismatch + 1) === name.slice(firstMismatch, last)) return 'extra';
+  if (candidate.slice(firstMismatch, last) === name.slice(firstMismatch + 1)) return 'missing';
+  return null;
+}
+
+/**
+ * 多一个字、少一个字的写法是否仍像同一个词：
+ * - 多出来的字是平假名、名称在那一带又没有平假名：多半是助词，前后是两个词
+ *   （「フィンはフィン」之于「フィンフィン」）。夹在汉字之间的「の」除外，那是名称常见的异写
+ *   （聖銀の騎士団 / 聖銀騎士団）；片假名之间的「の」仍是两个词。
+ * - 这个写法的首尾是片假名、外侧还紧挨着片假名：它嵌在更长的片假名词里，是另一个词
+ *   （「アリアンロッド」开头的「アリア」之于「アリシア」）。
+ */
+function isPlausibleShift(
+  kind: 'extra' | 'missing',
+  located: { text: string; start: number },
+  name: string,
+  source: string,
+  firstMismatch: number,
+): boolean {
+  if (kind === 'extra') {
+    const extra = located.text[firstMismatch]!;
+    if (HIRAGANA_CHAR.test(extra)) {
+      const before = located.text[firstMismatch - 1];
+      const after = located.text[firstMismatch + 1];
+      const besideHiragana = isHiraganaChar(before) || isHiraganaChar(after);
+      const joinsWords = extra === 'の' && !isKatakanaChar(before) && !isKatakanaChar(after);
+      if (!besideHiragana && !joinsWords) return false;
+    }
+  }
+  // 这个写法在原文里实际占的范围：多一个字时比名称长一位，少一个字时短一位
+  const end = located.start + name.length + (kind === 'extra' ? 1 : -1);
+  const runsOnBefore =
+    isKatakanaChar(source[located.start]) && isKatakanaChar(source[located.start - 1]);
+  const runsOnAfter = isKatakanaChar(source[end - 1]) && isKatakanaChar(source[end]);
+  return !runsOnBefore && !runsOnAfter;
 }
 
 /**
@@ -866,7 +906,8 @@ function isPlausibleVariant(
     if (candidate[i] !== name[i]) mismatches.push(i);
   }
   if (mismatches.length === 0) return true;
-  if (mismatches.length > 1 && isShiftedVariant(candidate, name, mismatches[0]!)) return true;
+  const shift = mismatches.length > 1 ? shiftedVariantKind(candidate, name, mismatches[0]!) : null;
+  if (shift) return isPlausibleShift(shift, located, name, source, mismatches[0]!);
   // 短的片假名词换一个首字多半是另一个词（シスター / ミスター / マスター），不是写错
   if (mismatches[0] === 0 && name.length <= SHORT_KATAKANA_NAME_LENGTH && isAllKatakana(name)) {
     return false;
@@ -952,6 +993,52 @@ function collectKnownNames(
   return names;
 }
 
+/**
+ * 那一段是否落在原文里某个已知名称的内部（含正好就是那个名称）：它已经被那个名称精确命中，
+ * 是另一个词而不是错字（「アレキサンドライト」里的「アレキサンドラ」之于「アレクサンドラ」）。
+ */
+function isCoveredByKnownName(
+  text: string,
+  located: { text: string; start: number },
+  knownNames: ReadonlySet<string>,
+): boolean {
+  const length = located.text.length;
+  for (const known of knownNames) {
+    if (known.length < length) continue;
+    // 能把这一段整个包住的出现位置，起点最多比它早「长出来的那几个字」
+    const slack = known.length - length;
+    const window = text.slice(Math.max(0, located.start - slack), located.start + known.length);
+    if (window.includes(known)) return true;
+  }
+  return false;
+}
+
+/**
+ * 原文里有没有与这一个名称非常接近的写法；有则返回原文里的写法，没有返回 null。
+ * @param honorifics 名称可能带敬称（角色的别名）：敬称不参与近似匹配，并识别换了敬称的称呼
+ */
+function findNearSpelling(
+  text: string,
+  name: string,
+  fuse: Fuse<string>,
+  knownNames: ReadonlySet<string>,
+  honorifics: boolean,
+): string | null {
+  const split = honorifics ? splitHonorific(name) : null;
+  const honorificVariant = split && findHonorificVariant(text, split);
+  if (honorificVariant) return honorificVariant;
+  // 带敬称的名称只拿敬称前面的部分去比：否则「優ちゃん」会因为敬称相同而像「央ちゃん」
+  const target = split ? split.stem : name;
+  if (Array.from(target).length < NEAR_MATCH_MIN_LENGTH) return null;
+  const hit = fuse.search(target, { limit: 1 })[0];
+  const located = hit && locateNearText(text, target, hit.matches?.[0]?.indices ?? []);
+  if (!located) return null;
+  // 不像是写错了字，或那一段属于另一个已知名称（是另一个词，不是错字）：不算
+  if (!isPlausibleVariant(located, target, text)) return null;
+  if (isCoveredByKnownName(text, located, knownNames)) return null;
+  return located.text;
+}
+
 function findNearMatches<T>(
   text: string,
   entries: ReadonlyArray<{ item: T; names: readonly string[] }>,
@@ -972,22 +1059,17 @@ function findNearMatches<T>(
     const candidates = names.map(stripNameSeparators).filter((name) => name.length > 0);
     // 任一写法已经原样出现：精确匹配会处理，这里不重复报告
     if (candidates.some((name) => text.includes(name))) continue;
+    // 同一个条目只报告一次：取第一个有近似写法的名称
     for (const name of candidates) {
-      const split = options.honorifics ? splitHonorific(name) : null;
-      const honorificVariant = split && findHonorificVariant(text, split);
-      if (honorificVariant) {
-        matches.push({ item, name, matchedText: honorificVariant });
-        break;
-      }
-      // 带敬称的名称只拿敬称前面的部分去比：否则「優ちゃん」会因为敬称相同而像「央ちゃん」
-      const target = split ? split.stem : name;
-      if (Array.from(target).length < NEAR_MATCH_MIN_LENGTH) continue;
-      const hit = fuse.search(target, { limit: 1 })[0];
-      const located = hit && locateNearText(text, target, hit.matches?.[0]?.indices ?? []);
-      if (!located) continue;
-      // 那一段本身是另一个已知名称（是另一个词，不是错字），或不像是写错了字：不算
-      if (knownNames.has(located.text) || !isPlausibleVariant(located, target, text)) continue;
-      matches.push({ item, name, matchedText: located.text });
+      const matchedText = findNearSpelling(
+        text,
+        name,
+        fuse,
+        knownNames,
+        options.honorifics === true,
+      );
+      if (matchedText === null) continue;
+      matches.push({ item, name, matchedText });
       break;
     }
   }

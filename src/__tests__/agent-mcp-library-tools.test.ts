@@ -866,6 +866,129 @@ describe('AgentMcp context & library tools', () => {
     expect(stored[0]!.translations.map((t) => t.translation)).toContain('先写入的译文。');
   });
 
+  it('list_books 的 include_progress 不联网给出各书的本地翻译进度，只统计最近编辑的几本', async () => {
+    const para = (id: string, translation?: string) => ({
+      id,
+      text: `原文${id}`,
+      selectedTranslationId: translation ? `tr-${id}` : '',
+      translations: translation
+        ? [{ id: `tr-${id}`, translation, aiModelId: 'm', language: 'zh-CN' as const }]
+        : [],
+    });
+    const book = (
+      id: string,
+      lastEdited: Date,
+      chapters: Array<{ id: string; content: ReturnType<typeof para>[] }>,
+    ) => ({
+      id,
+      title: `进度书-${id}`,
+      targetLanguage: 'zh-CN' as const,
+      volumes: [
+        {
+          id: `vol-${id}`,
+          title: {
+            original: '卷',
+            translation: { id: `vt-${id}`, translation: '', aiModelId: '' },
+          },
+          chapters: chapters.map((ch) => ({
+            id: ch.id,
+            title: {
+              original: `${ch.id}话`,
+              translation: { id: `t-${ch.id}`, translation: '', aiModelId: '' },
+            },
+            content: ch.content,
+            contentLoaded: true,
+            createdAt: lastEdited,
+            lastEdited,
+          })),
+        },
+      ],
+      terminologies: [],
+      characterSettings: [],
+      createdAt: lastEdited,
+      lastEdited,
+    });
+    // 追更中：最近编辑，最后一章还没译
+    await useBooksStore().addBook(
+      book('prog-a', new Date('2026-11-28T10:00:00Z'), [
+        { id: 'a1', content: [para('a1p1', '译'), para('a1p2', '译')] },
+        { id: 'a2', content: [para('a2p1', '译'), para('a2p2')] },
+        { id: 'a3', content: [para('a3p1'), para('a3p2')] },
+      ]),
+    );
+    // 已经译完
+    await useBooksStore().addBook(
+      book('prog-b', new Date('2026-11-27T10:00:00Z'), [
+        { id: 'b1', content: [para('b1p1', '译')] },
+      ]),
+    );
+    // 很久没动过
+    await useBooksStore().addBook(
+      book('prog-c', new Date('2020-01-01T00:00:00Z'), [{ id: 'c1', content: [para('c1p1')] }]),
+    );
+    // 与真实使用一致：章节正文按需从存储读取
+    for (const id of ['prog-a', 'prog-b', 'prog-c']) {
+      await useBooksStore().refreshBookFromStorage(id);
+    }
+
+    const kernel = createAgentMcpKernel({ tools: agentMcpLibraryTools });
+    type Listed = {
+      books: Array<{ id: string; progress?: Record<string, unknown> | null }>;
+      progress_omitted_count?: number;
+    };
+    const list = async (args: Record<string, unknown>) => {
+      const res = await kernel.callTool('list_books', args, { channel: 'desktop-mcp' });
+      expect(res.isError, res.text).toBe(false);
+      const data = res.data as Listed;
+      return { data, byId: new Map(data.books.map((b) => [b.id, b])) };
+    };
+
+    // 默认不带进度，也不读正文
+    const plain = await list({});
+    expect(plain.byId.get('prog-a')).not.toHaveProperty('progress');
+    expect(plain.data).not.toHaveProperty('progress_omitted_count');
+
+    const withProgress = await list({ include_progress: true, progress_limit: 50 });
+    // 条目只留认出这本书和看进度需要的字段：标签、作者等用不带进度的 list_books 看
+    expect(Object.keys(withProgress.byId.get('prog-a')!).sort()).toEqual(
+      ['chapter_count', 'id', 'last_edited', 'progress', 'target_language', 'title'].sort(),
+    );
+    expect(withProgress.byId.get('prog-a')!.progress).toEqual({
+      translated_chapter_count: 1,
+      in_progress_chapter_count: 1,
+      untranslated_chapter_count: 1,
+      first_untranslated_chapter: {
+        chapter_id: 'a2',
+        volume_id: 'vol-prog-a',
+        title_original: 'a2话',
+      },
+      latest_chapters: [
+        { chapter_id: 'a2', title_original: 'a2话', paragraph_count: 2, translated_count: 1 },
+        { chapter_id: 'a3', title_original: 'a3话', paragraph_count: 2, translated_count: 0 },
+      ],
+    });
+    expect(withProgress.byId.get('prog-b')!.progress).toMatchObject({
+      translated_chapter_count: 1,
+      untranslated_chapter_count: 0,
+      first_untranslated_chapter: null,
+    });
+    expect(withProgress.byId.get('prog-c')!.progress).toMatchObject({
+      untranslated_chapter_count: 1,
+    });
+    expect(withProgress.data.progress_omitted_count).toBe(0);
+    // 最近编辑的排在前面
+    const order = withProgress.data.books.map((b) => b.id);
+    expect(order.indexOf('prog-a')).toBeLessThan(order.indexOf('prog-b'));
+    expect(order.indexOf('prog-b')).toBeLessThan(order.indexOf('prog-c'));
+
+    // 只列出最近编辑的几本并说明省略了多少本：结果不随书库变大而超出客户端内联显示的上限
+    const limited = await list({ include_progress: true, progress_limit: 2 });
+    expect(limited.data.books.map((b) => b.id)).toEqual(['prog-a', 'prog-b']);
+    expect(limited.data.progress_omitted_count).toBe(plain.data.books.length - 2);
+
+    for (const id of ['prog-a', 'prog-b', 'prog-c']) await useBooksStore().deleteBook(id);
+  });
+
   it('get_book 可只看某一卷、只看最近几章，或只要卷的概览，长篇不必读整本目录', async () => {
     const kernel = createAgentMcpKernel({
       tools: [...agentMcpContextTools, ...agentMcpLibraryTools],

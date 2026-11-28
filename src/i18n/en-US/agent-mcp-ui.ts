@@ -84,15 +84,15 @@ export default {
       overviewContext:
         'get_app_context: which page the user is on, the open book and chapter (with translation progress), the selected paragraph with its original text and translation, any text highlighted on the page (selected_text), and the interface language. Call it first when the user says "this paragraph", "this chapter" or "here" instead of guessing.',
       overviewLibrary:
-        'list_books lists the library; get_book shows the chapter list and per-chapter translation progress of one book. For long books do not fetch the whole table of contents: use recent_chapters for only the latest chapters, volume_id for one volume, from_first_untranslated with limit for the next chapters to translate, or set include_chapters to false for a volume outline. When a book has many terms or characters, page list_terms / list_characters with limit and offset and set compact to true.',
+        "list_books lists the library (include_progress: true adds each book's local translation progress, no network); get_book shows the chapter list and per-chapter progress of one book. For long books do not fetch the whole table of contents: use recent_chapters for the latest chapters, volume_id for one volume, from_first_untranslated with limit for the next chapters to translate, or include_chapters: false for a volume outline. For many terms or characters, page list_terms / list_characters with limit and offset and compact: true.",
       overviewSearch:
-        'To find where a word appears across the book, use search_paragraphs (source or translations, regex supported) or count_occurrences (counts per chapter) instead of reading chapter by chapter. With local embedding enabled, search_chapters finds chapters by a description of their content. These searches and the keyword filters of get_chapter_paragraphs, list_terms, list_characters and search_help_docs match exactly by default; add fuzzy: true when unsure of the spelling or the source may have typos or variants.',
+        'To find where a word appears across the book, use search_paragraphs (source or translations, regex supported; order: "desc" with before_chapter_id shows the latest usage first) or count_occurrences (counts per chapter) instead of reading chapter by chapter. With local embedding enabled, search_chapters finds chapters by a description of their content. These searches and the keyword filters of get_chapter_paragraphs, list_terms, list_characters and search_help_docs match exactly by default; add fuzzy: true when unsure of the spelling or the source may have typos or variants.',
       overviewHelp:
         'When the user asks how to use Tsukuyomi or where a feature is, find the relevant guide with search_help_docs, read it in full with get_help_doc, then answer. Do not answer from memory.',
       overviewWorkflows:
         'The full procedure for each kind of task is written under "Workflows" below; there is nothing else to read. The MCP prompts translate-chapter, polish-chapter and import-and-translate (prompts/get) contain the same steps and exist so the user can start a task directly.',
       overviewWorkflowsWeb:
-        'Each kind of task is described step by step under "Workflows" below; nothing else needs reading. get_workflow_guide returns the same steps and is only needed when this guide is out of date.',
+        'Each kind of task is described under "Workflows" below; nothing else needs reading. get_workflow_guide returns the same steps and is only needed when this guide is out of date.',
       ruleIds:
         'Submit strictly one translation per returned paragraph ID; do not merge, split or skip paragraphs.',
       ruleNoRepeat:
@@ -103,12 +103,12 @@ export default {
         "This is the usage guide for Tsukuyomi, a novel translation tool. It runs in the user's browser and provides tools through a local relay called webmcp-local-relay: use them to read and write the user's library directly and write results back into the app, not only into the chat. The tools come from the open page and disappear temporarily when it is closed or reloaded.",
       versionNote: 'This guide is for Tsukuyomi {version}.',
       overviewVersion:
-        'If the app_version returned by get_app_context differs from the version at the top of this guide, the guide is out of date: call get_quick_start_guide to get the guide for the current version and replace the saved AGENTS.md with it; the existing MCP configuration stays as it is.',
+        'If app_version from get_app_context differs from the version at the top of this guide, the guide is out of date: call get_quick_start_guide and replace the saved AGENTS.md with the result; the MCP configuration stays as it is.',
       conceptsTitle: 'Data model',
       conceptStructure:
         'The hierarchy is book → volume → chapter → paragraph. Each book has one target language, and translations are for that language.',
       conceptVersions:
-        'Each paragraph can hold several translation versions per language, one of which is the selected version. At most 5 versions are kept per language; beyond that the oldest version is removed.',
+        'Each paragraph can hold several translation versions per language, one of which is selected. At most 5 are kept per language; beyond that the oldest is removed.',
       conceptWorld:
         'Each book has a term list, character settings and memories (reusable translation decisions: forms of address, term renderings, style), and may also have book-level and chapter-level special instructions. Follow them when translating.',
       conceptIds:
@@ -116,7 +116,7 @@ export default {
       overviewTitle: 'Get your bearings',
       toolsTitle: 'Tool reference',
       toolsNote:
-        'Tools marked "write" modify the user\'s data. Tools marked "danger" cannot be undone and are only available when the user has enabled full control. Each tool\'s own description covers its parameters and details.',
+        'Tools marked "write" modify the user\'s data. Tools marked "danger" cannot be undone and are only available when the user has enabled full control. Each tool\'s description covers its parameters.',
       toolWriteMark: ' (write)',
       toolDangerMark: ' (danger)',
       toolSeparator: ': ',
@@ -125,47 +125,47 @@ export default {
       workflowsNote: 'These are the steps for each kind of task; follow them as written.',
       wfTranslateTitle: 'Translate a chapter',
       wfTranslate1:
-        'Call get_translation_chunk with the chapter_id and mode set to "untranslated". Translate and submit each chunk in one go (at most 60 paragraphs and about 9000 bytes; adjust with max_paragraphs, max_response_bytes). For later chunks of the same chapter pass compact: true, which drops what the first chunk already gave and any empty list.',
+        'Call get_translation_chunk with the chapter_id and mode set to "untranslated". Translate and submit each chunk in one go (at most 60 paragraphs and about 9000 bytes; adjust with max_paragraphs, max_response_bytes). For later chunks of the same chapter, and the first chunk of the next chapter, pass compact: true, which drops what earlier chunks already gave and any empty list.',
       wfTranslate2:
         "paragraphs are what to translate. context_before is this chapter's preceding translated text; without it, previous_chapter_tail gives the end of the previous chapter: keep its punctuation habits and fixed closing phrases. style_hints (first chunk) counts punctuation styles in earlier translations: follow the dominant one unless special_instructions differ. Match recent_chapter_titles when translating the chapter title. matched_terms and matched_characters occur in this chunk; possible_terms and possible_characters are near matches (text_in_source is the source spelling, likely a typo): confirm before using them. repeated_passages gives the earlier translation of identical source lines in this chapter or the previous 30: reuse it for flashbacks and callbacks unless the context differs; find older or merely similar lines with search_paragraphs. memories are related notes; follow special_instructions and translate into target_language.",
       wfTranslate3:
         'Translate paragraph by paragraph: one translated paragraph per source paragraph, with no merging, splitting or omission. Use the given renderings for terms and character names.',
       wfTranslate4:
-        'Call submit_translations; each item in paragraphs has paragraph_id and translated_text, plus original_text_prefix (the first 3 to 20 characters of the source paragraph) if the book has source-prefix validation enabled. With the first chunk you can also submit the chapter title as chapter_title_translation; put your model name in model_label. Submit the whole chunk in one call and wait for the result before the next one; do not submit to the same chapter in parallel.',
+        'Call submit_translations; each item in paragraphs has paragraph_id and translated_text, plus original_text_prefix (the first 3 to 20 characters of the source paragraph) if the book has source-prefix validation enabled. With the first chunk you can also submit the chapter title as chapter_title_translation; put your model name in model_label. Submit a chunk in one call and wait for the result; never submit to the same chapter in parallel. Pass return_next_chunk: true to get the next chunk in the same result (next_chunk); never prefetch it in parallel.',
       wfTranslate5:
-        'Check failed_items in the result and fix and resubmit only those paragraphs. While remaining_untranslated_count is greater than 0, go back to step 1; when it reaches 0 the chapter is done. When translating several chapters in a row, review each one before starting the next; never skip it to save time.',
+        'Check failed_items and fix and resubmit only those paragraphs (next_chunk is null then). While remaining_untranslated_count is greater than 0, continue with next_chunk or step 1; at 0 the chapter is done. When translating several chapters in a row, review each one before starting the next; never skip it to save time.',
       wfTranslatePlan:
-        'Before submitting any translation, prepare the same way the built-in translation does in its planning phase. Create new terms, new characters and reusable translation decisions at this point instead of leaving them until afterwards:',
+        'Before submitting any translation, prepare the same way the built-in translation does in its planning phase. Create new terms, new characters and reusable translation decisions now, not afterwards:',
       wfTranslateReview:
         'After submitting this chunk, review it as the built-in translation does in its review phase. To correct a translation you just submitted, set write_mode to "overwrite": it revises that draft in place instead of using another version. Whatever you had to confirm with search_paragraphs (a form of address, a voice, punctuation, a fixed rendering) is missing from the settings: add it to that character\'s speaking_style or an existing memory (honorific address forms go in memories, not aliases). Watch for “” or —— the source lacks, typos, and he/she for a character of unknown gender. Checklist:',
       wfTranslateBrief:
-        'For every later chunk a short preparation is enough, followed by the same translate, submit and review steps:',
+        'For later chunks a short preparation is enough, then the same translate, submit and review steps:',
       wfPolishTitle: 'Polish and proofread',
       wfPolish1:
-        'Call get_translation_chunk with mode "all" and task_type "polish" (use "proofreading" for proofreading); without task_type you get the special instructions meant for translation. Each paragraph then includes current_translation.',
+        'Call get_translation_chunk with mode "all" and task_type "polish" (or "proofreading"); without task_type you get the special instructions meant for translation. Each paragraph then includes current_translation.',
       wfPolish2:
-        'Call submit_translations only for paragraphs that really need improvement; do not submit unchanged paragraphs.',
+        'Call submit_translations only for paragraphs that need improvement; never submit unchanged ones.',
       wfPolish3:
         'Polishing and proofreading work on existing translations: by default a new version is added and selected. Set write_mode to "overwrite" only when the user explicitly asks to rewrite the current version in place.',
       wfPolish4:
-        'Use the returned next_cursor as the cursor of the next call. When has_more is false, this chunk already reaches the end of the chapter: process it and stop. For later chunks of the same chapter you can pass compact: true, which drops what the first chunk already gave and any empty list.',
+        'Use the returned next_cursor as the cursor of the next call. When has_more is false, this chunk already reaches the end of the chapter: process it and stop. For later chunks you can pass compact: true as when translating.',
       wfPolishPlan:
         'Before changing anything, prepare the same way the built-in polishing and proofreading do in their planning phase (they have no review phase):',
       wfImportTitle: 'Import a new book',
       wfImport1:
-        'When you have a URL, call import_book_from_url. Each call fetches at most 20 chapters (adjust with max_chapters, up to 50); when has_more is true, call it again to continue.',
+        'With a URL, call import_book_from_url. Each call fetches at most 20 chapters (max_chapters, up to 50); when has_more is true, call it again.',
       wfImport2:
-        'IMPORT_IN_PROGRESS means an import of the same URL is still running. Wait for it to finish instead of starting another one.',
+        'IMPORT_IN_PROGRESS means an import of the same URL is still running: wait for it instead of starting another.',
       wfImport3:
-        'If the site is unsupported or fetching fails, fetch the text yourself, create the book with create_book and write the chapters with add_chapters. If the error includes a book_id the book already exists: use add_chapters only and do not create it again.',
+        'If the site is unsupported or fetching fails, fetch the text yourself, create the book with create_book and write the chapters with add_chapters. If the error includes a book_id, the book already exists: use add_chapters only.',
       wfUpdateTitle: 'Follow an ongoing serial',
       wfUpdate1:
-        'Call check_book_updates to see which chapters are new on the source site. Its local_progress also shows unfinished local chapters: check it even when has_updates is false.',
+        'For local progress alone use list_books with include_progress or get_book (no network). Call check_book_updates to see which chapters are new on the source site. Its local_progress also shows unfinished local chapters: check it even when has_updates is false.',
       wfUpdate2:
-        'Call apply_book_updates to import them; by default only new chapters are imported. The returned applied_chapters already contains the chapter_id of each new chapter, so there is no need to fetch the table of contents again. A status of partial means some chapters could not be checked or imported (see failed); do not treat the book as up to date.',
+        'Call apply_book_updates to import them; by default only new chapters are imported. applied_chapters in the result has the chapter_id of each new chapter; no need to fetch the table of contents again. A status of partial means some chapters could not be checked or imported (see failed); do not treat the book as up to date.',
       wfUpdate3:
-        "include_updated applies text changes to chapters already imported and clears the translations of revised paragraphs. Get the user's consent before using it.",
-      wfUpdate4: 'After importing, handle the new chapters as described in "Translate a chapter".',
+        "include_updated applies text changes to chapters already imported and clears the translations of revised paragraphs. Get the user's consent first.",
+      wfUpdate4: 'Then translate the new chapters as in "Translate a chapter".',
       wfWorldTitle: 'Maintain terms, characters and memories',
       wfWorld1:
         'Before translating a book, check the existing renderings with list_terms and list_characters. When get_app_context shows local_embedding_enabled: false, memories match by keyword only, so also skim every summary with list_memories for book-wide conventions.',
@@ -324,7 +324,7 @@ export default {
         'Search the built-in user guide by title, description and content, or list every guide when no query is given.',
       get_help_doc: 'Read one built-in user guide in full.',
       list_books:
-        'List all books in the local library with metadata, volume/chapter counts, and target language.',
+        "List all books in the local library with metadata, volume/chapter counts, and target language, optionally with each book's local translation progress.",
       get_book:
         'Get volumes, chapters, and per-chapter translation progress for a book, optionally just the next chapters to translate.',
       create_book: 'Create a new book in the local library with optional initial chapters.',
@@ -344,12 +344,12 @@ export default {
       get_translation_chunk:
         'Bundle the next paragraph chunk, sized to fit the response, with preceding context, matched terms, characters, memories, punctuation habits, and instructions.',
       submit_translations:
-        'Validate and persist batch paragraph translations and optional chapter title translation with live UI refresh.',
+        'Validate and persist batch paragraph translations and optional chapter title translation with live UI refresh, optionally returning the next chunk.',
       get_chapter_paragraphs:
         'Read chapter paragraphs by index range or keyword filter with optional translation history.',
       update_chapter_title: 'Update the translated chapter title in the book target language.',
       search_paragraphs:
-        'Search original text and translations across the whole book or one chapter by keyword or regular expression, returning each match with its chapter.',
+        'Search original text and translations across the whole book or one chapter by keyword or regular expression, returning each match with its chapter, optionally from the latest chapter backwards.',
       count_occurrences:
         'Count how often keywords appear in the original text or translations, with paragraph counts and per-chapter distribution.',
       replace_in_translations:

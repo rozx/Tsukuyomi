@@ -209,6 +209,65 @@ describe('近似匹配：原文写法与名称非常接近但不完全相同', (
     ]);
   });
 
+  it('少一个字的片假名写法嵌在更长的片假名词里时不算（那是另一个词）', () => {
+    const alicia = [character('alicia', 'アリシア')];
+    // 「アリアン」是「アリアンロッド」的开头，不是少了「シ」的「アリシア」
+    expect(findNearCharactersInText('アリアンロッドが現れた。', alicia)).toEqual([]);
+    // 前面连着片假名同理
+    expect(
+      findNearTermsInText('スーパーアレクサドラが来た。', [term('alex', 'アレクサンドラ')]),
+    ).toEqual([]);
+    // 独立成词、只是少写一个字时仍然算
+    expect(
+      findNearTermsInText('アレクサドラが来た。', [term('alex', 'アレクサンドラ')]).map(
+        (m) => m.item.id,
+      ),
+    ).toEqual(['alex']);
+  });
+
+  it('多出来的那个字是平假名（多半是助词）时不算', () => {
+    const finfin = [character('ff', 'フィンフィン')];
+    // 「フィンはフィ」是「フィン」加助词再接下一个词，不是多了一个字的「フィンフィン」
+    expect(findNearCharactersInText('フィンはフィンに言った。', finfin)).toEqual([]);
+    // 片假名之间的「の」同样是两个词
+    expect(findNearCharactersInText('フィンのフィンを見た。', finfin)).toEqual([]);
+    // 汉字之间的助词不是「の」时也不算
+    expect(
+      findNearTermsInText('聖銀は騎士団本部へ向かう。', [term('o', '聖銀騎士団本部')]),
+    ).toEqual([]);
+    // 名称里那一带本来就是平假名时，多写一个平假名仍然可以是写错
+    expect(
+      findNearTermsInText('おにぎりり定食を頼んだ。', [term('k', 'おにぎり定食')]).map(
+        (m) => m.item.id,
+      ),
+    ).toEqual(['k']);
+    // 多出来的是片假名时仍然算
+    expect(
+      findNearTermsInText('アレクサンンドラが来た。', [term('alex', 'アレクサンドラ')]).map(
+        (m) => m.item.id,
+      ),
+    ).toEqual(['alex']);
+  });
+
+  it('那一段落在另一个已有名称的内部时不算（已经被那个名称精确命中）', () => {
+    const chars = [character('alex', 'アレクサンドラ')];
+    const text = 'アレキサンドライトを拾った。';
+    // 没有登记那个名称时，只差中间一个字，仍然作为可能相关
+    expect(findNearCharactersInText(text, chars).map((m) => m.matchedText)).toEqual([
+      'アレキサンドラ',
+    ]);
+    // 登记了「アレキサンドライト」之后，这一段属于它，不再报告
+    expect(findNearCharactersInText(text, chars, [term('gem', 'アレキサンドライト')])).toEqual([]);
+    // 术语一侧同理：另一个名称是角色名
+    expect(
+      findNearTermsInText(
+        '魔法学園長が頷いた。',
+        [term('school', '魔導学園')],
+        [character('head', '魔法学園長')],
+      ),
+    ).toEqual([]);
+  });
+
   it('同一个条目只报告一次；空文本或没有条目时返回空', () => {
     const terms = [term('saint', 'エロ聖女')];
     expect(findNearTermsInText('エロ性女、エロ生女、エロ声女。', terms)).toHaveLength(1);

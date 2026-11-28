@@ -1,4 +1,6 @@
 import type { BookSyncChangeset, SyncFailure } from 'src/models/book-sync';
+import type { AppLocale } from 'src/models/locale';
+import type { Novel } from 'src/models/novel';
 import { BookSyncService } from 'src/services/book-sync/book-sync-service';
 import { agentMcpError, type AgentMcpToolError, type AgentMcpToolSpec } from '../types';
 import { useBooksStore } from 'src/stores/books';
@@ -77,6 +79,21 @@ async function openAndCheck(
   }
 }
 
+/**
+ * 查不了来源站点（没有更新来源、来源失效、站点连不上）时，本地的翻译进度仍然有用：
+ * 附在错误详情里，Agent 不会因为这本书没有更新来源就看不到还有没译的章节。
+ */
+async function withLocalProgress(
+  error: AgentMcpToolError,
+  book: Novel,
+  language: AppLocale,
+): Promise<AgentMcpToolError> {
+  return {
+    ...error,
+    details: { ...error.details, local_progress: await summarizeBookProgress(book, language) },
+  };
+}
+
 function readUrls(value: unknown): string[] | undefined {
   if (value === undefined || value === null) return undefined;
   if (!Array.isArray(value)) return [];
@@ -87,7 +104,7 @@ export const agentMcpBookUpdateTools: AgentMcpToolSpec[] = [
   {
     name: 'check_book_updates',
     description:
-      'Check the source site of a book for updates. The quick check (default) lists chapters that are new on the site and counts imported chapters whose site date is newer; set deep to true to also compare the text of imported chapters and report which ones changed. Does not change chapter content. has_updates only covers the source site: local_progress reports the local translation state (chapter counts by status, first_untranslated_chapter, and paragraph_count / translated_count of the latest two chapters with text), so chapters the user imported by hand but nobody translated yet are not missed when has_updates is false.',
+      'Check the source site of a book for updates. The quick check (default) lists chapters that are new on the site and counts imported chapters whose site date is newer; set deep to true to also compare the text of imported chapters and report which ones changed. Does not change chapter content. has_updates only covers the source site: local_progress reports the local translation state (chapter counts by status, first_untranslated_chapter, and paragraph_count / translated_count of the latest two chapters with text), so chapters the user imported by hand but nobody translated yet are not missed when has_updates is false. When the site cannot be checked (no update source, a broken one, or a network failure), the error details still carry local_progress. This call always contacts the source site: to see only where translation stands locally, use list_books with include_progress (all recent books at once) or get_book instead.',
     category: 'library',
     permission: 'translate_and_edit',
     readOnlyHint: false,
@@ -113,7 +130,9 @@ export const agentMcpBookUpdateTools: AgentMcpToolSpec[] = [
       const deep = args.deep === true;
 
       const checked = await openAndCheck(bookId, deep);
-      if (!checked.ok) return checked.error;
+      if (!checked.ok) {
+        return withLocalProgress(checked.error, resolved.book, resolved.targetLanguage);
+      }
       const { changes } = checked;
       // 用户可能刚手动导入过新章节：站点上没有新章节时，本地仍可能有没译的章节
       const localProgress = await summarizeBookProgress(

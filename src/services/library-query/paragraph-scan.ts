@@ -59,6 +59,8 @@ export interface ParagraphSearchQuery {
   limit: number;
   /** 跳过前面多少条命中 */
   offset: number;
+  /** desc 时从最后一章的最后一段往前找：长篇里先看到离得最近的用法。默认按阅读顺序 */
+  order?: 'asc' | 'desc';
 }
 
 export interface ParagraphSearchHit {
@@ -411,10 +413,14 @@ export async function searchParagraphs(
   const exact = compileExactMatcher(query);
   const hits: ParagraphSearchHit[] = [];
   let matchedSoFar = 0;
+  const descending = query.order === 'desc';
 
-  for await (const { chapter, paragraphs } of scanChapters(chapters)) {
+  for await (const { chapter, paragraphs } of scanChapters(
+    descending ? [...chapters].reverse() : chapters,
+  )) {
     const matched = await matchChapterParagraphs(paragraphs, language, query, exact);
-    for (let index = 0; index < paragraphs.length; index++) {
+    const indexes = paragraphs.map((_, index) => index);
+    for (const index of descending ? indexes.reverse() : indexes) {
       if (!matched.has(index)) continue;
       const paragraph = paragraphs[index]!;
       const translation = selectedTranslationText(paragraph, language);

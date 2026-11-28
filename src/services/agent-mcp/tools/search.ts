@@ -147,6 +147,7 @@ async function executeSearchParagraphs(
 
   const searchIn = parseSearchTarget(args.search_in, 'both');
   const offset = parseNonNegativeInt(args.offset, 0);
+  const order = args.order === 'desc' ? 'desc' : 'asc';
   let result: Awaited<ReturnType<typeof searchParagraphs>>;
   try {
     // 搜索本身与站内工具共用 library-query/paragraph-scan
@@ -159,6 +160,7 @@ async function executeSearchParagraphs(
       translatedOnly: args.only_translated === true,
       limit: parseLimit(args.limit, 20, 100),
       offset,
+      order,
     });
   } catch (error) {
     if (error instanceof InvalidSearchPatternError) {
@@ -174,6 +176,7 @@ async function executeSearchParagraphs(
     regex: useRegex,
     fuzzy,
     search_in: searchIn,
+    order,
     searched_chapter_count: chapters.length,
     matches: result.hits.map((hit) => ({
       chapter_id: hit.chapter.id,
@@ -472,7 +475,7 @@ export const agentMcpSearchTools: AgentMcpToolSpec[] = [
   {
     name: 'search_paragraphs',
     description:
-      'Search paragraphs across the whole book (or one chapter) by keyword or regular expression, in the original text, the currently selected translation, or both. Returns each match with its chapter, so you can find where a word or phrase appears without reading every chapter.',
+      'Search paragraphs across the whole book (or one chapter) by keyword or regular expression, in the original text, the currently selected translation, or both. Returns each match with its chapter, so you can find where a word or phrase appears without reading every chapter. Matches come in reading order by default; in a long book, wording often settles over time, so to see how the most recent chapters rendered a word, pass order "desc" together with before_chapter_id.',
     category: 'translation',
     permission: 'read_only',
     readOnlyHint: true,
@@ -518,6 +521,12 @@ export const agentMcpSearchTools: AgentMcpToolSpec[] = [
           type: 'boolean',
           description:
             'Only return paragraphs that already have a translation (default false). Applied before limit/offset.',
+        },
+        order: {
+          type: 'string',
+          enum: ['asc', 'desc'],
+          description:
+            'asc (default) returns matches in reading order from the first chapter; desc starts from the last searched chapter and goes backwards (within a chapter, later paragraphs first), so limit keeps the matches closest to the end. Keep the same order when paging with offset.',
         },
         limit: { type: 'number', description: 'Maximum matches to return (default 20, max 100).' },
         offset: {

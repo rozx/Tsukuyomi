@@ -378,6 +378,49 @@ describe('AgentMcp 全书搜索与批量替换工具', () => {
       expect(conflicting.errorCode).toBe('INVALID_ARGS');
     });
 
+    it('order: "desc" 从最靠后的章节往前找（长篇查最近的译法），翻页沿用同一顺序', async () => {
+      const kernel = createAgentMcpKernel({ tools: agentMcpSearchTools });
+      const search = async (extra: Record<string, unknown>) => {
+        const res = await kernel.callTool(
+          'search_paragraphs',
+          { book_id: BOOK_ID, query: '月光石', ...extra },
+          { channel: 'desktop-mcp' },
+        );
+        expect(res.isError, res.text).toBe(false);
+        return res.data as {
+          order: string;
+          matches: SearchMatch[];
+          has_more: boolean;
+          next_offset: number | null;
+        };
+      };
+
+      // 默认仍按阅读顺序
+      const asc = await search({});
+      expect(asc.order).toBe('asc');
+      expect(asc.matches.map((m) => m.id)).toEqual(['p1000001', 'p1000002', 'p2000002']);
+
+      // 倒序：后面的章节在前，同一章里靠后的段落在前
+      const desc = await search({ order: 'desc' });
+      expect(desc.order).toBe('desc');
+      expect(desc.matches.map((m) => m.id)).toEqual(['p2000002', 'p1000002', 'p1000001']);
+
+      // 名额有限时拿到的是离得最近的几处，接着翻页不会重复
+      const first = await search({ order: 'desc', limit: 2 });
+      expect(first.matches.map((m) => m.id)).toEqual(['p2000002', 'p1000002']);
+      expect(first).toMatchObject({ has_more: true, next_offset: 2 });
+      const rest = await search({ order: 'desc', limit: 2, offset: 2 });
+      expect(rest.matches.map((m) => m.id)).toEqual(['p1000001']);
+      expect(rest.has_more).toBe(false);
+
+      // 与 before_chapter_id 一起用：只看前文，从紧挨着的那一章往前
+      const before = await search({ order: 'desc', before_chapter_id: 'ch-2' });
+      expect(before.matches.map((m) => m.id)).toEqual(['p1000002', 'p1000001']);
+
+      // 认不出的取值按默认处理
+      expect((await search({ order: 'newest' })).order).toBe('asc');
+    });
+
     it('volume_id 只搜该卷；可与 before_chapter_id 一起用', async () => {
       const now = new Date();
       await useBooksStore().addBook({

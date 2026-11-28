@@ -77,9 +77,9 @@ export default {
       overviewContext:
         'get_app_context：使用者現在在哪個頁面、開啟的書和章節（含翻譯進度）、選取的段落及其原文與譯文、在頁面上反白選取的文字（selected_text），以及介面語言。使用者說「這一段」「這一章」「這裡」時先呼叫它，不要猜。',
       overviewLibrary:
-        'list_books 列出書庫；get_book 查看一本書的章節列表與各章翻譯進度。長篇不要讀整本目錄：用 recent_chapters 只取最近幾章，用 volume_id 只看某一卷，用 from_first_untranslated 搭配 limit 只取從第一個沒譯完的章節起的幾章，或把 include_chapters 設為 false 只看卷的概覽。術語、角色很多時，list_terms / list_characters 用 limit、offset 分頁並把 compact 設為 true。',
+        'list_books 列出書庫；get_book 查看一本書的章節列表與各章翻譯進度。長篇不要讀整本目錄：用 recent_chapters 只取最近幾章，用 volume_id 只看某一卷，用 from_first_untranslated 搭配 limit 只取從第一個沒譯完的章節起的幾章，或把 include_chapters 設為 false 只看卷的概覽。list_books 加 include_progress: true 可一次看出各書還有沒有沒譯的章節（只讀本機）。術語、角色很多時，list_terms / list_characters 用 limit、offset 分頁並把 compact 設為 true。',
       overviewSearch:
-        '要知道一個詞在全書哪些地方出現，用 search_paragraphs（可搜原文、譯文，支援正規表示式）或 count_occurrences（統計次數與章節分布），不要逐章讀取；啟用了本機嵌入時還可以用 search_chapters 依內容描述找章節。這些搜尋以及 get_chapter_paragraphs、list_terms、list_characters、search_help_docs 的關鍵字預設都是精確比對；記不清確切寫法，或原文可能有錯字、異寫時，加上 fuzzy: true 做模糊比對。',
+        '要知道一個詞在全書哪些地方出現，用 search_paragraphs（可搜原文、譯文，支援正規表示式）或 count_occurrences（統計次數與章節分布），不要逐章讀取；啟用了本機嵌入時還可以用 search_chapters 依內容描述找章節。這些搜尋以及 get_chapter_paragraphs、list_terms、list_characters、search_help_docs 的關鍵字預設都是精確比對；記不清確切寫法，或原文可能有錯字、異寫時，加上 fuzzy: true 做模糊比對。長篇查最近的譯法：search_paragraphs 加 order: "desc" 和 before_chapter_id。',
       overviewHelp:
         '使用者問 Tsukuyomi 怎麼用、某個功能在哪裡時，先用 search_help_docs 找到相關文件，再用 get_help_doc 讀完全文後回答，不要憑印象回答。',
       overviewWorkflows:
@@ -117,15 +117,15 @@ export default {
       workflowsNote: '下面是每類任務的步驟，照著執行即可。',
       wfTranslateTitle: '翻譯一章',
       wfTranslate1:
-        '呼叫 get_translation_chunk，傳入 chapter_id，mode 設為 "untranslated"。一塊最多 60 段（不計標點不超過 8 個字的短行算半段）、約 4000 字原文，整個回應不超過約 9000 位元組（可用 max_paragraphs、chunk_size、max_response_bytes 調整），正好一次譯完、一次提交；續取同一章的後續塊時加上 compact: true，省略第一塊已給過的資訊和為空的清單。',
+        '呼叫 get_translation_chunk，傳入 chapter_id，mode 設為 "untranslated"。一塊最多 60 段（不計標點不超過 8 個字的短行算半段）、約 4000 字原文，整個回應不超過約 9000 位元組（可用 max_paragraphs、chunk_size、max_response_bytes 調整），正好一次譯完、一次提交；續取同一章的後續塊時加上 compact: true，省略第一塊已給過的資訊和為空的清單。下一章的第一塊也可以用 compact: true。',
       wfTranslate2:
         '回傳的 paragraphs 是待翻譯段落（含 id 與原文）；context_before 是本章前文已有的譯文，用來銜接語氣；本章還沒有譯文時改看 previous_chapter_tail，它是上一章末尾的原文與譯文，標點習慣和章末固定用語要與它保持一致；style_hints（只在第一塊）統計了前文譯文的引號、破折號、刪節號、對白句末句號、數字與空格的寫法，特殊指令沒有規定時照多數的寫法；recent_chapter_titles 是最近幾章的標題原文與譯名，新章節的標題格式要與它們一致。matched_terms、matched_characters 是這一塊命中的術語和角色；possible_terms、possible_characters 是原文寫法略有出入的近似命中（text_in_source 是原文裡的寫法），可能是原文的錯字或異寫，確認是同一個詞後再使用。repeated_passages 列出本塊裡與前文同文的段落（本章前文或之前 30 章裡原文完全相同、已有譯文）和當時的譯法：回憶、首尾呼應的句子沿用它，語境不同時再調整；更早的章節和只是相近的句子不會列出，遇到前後篇、回憶、複述前文的段落時用 search_paragraphs 查前文的譯法。memories 是相關記憶，special_instructions 是特殊指令，target_language 是目標語言。',
       wfTranslate3:
         '逐段翻譯：一個原文段落對應一個譯文段落，不合併、不拆分、不省略；術語和角色名使用給出的譯法。',
       wfTranslate4:
-        '呼叫 submit_translations，paragraphs 裡每項包含 paragraph_id 和 translated_text。書籍啟用了原文前綴校驗時，還要帶上 original_text_prefix（對應原文開頭 3~20 個字元）。翻譯章節第一塊時可以同時用 chapter_title_translation 提交章節標題譯文；model_label 填你使用的模型名稱。取到的一塊一次提交完，等它回傳後再處理下一塊，同一章不要並行提交。',
+        '呼叫 submit_translations，paragraphs 裡每項包含 paragraph_id 和 translated_text。書籍啟用了原文前綴校驗時，還要帶上 original_text_prefix（對應原文開頭 3~20 個字元）。翻譯章節第一塊時可以同時用 chapter_title_translation 提交章節標題譯文；model_label 填你使用的模型名稱。取到的一塊一次提交完，等它回傳後再處理下一塊，同一章不要並行提交。加上 return_next_chunk: true 時回傳的 next_chunk 就是下一塊（compact，前文已含剛提交的譯文），不必再取塊，也不要與提交並行預取。',
       wfTranslate5:
-        '查看回傳的 failed_items：只修正並重提失敗的段落。remaining_untranslated_count 大於 0 時回到第 1 步，等於 0 時本章完成。連續翻譯多章時，每一章都做完複核再開始下一章，不要為了趕進度省略。',
+        '查看回傳的 failed_items：只修正並重提失敗的段落。有段落失敗時 next_chunk 為 null。remaining_untranslated_count 大於 0 時取下一塊（或直接處理 next_chunk）繼續，等於 0 時本章完成。連續翻譯多章時，每一章都做完複核再開始下一章，不要為了趕進度省略。',
       wfTranslatePlan:
         '提交譯文之前先做準備，與內建翻譯的規劃階段相同。新術語、新角色和可重複使用的翻譯決定在這一步就建好，不要留到譯完之後：',
       wfTranslateReview:
@@ -149,7 +149,7 @@ export default {
         '站點不受支援或抓取失敗時，自行取得正文，用 create_book 建書，再用 add_chapters 寫入章節。錯誤裡帶有 book_id 時表示書已存在，只需要 add_chapters，不要重新建書。',
       wfUpdateTitle: '跟進連載更新',
       wfUpdate1:
-        '呼叫 check_book_updates 查看來源站點的新章節。回傳的 local_progress 給出本機的翻譯進度：使用者可能已經手動匯入了新章節，has_updates 為 false 時也要看還有沒有沒譯完的章節。',
+        '只看本機還有哪些章節沒譯：用 list_books 的 include_progress 或 get_book，不連網；找來源站點的新章節才呼叫 check_book_updates。回傳的 local_progress 給出本機的翻譯進度：使用者可能已經手動匯入了新章節，has_updates 為 false 時也要看還有沒有沒譯完的章節。',
       wfUpdate2:
         '呼叫 apply_book_updates 匯入，預設只匯入新章節。回傳的 applied_chapters 裡就有新章節的 chapter_id，不需要再讀整本目錄。status 為 partial 表示有章節沒能檢查或匯入，見 failed，不要當作已經更新完。',
       wfUpdate3:
@@ -293,7 +293,8 @@ export default {
         '取得 translate-chapter / polish-chapter / import-and-translate 標準工作流指引。',
       search_help_docs: '依標題、簡介和內文搜尋內建使用文件；不帶搜尋詞時列出全部文件。',
       get_help_doc: '讀取一篇內建使用文件的全文。',
-      list_books: '列出本機書庫全部書籍的中繼資料、卷章數與目標翻譯語言。',
+      list_books:
+        '列出本機書庫全部書籍的中繼資料、卷章數與目標翻譯語言，可附帶各書的本機翻譯進度。',
       get_book: '取得單本書籍卷章目錄及各章翻譯進度，可從第一個沒譯完的章節起只取幾章。',
       create_book: '於本機書庫建立新書籍，支援同時寫入初始章節。',
       add_chapters: '依純文字分段或段落陣列向指定卷批次新增章節。',
@@ -308,11 +309,12 @@ export default {
       delete_book: '永久刪除指定書籍與章節（僅完全控制模式可用）。',
       get_translation_chunk:
         '依段數、字數與回應大小打包待譯段落、前文銜接、命中術語/角色/記憶、標點習慣與特殊指令。',
-      submit_translations: '驗證並批次儲存段落譯文及可選章節標題譯文，即時重新整理介面。',
+      submit_translations:
+        '驗證並批次儲存段落譯文及可選章節標題譯文，即時重新整理介面，可順帶回傳下一塊。',
       get_chapter_paragraphs: '依索引區間或關鍵字讀取章節段落、目前譯文及可選歷史版本。',
       update_chapter_title: '更新指定章節在目標語言下的譯文標題。',
       search_paragraphs:
-        '在全書或單一章節裡依關鍵字或正規表示式搜尋原文與譯文，回傳命中段落及所在章節。',
+        '在全書或單一章節裡依關鍵字或正規表示式搜尋原文與譯文，回傳命中段落及所在章節，可從最近的章節往前找。',
       count_occurrences: '統計關鍵字在全書原文或譯文裡出現的次數、段落數與章節分布。',
       replace_in_translations: '在全書或單一章節目前選用的譯文裡尋找並取代文字，可先預覽再寫入。',
       list_terms: '列出書籍全部術語及目前目標語言譯法。',

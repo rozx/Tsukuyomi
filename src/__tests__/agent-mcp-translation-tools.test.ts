@@ -728,6 +728,175 @@ describe('AgentMcp translation tools', () => {
     expect(pastEndData.paragraphs.map((p) => p.id)).toEqual(['p0000003', 'p0000004']);
   });
 
+  it('submit_translations 的 return_next_chunk 在写入之后顺带返回下一块（compact），前文衔接用的是刚提交的译文', async () => {
+    const book = createTestBook({ id: 'book-next-chunk-1' });
+    await useBooksStore().addBook(book);
+    // 与真实使用一致：章节正文按需从存储读取，而不是一直在内存里
+    await useBooksStore().refreshBookFromStorage(book.id);
+    const kernel = createAgentMcpKernel({ tools: agentMcpTranslationTools });
+    const submit = async (args: Record<string, unknown>) => {
+      const res = await kernel.callTool(
+        'submit_translations',
+        { book_id: book.id, chapter_id: 'ch-1', ...args },
+        { channel: 'desktop-mcp' },
+      );
+      expect(res.isError, res.text).toBe(false);
+      return res.data as Record<string, unknown> & {
+        next_chunk?: Record<string, unknown> & {
+          paragraphs: Array<{ id: string }>;
+          context_before?: Array<{ id: string; translation: string }>;
+        };
+      };
+    };
+
+    // 不要求时结果与原来一样，不带下一块
+    const plain = await submit({
+      paragraphs: [{ paragraph_id: 'p0000002', translated_text: '桌上闪耀着月光石。' }],
+    });
+    expect(plain).not.toHaveProperty('next_chunk');
+
+    const withNext = await submit({
+      paragraphs: [{ paragraph_id: 'p0000003', translated_text: '「今晚的星星真美呢」爱丽丝说。' }],
+      return_next_chunk: true,
+    });
+    expect(withNext).toMatchObject({ saved_count: 1, remaining_untranslated_count: 1 });
+    const next = withNext.next_chunk!;
+    // 下一块从最早的未译段落开始
+    expect(next.paragraphs.map((p) => p.id)).toEqual(['p0000004']);
+    expect(next).toMatchObject({ completed: false, has_more: false });
+    // 写入完成之后才取块：衔接的前文里有这一次刚提交的译文
+    expect(next.context_before!.map((c) => [c.id, c.translation])).toEqual([
+      ['p0000001', '爱丽丝静静地推开了窗。'],
+      ['p0000002', '桌上闪耀着月光石。'],
+      ['p0000003', '「今晚的星星真美呢」爱丽丝说。'],
+    ]);
+    // 与 compact 的续块一样：不重复全书信息
+    for (const key of ['target_language', 'recent_chapter_titles', 'style_hints', 'mode']) {
+      expect(next, key).not.toHaveProperty(key);
+    }
+
+    // 最后一块提交之后没有可取的段落：与 get_translation_chunk 一样用 completed 表示
+    const last = await submit({
+      paragraphs: [{ paragraph_id: 'p0000004', translated_text: '远处传来钟声。' }],
+      return_next_chunk: true,
+    });
+    expect(last.remaining_untranslated_count).toBe(0);
+    expect(last.next_chunk).toMatchObject({ completed: true, has_more: false, paragraphs: [] });
+
+    await useBooksStore().deleteBook(book.id);
+  });
+
+  it('submit_translations 有段落提交失败时不带下一块：先改正失败的段落', async () => {
+    const book = createTestBook({ id: 'book-next-chunk-2', enableOriginalTextValidation: true });
+    await useBooksStore().addBook(book);
+    const kernel = createAgentMcpKernel({ tools: agentMcpTranslationTools });
+    const res = await kernel.callTool(
+      'submit_translations',
+      {
+        book_id: book.id,
+        chapter_id: 'ch-1',
+        return_next_chunk: true,
+        paragraphs: [
+          {
+            paragraph_id: 'p0000002',
+            original_text_prefix: '机の上には',
+            translated_text: '桌上闪耀着月光石。',
+          },
+          {
+            paragraph_id: 'p0000003',
+            original_text_prefix: '完全不匹配的前缀',
+            translated_text: '错位译文',
+          },
+        ],
+      },
+      { channel: 'desktop-mcp' },
+    );
+    expect(res.isError, res.text).toBe(false);
+    expect(res.data).toMatchObject({
+      saved_count: 1,
+      next_chunk: null,
+      next_chunk_omitted_reason: 'FAILED_ITEMS',
+    });
+    expect((res.data as { failed_items: unknown[] }).failed_items).toHaveLength(1);
+
+    await useBooksStore().deleteBook(book.id);
+  });
+
+  it('submit_translations 带回下一块时整个响应仍在字节预算内，next_chunk_options 可以调整取块参数（润色时按游标续取）', async () => {
+    const base = createTestBook();
+    const book = createTestBook({
+      id: 'book-next-chunk-3',
+      volumes: [
+        {
+          ...base.volumes![0]!,
+          chapters: [
+            {
+              ...base.volumes![0]!.chapters![0]!,
+              // 60 段、每段 40 个汉字：一块按字节装不下
+              content: Array.from({ length: 60 }, (_, i) => ({
+                id: `pn${String(i).padStart(6, '0')}`,
+                text: '漢'.repeat(40),
+                selectedTranslationId: '',
+                translations: [],
+              })),
+            },
+          ],
+        },
+      ],
+    });
+    await useBooksStore().addBook(book);
+    const kernel = createAgentMcpKernel({ tools: agentMcpTranslationTools });
+    const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+    const submit = async (ids: string[], args: Record<string, unknown>) => {
+      const res = await kernel.callTool(
+        'submit_translations',
+        {
+          book_id: book.id,
+          chapter_id: 'ch-1',
+          paragraphs: ids.map((id) => ({ paragraph_id: id, translated_text: `译文-${id}` })),
+          ...args,
+        },
+        { channel: 'desktop-mcp' },
+      );
+      expect(res.isError, res.text).toBe(false);
+      return res.data as {
+        next_chunk: {
+          paragraphs: Array<{ index: number; current_translation?: string | null }>;
+          has_more: boolean;
+        };
+      };
+    };
+
+    // 默认预算 9000 字节算的是整个响应（提交结果 + 下一块）
+    const first = await submit(['pn000000', 'pn000001'], { return_next_chunk: true });
+    expect(bytes(first)).toBeLessThanOrEqual(9000);
+    expect(first.next_chunk.paragraphs[0]!.index).toBe(2);
+    expect(first.next_chunk.paragraphs.length).toBeGreaterThan(30);
+    expect(first.next_chunk.has_more).toBe(true);
+
+    // 取块参数照 get_translation_chunk 的写法放在 next_chunk_options 里
+    const small = await submit(['pn000002'], {
+      return_next_chunk: true,
+      next_chunk_options: { max_response_bytes: 3000, max_paragraphs: 5 },
+    });
+    expect(bytes(small)).toBeLessThanOrEqual(3000);
+    expect(small.next_chunk.paragraphs.map((p) => p.index)).toEqual([3, 4, 5, 6, 7]);
+
+    // 润色、校对按游标往后取（mode: "all"），段落带上现有译文
+    const polish = await submit(['pn000003'], {
+      write_mode: 'overwrite',
+      return_next_chunk: true,
+      next_chunk_options: { mode: 'all', cursor: 1, max_paragraphs: 3 },
+    });
+    expect(polish.next_chunk.paragraphs.map((p) => [p.index, p.current_translation])).toEqual([
+      [1, '译文-pn000001'],
+      [2, '译文-pn000002'],
+      [3, '译文-pn000003'],
+    ]);
+
+    await useBooksStore().deleteBook(book.id);
+  });
+
   it('get_translation_chunk 用 has_more 说明这一块之后是否还有下一块（mode="all" 取到章末时为 false）', async () => {
     const book = createTestBook();
     await useBooksStore().addBook(book);
@@ -935,15 +1104,13 @@ describe('AgentMcp translation tools', () => {
       matched_characters: Entity[];
       possible_characters: Entity[];
     };
-    for (const entity of [
-      data.matched_terms[0]!,
-      data.matched_characters[0]!,
-      data.possible_characters[0]!,
-    ]) {
+    for (const entity of [data.matched_terms[0]!, data.matched_characters[0]!]) {
       // 保留开头 150 个字并加省略号；标明被截短，Agent 修改说明前要先读全文
       expect(entity.description).toBe(`${'設'.repeat(150)}…`);
       expect(entity.description_truncated).toBe(true);
     }
+    // 「可能相关」的条目不带说明
+    expect(data.possible_characters[0]!).not.toHaveProperty('description');
     // 说话风格直接影响译文，不截短
     expect(data.matched_characters[0]!.speaking_style).toBe('礼貌温柔');
 
@@ -1315,6 +1482,252 @@ describe('AgentMcp translation tools', () => {
     expect((await fetchChunk({ max_response_bytes: 'abc' })).paragraphs).toHaveLength(
       first.paragraphs.length,
     );
+  });
+
+  it('get_translation_chunk 裁短后按实际带出的设定重新装段落：后文才出场的角色不占首块的预算', async () => {
+    const base = createTestBook();
+    const firstChapter = base.volumes![0]!.chapters![0]!;
+    const names = Array.from({ length: 12 }, (_, i) => `人${String.fromCharCode(0x7532 + i * 3)}`);
+    const characterSettings = names.map((name, i) => ({
+      id: `char-${i}`,
+      name,
+      sex: 'male' as const,
+      description: '',
+      speakingStyle: '口癖が多い。'.repeat(15),
+      translation: { id: `ct-${i}`, translation: `译名${i}`, aiModelId: 'm1' },
+      aliases: [0, 1].map((n) => ({
+        name: `${name}様${n}`,
+        translation: { id: `at-${i}-${n}`, translation: `译名${i}大人${n}`, aiModelId: 'm1' },
+      })),
+    }));
+    // 60 段、每段 40 个汉字，整章按字节装不进一块；12 个角色只在第 namesAt 段出场
+    const buildBook = (id: string, namesAt: number) =>
+      createTestBook({
+        id,
+        terminologies: [],
+        characterSettings,
+        volumes: [
+          {
+            ...base.volumes![0]!,
+            chapters: [
+              {
+                ...firstChapter,
+                id: 'ch-new',
+                content: Array.from({ length: 60 }, (_, i) => ({
+                  id: `pn${String(i).padStart(6, '0')}`,
+                  text: `${i === namesAt ? names.join('') : ''}${'漢'.repeat(40)}`,
+                  selectedTranslationId: '',
+                  translations: [],
+                })),
+              },
+            ],
+          },
+        ],
+      });
+    const kernel = createAgentMcpKernel({ tools: agentMcpTranslationTools });
+    const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+    const fetchFirst = async (bookId: string) => {
+      const res = await kernel.callTool(
+        'get_translation_chunk',
+        { book_id: bookId, chapter_id: 'ch-new' },
+        { channel: 'desktop-mcp' },
+      );
+      expect(res.isError, res.text).toBe(false);
+      return res.data as {
+        paragraphs: Array<{ index: number }>;
+        matched_characters: unknown[];
+        has_more: boolean;
+      };
+    };
+
+    // 角色在章末才出场：首块里一个都没命中，预算应当基本用在段落上，而不是按整章命中的角色扣掉大半
+    const late = buildBook('book-refit-late', 55);
+    await useBooksStore().addBook(late);
+    const lateChunk = await fetchFirst(late.id);
+    expect(lateChunk.matched_characters).toEqual([]);
+    expect(lateChunk.has_more).toBe(true);
+    expect(bytes(lateChunk)).toBeLessThanOrEqual(9000);
+    expect(bytes(lateChunk)).toBeGreaterThan(9000 * 0.85);
+
+    // 角色在第 20 段出场：带上它们就超出预算，所以装到它之前为止，仍然不超预算
+    const middle = buildBook('book-refit-middle', 20);
+    await useBooksStore().addBook(middle);
+    const middleChunk = await fetchFirst(middle.id);
+    expect(middleChunk.matched_characters).toEqual([]);
+    expect(bytes(middleChunk)).toBeLessThanOrEqual(9000);
+    expect(middleChunk.paragraphs.length).toBeGreaterThanOrEqual(17);
+    expect(middleChunk.paragraphs.length).toBeLessThanOrEqual(20);
+    expect(middleChunk.paragraphs.map((p) => p.index)).toEqual(
+      Array.from({ length: middleChunk.paragraphs.length }, (_, i) => i),
+    );
+
+    await useBooksStore().deleteBook(late.id);
+    await useBooksStore().deleteBook(middle.id);
+  });
+
+  it('get_translation_chunk 的「可能相关」条目只给名称、译法与原文写法，不带说明，也不摊薄确定命中条目的说明额度', async () => {
+    const base = createTestBook();
+    const longText = '長'.repeat(300);
+    const nearTerm = (id: string, name: string) => ({
+      id,
+      name,
+      description: longText,
+      translation: { id: `tt-${id}`, translation: `译-${name}`, aiModelId: 'm1' },
+    });
+    const book = createTestBook({
+      id: 'book-possible-slim',
+      terminologies: [
+        { ...nearTerm('term-stone', '月光石') },
+        nearTerm('term-saint', 'エロ聖女'),
+        nearTerm('term-rice', 'おにぎり定食'),
+        nearTerm('term-uni', 'ユニコーン幼女'),
+      ],
+      characterSettings: [
+        {
+          id: 'char-alex',
+          name: 'アレクサンドラ',
+          sex: 'female',
+          description: longText,
+          speakingStyle: '语气强硬',
+          translation: { id: 'ct-a', translation: '亚历山德拉', aiModelId: 'm1' },
+          aliases: [
+            {
+              name: 'サーシャ',
+              translation: { id: 'at-a', translation: '萨沙', aiModelId: 'm1' },
+            },
+          ],
+        },
+      ],
+      volumes: [
+        {
+          ...base.volumes![0]!,
+          chapters: [
+            {
+              ...base.volumes![0]!.chapters![0]!,
+              content: [
+                {
+                  id: 'p0000001',
+                  text: '月光石を持ったエロ性女がおにがり定食を頼んだ。ユニコーン妖女とアレクサンドロは笑った。',
+                  selectedTranslationId: '',
+                  translations: [],
+                },
+              ],
+            },
+          ],
+        },
+      ],
+    });
+    await useBooksStore().addBook(book);
+    const kernel = createAgentMcpKernel({ tools: agentMcpTranslationTools });
+    const data = (
+      await kernel.callTool(
+        'get_translation_chunk',
+        { book_id: book.id, chapter_id: 'ch-1' },
+        { channel: 'desktop-mcp' },
+      )
+    ).data as {
+      matched_terms: Array<{ id: string; description: string }>;
+      possible_terms: Array<Record<string, unknown>>;
+      possible_characters: Array<Record<string, unknown>>;
+    };
+
+    expect(data.possible_terms).toHaveLength(3);
+    expect(data.possible_terms).toContainEqual({
+      id: 'term-saint',
+      name: 'エロ聖女',
+      translation: '译-エロ聖女',
+      text_in_source: 'エロ性女',
+    });
+    // 角色多带一个性别：确认是同一个人之后，其余设定用 list_characters 读
+    expect(data.possible_characters).toEqual([
+      {
+        id: 'char-alex',
+        name: 'アレクサンドラ',
+        translation: '亚历山德拉',
+        sex: 'female',
+        text_in_source: 'アレクサンドロ',
+      },
+    ]);
+    // 确定命中的只有一条长说明：截短长度不因为 4 条「可能相关」而收紧（150 字 + 省略号）
+    expect(data.matched_terms.map((t) => t.id)).toEqual(['term-stone']);
+    expect(Array.from(data.matched_terms[0]!.description)).toHaveLength(151);
+
+    await useBooksStore().deleteBook(book.id);
+  });
+
+  it('get_translation_chunk 的 compact 用在新章节的第一块时保留章节标题与上一章末尾：连着翻译同一本书的几章时不必重复取全书信息', async () => {
+    const base = createTestBook();
+    const firstChapter = base.volumes![0]!.chapters![0]!;
+    const book = createTestBook({
+      id: 'book-compact-next',
+      volumes: [
+        {
+          ...base.volumes![0]!,
+          chapters: [
+            {
+              ...firstChapter,
+              id: 'ch-prev',
+              title: {
+                original: '第1話 月光',
+                translation: { id: 'cht-p', translation: '第1话 月光', aiModelId: 'm1' },
+              },
+              content: Array.from({ length: 12 }, (_, i) => ({
+                id: `pp${String(i).padStart(6, '0')}`,
+                text: `前章${i}行目。`,
+                selectedTranslationId: `tr-pp${i}`,
+                translations: [
+                  {
+                    id: `tr-pp${i}`,
+                    translation: `前章第${i}行。`,
+                    aiModelId: 'builtin-model-1',
+                    language: 'zh-CN' as const,
+                  },
+                ],
+              })),
+            },
+            {
+              ...firstChapter,
+              id: 'ch-next',
+              title: {
+                original: '第2話 星空',
+                translation: { id: 'cht-n', translation: '', aiModelId: '' },
+              },
+              content: ['p1', 'p2', 'p3'].map((id, i) => ({
+                id: `pn00000${i}`,
+                text: `${id}：アリスは星を見上げた。`,
+                selectedTranslationId: '',
+                translations: [],
+              })),
+            },
+          ],
+        },
+      ],
+    });
+    await useBooksStore().addBook(book);
+    const kernel = createAgentMcpKernel({ tools: agentMcpTranslationTools });
+    const res = await kernel.callTool(
+      'get_translation_chunk',
+      { book_id: book.id, chapter_id: 'ch-next', compact: true },
+      { channel: 'desktop-mcp' },
+    );
+    expect(res.isError, res.text).toBe(false);
+    const data = res.data as Record<string, unknown>;
+
+    // 这一块是章节的开头：标题要翻译，上一章末尾用来衔接
+    expect(data).toMatchObject({
+      chapter_title_original: '第2話 星空',
+      chapter_title_translation: '',
+      previous_chapter_tail: { title_original: '第1話 月光', title_translation: '第1话 月光' },
+    });
+    // 全书层面、上一章已经给过的内容照常省略
+    for (const key of ['recent_chapter_titles', 'style_hints', 'target_language', 'mode']) {
+      expect(data, key).not.toHaveProperty(key);
+    }
+    expect((data.matched_characters as Array<Record<string, unknown>>)[0]).not.toHaveProperty(
+      'description',
+    );
+
+    await useBooksStore().deleteBook(book.id);
   });
 
   it('get_translation_chunk 并入章末尾巴时整包最多超出字节预算的 5%，超出更多就不并入', async () => {

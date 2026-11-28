@@ -268,6 +268,48 @@ describe('AgentMcp book update tools', () => {
     expect(missing.errorCode).toBe('UPDATE_SOURCE_MISSING');
   });
 
+  it('check_book_updates 查不了来源站点时，错误里仍带上本地的翻译进度：没有更新来源的书也能看出还有没译的章节', async () => {
+    await kernel.callTool(
+      'add_chapters',
+      { book_id: bookId, chapters: [{ title: '第一章', paragraphs: ['第一段', '第二段'] }] },
+      { channel: 'desktop-mcp' },
+    );
+    const expectLocalProgress = (res: Awaited<ReturnType<typeof kernel.callTool>>) => {
+      const details = (res.data as { error: { details?: Record<string, unknown> } }).error.details;
+      expect(details).toMatchObject({
+        book_id: bookId,
+        local_progress: {
+          translated_chapter_count: 0,
+          untranslated_chapter_count: 1,
+          first_untranslated_chapter: { title_original: '第一章' },
+        },
+      });
+    };
+
+    // 没有更新来源
+    vi.spyOn(BookSyncService, 'openSession').mockRejectedValue(
+      Object.assign(new Error('no recipe'), { code: 'RECIPE_MISSING' }),
+    );
+    const missing = await kernel.callTool(
+      'check_book_updates',
+      { book_id: bookId },
+      { channel: 'desktop-mcp' },
+    );
+    expect(missing.errorCode).toBe('UPDATE_SOURCE_MISSING');
+    expectLocalProgress(missing);
+
+    // 来源站点连不上
+    vi.restoreAllMocks();
+    vi.spyOn(BookSyncService, 'openSession').mockRejectedValue(new Error('network down'));
+    const offline = await kernel.callTool(
+      'check_book_updates',
+      { book_id: bookId },
+      { channel: 'desktop-mcp' },
+    );
+    expect(offline.errorCode).toBe('BOOK_UPDATE_FAILED');
+    expectLocalProgress(offline);
+  });
+
   it('apply_book_updates 默认只导入新章节；include_updated 才比对并应用已改动章节', async () => {
     const quick = changeset({ new: [NEW_1, NEW_2], dateNewer: [UPDATED_1.url] });
     const deep = changeset({ new: [NEW_1, NEW_2], updated: [UPDATED_1] });

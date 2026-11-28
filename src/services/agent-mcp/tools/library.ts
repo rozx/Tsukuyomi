@@ -16,6 +16,7 @@ import { useBooksStore } from 'src/stores/books';
 import { generateShortId } from 'src/utils/id-generator';
 import { agentMcpError, type AgentMcpToolSpec } from '../types';
 import {
+  parseLimit,
   parseNonNegativeInt,
   readStringList,
   readTrimmedString,
@@ -32,6 +33,7 @@ import { importBookFromUrlTool } from './url-import';
 import {
   countChapterStats,
   isUnfinishedChapter,
+  summarizeBookProgress,
   summarizeVolumeProgress,
   type ChapterStats,
 } from './chapter-progress';
@@ -219,23 +221,77 @@ function buildBookInfoPatch(args: Record<string, unknown>): {
   return { updates, updatedFields };
 }
 
+/**
+ * list_books 带进度时默认只列出最近编辑的这么多本：统计要读每一章的正文，书库大时全部统计一遍
+ * 太慢，结果也会超出客户端内联显示的上限（实测 18 本书带全部元数据与进度有 13.8 KB，
+ * 光标签就占 3 KB）。「接着翻哪几本」看最近动过的就够了。
+ */
+const DEFAULT_PROGRESS_BOOK_LIMIT = 10;
+const MAX_PROGRESS_BOOK_LIMIT = 50;
+
+function lastEditedTime(book: Novel): number {
+  const time = new Date(book.lastEdited).getTime();
+  return Number.isFinite(time) ? time : 0;
+}
+
+const formatLastEdited = (book: Novel): string =>
+  book.lastEdited?.toISOString?.() ?? String(book.lastEdited);
+
+/**
+ * 最近编辑的若干本书各自的翻译进度（只读本地数据，不联网），最近编辑的在前。
+ * 条目只留认出这本书和看进度需要的字段，标签、作者等用不带进度的 list_books 看。
+ */
+async function listRecentBooksWithProgress(books: readonly Novel[], limit: number) {
+  const recent = [...books].sort((a, b) => lastEditedTime(b) - lastEditedTime(a)).slice(0, limit);
+  const listed = [];
+  for (const book of recent) {
+    const targetLanguage = book.targetLanguage ?? 'zh-CN';
+    listed.push({
+      id: book.id,
+      title: book.title,
+      target_language: targetLanguage,
+      chapter_count: countChaptersInVolumes(book.volumes),
+      last_edited: formatLastEdited(book),
+      progress: await summarizeBookProgress(book, targetLanguage),
+    });
+  }
+  return { books: listed, progress_omitted_count: books.length - listed.length };
+}
+
 export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
   {
     name: 'list_books',
     description:
-      'List all books in the local Tsukuyomi library with ID, title, author, target language, volume/chapter counts, and tags.',
+      'List all books in the local Tsukuyomi library with ID, title, author, target language, volume/chapter counts, and tags. Set include_progress to true to see instead, in one call and without contacting any source site, where translation stands in the most recently edited books: use it to find which books still have untranslated chapters (e.g. when asked to translate what was added today) before deciding which ones need check_book_updates.',
     category: 'library',
     permission: 'read_only',
     readOnlyHint: true,
     requiresBookStore: true,
     inputSchema: {
       type: 'object',
-      properties: {},
+      properties: {
+        include_progress: {
+          type: 'boolean',
+          description:
+            'Return the most recently edited books (most recent first) with their local translation progress (default false): translated_chapter_count, in_progress_chapter_count, untranslated_chapter_count (chapters without text are not counted), first_untranslated_chapter, and latest_chapters (paragraph_count / translated_count of the last two chapters with text). To keep the result small, each entry then has only id, title, target_language, chapter_count, last_edited and progress, and only progress_limit books are listed; progress_omitted_count tells how many older books were left out. Reads chapter text from local storage only.',
+        },
+        progress_limit: {
+          type: 'number',
+          description:
+            'With include_progress: how many of the most recently edited books to list (default 10, max 50). Call list_books without include_progress for the whole library, or get_book for the progress of one book.',
+        },
+      },
     },
-    execute: () => {
-      const booksStore = useBooksStore();
+    execute: async (args) => {
+      const { books } = useBooksStore();
+      if (args.include_progress === true) {
+        return listRecentBooksWithProgress(
+          books,
+          parseLimit(args.progress_limit, DEFAULT_PROGRESS_BOOK_LIMIT, MAX_PROGRESS_BOOK_LIMIT),
+        );
+      }
       return {
-        books: booksStore.books.map((book) => ({
+        books: books.map((book) => ({
           id: book.id,
           title: book.title,
           author: book.author ?? '',
@@ -246,7 +302,7 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
           chapter_count: countChaptersInVolumes(book.volumes),
           term_count: book.terminologies?.length ?? 0,
           character_count: book.characterSettings?.length ?? 0,
-          last_edited: book.lastEdited?.toISOString?.() ?? String(book.lastEdited),
+          last_edited: formatLastEdited(book),
         })),
       };
     },
