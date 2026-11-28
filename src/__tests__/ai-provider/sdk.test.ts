@@ -489,20 +489,24 @@ describe('AI SDK 唯一实现与厂商行为', () => {
     expect(wrappedDom.message).not.toContain('mysecret123');
     expect(wrappedDom.cause).toBeUndefined();
 
-    // customHeaders 中携带的网关凭据同样会被提取脱敏
+    // customHeaders 中携带的网关凭据（含短于 6 字符的短 key）同样会被提取脱敏，且不误伤标准非凭据头
     const headerSecrets = collectRequestSecrets({
-      apiKey: 'primary-key-999999',
+      apiKey: 'k9z',
       customHeaders: {
         'X-Gateway-Auth': 'Bearer custom-gateway-token-888888',
-        'X-Org-Secret': 'org-secret-777777',
+        'X-Short-Key': 'pw42',
+        'Content-Type': 'application/json',
+        'X-Title': 'Tsukuyomi',
       },
     });
     const headerErr = providerError(
-      new Error('gateway rejected custom-gateway-token-888888 for org-secret-777777'),
+      new Error('gateway rejected k9z and custom-gateway-token-888888 with pw42 for Tsukuyomi'),
       headerSecrets,
     );
+    expect(headerErr.message).not.toContain('k9z');
     expect(headerErr.message).not.toContain('custom-gateway-token-888888');
-    expect(headerErr.message).not.toContain('org-secret-777777');
+    expect(headerErr.message).not.toContain('pw42');
+    expect(headerErr.message).toContain('Tsukuyomi');
   });
 
   it('OpenAI 与 Anthropic 未传 signal 时配置默认 abortSignal，且兼容流忽略 Content-Type 大小写', async () => {

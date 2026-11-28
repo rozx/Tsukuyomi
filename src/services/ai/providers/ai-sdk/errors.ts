@@ -3,10 +3,23 @@ import { RetryError } from 'ai';
 const SENSITIVE_QUERY_RE = /([?&](?:key|api_key|apikey|token|access_token)=)[^&#\s'"]+/gi;
 const SENSITIVE_TOKEN_RE =
   /\b(sk-[a-zA-Z0-9_-]{12,}|AIza[0-9A-Za-z_-]{12,}|tvly-[a-zA-Z0-9_-]{8,}|fc-[a-zA-Z0-9_-]{8,}|ghp_[a-zA-Z0-9]{12,}|github_pat_[a-zA-Z0-9_]{12,})\b/g;
-const MIN_OPAQUE_SECRET_LENGTH = 6;
 const AUTH_SCHEME_PREFIX_RE = /^(?:bearer|basic|token|apikey|api-key)\s+/i;
+/** 明确不承载凭据的标准内容协商/来源请求头，避免短值（如 "*\/*"）误伤错误可读性 */
+const NON_SECRET_HEADER_NAMES = new Set([
+  'accept',
+  'accept-encoding',
+  'accept-language',
+  'cache-control',
+  'content-type',
+  'http-referer',
+  'origin',
+  'pragma',
+  'referer',
+  'user-agent',
+  'x-title',
+]);
 
-/** 收集请求配置中可能携带凭据的字段（apiKey 与 customHeaders 值），用于错误消息脱敏 */
+/** 收集请求配置中可能携带凭据的字段（apiKey 与自定义请求头值），无论长度均用于错误消息脱敏 */
 export function collectRequestSecrets(config: {
   apiKey?: string | undefined;
   customHeaders?: Record<string, string> | undefined;
@@ -14,8 +27,9 @@ export function collectRequestSecrets(config: {
   const secrets: string[] = [];
   if (config.apiKey?.trim()) secrets.push(config.apiKey.trim());
   if (config.customHeaders) {
-    for (const value of Object.values(config.customHeaders)) {
+    for (const [name, value] of Object.entries(config.customHeaders)) {
       if (typeof value !== 'string') continue;
+      if (NON_SECRET_HEADER_NAMES.has(name.trim().toLowerCase())) continue;
       const trimmed = value.trim();
       if (!trimmed) continue;
       secrets.push(trimmed);
@@ -34,7 +48,7 @@ function redactConfiguredSecrets(
   const candidates = new Set<string>();
   for (const raw of secrets) {
     const trimmed = raw?.trim();
-    if (!trimmed || trimmed.length < MIN_OPAQUE_SECRET_LENGTH) continue;
+    if (!trimmed) continue;
     candidates.add(trimmed);
     const encoded = encodeURIComponent(trimmed);
     if (encoded !== trimmed) candidates.add(encoded);

@@ -233,26 +233,203 @@ describe('Electron 安全守卫', () => {
       expect((await runGuard('https://public.example.com/sub.js')).cancel).toBe(false);
     });
 
-    it('createRemoteAddressGuard 在 Chromium 实际连接到私网/回环 IP 时立即告警并拒绝返回内容', () => {
-      const violations: Array<{ ip: string; url: string }> = [];
-      const guard = createRemoteAddressGuard((ip, url) => violations.push({ ip, url }));
+    it('createRemoteAddressGuard 放行已配置系统代理的 ip:port，并阻断未授权的私网/回环地址', async () => {
+      const { hasConfiguredSystemProxy, parseProxyEndpoints } =
+        await import('../../src-electron/electron-security');
 
+      expect(hasConfiguredSystemProxy('DIRECT')).toBe(false);
+      expect(hasConfiguredSystemProxy('PROXY 127.0.0.1:7890; DIRECT')).toBe(true);
+
+      const allowed = await parseProxyEndpoints(
+        'PROXY 127.0.0.1:7890; SOCKS5 localhost:1080; PROXY proxy.lan:8888; DIRECT',
+        (host) =>
+          Promise.resolve(host === 'proxy.lan' ? [{ address: '192.168.1.50', family: 4 }] : []),
+      );
+      expect(allowed.has('127.0.0.1:7890')).toBe(true);
+      expect(allowed.has('127.0.0.1:1080')).toBe(true);
+      expect(allowed.has('::1:1080')).toBe(true);
+      expect(allowed.has('192.168.1.50:8888')).toBe(true);
+
+      const violations: Array<{ ip: string; url: string }> = [];
+      const guard = createRemoteAddressGuard({
+        allowedProxyEndpoints: allowed,
+        onViolation: (ip, url) => violations.push({ ip, url }),
+      });
+
+      // 直连公网 IP 放行
       expect(
         guard.checkResponse({
           url: () => 'https://public.example.com/',
-          remoteAddress: () => ({ ip: '93.184.216.34' }),
+          remoteAddress: () => ({ ip: '93.184.216.34', port: 443 }),
+        }),
+      ).toBe(true);
+      // 命中已配置的本地系统代理端口放行（不误杀 Clash/v2ray 等本地代理）
+      expect(
+        guard.checkResponse({
+          url: () => 'https://ncode.syosetu.com/',
+          remoteAddress: () => ({ ip: '127.0.0.1', port: 7890 }),
         }),
       ).toBe(true);
       expect(() => guard.assertClean()).not.toThrow();
 
+      // 绕过代理直连其他私网/本机端口仍被立即阻断
       expect(
         guard.checkResponse({
           url: () => 'https://rebind.example.com/',
-          remoteAddress: () => ({ ip: '127.0.0.1' }),
+          remoteAddress: () => ({ ip: '127.0.0.1', port: 8080 }),
         }),
       ).toBe(false);
       expect(violations).toEqual([{ ip: '127.0.0.1', url: 'https://rebind.example.com/' }]);
       expect(() => guard.assertClean()).toThrow(/private|local/i);
+    });
+  });
+
+  describe('createScraperPinningProxy', () => {
+    it('CONNECT 与明文 HTTP 仅连接校验后的公网 IP，私网与 DNS 重绑定目标零建连直接 403', async () => {
+      const { createScraperPinningProxy } =
+        await import('../../src-electron/scraper-pinning-proxy');
+      const { createServer: createNetServer, connect: netConnect } = await import('node:net');
+      const { createServer: createHttpServer, request: httpRequest } = await import('node:http');
+
+      // 启动本地回声 TCP 与 HTTP 靶机，仅用于通过注入的 connectFn/httpRequestFn 验证上游收到了校验后的公网 IP
+      const echoServer = createNetServer((sock) => {
+        sock.once('data', (chunk) => {
+          sock.end(Buffer.concat([Buffer.from('ECHO:'), chunk]));
+        });
+      });
+      await new Promise<void>((resolve) => echoServer.listen(0, '127.0.0.1', resolve));
+      const echoPort = (echoServer.address() as { port: number }).port;
+
+      const mockHttpOrigin = createHttpServer((req, res) => {
+        res.writeHead(200, { 'content-type': 'text/plain' });
+        res.end(`HOST=${req.headers.host};PATH=${req.url}`);
+      });
+      await new Promise<void>((resolve) => mockHttpOrigin.listen(0, '127.0.0.1', resolve));
+      const mockHttpPort = (mockHttpOrigin.address() as { port: number }).port;
+
+      const dialedTargets: Array<{ host: string; port: number; family: number }> = [];
+      const httpTargets: Array<{ host: string; port: number; path: string }> = [];
+
+      const proxy = await createScraperPinningProxy({
+        lookupFn: (host) => {
+          if (host === 'public.example.com') {
+            return Promise.resolve([{ address: '93.184.216.34', family: 4 }]);
+          }
+          if (host === 'rebind.example.com') {
+            return Promise.resolve([{ address: '127.0.0.1', family: 4 }]);
+          }
+          return Promise.resolve([]);
+        },
+        connectFn: (opts) => {
+          dialedTargets.push(opts);
+          return netConnect({ host: '127.0.0.1', port: echoPort });
+        },
+        httpRequestFn: (opts, cb) => {
+          httpTargets.push({
+            host: String(opts.host ?? ''),
+            port: Number(opts.port ?? 0),
+            path: String(opts.path ?? ''),
+          });
+          return httpRequest(
+            {
+              host: '127.0.0.1',
+              port: mockHttpPort,
+              ...(opts.path ? { path: opts.path } : {}),
+              ...(opts.headers ? { headers: opts.headers } : {}),
+            },
+            cb,
+          );
+        },
+      });
+
+      try {
+        // 1. CONNECT 到私网重绑定域名 -> 403 且上游 0 建连
+        const blockedConnect = await new Promise<string>((resolve, reject) => {
+          const sock = netConnect({ host: '127.0.0.1', port: proxy.port }, () => {
+            sock.write(
+              'CONNECT rebind.example.com:443 HTTP/1.1\r\nHost: rebind.example.com:443\r\n\r\n',
+            );
+          });
+          let buf = '';
+          sock.on('data', (d) => (buf += d.toString('utf8')));
+          sock.on('end', () => resolve(buf));
+          sock.on('error', reject);
+        });
+        expect(blockedConnect).toContain('403 Forbidden');
+        expect(dialedTargets).toHaveLength(0);
+
+        // 2. CONNECT 到公网域名 -> 使用校验后的公网 IP 建连并透传数据
+        const allowedConnect = await new Promise<string>((resolve, reject) => {
+          const sock = netConnect({ host: '127.0.0.1', port: proxy.port }, () => {
+            sock.write(
+              'CONNECT public.example.com:443 HTTP/1.1\r\nHost: public.example.com:443\r\n\r\n',
+            );
+          });
+          let established = false;
+          let payload = '';
+          sock.on('data', (chunk) => {
+            const str = chunk.toString('utf8');
+            if (!established && str.includes('200 Connection Established')) {
+              established = true;
+              sock.write('PING');
+              return;
+            }
+            payload += str;
+          });
+          sock.on('end', () => resolve(payload));
+          sock.on('error', reject);
+        });
+        expect(allowedConnect).toContain('ECHO:PING');
+        expect(dialedTargets).toEqual([{ host: '93.184.216.34', port: 443, family: 4 }]);
+
+        // 3. 明文 HTTP 到公网域名 -> 固定公网 IP 转发并保留原 Host 头
+        const okHttp = await new Promise<{ status: number; body: string }>((resolve, reject) => {
+          const req = httpRequest(
+            {
+              host: '127.0.0.1',
+              port: proxy.port,
+              method: 'GET',
+              path: 'http://public.example.com/ch/1',
+              headers: { host: 'public.example.com' },
+            },
+            (res) => {
+              let body = '';
+              res.on('data', (c) => (body += String(c)));
+              res.on('end', () => resolve({ status: res.statusCode ?? 0, body }));
+            },
+          );
+          req.on('error', reject);
+          req.end();
+        });
+        expect(okHttp.status).toBe(200);
+        expect(okHttp.body).toBe('HOST=public.example.com;PATH=/ch/1');
+        expect(httpTargets).toEqual([{ host: '93.184.216.34', port: 80, path: '/ch/1' }]);
+
+        // 4. 明文 HTTP 到私网/重绑定域名 -> 403 且不发向上游
+        const blockedHttp = await new Promise<number>((resolve, reject) => {
+          const req = httpRequest(
+            {
+              host: '127.0.0.1',
+              port: proxy.port,
+              method: 'GET',
+              path: 'http://rebind.example.com/secret',
+              headers: { host: 'rebind.example.com' },
+            },
+            (res) => {
+              res.resume();
+              res.on('end', () => resolve(res.statusCode ?? 0));
+            },
+          );
+          req.on('error', reject);
+          req.end();
+        });
+        expect(blockedHttp).toBe(403);
+        expect(httpTargets).toHaveLength(1);
+      } finally {
+        await proxy.close();
+        await new Promise<void>((resolve) => echoServer.close(() => resolve()));
+        await new Promise<void>((resolve) => mockHttpOrigin.close(() => resolve()));
+      }
     });
   });
 });

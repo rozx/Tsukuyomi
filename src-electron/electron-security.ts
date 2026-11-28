@@ -1,4 +1,5 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
+import { isIP } from 'node:net';
 import { isLocalHostname, isPublicHttpUrl } from '../src/services/proxy-url-policy';
 
 const DEFAULT_MAX_PENDING_EXPORTS = 32;
@@ -158,7 +159,7 @@ export function installScraperSessionGuards(
 
 interface RemoteResponseLike {
   url(): string;
-  remoteAddress(): { ip?: string };
+  remoteAddress(): { ip?: string; port?: number };
 }
 
 interface RemoteAddressGuard {
@@ -166,26 +167,148 @@ interface RemoteAddressGuard {
   assertClean(): void;
 }
 
+interface RemoteAddressGuardOptions {
+  allowedProxyEndpoints?: ReadonlySet<string>;
+  onViolation?: (ip: string, url: string) => void;
+}
+
+const DEFAULT_PROXY_PORTS: Record<string, number> = {
+  PROXY: 80,
+  HTTP: 80,
+  HTTPS: 443,
+  SOCKS: 1080,
+  SOCKS4: 1080,
+  SOCKS5: 1080,
+};
+
+function normalizeIpLiteral(ip: string | undefined): string {
+  if (!ip) return '';
+  return ip
+    .trim()
+    .replace(/^\[|\]$/g, '')
+    .toLowerCase();
+}
+
+function parsePacHostPort(
+  rawHostPort: string,
+  defaultPort: number,
+): { host: string; port: number } | null {
+  const trimmed = rawHostPort.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('[')) {
+    const closeBracket = trimmed.indexOf(']');
+    if (closeBracket === -1) return null;
+    const host = trimmed.slice(1, closeBracket).toLowerCase();
+    const rest = trimmed.slice(closeBracket + 1);
+    const port = rest.startsWith(':') ? Number(rest.slice(1)) : defaultPort;
+    return host && Number.isInteger(port) && port > 0 && port <= 65535 ? { host, port } : null;
+  }
+  const colonIdx = trimmed.lastIndexOf(':');
+  if (colonIdx === -1) {
+    return { host: trimmed.toLowerCase(), port: defaultPort };
+  }
+  const host = trimmed.slice(0, colonIdx).toLowerCase();
+  const port = Number(trimmed.slice(colonIdx + 1));
+  return host && Number.isInteger(port) && port > 0 && port <= 65535 ? { host, port } : null;
+}
+
+/**
+ * 判断 `session.resolveProxy(url)` 返回的 PAC 结果是否配置了非 DIRECT 系统代理。
+ */
+export function hasConfiguredSystemProxy(proxyString: string | null | undefined): boolean {
+  if (!proxyString) return false;
+  return proxyString
+    .split(';')
+    .map((part) => part.trim())
+    .some((part) => {
+      if (!part) return false;
+      const scheme = part.split(/\s+/)[0]?.toUpperCase();
+      return Boolean(scheme && scheme !== 'DIRECT' && scheme in DEFAULT_PROXY_PORTS);
+    });
+}
+
+/**
+ * 解析 `session.resolveProxy(url)` 返回的 PAC 代理列表，得到精确的 `ip:port` 合法代理端点集合，
+ * 使本地/局域网系统代理（如 Clash / v2ray）不会误触发私网远端 IP 阻断，同时仍拦截其他私网端口。
+ */
+export async function parseProxyEndpoints(
+  proxyString: string | null | undefined,
+  lookupFn: DnsLookupFn = defaultDnsLookup,
+): Promise<Set<string>> {
+  const endpoints = new Set<string>();
+  if (!proxyString) return endpoints;
+
+  for (const rawEntry of proxyString.split(';')) {
+    const entry = rawEntry.trim();
+    if (!entry) continue;
+    const [rawScheme, rawHostPort] = entry.split(/\s+/);
+    const scheme = rawScheme?.toUpperCase();
+    if (!scheme || scheme === 'DIRECT' || !rawHostPort) continue;
+    const defaultPort = DEFAULT_PROXY_PORTS[scheme];
+    if (!defaultPort) continue;
+    const parsed = parsePacHostPort(rawHostPort, defaultPort);
+    if (!parsed) continue;
+
+    if (parsed.host === 'localhost') {
+      endpoints.add(`127.0.0.1:${parsed.port}`);
+      endpoints.add(`::1:${parsed.port}`);
+      continue;
+    }
+    if (isIP(parsed.host) !== 0) {
+      endpoints.add(`${parsed.host}:${parsed.port}`);
+      continue;
+    }
+    try {
+      const records = await lookupFn(parsed.host);
+      for (const record of records) {
+        const ip = normalizeIpLiteral(record?.address);
+        if (ip) endpoints.add(`${ip}:${parsed.port}`);
+      }
+    } catch {
+      // 无法解析的代理主机名不加入白名单
+    }
+  }
+  return endpoints;
+}
+
+function isAllowedProxyPeer(
+  ip: string,
+  port: number | undefined,
+  allowedProxyEndpoints: ReadonlySet<string> | undefined,
+): boolean {
+  if (!allowedProxyEndpoints || allowedProxyEndpoints.size === 0) return false;
+  if (typeof port === 'number' && Number.isInteger(port)) {
+    return allowedProxyEndpoints.has(`${ip}:${port}`);
+  }
+  return false;
+}
+
 /**
  * 监控 Chromium/Puppeteer 实际建立连接后收到的远端 IP 地址：
- * 即使发生 DNS 重绑定导致 Chromium 独立解析到了本机/私网 IP，也会立即记录违规并在交付内容前中止返回。
+ * 放行与已配置代理精确匹配的 `ip:port` peer，拦截任何未授权的本机/私网地址并在交付内容前中止返回。
  */
 export function createRemoteAddressGuard(
-  onViolation?: (ip: string, url: string) => void,
+  optionsOrCallback?: RemoteAddressGuardOptions | ((ip: string, url: string) => void),
 ): RemoteAddressGuard {
+  const options: RemoteAddressGuardOptions =
+    typeof optionsOrCallback === 'function'
+      ? { onViolation: optionsOrCallback }
+      : (optionsOrCallback ?? {});
   let violation: { ip: string; url: string } | null = null;
   return {
     checkResponse(response: RemoteResponseLike): boolean {
-      const ip = response.remoteAddress()?.ip?.trim();
+      const remote = response.remoteAddress();
+      const ip = normalizeIpLiteral(remote?.ip);
       if (!ip) return true;
-      if (isLocalHostname(ip)) {
-        if (!violation) {
-          violation = { ip, url: response.url() };
-          onViolation?.(ip, response.url());
-        }
-        return false;
+      if (!isLocalHostname(ip)) return true;
+      if (isAllowedProxyPeer(ip, remote?.port, options.allowedProxyEndpoints)) {
+        return true;
       }
-      return true;
+      if (!violation) {
+        violation = { ip, url: response.url() };
+        options.onViolation?.(ip, response.url());
+      }
+      return false;
     },
     assertClean(): void {
       if (violation) {

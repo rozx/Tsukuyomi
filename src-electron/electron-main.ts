@@ -1,6 +1,6 @@
 import { nativeText } from './native-text';
 import { registerNativeLocale } from './native-locale';
-import { app, BrowserWindow, ipcMain, Menu, shell, dialog } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, shell, dialog, session } from 'electron';
 import { randomUUID } from 'node:crypto';
 import { join, dirname, resolve } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
@@ -21,9 +21,12 @@ import {
   buildDebugErrorScript,
   createPendingExportRegistry,
   createRemoteAddressGuard,
+  hasConfiguredSystemProxy,
   installScraperSessionGuards,
   isAllowedMainWindowUrl,
+  parseProxyEndpoints,
 } from './electron-security';
+import { createScraperPinningProxy } from './scraper-pinning-proxy';
 import { trustedDesktopSender } from './trusted-sender';
 import { VelopackApp } from 'velopack';
 import { registerDesktopUpdates } from './desktop-update-ipc';
@@ -715,11 +718,18 @@ async function configureScraperPageRequest(
   }
 }
 
-function attachRemoteAddressGuard(page: Page, window: BrowserWindow) {
-  const guard = createRemoteAddressGuard(() => {
-    if (!window.isDestroyed()) window.webContents.stop();
+function attachRemoteAddressGuard(
+  page: Page,
+  window: BrowserWindow,
+  allowedProxyEndpoints: ReadonlySet<string>,
+) {
+  const guard = createRemoteAddressGuard({
+    allowedProxyEndpoints,
+    onViolation: () => {
+      if (!window.isDestroyed()) window.webContents.stop();
+    },
   });
-  const onResponse = (res: { url(): string; remoteAddress(): { ip?: string } }) => {
+  const onResponse = (res: { url(): string; remoteAddress(): { ip?: string; port?: number } }) => {
     guard.checkResponse(res);
   };
   page.on('response', onResponse);
@@ -729,17 +739,32 @@ function attachRemoteAddressGuard(page: Page, window: BrowserWindow) {
   };
 }
 
+async function setupScraperProxy(window: BrowserWindow, url: string) {
+  const systemProxy = await session.defaultSession.resolveProxy(url);
+  if (hasConfiguredSystemProxy(systemProxy)) {
+    const allowedProxyEndpoints = await parseProxyEndpoints(systemProxy);
+    return { allowedProxyEndpoints, dispose: () => Promise.resolve() };
+  }
+  const pinningProxy = await createScraperPinningProxy();
+  await window.webContents.session.setProxy({ proxyRules: pinningProxy.proxyRules });
+  return {
+    allowedProxyEndpoints: new Set([`127.0.0.1:${pinningProxy.port}`]),
+    dispose: () => pinningProxy.close(),
+  };
+}
+
 async function fetchUrlViaPuppeteer(
   url: string,
   options: ElectronFetchOptions | undefined,
   window: BrowserWindow,
+  allowedProxyEndpoints: ReadonlySet<string>,
 ): Promise<ElectronFetchResponse> {
   const browser = await ensureBrowserPromise();
   const page = await findPageWithRetry(() => pie.getPage(browser, window));
   await configureScraperPageRequest(page, options, url);
-  // 记录最后一次主框架导航响应的状态码，并核验 Chromium 实际连接的远端 IP（防 DNS 重绑定回传内网页面）
+  // 记录最后一次主框架导航响应的状态码，并核验 Chromium 实际连接的远端 IP（兼容系统代理并防私网穿透）
   const mainFrameStatus = trackMainFrameStatus(page);
-  const remoteAddressGuard = attachRemoteAddressGuard(page, window);
+  const remoteAddressGuard = attachRemoteAddressGuard(page, window, allowedProxyEndpoints);
   try {
     console.log(`[Electron Fetch] Navigating to ${url}`);
     const response = await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -749,7 +774,10 @@ async function fetchUrlViaPuppeteer(
     remoteAddressGuard.assertClean();
     const content = await page.content();
     const status = mainFrameStatus.current() ?? response?.status() ?? 200;
-    console.log(`[Electron Fetch] Page loaded (${status}): ${await page.title()}`);
+    const title = await page.title();
+    // 在最后一次异步读取之后、返回 HTML 之前再次校验，避免页面读取窗口期内漏过违规响应
+    remoteAddressGuard.assertClean();
+    console.log(`[Electron Fetch] Page loaded (${status}): ${title}`);
     return { status, statusText: status < 400 ? 'OK' : 'Error', headers: {}, data: content };
   } catch (error) {
     remoteAddressGuard.assertClean();
@@ -776,12 +804,22 @@ async function performElectronFetch(
 ): Promise<ElectronFetchResponse> {
   console.log(`[Electron Fetch] Launching Puppeteer for ${url}`);
   const window = createScrapingWindow();
+  let disposeProxy: (() => Promise<void>) | null = null;
   try {
-    const response = await fetchUrlViaPuppeteer(url, options, window);
+    const scraperProxy = await setupScraperProxy(window, url);
+    disposeProxy = scraperProxy.dispose;
+    const response = await fetchUrlViaPuppeteer(
+      url,
+      options,
+      window,
+      scraperProxy.allowedProxyEndpoints,
+    );
     window.close();
     return response;
   } catch (err) {
-    handleElectronFetchError(err, window);
+    return handleElectronFetchError(err, window);
+  } finally {
+    if (disposeProxy) await disposeProxy();
   }
 }
 
