@@ -7,7 +7,10 @@ import {
   ANTHROPIC_VERSION,
   anthropicHeaders,
 } from 'src/services/ai/providers/ai-sdk/anthropic';
-import { sanitizeSensitiveText } from 'src/services/ai/providers/ai-sdk/errors';
+import {
+  collectRequestSecrets,
+  sanitizeSensitiveText,
+} from 'src/services/ai/providers/ai-sdk/errors';
 import { LocalizedError } from 'src/utils/localized-error';
 
 const MAX_ANTHROPIC_MODEL_PAGES = 20;
@@ -72,7 +75,7 @@ async function listFailed(
 /** GET /v1/models 按 after_id 翻页；上限字段来自官方，可直接填入模型配置。 */
 async function listAnthropicModels(config: ListConfig): Promise<ModelInfo[]> {
   const base = normalizeBaseUrl(config.baseUrl, ANTHROPIC_BASE_URL);
-  const secrets = [config.apiKey];
+  const secrets = collectRequestSecrets(config);
   const fetch = createProxyFetch(config.useCorsProxy, undefined, secrets);
   const models: ModelInfo[] = [];
   const seenCursors = new Set<string>();
@@ -118,7 +121,7 @@ export async function listModels(provider: AIProvider, config: ListConfig): Prom
   );
   const url =
     provider === 'openai' ? `${normalizeBaseUrl(config.baseUrl)}/models` : `${base}/v1beta/models`;
-  const secrets = [config.apiKey];
+  const secrets = collectRequestSecrets(config);
   const response = await fetchModelListSafe(
     createProxyFetch(config.useCorsProxy, undefined, secrets),
     url,

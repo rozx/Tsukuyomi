@@ -6,7 +6,11 @@ import { AIServiceFactory } from '../../services/ai/ai-service-factory';
 import { AiSdkAIService } from '../../services/ai/providers/ai-sdk/service';
 import { createModel } from '../../services/ai/providers/ai-sdk/model';
 import { listModels } from '../../services/ai/providers/ai-sdk/models';
-import { providerError, sanitizeSensitiveText } from '../../services/ai/providers/ai-sdk/errors';
+import {
+  collectRequestSecrets,
+  providerError,
+  sanitizeSensitiveText,
+} from '../../services/ai/providers/ai-sdk/errors';
 import { normalizeCompatibleStream } from '../../services/ai/providers/ai-sdk/compatible-stream';
 import {
   anthropicStream,
@@ -484,6 +488,21 @@ describe('AI SDK 唯一实现与厂商行为', () => {
     expect(wrappedDom.name).toBe('AbortError');
     expect(wrappedDom.message).not.toContain('mysecret123');
     expect(wrappedDom.cause).toBeUndefined();
+
+    // customHeaders 中携带的网关凭据同样会被提取脱敏
+    const headerSecrets = collectRequestSecrets({
+      apiKey: 'primary-key-999999',
+      customHeaders: {
+        'X-Gateway-Auth': 'Bearer custom-gateway-token-888888',
+        'X-Org-Secret': 'org-secret-777777',
+      },
+    });
+    const headerErr = providerError(
+      new Error('gateway rejected custom-gateway-token-888888 for org-secret-777777'),
+      headerSecrets,
+    );
+    expect(headerErr.message).not.toContain('custom-gateway-token-888888');
+    expect(headerErr.message).not.toContain('org-secret-777777');
   });
 
   it('OpenAI 与 Anthropic 未传 signal 时配置默认 abortSignal，且兼容流忽略 Content-Type 大小写', async () => {

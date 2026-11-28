@@ -156,6 +156,47 @@ export function installScraperSessionGuards(
   });
 }
 
+interface RemoteResponseLike {
+  url(): string;
+  remoteAddress(): { ip?: string };
+}
+
+interface RemoteAddressGuard {
+  checkResponse(response: RemoteResponseLike): boolean;
+  assertClean(): void;
+}
+
+/**
+ * 监控 Chromium/Puppeteer 实际建立连接后收到的远端 IP 地址：
+ * 即使发生 DNS 重绑定导致 Chromium 独立解析到了本机/私网 IP，也会立即记录违规并在交付内容前中止返回。
+ */
+export function createRemoteAddressGuard(
+  onViolation?: (ip: string, url: string) => void,
+): RemoteAddressGuard {
+  let violation: { ip: string; url: string } | null = null;
+  return {
+    checkResponse(response: RemoteResponseLike): boolean {
+      const ip = response.remoteAddress()?.ip?.trim();
+      if (!ip) return true;
+      if (isLocalHostname(ip)) {
+        if (!violation) {
+          violation = { ip, url: response.url() };
+          onViolation?.(ip, response.url());
+        }
+        return false;
+      }
+      return true;
+    },
+    assertClean(): void {
+      if (violation) {
+        throw new Error(
+          `Blocked Electron fetch response from private/local address (${violation.ip})`,
+        );
+      }
+    },
+  };
+}
+
 /** 拒绝把开发服务器同源挂载的代理路径（如 /api/ai/...）加载进特权主窗口 */
 function isBlockedMainWindowPath(pathname: string): boolean {
   const normalized = pathname.toLowerCase();

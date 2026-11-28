@@ -161,6 +161,11 @@ function jsonRpcErrorResponse(
 }
 
 async function readBody(req: IncomingMessage): Promise<string> {
+  const rawLength = req.headers['content-length'];
+  const declaredLength = typeof rawLength === 'string' ? Number(rawLength) : NaN;
+  if (Number.isFinite(declaredLength) && declaredLength > MAX_BODY_BYTES) {
+    throw new McpJsonRpcError(-32600, 'Request body exceeds 10 MiB limit.', 413);
+  }
   return new Promise((resolve, reject) => {
     const chunks: Buffer[] = [];
     let total = 0;
@@ -495,7 +500,7 @@ export function createElectronMcpServer(
     res.end(response.body, () => {
       const killer = setTimeout(() => {
         if (!req.socket?.destroyed) req.socket?.destroy();
-      }, 200);
+      }, 1_000);
       killer.unref?.();
     });
   };

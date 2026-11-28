@@ -6,6 +6,7 @@ import {
   assertSafeElectronFetchUrl,
   buildDebugErrorScript,
   createPendingExportRegistry,
+  createRemoteAddressGuard,
   installScraperSessionGuards,
   isAllowedMainWindowUrl,
   isSafeScraperRequestUrl,
@@ -230,6 +231,28 @@ describe('Electron 安全守卫', () => {
       expect((await runGuard('http://127.0.0.1:3000/api')).cancel).toBe(true);
       expect((await runGuard('https://rebind.example.com/sub.js')).cancel).toBe(true);
       expect((await runGuard('https://public.example.com/sub.js')).cancel).toBe(false);
+    });
+
+    it('createRemoteAddressGuard 在 Chromium 实际连接到私网/回环 IP 时立即告警并拒绝返回内容', () => {
+      const violations: Array<{ ip: string; url: string }> = [];
+      const guard = createRemoteAddressGuard((ip, url) => violations.push({ ip, url }));
+
+      expect(
+        guard.checkResponse({
+          url: () => 'https://public.example.com/',
+          remoteAddress: () => ({ ip: '93.184.216.34' }),
+        }),
+      ).toBe(true);
+      expect(() => guard.assertClean()).not.toThrow();
+
+      expect(
+        guard.checkResponse({
+          url: () => 'https://rebind.example.com/',
+          remoteAddress: () => ({ ip: '127.0.0.1' }),
+        }),
+      ).toBe(false);
+      expect(violations).toEqual([{ ip: '127.0.0.1', url: 'https://rebind.example.com/' }]);
+      expect(() => guard.assertClean()).toThrow(/private|local/i);
     });
   });
 });

@@ -20,6 +20,7 @@ import {
   assertSafeElectronFetchUrl,
   buildDebugErrorScript,
   createPendingExportRegistry,
+  createRemoteAddressGuard,
   installScraperSessionGuards,
   isAllowedMainWindowUrl,
 } from './electron-security';
@@ -701,6 +702,33 @@ async function applyRequestCookies(
   }
 }
 
+async function configureScraperPageRequest(
+  page: Page,
+  options: ElectronFetchOptions | undefined,
+  url: string,
+) {
+  page.setDefaultNavigationTimeout(options?.timeout || 60000);
+  await applyRequestCookies(page, options?.headers, url);
+  const headersWithoutCookie = omitCookieHeader(options?.headers);
+  if (Object.keys(headersWithoutCookie).length > 0) {
+    await page.setExtraHTTPHeaders(headersWithoutCookie);
+  }
+}
+
+function attachRemoteAddressGuard(page: Page, window: BrowserWindow) {
+  const guard = createRemoteAddressGuard(() => {
+    if (!window.isDestroyed()) window.webContents.stop();
+  });
+  const onResponse = (res: { url(): string; remoteAddress(): { ip?: string } }) => {
+    guard.checkResponse(res);
+  };
+  page.on('response', onResponse);
+  return {
+    assertClean: () => guard.assertClean(),
+    dispose: () => page.off('response', onResponse),
+  };
+}
+
 async function fetchUrlViaPuppeteer(
   url: string,
   options: ElectronFetchOptions | undefined,
@@ -708,24 +736,26 @@ async function fetchUrlViaPuppeteer(
 ): Promise<ElectronFetchResponse> {
   const browser = await ensureBrowserPromise();
   const page = await findPageWithRetry(() => pie.getPage(browser, window));
-  page.setDefaultNavigationTimeout(options?.timeout || 60000);
-  await applyRequestCookies(page, options?.headers, url);
-  const headersWithoutCookie = omitCookieHeader(options?.headers);
-  if (Object.keys(headersWithoutCookie).length > 0) {
-    await page.setExtraHTTPHeaders(headersWithoutCookie);
-  }
-  // 记录最后一次主框架导航响应的状态码：质询被解决后为 200，持续被拦截时为 403 等
+  await configureScraperPageRequest(page, options, url);
+  // 记录最后一次主框架导航响应的状态码，并核验 Chromium 实际连接的远端 IP（防 DNS 重绑定回传内网页面）
   const mainFrameStatus = trackMainFrameStatus(page);
+  const remoteAddressGuard = attachRemoteAddressGuard(page, window);
   try {
     console.log(`[Electron Fetch] Navigating to ${url}`);
     const response = await page.goto(url, { waitUntil: 'domcontentloaded' });
+    remoteAddressGuard.assertClean();
     // Wait for content (Stealth handles most Cloudflare checks; small buffer for the rest)
     await new Promise((r) => setTimeout(r, 2000));
+    remoteAddressGuard.assertClean();
     const content = await page.content();
     const status = mainFrameStatus.current() ?? response?.status() ?? 200;
     console.log(`[Electron Fetch] Page loaded (${status}): ${await page.title()}`);
     return { status, statusText: status < 400 ? 'OK' : 'Error', headers: {}, data: content };
+  } catch (error) {
+    remoteAddressGuard.assertClean();
+    throw error;
   } finally {
+    remoteAddressGuard.dispose();
     mainFrameStatus.dispose();
   }
 }

@@ -5,6 +5,7 @@ import { describe, test, expect, beforeEach, afterEach, spyOn, mock } from 'bun:
 import { containsWholeKeyword, replaceWholeKeyword } from '../services/ai/tools/paragraph-tools';
 import { paragraphTools } from '../services/ai/tools/paragraph-tools';
 import { ChapterContentService } from '../services/chapter-content-service';
+import { ChapterService } from '../services/chapter-service';
 import * as BooksStore from '../stores/books';
 import * as AIModelsStore from '../stores/ai-models';
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
@@ -1222,6 +1223,28 @@ describe('chunk boundary enforcement', () => {
       expect(kwRes.paragraphs).toEqual([]);
       expect(kwRes.count).toBe(0);
       expect(kwRes.replaced_count).toBeUndefined();
+    });
+
+    test('search_paragraphs_by_regex 在 Worker 超时或不可用时返回结构化错误而非静默空结果', async () => {
+      const novel = createTestNovel([]);
+      mockBooksStore.books = [novel];
+      spyOn(ChapterService, 'searchParagraphsByRegexAsync').mockRejectedValueOnce(
+        new Error('regular expression timed out after 1500ms'),
+      );
+
+      const regexTool = paragraphTools.find(
+        (t) => t.definition.function.name === 'search_paragraphs_by_regex',
+      )!;
+      const res = JSON.parse(
+        await regexTool.handler(
+          { regex_pattern: 'hello' },
+          { bookId: novel.id, languages: captureExecutionLanguages('zh-CN') },
+        ),
+      ) as { success: boolean; error_code?: string; error?: string };
+
+      expect(res.success).toBe(false);
+      expect(res.error_code).toBe('PARAGRAPH_REGEX_INVALID');
+      expect(res.error).toContain('timed out');
     });
   });
 });

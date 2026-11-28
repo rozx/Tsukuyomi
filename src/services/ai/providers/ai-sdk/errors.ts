@@ -4,6 +4,27 @@ const SENSITIVE_QUERY_RE = /([?&](?:key|api_key|apikey|token|access_token)=)[^&#
 const SENSITIVE_TOKEN_RE =
   /\b(sk-[a-zA-Z0-9_-]{12,}|AIza[0-9A-Za-z_-]{12,}|tvly-[a-zA-Z0-9_-]{8,}|fc-[a-zA-Z0-9_-]{8,}|ghp_[a-zA-Z0-9]{12,}|github_pat_[a-zA-Z0-9_]{12,})\b/g;
 const MIN_OPAQUE_SECRET_LENGTH = 6;
+const AUTH_SCHEME_PREFIX_RE = /^(?:bearer|basic|token|apikey|api-key)\s+/i;
+
+/** 收集请求配置中可能携带凭据的字段（apiKey 与 customHeaders 值），用于错误消息脱敏 */
+export function collectRequestSecrets(config: {
+  apiKey?: string | undefined;
+  customHeaders?: Record<string, string> | undefined;
+}): string[] {
+  const secrets: string[] = [];
+  if (config.apiKey?.trim()) secrets.push(config.apiKey.trim());
+  if (config.customHeaders) {
+    for (const value of Object.values(config.customHeaders)) {
+      if (typeof value !== 'string') continue;
+      const trimmed = value.trim();
+      if (!trimmed) continue;
+      secrets.push(trimmed);
+      const stripped = trimmed.replace(AUTH_SCHEME_PREFIX_RE, '').trim();
+      if (stripped && stripped !== trimmed) secrets.push(stripped);
+    }
+  }
+  return secrets;
+}
 
 function redactConfiguredSecrets(
   text: string,

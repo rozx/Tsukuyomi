@@ -7,6 +7,7 @@ import type { AIProvider } from 'src/services/ai/types/ai-model';
 import type { AIServiceConfig, TextGenerationRequest } from 'src/services/ai/types/ai-service';
 import { normalizeBaseUrl } from 'src/services/ai/providers/ai-sdk/messages';
 import { createProxyFetch, transformOpenAIRequest } from 'src/services/ai/providers/ai-sdk/request';
+import { collectRequestSecrets } from 'src/services/ai/providers/ai-sdk/errors';
 import { normalizeCompatibleStream } from 'src/services/ai/providers/ai-sdk/compatible-stream';
 import {
   ANTHROPIC_BASE_URL,
@@ -31,7 +32,7 @@ export function createModel(
           return normalizeCompatibleStream(response, responseMetadata.toolCallOrder);
         }
       : undefined,
-    [config.apiKey],
+    collectRequestSecrets(config),
   );
   const observeMetadata: LanguageModelMiddleware = {
     specificationVersion: 'v4',

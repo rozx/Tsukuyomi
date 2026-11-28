@@ -1,6 +1,7 @@
 /**
  * 在可中断的 Web Worker 中执行正则表达式批量测试，防止任意未预料的慢正则冻结渲染进程 UI 线程。
- * 无 Worker 环境（如部分 Node / jsdom 测试）安全回退到同步执行（前置已通过静态复杂度校验）。
+ * 浏览器 / Electron 生产环境强制要求 Worker 隔离（不可用或启动失败直接报错，绝不静默回退主线程）；
+ * 仅在 Vitest 单元测试无 Worker 运行时允许回退同步匹配。
  */
 
 const DEFAULT_REGEX_TIMEOUT_MS = 1_500;
@@ -12,7 +13,7 @@ self.onmessage = function(ev) {
     var re = new RegExp(data.source, data.flags);
     var matched = [];
     for (var i = 0; i < data.texts.length; i++) {
-      if (data.texts[i] && re.test(data.texts[i])) matched.push(i);
+      if (typeof data.texts[i] === 'string' && re.test(data.texts[i])) matched.push(i);
     }
     self.postMessage({ matched: matched });
   } catch (err) {
@@ -33,6 +34,8 @@ export type RegexWorkerConstructor = new (url: string | URL) => RegexWorkerLike;
 export interface RegexDeadlineOptions {
   timeoutMs?: number;
   WorkerCtor?: RegexWorkerConstructor;
+  /** 强制要求在隔离 Worker 内执行（浏览器/Electron 生产环境默认强制开启） */
+  requireWorker?: boolean;
 }
 
 export class RegexMatchTimeoutError extends Error {
@@ -40,6 +43,21 @@ export class RegexMatchTimeoutError extends Error {
     super(`regular expression timed out after ${timeoutMs}ms`);
     this.name = 'RegexMatchTimeoutError';
   }
+}
+
+export class RegexWorkerUnavailableError extends Error {
+  constructor(detail: string) {
+    super(`regular expression isolation worker unavailable: ${detail}`);
+    this.name = 'RegexWorkerUnavailableError';
+  }
+}
+
+function isVitestRuntime(): boolean {
+  return Boolean(
+    (typeof import.meta !== 'undefined' &&
+      (import.meta as { env?: { VITEST?: unknown } }).env?.VITEST) ||
+    (typeof process !== 'undefined' && process.env?.VITEST),
+  );
 }
 
 function resolveWorkerCtor(explicit?: RegexWorkerConstructor): RegexWorkerConstructor | null {
@@ -60,14 +78,16 @@ function runSyncRegexMatch(texts: readonly string[], source: string, flags: stri
   const matched: number[] = [];
   for (let i = 0; i < texts.length; i++) {
     const text = texts[i];
-    if (text && pattern.test(text)) matched.push(i);
+    if (typeof text === 'string' && pattern.test(text)) matched.push(i);
   }
   return matched;
 }
 
 /**
  * 对一组文本执行正则匹配，返回命中的下标数组。
- * 在支持 Web Worker 的环境中会放到独立线程执行，超时立即 `terminate()` 强制释放，避免卡死渲染进程。
+ * 在浏览器 / Electron 渲染进程中必须通过独立 Web Worker + 硬超时执行：
+ * - 超时立即 `worker.terminate()` 释放线程，避免冻结 UI；
+ * - 若 Worker 启动失败或浏览器环境不可用，绝不回退到无超时的 UI 主线程同步匹配，而是直接报错。
  */
 export async function matchTextsByRegexWithDeadline(
   texts: readonly string[],
@@ -77,7 +97,11 @@ export async function matchTextsByRegexWithDeadline(
 ): Promise<number[]> {
   if (texts.length === 0) return [];
   const WorkerCtor = resolveWorkerCtor(options.WorkerCtor);
+  const mustIsolate = options.requireWorker ?? !isVitestRuntime();
   if (!WorkerCtor) {
+    if (mustIsolate) {
+      throw new RegexWorkerUnavailableError('Web Worker API is not available');
+    }
     return runSyncRegexMatch(texts, source, flags);
   }
 
@@ -90,9 +114,9 @@ export async function matchTextsByRegexWithDeadline(
   let worker: RegexWorkerLike;
   try {
     worker = new WorkerCtor(blobUrl);
-  } catch {
+  } catch (error) {
     if (blobUrl !== 'about:blank') URL.revokeObjectURL(blobUrl);
-    return runSyncRegexMatch(texts, source, flags);
+    throw new RegexWorkerUnavailableError(error instanceof Error ? error.message : String(error));
   }
 
   return new Promise<number[]>((resolve, reject) => {

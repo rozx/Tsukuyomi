@@ -1363,27 +1363,35 @@ export const paragraphTools: ToolDefinition[] = [
         ...(chapter_id ? { chapter_id } : {}),
       });
 
-      // 使用优化的异步方法，按需加载章节内容
-      const results = await ChapterService.searchParagraphsByRegexAsync(
-        book,
-        trimmedPattern,
-        chapter_id || undefined,
-        safeMaxParagraphs,
-        only_with_translation,
-        search_in_translation,
-        language,
-      );
+      // 使用优化的异步方法，按需加载章节内容并在隔离 Worker 中带硬超时匹配
+      try {
+        const results = await ChapterService.searchParagraphsByRegexAsync(
+          book,
+          trimmedPattern,
+          chapter_id || undefined,
+          safeMaxParagraphs,
+          only_with_translation,
+          search_in_translation,
+          language,
+        );
 
-      // 过滤掉空段落或仅包含符号的段落
-      const validResults = results.filter((result) => !isEmptyOrSymbolOnly(result.paragraph.text));
+        // 过滤掉空段落或仅包含符号的段落
+        const validResults = results.filter(
+          (result) => !isEmptyOrSymbolOnly(result.paragraph.text),
+        );
 
-      return JSON.stringify({
-        success: true,
-        paragraphs: validResults.map((result) => buildParagraphPayload(result, language)),
-        count: validResults.length,
-        regex_pattern: regex_pattern.trim(),
-        search_in_translation,
-      });
+        return JSON.stringify({
+          success: true,
+          paragraphs: validResults.map((result) => buildParagraphPayload(result, language)),
+          count: validResults.length,
+          regex_pattern: regex_pattern.trim(),
+          search_in_translation,
+        });
+      } catch (error) {
+        return toolErrorJson('PARAGRAPH_REGEX_INVALID', 'aiParagraphFeedback.regexInvalid', {
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      }
     },
   },
   {

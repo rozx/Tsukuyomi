@@ -7,7 +7,10 @@ import {
   searchParagraphs,
   validateSafeRegexPattern,
 } from 'src/services/library-query/paragraph-scan';
-import { matchTextsByRegexWithDeadline } from 'src/services/library-query/regex-worker-matcher';
+import {
+  matchTextsByRegexWithDeadline,
+  RegexWorkerUnavailableError,
+} from 'src/services/library-query/regex-worker-matcher';
 import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';
 
@@ -229,5 +232,21 @@ describe('段落扫描（站内工具与外部工具共用）', () => {
       WorkerCtor: FastWorker as never,
     });
     expect(hits).toEqual([0, 2]);
+
+    // Worker 启动失败或浏览器强制隔离模式缺少 Worker 时报错，不静默回退到无超时主线程
+    class FailingWorker {
+      constructor() {
+        throw new Error('CSP blocked worker');
+      }
+    }
+    await expect(
+      matchTextsByRegexWithDeadline(['foo'], 'foo', 'i', {
+        WorkerCtor: FailingWorker as never,
+      }),
+    ).rejects.toBeInstanceOf(RegexWorkerUnavailableError);
+
+    await expect(
+      matchTextsByRegexWithDeadline(['foo'], 'foo', 'i', { requireWorker: true }),
+    ).rejects.toBeInstanceOf(RegexWorkerUnavailableError);
   });
 });
