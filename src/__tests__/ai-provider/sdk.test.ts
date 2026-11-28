@@ -443,8 +443,8 @@ describe('AI SDK 唯一实现与厂商行为', () => {
     expect(sameOriginModels).toHaveLength(1);
     expect(okFetch.mock.calls[0]?.[1]?.redirect).toBeUndefined();
 
-    // 2. 显式跨源 302 或跨源最终 response.url 一律拦截
-    const crossOrigin302 = vi.fn(() =>
+    // 2. 携带非标准认证头（x-goog-api-key / x-api-key）的直连请求强制 redirect: 'error'，避免重定向发送凭证
+    const crossOrigin302 = vi.fn((_input?: RequestInfo | URL, _init?: RequestInit) =>
       Promise.resolve(
         new Response(null, {
           status: 302,
@@ -461,6 +461,7 @@ describe('AI SDK 唯一实现与厂商行为', () => {
         useCorsProxy: false,
       }),
     ).rejects.toThrow(/redirect/i);
+    expect(crossOrigin302.mock.calls[0]?.[1]?.redirect).toBe('error');
 
     const crossOriginFinal = new Response(JSON.stringify({ data: [{ id: 'fake' }] }), {
       status: 200,
@@ -468,10 +469,10 @@ describe('AI SDK 唯一实现与厂商行为', () => {
     Object.defineProperty(crossOriginFinal, 'url', {
       value: 'https://attacker.example.com/v1/models',
     });
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(() => Promise.resolve(crossOriginFinal)),
+    const anthropicFetch = vi.fn((_input?: RequestInfo | URL, _init?: RequestInit) =>
+      Promise.resolve(crossOriginFinal),
     );
+    vi.stubGlobal('fetch', anthropicFetch);
     await expect(
       listModels('anthropic', {
         apiKey: 'sk-ant-secret1234567890',
@@ -479,6 +480,7 @@ describe('AI SDK 唯一实现与厂商行为', () => {
         useCorsProxy: false,
       }),
     ).rejects.toThrow(/redirect/i);
+    expect(anthropicFetch.mock.calls[0]?.[1]?.redirect).toBe('error');
   });
 
   it('sanitizeSensitiveText 与 providerError 丢弃 responseBody 并脱敏前缀与不透明密钥', () => {

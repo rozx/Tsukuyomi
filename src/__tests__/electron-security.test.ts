@@ -277,14 +277,26 @@ describe('Electron 安全守卫', () => {
   });
 
   describe('createScraperPinningProxy', () => {
-    it('按目标选路、多公网 IP 回退、上游 HTTP 代理锁定公网 IP、拒绝非规范 IPv6 与提前 RST 不崩溃', async () => {
+    it('按目标选路、多公网 IP 回退、上游代理拒绝不回退 DIRECT、延迟 DNS POST 完整流式转发与上限拦截', async () => {
       const { createScraperPinningProxy } =
         await import('../../src-electron/scraper-pinning-proxy');
       const { createServer: createNetServer, connect: netConnect } = await import('node:net');
       const { createServer: createHttpServer, request: httpRequest } = await import('node:http');
       const { EventEmitter } = await import('node:events');
 
+      const testSockets = new Set<{ destroy: () => void }>();
+      const trackSocket = <
+        T extends { destroy: () => void; once: (ev: string, fn: () => void) => unknown },
+      >(
+        s: T,
+      ): T => {
+        testSockets.add(s);
+        s.once('close', () => testSockets.delete(s));
+        return s;
+      };
+
       const echoServer = createNetServer((sock) => {
+        trackSocket(sock);
         sock.once('data', (chunk) => {
           sock.end(Buffer.concat([Buffer.from('ECHO:'), chunk]));
         });
@@ -292,21 +304,9 @@ describe('Electron 安全守卫', () => {
       await new Promise<void>((resolve) => echoServer.listen(0, '127.0.0.1', resolve));
       const echoPort = (echoServer.address() as { port: number }).port;
 
-      // 模拟上游企业 HTTP 代理，记录其收到的 CONNECT 目标是否为已校验的公网 IP 而非域名
-      const upstreamProxyConnectLines: string[] = [];
-      const mockCorpProxy = createNetServer((sock) => {
-        sock.once('data', (chunk) => {
-          const firstLine = chunk.toString('latin1').split('\r\n')[0] ?? '';
-          upstreamProxyConnectLines.push(firstLine);
-          sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
-          sock.once('data', (inner) => sock.end(Buffer.concat([Buffer.from('VIA_PROXY:'), inner])));
-        });
-      });
-      await new Promise<void>((resolve) => mockCorpProxy.listen(0, '127.0.0.1', resolve));
-      const corpProxyPort = (mockCorpProxy.address() as { port: number }).port;
-
-      // 模拟上游 HTTP 源站，含 hop-by-hop 响应头（transfer-encoding/connection）与慢响应取消测试
+      // 模拟上游 HTTP 源站：记录收到请求数、虚拟主机 Host、POST body、hop-by-hop 响应头与提前断连场景
       let slowUpstreamAborted = false;
+      let resetOnceHits = 0;
       const mockHttpOrigin = createHttpServer((req, res) => {
         if (req.url === '/slow') {
           res.writeHead(200, { 'content-type': 'text/plain' });
@@ -315,21 +315,62 @@ describe('Electron 安全守卫', () => {
           });
           return;
         }
-        res.writeHead(200, {
-          'content-type': 'text/plain',
-          connection: 'keep-alive, x-custom-hop',
-          'x-custom-hop': 'should-strip',
+        if (req.url === '/reset-after-body') {
+          resetOnceHits += 1;
+          req.resume();
+          req.once('end', () => req.socket.destroy());
+          return;
+        }
+        const chunks: Buffer[] = [];
+        req.on('data', (c: Buffer) => chunks.push(c));
+        req.on('end', () => {
+          res.writeHead(200, {
+            'content-type': 'text/plain',
+            connection: 'keep-alive, x-custom-hop',
+            'x-custom-hop': 'should-strip',
+          });
+          const bodyText = Buffer.concat(chunks).toString('utf8');
+          res.end(`HOST=${req.headers.host};PATH=${req.url};BODY=${bodyText}`);
         });
-        res.end(`HOST=${req.headers.host};PATH=${req.url}`);
       });
       await new Promise<void>((resolve) => mockHttpOrigin.listen(0, '127.0.0.1', resolve));
       const mockHttpPort = (mockHttpOrigin.address() as { port: number }).port;
 
+      // 模拟上游企业 HTTP 代理：放行 :443（回声）与 :80（透传至 mockHttpOrigin），对 denied 目标返回 403
+      const upstreamProxyConnectLines: string[] = [];
+      let denyNextProxyConnect = false;
+      const mockCorpProxy = createNetServer((sock) => {
+        trackSocket(sock);
+        sock.once('data', (chunk) => {
+          const firstLine = chunk.toString('latin1').split('\r\n')[0] ?? '';
+          upstreamProxyConnectLines.push(firstLine);
+          if (denyNextProxyConnect) {
+            denyNextProxyConnect = false;
+            sock.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+            return;
+          }
+          sock.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+          if (firstLine.includes(':80 ')) {
+            const upstream = trackSocket(netConnect({ host: '127.0.0.1', port: mockHttpPort }));
+            sock.pipe(upstream);
+            upstream.pipe(sock);
+            sock.on('error', () => upstream.destroy());
+            upstream.on('error', () => sock.destroy());
+            sock.once('close', () => upstream.destroy());
+            upstream.once('close', () => sock.destroy());
+            return;
+          }
+          sock.once('data', (inner) => sock.end(Buffer.concat([Buffer.from('VIA_PROXY:'), inner])));
+        });
+      });
+      await new Promise<void>((resolve) => mockCorpProxy.listen(0, '127.0.0.1', resolve));
+      const corpProxyPort = (mockCorpProxy.address() as { port: number }).port;
+
       const dialedTargets: Array<{ host: string; port: number; family?: number }> = [];
-      const httpTargets: Array<{ host: string; port: number; path: string }> = [];
       const slowDnsDeferred = Promise.withResolvers<Array<{ address: string; family: number }>>();
 
       const proxy = await createScraperPinningProxy({
+        maxRequestBodyBytes: 1024,
         lookupFn: (host) => {
           if (host === 'fallback.example.com') {
             return Promise.resolve([
@@ -337,9 +378,21 @@ describe('Electron 安全守卫', () => {
               { address: '93.184.216.34', family: 4 },
             ]);
           }
+          if (host === 'dual-http.example.com') {
+            return Promise.resolve([
+              { address: '93.184.216.34', family: 4 },
+              { address: '93.184.216.35', family: 4 },
+            ]);
+          }
+          if (host === 'delayed-post.example.com') {
+            return new Promise((resolve) =>
+              setTimeout(() => resolve([{ address: '93.184.216.34', family: 4 }]), 20),
+            );
+          }
           if (
             host === 'public.example.com' ||
             host === 'corp.example.com' ||
+            host === 'corp-denied.example.com' ||
             host === 'socks-only.example.com'
           ) {
             return Promise.resolve([{ address: '93.184.216.34', family: 4 }]);
@@ -353,10 +406,14 @@ describe('Electron 安全守卫', () => {
           return Promise.resolve([]);
         },
         resolveProxyFn: (targetUrl) => {
-          if (targetUrl.includes('corp.example.com')) {
+          const targetHost = new URL(targetUrl).hostname;
+          if (targetHost === 'corp.example.com') {
             return Promise.resolve(`PROXY 127.0.0.1:${corpProxyPort}`);
           }
-          if (targetUrl.includes('socks-only.example.com')) {
+          if (targetHost === 'corp-denied.example.com') {
+            return Promise.resolve(`PROXY 127.0.0.1:${corpProxyPort}; DIRECT`);
+          }
+          if (targetHost === 'socks-only.example.com') {
             return Promise.resolve('SOCKS5 127.0.0.1:1080');
           }
           return Promise.resolve('DIRECT');
@@ -383,43 +440,70 @@ describe('Electron 安全守卫', () => {
           if (opts.host === '127.0.0.1' && opts.port === corpProxyPort) {
             return netConnect({ host: '127.0.0.1', port: corpProxyPort });
           }
+          if (opts.port === 80) {
+            return netConnect({ host: '127.0.0.1', port: mockHttpPort });
+          }
           return netConnect({ host: '127.0.0.1', port: echoPort });
-        },
-        httpRequestFn: (opts, cb) => {
-          httpTargets.push({
-            host: String(opts.host ?? ''),
-            port: Number(opts.port ?? 0),
-            path: String(opts.path ?? ''),
-          });
-          return httpRequest(
-            {
-              host: '127.0.0.1',
-              port: mockHttpPort,
-              ...(opts.path ? { path: opts.path } : {}),
-              ...(opts.headers ? { headers: opts.headers } : {}),
-            },
-            cb,
-          );
         },
       });
 
+      const sendRawConnect = (authority: string, innerPayload?: string) =>
+        new Promise<string>((resolve, reject) => {
+          const sock = netConnect({ host: '127.0.0.1', port: proxy.port }, () => {
+            sock.write(`CONNECT ${authority} HTTP/1.1\r\nHost: ${authority}\r\n\r\n`);
+          });
+          let established = false;
+          let buf = '';
+          sock.on('data', (chunk) => {
+            const str = chunk.toString('utf8');
+            if (innerPayload && !established && str.includes('200 Connection Established')) {
+              established = true;
+              sock.write(innerPayload);
+              return;
+            }
+            buf += str;
+          });
+          sock.on('end', () => resolve(buf));
+          sock.on('error', reject);
+        });
+
+      const sendPlainHttp = (
+        method: string,
+        url: string,
+        hostHeader: string,
+        body?: string,
+        omitContentLength?: boolean,
+      ) =>
+        new Promise<{ status: number; body: string; headers: Record<string, unknown> }>(
+          (resolve, reject) => {
+            const headers: Record<string, string | number> = { host: hostHeader };
+            if (body !== undefined && !omitContentLength) {
+              headers['content-length'] = Buffer.byteLength(body);
+            }
+            const req = httpRequest(
+              { host: '127.0.0.1', port: proxy.port, method, path: url, headers },
+              (res) => {
+                let text = '';
+                res.on('data', (c) => (text += String(c)));
+                res.on('end', () =>
+                  resolve({ status: res.statusCode ?? 0, body: text, headers: res.headers }),
+                );
+              },
+            );
+            req.on('error', reject);
+            if (body !== undefined) req.write(body);
+            req.end();
+          },
+        );
+
       try {
         // 1. 非规范 IPv6 回环/映射写法与 DNS 重绑定目标零建连直接 403
-        for (const badAuthority of [
+        for (const bad of [
           '[0:0:0:0:0:0:0:1]:443',
           '[::ffff:7f00:1]:443',
           'rebind.example.com:443',
         ]) {
-          const blocked = await new Promise<string>((resolve, reject) => {
-            const sock = netConnect({ host: '127.0.0.1', port: proxy.port }, () => {
-              sock.write(`CONNECT ${badAuthority} HTTP/1.1\r\nHost: ${badAuthority}\r\n\r\n`);
-            });
-            let buf = '';
-            sock.on('data', (d) => (buf += d.toString('utf8')));
-            sock.on('end', () => resolve(buf));
-            sock.on('error', reject);
-          });
-          expect(blocked).toContain('403 Forbidden');
+          expect(await sendRawConnect(bad)).toContain('403 Forbidden');
         }
         expect(dialedTargets).toHaveLength(0);
 
@@ -438,98 +522,63 @@ describe('Electron 安全守卫', () => {
         await new Promise((r) => setTimeout(r, 20));
 
         // 3. 多公网地址回退：首个 IPv6 ENETUNREACH 自动回退到第二个已校验公网 IPv4
-        const fallbackRes = await new Promise<string>((resolve, reject) => {
-          const sock = netConnect({ host: '127.0.0.1', port: proxy.port }, () => {
-            sock.write(
-              'CONNECT fallback.example.com:443 HTTP/1.1\r\nHost: fallback.example.com:443\r\n\r\n',
-            );
-          });
-          let established = false;
-          let payload = '';
-          sock.on('data', (chunk) => {
-            const str = chunk.toString('utf8');
-            if (!established && str.includes('200 Connection Established')) {
-              established = true;
-              sock.write('PING');
-              return;
-            }
-            payload += str;
-          });
-          sock.on('end', () => resolve(payload));
-          sock.on('error', reject);
-        });
-        expect(fallbackRes).toContain('ECHO:PING');
+        expect(await sendRawConnect('fallback.example.com:443', 'PING')).toContain('ECHO:PING');
         expect(dialedTargets.map((t) => t.host)).toEqual(['2001:4860:4860::8888', '93.184.216.34']);
 
-        // 4. 按目标实时路由到上游企业 HTTP 代理时，CONNECT 仅发送校验后的公网 IP 而非域名
-        const corpRes = await new Promise<string>((resolve, reject) => {
-          const sock = netConnect({ host: '127.0.0.1', port: proxy.port }, () => {
-            sock.write(
-              'CONNECT corp.example.com:443 HTTP/1.1\r\nHost: corp.example.com:443\r\n\r\n',
-            );
-          });
-          let established = false;
-          let payload = '';
-          sock.on('data', (chunk) => {
-            const str = chunk.toString('utf8');
-            if (!established && str.includes('200 Connection Established')) {
-              established = true;
-              sock.write('HELLO');
-              return;
-            }
-            payload += str;
-          });
-          sock.on('end', () => resolve(payload));
-          sock.on('error', reject);
-        });
-        expect(corpRes).toContain('VIA_PROXY:HELLO');
-        expect(upstreamProxyConnectLines).toEqual(['CONNECT 93.184.216.34:443 HTTP/1.1']);
+        // 4. 上游 HTTP 代理：CONNECT 仅发公网 IP；代理返回 403 策略拒绝绝不回退 DIRECT；SOCKS5 拒绝
+        expect(await sendRawConnect('corp.example.com:443', 'HELLO')).toContain('VIA_PROXY:HELLO');
+        expect(upstreamProxyConnectLines[0]).toBe('CONNECT 93.184.216.34:443 HTTP/1.1');
 
-        // 4b. 仅配置 SOCKS5 等无法在上游固定公网 IP 的代理路由时明确返回 403 拒绝
-        const socksBlocked = await new Promise<string>((resolve, reject) => {
-          const sock = netConnect({ host: '127.0.0.1', port: proxy.port }, () => {
-            sock.write(
-              'CONNECT socks-only.example.com:443 HTTP/1.1\r\nHost: socks-only.example.com:443\r\n\r\n',
-            );
-          });
-          let buf = '';
-          sock.on('data', (d) => (buf += d.toString('utf8')));
-          sock.on('end', () => resolve(buf));
-          sock.on('error', reject);
-        });
-        expect(socksBlocked).toContain('403 Forbidden');
+        const dialsBeforeDeny = dialedTargets.length;
+        denyNextProxyConnect = true;
+        expect(await sendRawConnect('corp-denied.example.com:443')).toContain('403 Forbidden');
+        // 只连接了代理一次，绝未回退直连 93.184.216.34
+        expect(dialedTargets.slice(dialsBeforeDeny).map((d) => d.host)).toEqual(['127.0.0.1']);
 
-        // 5. 明文 HTTP 固定公网 IP 转发、剥离自定义 hop-by-hop 头，且不泄露私网
-        const okHttp = await new Promise<{
-          status: number;
-          body: string;
-          headers: Record<string, unknown>;
-        }>((resolve, reject) => {
-          const req = httpRequest(
-            {
-              host: '127.0.0.1',
-              port: proxy.port,
-              method: 'GET',
-              path: 'http://public.example.com/ch/1',
-              headers: { host: 'public.example.com' },
-            },
-            (res) => {
-              let body = '';
-              res.on('data', (c) => (body += String(c)));
-              res.on('end', () =>
-                resolve({ status: res.statusCode ?? 0, body, headers: res.headers }),
-              );
-            },
-          );
-          req.on('error', reject);
-          req.end();
-        });
-        expect(okHttp.status).toBe(200);
-        expect(okHttp.body).toBe('HOST=public.example.com;PATH=/ch/1');
-        expect(okHttp.headers['x-custom-hop']).toBeUndefined();
-        expect(httpTargets[0]).toEqual({ host: '93.184.216.34', port: 80, path: '/ch/1' });
+        expect(await sendRawConnect('socks-only.example.com:443')).toContain('403 Forbidden');
 
-        // 6. 发起慢明文 HTTP 请求后调用 close() 立即中止上游请求不泄漏连接
+        // 5. 明文 HTTP 经上游代理通过 CONNECT 隧道发送 origin-form，虚拟主机收到原始 Host 头而非 IP
+        const corpHttp = await sendPlainHttp(
+          'GET',
+          'http://corp.example.com/ch/1',
+          'corp.example.com',
+        );
+        expect(corpHttp.status).toBe(200);
+        expect(corpHttp.body).toBe('HOST=corp.example.com;PATH=/ch/1;BODY=');
+        expect(corpHttp.headers['x-custom-hop']).toBeUndefined();
+        expect(upstreamProxyConnectLines).toContain('CONNECT 93.184.216.34:80 HTTP/1.1');
+
+        // 6. 20ms 延迟 DNS 下 POST 已到达请求体完整送达上游（绝不被 req.complete 丢弃）
+        const delayedPost = await sendPlainHttp(
+          'POST',
+          'http://delayed-post.example.com/submit',
+          'delayed-post.example.com',
+          'hello',
+        );
+        expect(delayedPost.status).toBe(200);
+        expect(delayedPost.body).toBe('HOST=delayed-post.example.com;PATH=/submit;BODY=hello');
+
+        // 7. 超过 maxRequestBodyBytes（含 chunked 无 Content-Length）立即返回 413 防内存耗尽
+        const oversize = await sendPlainHttp(
+          'POST',
+          'http://public.example.com/upload',
+          'public.example.com',
+          'x'.repeat(2048),
+          true,
+        );
+        expect(oversize.status).toBe(413);
+
+        // 8. 非幂等 POST 发出后源站在响应头前断连返回 502，且绝不重试第二条 IP
+        const resetPost = await sendPlainHttp(
+          'POST',
+          'http://dual-http.example.com/reset-after-body',
+          'dual-http.example.com',
+          'commit-once',
+        );
+        expect(resetPost.status).toBe(502);
+        expect(resetOnceHits).toBe(1);
+
+        // 9. 发起慢明文 HTTP 请求后调用 close() 立即中止上游请求不泄漏连接
         const slowReq = httpRequest({
           host: '127.0.0.1',
           port: proxy.port,
@@ -547,6 +596,8 @@ describe('Electron 安全守卫', () => {
         expect(slowUpstreamAborted).toBe(true);
       } finally {
         await proxy.close();
+        for (const s of testSockets) s.destroy();
+        testSockets.clear();
         mockHttpOrigin.closeAllConnections?.();
         await new Promise<void>((resolve) => echoServer.close(() => resolve()));
         await new Promise<void>((resolve) => mockCorpProxy.close(() => resolve()));

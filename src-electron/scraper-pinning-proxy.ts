@@ -1,6 +1,6 @@
 import { lookup as dnsLookup } from 'node:dns/promises';
-import { createServer, request as httpRequest } from 'node:http';
-import type { ClientRequest, IncomingMessage, RequestOptions, ServerResponse } from 'node:http';
+import { Agent, createServer, request as httpRequest } from 'node:http';
+import type { ClientRequest, IncomingMessage, ServerResponse } from 'node:http';
 import { connect as netConnect } from 'node:net';
 import type { Socket } from 'node:net';
 import type { Duplex } from 'node:stream';
@@ -9,6 +9,7 @@ import { parsePacRoutes } from './electron-security';
 import type { DnsLookupFn, PacProxyRoute } from './electron-security';
 
 const UPSTREAM_TIMEOUT_MS = 30_000;
+const MAX_HTTP_REQUEST_BODY_BYTES = 10 * 1024 * 1024;
 const defaultDnsLookup: DnsLookupFn = (hostname) => dnsLookup(hostname, { all: true });
 
 interface ResolvedPublicAddress {
@@ -20,10 +21,7 @@ interface PinningProxyDeps {
   lookupFn?: DnsLookupFn;
   resolveProxyFn?: (targetUrl: string) => Promise<string>;
   connectFn?: (options: { host: string; port: number; family?: number }) => Duplex;
-  httpRequestFn?: (
-    options: RequestOptions,
-    callback: (res: IncomingMessage) => void,
-  ) => ClientRequest;
+  maxRequestBodyBytes?: number;
 }
 
 interface ScraperPinningProxy {
@@ -36,6 +34,15 @@ interface ProxyState {
   closed: boolean;
   activeSockets: Set<Duplex>;
   activeRequests: Set<ClientRequest>;
+}
+
+class ProxyTerminalError extends Error {
+  readonly statusCode: number;
+  constructor(message: string, statusCode: number) {
+    super(message);
+    this.name = 'ProxyTerminalError';
+    this.statusCode = statusCode;
+  }
 }
 
 const HOP_BY_HOP_HEADERS = new Set([
@@ -72,16 +79,16 @@ async function resolvePinnedPublicAddresses(
 ): Promise<ResolvedPublicAddress[]> {
   const cleanHost = hostname.trim().replace(/^\[|\]$/g, '');
   if (!cleanHost || isLocalHostname(cleanHost)) {
-    throw new Error('Blocked private/local proxy target host');
+    throw new ProxyTerminalError('Blocked private/local proxy target host', 403);
   }
   const records = await lookupFn(cleanHost);
   if (!Array.isArray(records) || records.length === 0) {
-    throw new Error('Blocked unresolved proxy target host');
+    throw new ProxyTerminalError('Blocked unresolved proxy target host', 403);
   }
   const verified: ResolvedPublicAddress[] = [];
   for (const record of records) {
     if (!record?.address || isLocalHostname(record.address)) {
-      throw new Error('Blocked proxy target resolving to private/local address');
+      throw new ProxyTerminalError('Blocked proxy target resolving to private/local address', 403);
     }
     const family =
       record.family === 4 || record.family === 6
@@ -140,7 +147,7 @@ function sanitizeHeaders(
     if (values.some((v) => INVALID_HEADER_VALUE_RE.test(v))) continue;
     cleaned[key] = value;
   }
-  if (fallbackHost && !cleaned.host) cleaned.host = fallbackHost;
+  if (fallbackHost) cleaned.host = fallbackHost;
   return cleaned;
 }
 
@@ -196,6 +203,11 @@ function dialSingleDirect(
   });
 }
 
+function parseProxyStatusCode(statusLine: string): number {
+  const match = /^HTTP\/1\.[01]\s+(\d{3})\b/.exec(statusLine);
+  return match ? Number(match[1]) : 502;
+}
+
 function dialSingleViaHttpProxy(
   proxyHost: string,
   proxyPort: number,
@@ -241,7 +253,13 @@ function dialSingleViaHttpProxy(
         return;
       }
       const statusLine = buf.subarray(0, headerEnd).toString('latin1').split('\r\n')[0] ?? '';
-      if (!/^HTTP\/1\.[01]\s+200\b/.test(statusLine)) {
+      const statusCode = parseProxyStatusCode(statusLine);
+      if (statusCode !== 200) {
+        // 代理明确返回 4xx 策略拒绝或鉴权要求（如 403/407）时终结请求，绝不绕过策略回退到 DIRECT
+        if (statusCode >= 400 && statusCode < 500) {
+          fail(new ProxyTerminalError(`Upstream proxy denied CONNECT (${statusCode})`, statusCode));
+          return;
+        }
         fail(new Error(`Upstream proxy rejected CONNECT: ${statusLine}`));
         return;
       }
@@ -284,9 +302,10 @@ async function openPinnedConnectTunnel(
 ): Promise<{ upstream: Duplex; leftover: Buffer }> {
   const usableRoutes = routes.filter((r) => r.type !== 'unsupported');
   if (usableRoutes.length === 0) {
-    throw Object.assign(new Error('Unsupported proxy route cannot guarantee public upstream IP'), {
-      statusCode: 403,
-    });
+    throw new ProxyTerminalError(
+      'Unsupported proxy route cannot guarantee public upstream IP',
+      403,
+    );
   }
   let lastError: unknown = new Error('Failed to connect to verified public address');
   for (const route of usableRoutes) {
@@ -309,6 +328,7 @@ async function openPinnedConnectTunnel(
           );
         }
       } catch (err) {
+        if (err instanceof ProxyTerminalError) throw err;
         lastError = err;
       }
     }
@@ -373,151 +393,18 @@ function handleConnectTunnel(
       upstream.pipe(clientSocket);
       clientSocket.pipe(upstream);
     } catch (err) {
-      const code = (err as { statusCode?: number })?.statusCode === 403 ? 403 : 502;
+      const statusCode = err instanceof ProxyTerminalError ? err.statusCode : 502;
+      const reason =
+        statusCode === 403
+          ? 'Forbidden'
+          : statusCode === 407
+            ? 'Proxy Authentication Required'
+            : 'Bad Gateway';
       if (!clientSocket.destroyed && !clientSocket.writableEnded) {
-        clientSocket.end(
-          code === 403 ? 'HTTP/1.1 403 Forbidden\r\n\r\n' : 'HTTP/1.1 502 Bad Gateway\r\n\r\n',
-        );
+        clientSocket.end(`HTTP/1.1 ${statusCode} ${reason}\r\n\r\n`);
       }
     }
   })();
-}
-
-function buildUpstreamHttpOptions(
-  route: Extract<PacProxyRoute, { type: 'direct' | 'http-proxy' }>,
-  addr: ResolvedPublicAddress,
-  parsed: URL,
-  req: IncomingMessage,
-): RequestOptions {
-  const targetPort = parsed.port ? Number(parsed.port) : 80;
-  const headers = sanitizeHeaders(req.headers, parsed.host);
-  if (route.type === 'http-proxy') {
-    const authority = formatIpAuthority(addr.address, targetPort);
-    return {
-      host: route.host,
-      port: route.port,
-      method: req.method ?? 'GET',
-      path: `http://${authority}${parsed.pathname}${parsed.search}`,
-      headers,
-      timeout: UPSTREAM_TIMEOUT_MS,
-    };
-  }
-  return {
-    host: addr.address,
-    port: targetPort,
-    family: addr.family,
-    method: req.method ?? 'GET',
-    path: `${parsed.pathname}${parsed.search}`,
-    headers,
-    timeout: UPSTREAM_TIMEOUT_MS,
-  };
-}
-
-function sendSingleHttpAttempt(
-  options: RequestOptions,
-  reqBody: Buffer,
-  res: ServerResponse,
-  deps: Required<PinningProxyDeps>,
-  state: ProxyState,
-  isCancelled: () => boolean,
-): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    if (isCancelled()) {
-      reject(new Error('Proxy request cancelled'));
-      return;
-    }
-    let settled = false;
-    let headersForwarded = false;
-    const upstreamReq = deps.httpRequestFn(options, (upstreamRes) => {
-      if (isCancelled()) {
-        safeDestroy(upstreamRes);
-        if (!settled) {
-          settled = true;
-          resolve();
-        }
-        return;
-      }
-      upstreamRes.on('error', () => {
-        safeDestroy(res.socket);
-        if (!settled) {
-          settled = true;
-          resolve();
-        }
-      });
-      try {
-        const cleanHeaders = sanitizeHeaders(upstreamRes.headers);
-        res.writeHead(upstreamRes.statusCode ?? 502, cleanHeaders);
-        headersForwarded = true;
-      } catch {
-        safeDestroy(upstreamRes);
-        if (!res.headersSent && !res.writableEnded) {
-          try {
-            res.writeHead(502, { Connection: 'close' });
-            res.end('Bad Gateway');
-          } catch {
-            safeDestroy(res.socket);
-          }
-        } else {
-          safeDestroy(res.socket);
-        }
-        if (!settled) {
-          settled = true;
-          resolve();
-        }
-        return;
-      }
-      upstreamRes.pipe(res);
-      res.once('finish', () => {
-        if (!settled) {
-          settled = true;
-          resolve();
-        }
-      });
-    });
-
-    state.activeRequests.add(upstreamReq);
-    const release = () => state.activeRequests.delete(upstreamReq);
-    upstreamReq.once('close', release);
-    const abortOnClientClose = () => {
-      if (!res.writableEnded) upstreamReq.destroy();
-    };
-    res.once('close', abortOnClientClose);
-    upstreamReq.once('close', () => res.off('close', abortOnClientClose));
-
-    upstreamReq.on('timeout', () => upstreamReq.destroy(new Error('Upstream HTTP timeout')));
-    upstreamReq.on('error', (err) => {
-      release();
-      if (settled) return;
-      settled = true;
-      if (headersForwarded) {
-        safeDestroy(res.socket);
-        resolve();
-      } else {
-        reject(err);
-      }
-    });
-    if (reqBody.length > 0) upstreamReq.write(reqBody);
-    upstreamReq.end();
-  });
-}
-
-function readSmallRequestBody(req: IncomingMessage, isCancelled: () => boolean): Promise<Buffer> {
-  if (req.readableEnded || req.complete) {
-    return Promise.resolve(Buffer.alloc(0));
-  }
-  return new Promise<Buffer>((resolve, reject) => {
-    const chunks: Buffer[] = [];
-    req.on('data', (chunk: Buffer) => {
-      if (isCancelled()) {
-        req.destroy();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    req.once('end', () => resolve(Buffer.concat(chunks)));
-    req.once('error', reject);
-    req.resume();
-  });
 }
 
 function endPlainError(res: ServerResponse, status: number, message: string): void {
@@ -528,6 +415,138 @@ function endPlainError(res: ServerResponse, status: number, message: string): vo
   } catch {
     safeDestroy(res.socket);
   }
+}
+
+/**
+ * 将已暂停的客户端 HTTP 请求体以背压流式转发至上游请求，同时强制实时字节上限（含无 Content-Length 场景）。
+ * 绝不依赖 `req.complete` 误判空体，确保异步 DNS/建连期间已缓冲的 POST body 完整转发。
+ */
+function streamBoundedRequestBody(
+  req: IncomingMessage,
+  res: ServerResponse,
+  upstreamReq: ClientRequest,
+  maxBytes: number,
+  isCancelled: () => boolean,
+): void {
+  if (req.readableEnded) {
+    upstreamReq.end();
+    return;
+  }
+  let receivedBytes = 0;
+  let overflowed = false;
+  const onDrain = () => {
+    if (!overflowed && !isCancelled()) req.resume();
+  };
+  const onData = (chunk: Buffer) => {
+    if (overflowed || isCancelled()) {
+      req.destroy();
+      upstreamReq.destroy();
+      return;
+    }
+    receivedBytes += chunk.length;
+    if (receivedBytes > maxBytes) {
+      overflowed = true;
+      req.off('data', onData);
+      upstreamReq.off('drain', onDrain);
+      upstreamReq.destroy();
+      endPlainError(res, 413, 'Payload Too Large');
+      req.resume();
+      return;
+    }
+    if (!upstreamReq.write(chunk)) {
+      req.pause();
+    }
+  };
+  const onEnd = () => {
+    upstreamReq.off('drain', onDrain);
+    if (!overflowed && !upstreamReq.writableEnded && !upstreamReq.destroyed) {
+      upstreamReq.end();
+    }
+  };
+  upstreamReq.on('drain', onDrain);
+  upstreamReq.once('close', () => {
+    req.off('data', onData);
+    req.off('end', onEnd);
+    upstreamReq.off('drain', onDrain);
+  });
+  req.on('data', onData);
+  req.once('end', onEnd);
+  req.resume();
+}
+
+function forwardPlainHttpOverTunnel(
+  req: IncomingMessage,
+  res: ServerResponse,
+  parsed: URL,
+  upstreamSocket: Duplex,
+  maxBodyBytes: number,
+  state: ProxyState,
+  isCancelled: () => boolean,
+): void {
+  const targetPort = parsed.port ? Number(parsed.port) : 80;
+  const headers = sanitizeHeaders(req.headers, parsed.host);
+  // 复用已经建连到已校验公网 IP 的 TCP 通道（直连或经由上游 CONNECT 隧道）发标准源站 HTTP 请求：
+  // 1) 始终保留原始虚拟主机 Host 头（RFC 9112），不会被正向代理改写成 IP；
+  // 2) 发包之后不再重试其他地址，杜绝非幂等 POST 重复提交。
+  headers.connection = 'close';
+
+  const tunnelAgent = new Agent({ keepAlive: false });
+  tunnelAgent.createConnection = () => {
+    // 隧道握手阶段可能通过 on/off('data') 将 socket 切入 paused 状态，绑定给 ClientRequest 后需恢复读取
+    queueMicrotask(() => {
+      if (!upstreamSocket.destroyed) upstreamSocket.resume();
+    });
+    return upstreamSocket as Socket;
+  };
+
+  let headersForwarded = false;
+  const upstreamReq = httpRequest(
+    {
+      host: parsed.hostname,
+      port: targetPort,
+      method: req.method ?? 'GET',
+      path: `${parsed.pathname}${parsed.search}`,
+      headers,
+      agent: tunnelAgent,
+      timeout: UPSTREAM_TIMEOUT_MS,
+    },
+    (upstreamRes) => {
+      if (isCancelled()) {
+        safeDestroy(upstreamRes);
+        return;
+      }
+      upstreamRes.on('error', () => safeDestroy(res.socket));
+      try {
+        const cleanHeaders = sanitizeHeaders(upstreamRes.headers);
+        res.writeHead(upstreamRes.statusCode ?? 502, cleanHeaders);
+        headersForwarded = true;
+      } catch {
+        safeDestroy(upstreamRes);
+        if (!res.headersSent) endPlainError(res, 502, 'Bad Gateway');
+        else safeDestroy(res.socket);
+        return;
+      }
+      upstreamRes.pipe(res);
+    },
+  );
+
+  state.activeRequests.add(upstreamReq);
+  const release = () => state.activeRequests.delete(upstreamReq);
+  upstreamReq.once('close', release);
+  const abortOnClientClose = () => {
+    if (!res.writableEnded) upstreamReq.destroy();
+  };
+  res.once('close', abortOnClientClose);
+  upstreamReq.once('close', () => res.off('close', abortOnClientClose));
+
+  upstreamReq.on('timeout', () => upstreamReq.destroy(new Error('Upstream HTTP timeout')));
+  upstreamReq.on('error', () => {
+    release();
+    if (!headersForwarded) endPlainError(res, 502, 'Bad Gateway');
+    else safeDestroy(res.socket);
+  });
+
+  streamBoundedRequestBody(req, res, upstreamReq, maxBodyBytes, isCancelled);
 }
 
 function handlePlainHttpProxy(
@@ -551,61 +570,68 @@ function handlePlainHttpProxy(
     endPlainError(res, 403, 'Forbidden');
     return;
   }
+  const declaredLen = Number(req.headers['content-length']);
+  if (Number.isFinite(declaredLen) && declaredLen > deps.maxRequestBodyBytes) {
+    endPlainError(res, 413, 'Payload Too Large');
+    return;
+  }
 
-  const isCancelled = () => state.closed || req.destroyed || res.destroyed || res.writableEnded;
+  const isCancelled = () =>
+    state.closed || res.destroyed || res.writableEnded || (req.destroyed && !req.complete);
+  const targetPort = parsed.port ? Number(parsed.port) : 80;
 
   void (async () => {
     let addresses: ResolvedPublicAddress[];
     let routes: PacProxyRoute[];
-    let reqBody: Buffer;
     try {
       addresses = await resolvePinnedPublicAddresses(parsed.hostname, deps.lookupFn);
       if (isCancelled()) return;
       routes = parsePacRoutes(await deps.resolveProxyFn(parsed.href));
-      if (isCancelled()) return;
-      reqBody = await readSmallRequestBody(req, isCancelled);
       if (isCancelled()) return;
     } catch {
       endPlainError(res, 403, 'Forbidden');
       return;
     }
 
-    const usableRoutes = routes.filter(
-      (r): r is Extract<PacProxyRoute, { type: 'direct' | 'http-proxy' }> =>
-        r.type !== 'unsupported',
-    );
-    if (usableRoutes.length === 0) {
-      endPlainError(res, 403, 'Forbidden');
+    let upstreamSocket: Duplex;
+    try {
+      const tunnel = await openPinnedConnectTunnel(
+        routes,
+        addresses,
+        targetPort,
+        deps,
+        state,
+        isCancelled,
+      );
+      upstreamSocket = tunnel.upstream;
+      if (tunnel.leftover.length > 0) upstreamSocket.unshift(tunnel.leftover);
+    } catch (err) {
+      const statusCode = err instanceof ProxyTerminalError ? err.statusCode : 502;
+      endPlainError(res, statusCode, statusCode === 403 ? 'Forbidden' : 'Bad Gateway');
       return;
     }
 
-    for (const route of usableRoutes) {
-      for (const addr of addresses) {
-        if (isCancelled()) return;
-        try {
-          await sendSingleHttpAttempt(
-            buildUpstreamHttpOptions(route, addr, parsed, req),
-            reqBody,
-            res,
-            deps,
-            state,
-            isCancelled,
-          );
-          return;
-        } catch {
-          // 尝试下一个已校验公网 IP 或下一条回退路由
-        }
-      }
+    if (isCancelled()) {
+      safeDestroy(upstreamSocket);
+      return;
     }
-    endPlainError(res, 502, 'Bad Gateway');
+    forwardPlainHttpOverTunnel(
+      req,
+      res,
+      parsed,
+      upstreamSocket,
+      deps.maxRequestBodyBytes,
+      state,
+      isCancelled,
+    );
   })();
 }
 
 /**
  * 为隔离爬虫会话创建一次性本地公网 IP 固定代理（仅监听 127.0.0.1 随机端口）：
- * - 对每次请求按目标 URL 实时查询系统代理路由，直连与经由系统 HTTP 代理均只连接本地校验过的公网 IP；
- * - 保留全部校验通过的公网 IP 并在首个地址不可达时按序回退；
- * - 完整管理客户端与上游请求生命周期，支持立即取消与安全响应头过滤。
+ * - 对每次请求按目标 URL 实时查询系统代理路由，直连与经由系统 HTTP 代理均通过校验公网 IP 建连；
+ * - 所有多地址/路由回退均在发包前的建连阶段完成，代理策略拒绝（403/407）立即终结绝不回退 DIRECT；
+ * - 明文 HTTP 经统一通道流式背压转发（含 10 MiB 请求体上限），保留原始虚拟主机 Host 头且绝不重复提交非幂等请求。
  */
 export async function createScraperPinningProxy(
   deps: PinningProxyDeps = {},
@@ -614,7 +640,7 @@ export async function createScraperPinningProxy(
     lookupFn: deps.lookupFn ?? defaultDnsLookup,
     resolveProxyFn: deps.resolveProxyFn ?? (() => Promise.resolve('DIRECT')),
     connectFn: deps.connectFn ?? ((opts) => netConnect(opts)),
-    httpRequestFn: deps.httpRequestFn ?? ((opts, cb) => httpRequest(opts, cb)),
+    maxRequestBodyBytes: deps.maxRequestBodyBytes ?? MAX_HTTP_REQUEST_BODY_BYTES,
   };
   const state: ProxyState = {
     closed: false,
@@ -649,7 +675,6 @@ export async function createScraperPinningProxy(
     throw new Error('Failed to bind scraper pinning proxy port');
   }
   const { port } = address;
-
   let closePromise: Promise<void> | null = null;
 
   return {

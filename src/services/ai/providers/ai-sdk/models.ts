@@ -15,12 +15,30 @@ import { LocalizedError } from 'src/utils/localized-error';
 
 const MAX_ANTHROPIC_MODEL_PAGES = 20;
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const SAFE_DIRECT_STANDARD_HEADERS = new Set([
+  'accept',
+  'accept-language',
+  'authorization',
+  'content-type',
+]);
+
+function hasNonStandardCredentialHeaders(headers: RequestInit['headers']): boolean {
+  if (!headers) return false;
+  const entries =
+    headers instanceof Headers
+      ? [...headers.entries()]
+      : Array.isArray(headers)
+        ? headers
+        : Object.entries(headers);
+  return entries.some(([key]) => !SAFE_DIRECT_STANDARD_HEADERS.has(key.trim().toLowerCase()));
+}
 
 /**
  * 发起携带认证头的模型列表请求：
- * 浏览器 Fetch 在 `redirect: 'manual'` 下会把同源 30x 包装为不可读的 `opaqueredirect`（status=0），
- * 因此保持正常同源跟随，并校验最终 `response.url`（直连）与显式 3xx 重定向不得跨源；
- * 受控代理层的跨源 3xx 校验在服务端代理（如 dynamic-ai-proxy）中执行。
+ * - 浏览器直连携带自定义认证头（x-api-key / x-goog-api-key / 自定义网关头）时，
+ *   Fetch 规范不会在跨源重定向时自动剥离这些头，故强制 `redirect: 'error'` 在发出第二跳前直接阻断；
+ * - 仅携带标准 `Authorization` 的直连请求由 Fetch 规范保证跨源剥离 `Authorization`，允许同源跳转并复核最终 `response.url`；
+ * - 经受控代理请求时，由服务端代理层（dynamic-ai-proxy）重写或拦截重定向目标。
  */
 async function fetchModelListSafe(
   fetchFn: typeof fetch,
@@ -29,10 +47,12 @@ async function fetchModelListSafe(
   useCorsProxy?: boolean,
 ): Promise<Response> {
   const initialOrigin = new URL(initialUrl).origin;
-  const response = await fetchFn(initialUrl, init);
+  const mustBlockRedirects = !useCorsProxy && hasNonStandardCredentialHeaders(init.headers);
+  const requestInit: RequestInit = mustBlockRedirects ? { ...init, redirect: 'error' } : init;
+  const response = await fetchFn(initialUrl, requestInit);
   if (REDIRECT_STATUSES.has(response.status)) {
     const location = response.headers.get('location');
-    if (!location || new URL(location, initialUrl).origin !== initialOrigin) {
+    if (mustBlockRedirects || !location || new URL(location, initialUrl).origin !== initialOrigin) {
       throw new Error('Blocked cross-origin redirect on credentialed model list request');
     }
   }

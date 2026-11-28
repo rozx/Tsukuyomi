@@ -151,21 +151,25 @@ async function handleAiProxyRequest(
 }
 
 /**
- * 检查代理上游返回的 3xx Location：仅放行同源（且非私网）重定向，
- * 拦截跨源或指向私网的重定向，避免浏览器携带凭证跳转到第三方。
+ * 校验并重写代理上游返回的 3xx Location：
+ * - 仅允许与当前上游主机同源且为公网的跳转目标；
+ * - 将合法同源目标重写回 `/api/ai/<原上游主机><path><search>`，
+ *   防止上游返回根相对路径（如 `/api/ai/other.example.com/...`）在浏览器同源解析时切换至其他上游并转发 Authorization；
+ * - 跨源、私网或无法解析的目标返回 null（由调用方移除 Location 并改为 502）。
  */
-export function isSafeUpstreamRedirectLocation(
+export function rewriteSafeUpstreamRedirectLocation(
   locationHeader: string | undefined,
-  upstreamTargetOrigin: string,
-): boolean {
-  if (!locationHeader) return true;
+  upstreamHost: string,
+): string | null {
+  if (!locationHeader) return null;
+  if (!isAllowedProxyHostname(upstreamHost)) return null;
   try {
-    const base = new URL(upstreamTargetOrigin);
+    const base = new URL(`https://${upstreamHost}`);
     const resolved = new URL(locationHeader, base);
-    if (resolved.origin !== base.origin) return false;
-    return !isLocalHostname(resolved.hostname);
+    if (resolved.origin !== base.origin || isLocalHostname(resolved.hostname)) return null;
+    return `/api/ai/${upstreamHost}${resolved.pathname}${resolved.search}`;
   } catch {
-    return false;
+    return null;
   }
 }
 
@@ -207,19 +211,18 @@ export function dynamicAIProxy(): Plugin {
             proxyRes.headers['content-security-policy'] = "default-src 'none'; sandbox";
             const status = proxyRes.statusCode ?? 0;
             const targetOrigin = (req as ExtendedIncomingMessage)._dynamicProxyTarget;
-            if (
-              status >= 300 &&
-              status < 400 &&
-              targetOrigin &&
-              !isSafeUpstreamRedirectLocation(
-                Array.isArray(proxyRes.headers.location)
-                  ? proxyRes.headers.location[0]
-                  : proxyRes.headers.location,
-                targetOrigin,
-              )
-            ) {
-              delete proxyRes.headers.location;
-              proxyRes.statusCode = 502;
+            if (status >= 300 && status < 400 && targetOrigin) {
+              const rawLocation = Array.isArray(proxyRes.headers.location)
+                ? proxyRes.headers.location[0]
+                : proxyRes.headers.location;
+              const upstreamHost = targetOrigin.replace(/^https:\/\//i, '');
+              const rewritten = rewriteSafeUpstreamRedirectLocation(rawLocation, upstreamHost);
+              if (rewritten) {
+                proxyRes.headers.location = rewritten;
+              } else {
+                delete proxyRes.headers.location;
+                proxyRes.statusCode = 502;
+              }
             }
           },
           error: (err, _req, res) => {

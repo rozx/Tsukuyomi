@@ -5,7 +5,7 @@ import { isLocalHostname } from '../services/proxy-url-policy';
 import {
   createValidatedPublicLookup,
   isAllowedProxyHostname,
-  isSafeUpstreamRedirectLocation,
+  rewriteSafeUpstreamRedirectLocation,
 } from '../../vite-plugins/dynamic-ai-proxy';
 import { HttpStatusError } from '../services/proxy-fetch-plan';
 import { listModels } from '../services/ai/providers/ai-sdk/models';
@@ -194,17 +194,23 @@ describe('CORS 请求路由', () => {
     expect(isLocalHostname('::ffff:8.8.8.8')).toBe(false);
   });
 
-  it('dynamicAIProxy 拦截跨源或指向私网的上游 3xx Location，放行同源重定向', () => {
-    expect(isSafeUpstreamRedirectLocation('/v1/models/', 'https://api.openai.com')).toBe(true);
+  it('dynamicAIProxy 重写同源上游 3xx Location 到原代理前缀并拦截跨源/私网重定向', () => {
+    expect(rewriteSafeUpstreamRedirectLocation('/v1/models/', 'api.openai.com')).toBe(
+      '/api/ai/api.openai.com/v1/models/',
+    );
     expect(
-      isSafeUpstreamRedirectLocation('https://api.openai.com/v1/models/', 'https://api.openai.com'),
-    ).toBe(true);
+      rewriteSafeUpstreamRedirectLocation('https://api.openai.com/v1/models?x=1', 'api.openai.com'),
+    ).toBe('/api/ai/api.openai.com/v1/models?x=1');
+    // 根相对路径企图切换到另一上游主机时，被牢牢锁定在原上游前缀下
     expect(
-      isSafeUpstreamRedirectLocation('https://attacker.example/steal', 'https://api.openai.com'),
-    ).toBe(false);
+      rewriteSafeUpstreamRedirectLocation('/api/ai/victim.example.com/v1', 'evil.example.com'),
+    ).toBe('/api/ai/evil.example.com/api/ai/victim.example.com/v1');
     expect(
-      isSafeUpstreamRedirectLocation('http://127.0.0.1:8080/internal', 'https://api.openai.com'),
-    ).toBe(false);
+      rewriteSafeUpstreamRedirectLocation('https://attacker.example/steal', 'api.openai.com'),
+    ).toBeNull();
+    expect(
+      rewriteSafeUpstreamRedirectLocation('http://127.0.0.1:8080/internal', 'api.openai.com'),
+    ).toBeNull();
   });
 
   it('dynamicAIProxy 规范化校验权威段并经 Agent lookup 绑定已校验公网 IP', async () => {
