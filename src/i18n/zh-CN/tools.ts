@@ -329,7 +329,8 @@ export default {
       '搜索查询（自然语言描述或关键词，用于关键词匹配和语义检索）',
     create_memory:
       '仅在没有相关已有记忆可合并更新时创建。优先用 update_memory，将每条记忆限定为一个可复用的翻译决定：称呼、术语或文风。summary 是高权重检索标题，应包含相关原名、目标译名、别名与同义表达，以 / 分隔；content 用少量要点。避免重复记录。',
-    create_memory__parameters__properties__content: '要存储的实际内容（少量要点）',
+    create_memory__parameters__properties__content:
+      '要存储的实际内容（少量要点）。涉及的原文写法单独写出（如「ヴァシリ殿 → 瓦西里阁下」，前后用空格、箭头或标点隔开）：原文里出现这个写法时，这条记忆会被自动带出。',
     create_memory__parameters__properties__summary:
       '摘要/检索标题。包含可检索的原名、目标译名、别名、俗称和同义表达，以 / 分隔；摘要命中权重远高于 content。',
     update_memory:

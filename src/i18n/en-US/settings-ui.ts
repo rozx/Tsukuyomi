@@ -57,13 +57,14 @@ export default {
       download: 'Download model',
       retry: 'Retry',
       reload: 'Reload',
-      semanticOn: 'When off, memory scoring uses only keywords and time decay',
+      semanticOn:
+        'When off, memories are recalled by literal evidence only (source spellings, chapter title, terms and characters)',
       semanticMobile:
-        'Local embeddings are disabled on mobile devices; only keywords and time decay are used',
+        'Local embeddings are disabled on mobile devices; memories are recalled by literal evidence only',
       semanticNeedsEmbedding: 'Turn on “Local embeddings” above first',
       enable: 'Enable local embeddings',
       mobileHint:
-        'Local embeddings are not supported on mobile (the model is too large and WebGPU is unstable). Mobile search uses keyword matching and time decay only. Vectors are local to each device and are not synced; enabling them on desktop affects only that desktop’s semantic search.',
+        'Local embeddings are not supported on mobile (the model is too large and WebGPU is unstable). On mobile, memories are recalled by literal evidence only (source spellings, chapter title, terms and characters). Vectors are local to each device and are not synced; enabling them on desktop affects only that desktop’s semantic search.',
       desktopHint:
         'When enabled, an embedding model is downloaded to the browser for semantic memory retrieval and chapter vector search. The first download is about 190 MiB. When off, keyword retrieval remains available and vector generation pauses.',
       modelTitle: 'Embedding model',
@@ -79,7 +80,7 @@ export default {
       minScoreAll: '0 (inject all)',
       semantic: 'Enable semantic signal',
       weights:
-        'When embeddings are available, semantic similarity dominates (0.85) with keywords and time decay as support (0.10 / 0.05). When off or unavailable, scoring switches to keywords and time decay (0.75 / 0.25).',
+        'Relevance is the stronger of semantic and literal evidence: a source spelling written on its own in a memory always brings it back when it occurs in the text. With embeddings off or unavailable, memories are recalled by literal evidence only (source spellings, chapter title, terms and characters).',
       chapterTitle: 'Chapter embeddings',
       chapterDescription:
         'Generate multiple vectors per chapter so the AI can find related chapters by plot, event, and character semantics',

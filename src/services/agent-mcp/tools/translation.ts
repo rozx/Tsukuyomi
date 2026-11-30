@@ -85,6 +85,13 @@ const MIN_RESPONSE_BYTE_BUDGET = 2000;
 const MAX_RESPONSE_BYTE_BUDGET = 1_000_000;
 /** 并入章末尾巴时允许超出字节预算的比例（默认 9450 字节，仍低于 10 KiB） */
 const TAIL_BYTE_RATIO = 1.05;
+/**
+ * 这一块之后只会剩下几段零头时（不超过 TINY_TAIL_PARAGRAPHS 段，按段数配额折算），
+ * 允许超出字节预算的比例放宽到这个值：默认 10080 字节，仍低于 10 KiB。
+ * 倒数第二块贴近预算时，5% 的余量装不下三五句话，Agent 就要为它们多跑一轮取块与提交。
+ */
+const TINY_TAIL_BYTE_RATIO = 1.12;
+const TINY_TAIL_PARAGRAPHS = 8;
 
 const utf8 = new TextEncoder();
 const jsonByteLength = (value: unknown): number => utf8.encode(JSON.stringify(value)).length;
@@ -902,14 +909,27 @@ async function buildTranslationChunk(args: Record<string, unknown>, ctx: AgentMc
     ),
   };
 
-  // 再按整个响应的字节预算收口：并入尾巴时可略微超出，超出更多就不并入并裁短
+  // 再按整个响应的字节预算收口：并入尾巴时可略微超出，超出更多就不并入并裁短（只剩几段零头时除外）
   const full = assembleChunk(state, upper);
   const limit =
     upper.length > quota.length
       ? Math.floor(options.byteBudget * TAIL_BYTE_RATIO)
       : options.byteBudget;
-  if (jsonByteLength(full) <= limit) return full;
-  return fitChunkToBudget(state, full, quota, upper.length === quota.length);
+  const fullBytes = jsonByteLength(full);
+  if (fullBytes <= limit) return full;
+  const fitted = fitChunkToBudget(state, full, quota, upper.length === quota.length);
+  // 裁短后这一章只剩几段零头：宁可略微超出预算一次给完
+  const fittedCount = Array.isArray(fitted.paragraphs) ? fitted.paragraphs.length : 0;
+  const leftover = upper.slice(fittedCount);
+  if (
+    upper.length === candidates.length &&
+    leftover.length > 0 &&
+    totalWeight(leftover) <= TINY_TAIL_PARAGRAPHS &&
+    fullBytes <= Math.floor(options.byteBudget * TINY_TAIL_BYTE_RATIO)
+  ) {
+    return full;
+  }
+  return fitted;
 }
 
 /**
@@ -1050,7 +1070,7 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
   {
     name: 'get_translation_chunk',
     description:
-      'Fetch the next chunk of paragraphs to translate or review, bundled with preceding translated context (context_before; for the first chunk of a chapter, previous_chapter_tail carries the end of the previous chapter instead), recent_chapter_titles for title formatting, style_hints (first chunk only: counts of the quote, dash, ellipsis, dialogue-final period, digit and space styles in up to 200 existing translations of this and the previous 5 chapters; follow the dominant style unless special_instructions say otherwise; omitted when fewer than 10 translated paragraphs exist), matched terms and characters (plus possible_terms / possible_characters: near matches where the source spelling differs slightly, e.g. a typo; they carry only id, name, translation, sex for characters, and text_in_source showing the spelling; confirm before applying and read the full entry with list_terms / list_characters; descriptions of matched entries are cut to at most 150 characters, less when many entries match, so that together they stay around 600 characters, and marked description_truncated: true; read the full text with list_terms / list_characters before rewriting a description), repeated_passages (paragraphs of this chunk whose source text also appears, already translated, earlier in this chapter or in the previous 30 chapters, such as flashbacks and callbacks, with that earlier translation; only exact repeats with 10+ characters of text, punctuation not counted; a short line under 24 characters is left out when its two most recent earlier translations differ, since its wording follows the context; search_paragraphs is still needed for older or merely similar lines), top relevant memories, special instructions, target language, and continuation cursor (next_cursor: in mode all the paragraph after this chunk; in mode untranslated the earliest untranslated paragraph, which is the start of this chunk until it is submitted, so after submitting call again without cursor, or use return_next_chunk of submit_translations). A chunk holds at most 60 paragraphs and about 4000 source characters by default, sized to be translated and submitted in one submit_translations call; a paragraph with 8 or fewer characters of text (punctuation not counted), such as a short interjection or a symbol-only line, counts as half a paragraph. The whole JSON response is also kept within max_response_bytes (default 9000 UTF-8 bytes, below the roughly 10 KiB some clients show inline before saving a result to a file): the context above is placed first and the paragraphs fill the rest, so a first chunk with many characters holds fewer paragraphs and compact follow-up chunks hold more; only terms and characters that occur in the returned paragraphs count against the budget. When the rest of the chapter after a chunk is at most a quarter of the paragraph limit, the combined chunk stays within 1.25 times the character budget and the response within 5% over max_response_bytes, it is folded in, so the last chunk can run over. has_more tells whether another chunk follows this one; completed is true only when the call returned no paragraphs (nothing left in this mode), so always process the returned paragraphs first.',
+      'Fetch the next chunk of paragraphs to translate or review, bundled with preceding translated context (context_before; for the first chunk of a chapter, previous_chapter_tail carries the end of the previous chapter instead), recent_chapter_titles for title formatting, style_hints (first chunk only: counts of the quote, dash, ellipsis, dialogue-final period, digit and space styles in up to 200 existing translations of this and the previous 5 chapters; follow the dominant style unless special_instructions say otherwise; omitted when fewer than 10 translated paragraphs exist), matched terms and characters (plus possible_terms / possible_characters: near matches where the source spelling differs slightly, e.g. a typo; they carry only id, name, translation, sex for characters, and text_in_source showing the spelling; confirm before applying and read the full entry with list_terms / list_characters; descriptions of matched entries are cut to at most 150 characters, less when many entries match, so that together they stay around 600 characters, and marked description_truncated: true; read the full text with list_terms / list_characters before rewriting a description), repeated_passages (paragraphs of this chunk whose source text also appears, already translated, earlier in this chapter or in the previous 30 chapters, such as flashbacks and callbacks, with that earlier translation; only exact repeats with 10+ characters of text, punctuation not counted; a short line under 24 characters is left out when its two most recent earlier translations differ, since its wording follows the context; search_paragraphs is still needed for older or merely similar lines), relevant memories (those whose recorded source spelling, written on its own in the memory such as "ヴァシリ殿 → …", occurs in this chunk or in the chapter title, plus semantically related ones; at most 8), special instructions, target language, and continuation cursor (next_cursor: in mode all the paragraph after this chunk; in mode untranslated the earliest untranslated paragraph, which is the start of this chunk until it is submitted, so after submitting call again without cursor, or use return_next_chunk of submit_translations). A chunk holds at most 60 paragraphs and about 4000 source characters by default, sized to be translated and submitted in one submit_translations call; a paragraph with 8 or fewer characters of text (punctuation not counted), such as a short interjection or a symbol-only line, counts as half a paragraph. The whole JSON response is also kept within max_response_bytes (default 9000 UTF-8 bytes, below the roughly 10 KiB some clients show inline before saving a result to a file): the context above is placed first and the paragraphs fill the rest, so a first chunk with many characters holds fewer paragraphs and compact follow-up chunks hold more; only terms and characters that occur in the returned paragraphs count against the budget. When the rest of the chapter after a chunk is at most a quarter of the paragraph limit, the combined chunk stays within 1.25 times the character budget and the response within 5% over max_response_bytes, it is folded in, so the last chunk can run over; when only a few paragraphs (at most 8) would otherwise be left for a final chunk, they are folded in up to 12% over max_response_bytes. has_more tells whether another chunk follows this one; completed is true only when the call returned no paragraphs (nothing left in this mode), so always process the returned paragraphs first.',
     category: 'translation',
     permission: 'read_only',
     readOnlyHint: true,
@@ -1107,7 +1127,7 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
         compact: {
           type: 'boolean',
           description:
-            'Smaller response for follow-up chunks of a chapter you already started (default false): omits what the first chunk already gave (recent_chapter_titles, style_hints, chapter_title_original / chapter_title_translation, target_language, enable_original_text_validation, mode) and the descriptions of terms and characters. Also usable for the first chunk of the next chapter when you translate several chapters of the same book in a row: a chunk with no translated paragraph before it keeps chapter_title_original / chapter_title_translation and previous_chapter_tail. It leaves out context_before, matched_terms, matched_characters, possible_terms, possible_characters, repeated_passages and memories when empty, previous_chapter_tail when null and special_instructions when empty: a missing field means there is none. Characters keep sex, speaking_style and aliases, so one who first appears in a later chunk still comes with a voice. Paragraphs, progress counts, has_more, completed and next_cursor are always present.',
+            'Smaller response for follow-up chunks of a chapter you already started (default false): omits what the first chunk already gave (recent_chapter_titles, style_hints, chapter_title_original / chapter_title_translation, target_language, enable_original_text_validation, mode) and the descriptions of terms and characters. Also usable for the first chunk of the next chapter when you translate several chapters of the same book in a row: a chunk with no translated paragraph before it keeps chapter_title_original / chapter_title_translation and previous_chapter_tail. Since it carries no descriptions, leave it off for the first chunk of a chapter that switches point of view or introduces many new characters. It leaves out context_before, matched_terms, matched_characters, possible_terms, possible_characters, repeated_passages and memories when empty, previous_chapter_tail when null and special_instructions when empty: a missing field means there is none. Characters keep sex, speaking_style and aliases, so one who first appears in a later chunk still comes with a voice. Paragraphs, progress counts, has_more, completed and next_cursor are always present.',
         },
       },
       required: ['chapter_id'],

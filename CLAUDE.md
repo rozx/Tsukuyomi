@@ -26,6 +26,7 @@ bun run screenshots            # 用演示书库重拍 README 截图（先启动
 bun run test                   # 运行所有测试（vitest）
 bun run test:watch             # 监听模式
 bun run test:coverage          # 生成 istanbul 覆盖率（coverage/coverage-final.json）
+bun run eval:memory            # 记忆召回评测（真实嵌入模型，首次运行下载约 190 MiB）
 bunx vitest run book-service   # 按文件名过滤
 bunx vitest run -t "测试描述"  # 按测试名过滤
 ```
@@ -42,7 +43,7 @@ bunx vitest run -t "测试描述"  # 按测试名过滤
 pages/components (UI) → composables (逻辑复用) → stores (Pinia 状态) → services (业务逻辑) → IndexedDB/API
 ```
 
-- **services/** — 纯业务逻辑，不依赖 Vue/Pinia。核心: `book-service`, `chapter-service`, `chapter-content-service`, `memory-service`, `memory-scoring`, `embedding-service`, `embedding-queue`, `terminology-service`, `sync-data-service`
+- **services/** — 纯业务逻辑，不依赖 Vue/Pinia。核心: `book-service`, `chapter-service`, `chapter-content-service`, `memory-service`, `memory-scoring`, `memory-evidence`, `embedding-service`, `embedding-queue`, `terminology-service`, `sync-data-service`
 - **stores/** — Pinia 状态管理 (12 个): `books`, `book-details`, `ai-models`, `ai-processing`, `settings`, `chat-sessions`, `ui`, `context` 等
 - **composables/** — Vue Composition API 封装，包含 `book-details/`, `chat/` 等
 - **services/ai/** — AI 子系统: `core/` 基础服务, `providers/` (OpenAI/Gemini), `tasks/` (translate/polish/proofread/explain/assistant), `tools/` (30+ AI 工具定义)
@@ -85,7 +86,7 @@ src/composables/<name-kebab>/use<Name>.ts         # 业务逻辑，通过 provid
 - **章节懒加载**: 章节内容存储在独立的 `chapter-contents` IndexedDB store，按需读取
 - **AI 工具循环**: AI 任务通过工具调用循环执行（类似 function calling），30+ 个工具处理翻译、记忆更新等
 - **上下文管理**: 助手与导入共用实测 usage 锚点及自校准估算；临近模型有效窗口时保留近期完整工具轮次并更新结构化摘要，真实超限只恢复一次，摘要与保留历史原子保存。
-- **记忆注入**: 三信号自动打分（语义相似度 + 关键词匹配 + 时间衰减，权重 0.85/0.10/0.05；嵌入不可用时降级为关键词 0.75 + 时间衰减 0.25，满分 1.0），经最低分阈值 + 相对排名 + 字符预算贪心填充注入翻译上下文
+- **记忆注入**: 相关度取语义与字面证据中较强的一项（`memory-scoring` + `memory-evidence`，不加权求和）。语义：原文切成 160–400 字小段，与记忆各分段取最高余弦，0.42 → 阈值 0.30、0.62 → 1.0，有向量的记忆 ≥ 8 条时准入线不低于「本批中位数 + 0.14」；字面：记忆里单独写出的原文写法出现在原文或章节标题里必定带出（摘要 ≥ 2 字、正文 ≥ 3 字，按长度 0.7 ~ 1.0）、原样写着章节标题（0.8）、无可用向量时按稀有度加权的术语/角色命中。时间衰减只在同分时排序。阈值 0.30、每块最多 8 条（只靠写法带出的最多 4 条）、字符预算贪心填充。常量用 `bun run eval:memory` 校准（`scripts/embedding-eval`，真实模型 + 带标注评测集）
 - **本地嵌入**: Transformers.js + `hotchpotch/bekko-embedding-v1-a25m` ONNX（384 维 mean pooling + L2 归一化，动态 import 不进主 bundle，默认关闭，由 `enableLocalEmbedding` 开启），通过 embedding-service 页面接口调用独立 Worker 内的 embedding-runtime，EmbeddingQueue 后台批次限速、查询优先
 - **记忆搜索**: `search_memories` 工具接收自然语言 query，混合关键词 + 语义检索
 - **章节检索**: `query_chapter` 工具混合打分 — z-score 归一化的语义（`max(title_norm, α·content_max + (1-α)·content_top3_mean)`，α=0.6）+ 字面关键词（标题加权 1.0、正文 0.6），`total = 0.65 × semantic + 0.35 × keyword`。每章额外嵌入一条 `kind: 'title'` chunk（章节标题 + 首段），支持标题/系列/主题型 query

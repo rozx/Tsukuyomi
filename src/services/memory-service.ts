@@ -709,10 +709,9 @@ export class MemoryService {
   /**
    * 搜索 Memory，并返回与生产注入一致的完整分数。
    *
-   * 默认的取舍与翻译注入相同（绝对阈值 + 只保留紧贴最高分的条目）。
+   * 默认的取舍与翻译注入相同：相关度达到阈值的按从高到低取前 limit 条。
    * `ranked` 用于调用方自己判断相关性的主动搜索：只去掉完全没有命中的条目，
-   * 其余按分数从高到低取前 limit 条——多关键词查询时每条记忆只命中其中几个词，
-   * 分数被拉开，默认方式会只剩最高分的一两条。
+   * 其余按分数从高到低取前 limit 条，不套用阈值。
    */
   static async searchMemoriesWithScores(
     bookId: string,
@@ -769,11 +768,10 @@ export class MemoryService {
         // 元数据不可用时保留原始 query
       }
 
-      const { scoreMemoriesBatch, filterByRelativeRanking, DEFAULT_MIN_SCORE } =
+      const { scoreMemoriesBatch, selectTopRelevant, DEFAULT_MIN_SCORE } =
         await import('src/services/memory-scoring');
       const now = Date.now();
-      // 传 rawQuery(不是 whitespace-split 出来的 token),让 scoreMemoriesBatch 走
-      // 部分匹配打分 — 对无空格 CJK 自然语言查询友好很多。chunkEntities 传空即可。
+      // 只传查询、不传原文：按搜索打分，查询与记忆文本的字面重合计入字面证据。
       const scored = scoreMemoriesBatch(allMemories, {
         chunkEntities: [],
         rawQuery: expandedQuery,
@@ -782,9 +780,8 @@ export class MemoryService {
         expectedModelVersion,
       });
 
-      // 默认阈值与 selectByBudget 保持一致(DEFAULT_MIN_SCORE = 0.3),
-      // 让"搜索工具"和"翻译注入"走相同的过滤规则,避免 AI 通过 search_memories
-      // 看到注入阶段会被过滤掉的低分项,产生行为不一致。
+      // 默认方式与翻译注入用同一个相关度阈值：AI 通过 search_memories 看到的，
+      // 就是注入阶段会带出的那一类记忆。
       let minScore = DEFAULT_MIN_SCORE;
       try {
         const { useSettingsStore } = await import('src/stores/settings');
@@ -794,17 +791,12 @@ export class MemoryService {
         /* 保持默认 */
       }
 
-      // 绝对阈值:严格按 total >= minScore 过滤,不再给"有关键词命中"开后门 —
-      // 保证搜索和注入的收敛条件完全相同。
-      const absoluteFiltered = scored.filter((s) => s.breakdown.total >= minScore);
-      // 相对排名收缩:针对语义余弦噪声地板高的场景,把候选从"全员高分"压成
-      // "top 附近的少数突出项",避免工具向 AI 返回一大堆中庸匹配。
       const filtered = options.ranked
         ? scored
             .filter((s) => s.breakdown.keyword > 0 || s.breakdown.semantic > 0)
             .sort((a, b) => b.breakdown.total - a.breakdown.total)
             .slice(0, Math.max(1, limit))
-        : filterByRelativeRanking(absoluteFiltered, Math.max(1, limit));
+        : selectTopRelevant(scored, minScore, Math.max(1, limit));
 
       const resultIds = filtered.map((s) => s.memory.id);
       if (resultIds.length > 0) {

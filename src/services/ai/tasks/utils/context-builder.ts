@@ -43,7 +43,8 @@ import {
   collectRecentChapterTitles,
   listChaptersBefore,
 } from 'src/services/library-query/chunk-context';
-import { splitTextForEmbedding } from 'src/utils/embedding-text-segments';
+import { splitTextForRecallQuery } from 'src/utils/embedding-text-segments';
+import type { RecallEntity } from 'src/services/memory-evidence';
 import { MEMORY_EMBEDDING_VERSION } from 'src/utils/memory-embedding-lookup';
 import { isLocalEmbeddingEffectivelyEnabled } from 'src/utils/local-embedding';
 
@@ -369,7 +370,7 @@ export async function getRelatedMemoriesForChunkLegacy(
  * 查询向量统一由 EmbeddingService 缓存，自动注入、工具查询与预览共享分段结果。
  * 此入口用于显式清理查询缓存和生产评分旁路。
  */
-const MEMORY_QUERY_EMBED_BATCH_SIZE = 4;
+const MEMORY_QUERY_EMBED_BATCH_SIZE = 8;
 
 export function clearChunkEmbeddingCache(): void {
   EmbeddingService.clearQueryCache();
@@ -396,8 +397,8 @@ export function clearLastScoreBreakdowns(bookId?: string): void {
 }
 
 /**
- * 尝试计算 chunk 的分段语义向量。
- * - 语义检索未启用 / service 未就绪 → 返回空数组(调用方走纯关键词降级)
+ * 尝试计算查询文本的分段语义向量：切成召回用的小段分别编码。
+ * - 语义检索未启用 / service 未就绪 → 返回空数组(调用方只按字面证据打分)
  * - 命中缓存直接返回
  */
 async function computeChunkEmbeddings(chunkText: string): Promise<Float32Array[]> {
@@ -415,7 +416,7 @@ async function computeChunkEmbeddings(chunkText: string): Promise<Float32Array[]
   if (!EmbeddingService.isReady()) return [];
 
   try {
-    const segments = splitTextForEmbedding(chunkText);
+    const segments = [...new Set(splitTextForRecallQuery(chunkText))];
     const vectors: Float32Array[] = [];
     for (let index = 0; index < segments.length; index += MEMORY_QUERY_EMBED_BATCH_SIZE) {
       const batch = segments.slice(index, index + MEMORY_QUERY_EMBED_BATCH_SIZE);
@@ -464,34 +465,34 @@ export function buildChapterSemanticQuery(
 }
 
 /**
- * 核心打分 + 选择逻辑(不负责格式化)。
- *
- * 流程:
- * 1. 拉全量记忆(60s TTL 缓存)
- * 2. 从 terms/characters 构造 chunkEntities(关键词信号)
- * 3. 可选计算 chunk 语义向量(语义信号)
- * 4. 逐条打分 → 阈值过滤 → 字符预算填充
- * 5. 严格返回通过相关性门槛的记忆；不按访问时间凑数
- *
- * 纯选择入口；生产评分旁路仅由实际注入入口发布，预览不修改执行数据。
+ * 本块命中的术语与角色，整理成打分用的条目：原名加上译名、别名及别名的译名。
+ * 同一个条目的各种写法算一次命中，不重复计分。
  */
 function buildChunkEntities(
   terms: Terminology[] | undefined,
   characters: CharacterSetting[] | undefined,
   targetLanguage: AppLocale,
-): Array<{ name: string }> {
-  const out: Array<{ name: string }> = [];
-  const addNames = (
+): RecallEntity[] {
+  const translationOf = (
     entity: Terminology | CharacterSetting | CharacterSetting['aliases'][number],
-  ) => {
-    if (entity.name) out.push({ name: entity.name });
-    const translation = getNameTranslation(entity, targetLanguage)?.translation;
-    if (translation) out.push({ name: translation });
-  };
-  for (const term of terms ?? []) addNames(term);
+  ) => getNameTranslation(entity, targetLanguage)?.translation;
+  const toEntity = (name: string, alternates: Array<string | undefined>): RecallEntity => ({
+    name,
+    alternates: alternates.filter((form): form is string => Boolean(form)),
+  });
+  const out: RecallEntity[] = [];
+  for (const term of terms ?? []) {
+    if (term.name) out.push(toEntity(term.name, [translationOf(term)]));
+  }
   for (const character of characters ?? []) {
-    addNames(character);
-    for (const alias of character.aliases ?? []) addNames(alias);
+    if (!character.name) continue;
+    const aliases = character.aliases ?? [];
+    out.push(
+      toEntity(character.name, [
+        translationOf(character),
+        ...aliases.flatMap((alias) => [alias.name, translationOf(alias)]),
+      ]),
+    );
   }
   return out;
 }
@@ -523,6 +524,16 @@ function collectBreakdownsForMemories(
   return breakdowns;
 }
 
+/**
+ * 核心打分 + 选择逻辑(不负责格式化)。
+ *
+ * 1. 拉全量记忆(60s TTL 缓存)
+ * 2. 本块命中的术语与角色整理成条目(字面证据)，原文切成小段计算语义向量(语义证据)
+ * 3. 批量打分 → 相关度阈值 → 条数上限 → 字符预算填充
+ * 4. 严格返回通过相关性门槛的记忆；不按访问时间凑数
+ *
+ * 纯选择入口；生产评分旁路仅由实际注入入口发布，预览不修改执行数据。
+ */
 async function selectMemoriesByScore(
   bookId: string,
   chunkText: string,
@@ -562,7 +573,6 @@ async function selectMemoriesByScore(
     memoryContentBudget(charBudget),
     HARD_ITEM_CAP,
     minScore,
-    undefined,
     undefined,
     memoryContextCost,
   );

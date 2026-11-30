@@ -912,6 +912,7 @@ function isPlausibleVariant(
   if (mismatches[0] === 0 && name.length <= SHORT_KATAKANA_NAME_LENGTH && isAllKatakana(name)) {
     return false;
   }
+  if (replacesWholeSideOfNo(name, mismatches)) return false;
   for (const at of mismatches) {
     const actual = candidate[at]!;
     if (HIRAGANA_CHAR.test(actual) && !HIRAGANA_CHAR.test(name[at]!)) return false;
@@ -925,6 +926,52 @@ function isPlausibleVariant(
     if (isKatakanaChar(actual) && isKatakanaChar(outside)) return false;
   }
   return true;
+}
+
+/**
+ * 「AのB」式的名称里，差的字是不是正好占满「の」的一侧：「分身の俺」「分身の技」之于「分身の術」
+ * 是「分身」加另一个名词，不是写错了字。一侧只有部分字不同（騎士団 / 騎土団）时仍可能是错字。
+ */
+function replacesWholeSideOfNo(name: string, mismatches: readonly number[]): boolean {
+  const joint = name.indexOf('の');
+  if (joint <= 0 || joint >= name.length - 1) return false;
+  const differs = new Set(mismatches);
+  const sideReplaced = (from: number, to: number): boolean => {
+    for (let index = from; index < to; index++) {
+      if (!differs.has(index)) return false;
+    }
+    return true;
+  };
+  const onLeft = mismatches.every((index) => index < joint);
+  const onRight = mismatches.every((index) => index > joint);
+  return (onLeft && sideReplaced(0, joint)) || (onRight && sideReplaced(joint + 1, name.length));
+}
+
+/**
+ * 近似写法在原文里实际占的那一段。片段默认与名称等长；原文多一个字或少一个字时，
+ * 实际的写法比名称长一位或短一位。
+ */
+function actualVariantSpan(
+  located: { text: string; start: number },
+  name: string,
+  source: string,
+): { text: string; start: number } {
+  const candidate = located.text;
+  if (candidate.length !== name.length) return located;
+  const mismatches = Array.from({ length: name.length }, (_, index) => index).filter(
+    (index) => candidate[index] !== name[index],
+  );
+  // 只差一个字是换了字，不是错位
+  if (mismatches.length < 2) return located;
+  const shift = shiftedVariantKind(candidate, name, mismatches[0]!);
+  if (shift === 'missing') return { text: candidate.slice(0, -1), start: located.start };
+  if (shift === 'extra') {
+    return {
+      text: source.slice(located.start, located.start + name.length + 1),
+      start: located.start,
+    };
+  }
+  return located;
 }
 
 /** 常见的日文敬称后缀；长的排在前面，保证「ちゃん」不会被当成别的后缀 */
@@ -1035,7 +1082,10 @@ function findNearSpelling(
   if (!located) return null;
   // 不像是写错了字，或那一段属于另一个已知名称（是另一个词，不是错字）：不算
   if (!isPlausibleVariant(located, target, text)) return null;
-  if (isCoveredByKnownName(text, located, knownNames)) return null;
+  // 少一个字的写法要按它实际占的那一段看：「アリアが」里的「アリア」本身可能就是另一个名称
+  if (isCoveredByKnownName(text, actualVariantSpan(located, target, text), knownNames)) {
+    return null;
+  }
   return located.text;
 }
 

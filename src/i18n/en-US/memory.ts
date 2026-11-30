@@ -21,7 +21,7 @@ export default {
     minScoreThresholdDesc: 'Memories below this score will not be injected (max 1.0)',
     minScoreAll: '0 (inject all)',
     infoText:
-      'When embeddings are available, semantic similarity leads (0.85) while keywords and recency are auxiliary (0.10 / 0.05). When disabled or unavailable, scoring falls back to keywords and recency (0.75 / 0.25).',
+      'Relevance is the stronger of semantic and literal evidence: a source spelling written on its own in a memory always brings it back when it occurs in the text. With embeddings off or unavailable, memories are recalled by literal evidence only (source spellings, chapter title, terms and characters).',
   },
   memoryPanel: {
     reEmbed: 'Re-embed this book',

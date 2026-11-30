@@ -123,10 +123,10 @@ describe('近似匹配：原文写法与名称非常接近但不完全相同', (
     expect(findNearTermsInText('真紅の騎士が現れた。', [term('red', '赤の騎士')])).toEqual([]);
     // 差的那个字外侧不是汉字时仍然算（可能是写错）
     expect(
-      findNearTermsInText('分身の技を使った。', [term('ninja', '分身の術')]).map(
+      findNearTermsInText('聖銀騎土を使った。', [term('knight', '聖銀騎士')]).map(
         (m) => m.matchedText,
       ),
-    ).toEqual(['分身の技']);
+    ).toEqual(['聖銀騎土']);
     // 片假名名称写错最后一个字、后面紧跟敬称汉字时仍然算
     expect(
       findNearCharactersInText('アリシャ様が来た。', [character('alicia', 'アリシア')]).map(
@@ -266,6 +266,34 @@ describe('近似匹配：原文写法与名称非常接近但不完全相同', (
         [character('head', '魔法学園長')],
       ),
     ).toEqual([]);
+  });
+
+  it('「AのB」式的名称，「の」一侧整个换成别的字时不算：那是另一个短语', () => {
+    const ninja = [term('ninja', '分身の術')];
+    // 「分身の俺」「分身の技」是「分身」加另一个名词，不是「分身の術」写错了字
+    expect(findNearTermsInText('分身の俺が三体、洞窟の奥へ走っていく。', ninja)).toEqual([]);
+    expect(findNearTermsInText('分身の技を使った。', ninja)).toEqual([]);
+    expect(findNearTermsInText('影の騎士が現れた。', [term('red', '赤の騎士')])).toEqual([]);
+    // 一侧只是其中一个字不同时仍然算（可能是写错）
+    expect(
+      findNearTermsInText('聖銀の騎土団が来た。', [term('order', '聖銀の騎士団')]).map(
+        (m) => m.matchedText,
+      ),
+    ).toEqual(['聖銀の騎土団']);
+  });
+
+  it('少一个字的写法正好是另一个已有名称时不算（已经被那个名称精确命中）', () => {
+    const chars = [
+      character('ariel', 'アリアンロッド', ['アリア']),
+      character('alicia', 'アリシア・ラ・アエラス', ['アリシア']),
+    ];
+    // 「アリアが」里的「アリア」是アリアンロッド的别名，不是少了「シ」的「アリシア」
+    expect(findNearCharactersInText('アリアが振り向いた。', chars)).toEqual([]);
+    expect(findNearCharactersInText('そこでアリアは笑った。', chars)).toEqual([]);
+    // 没有登记那个别名时，少一个字的写法仍然作为可能相关
+    expect(
+      findNearCharactersInText('アリアが振り向いた。', [chars[1]!]).map((m) => m.item.id),
+    ).toEqual(['alicia']);
   });
 
   it('同一个条目只报告一次；空文本或没有条目时返回空', () => {

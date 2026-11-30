@@ -23,7 +23,7 @@ Core:
 Metadata:
 
 - Creation time
-- Last access time for recency scoring. It is stored only on this device and never synced; Gist sync merges memories by content modification time, so reading, searching, or injecting a memory only updates the local access time and never triggers a sync or creates pending changes.
+- Last access time, which orders memories with equal relevance (more recently accessed first) and does not add to relevance. It is stored only on this device and never synced; Gist sync merges memories by content modification time, so reading, searching, or injecting a memory only updates the local access time and never triggers a sync or creates pending changes.
 - Local semantic vectors, stored only on this device and never synced; each device with local embeddings generates its own.
 
 ## 🚪 Open the panel {#book-details-memory-section-4}
@@ -93,55 +93,59 @@ Choose a memory JSON file. Imported and existing records are merged.
 
 Choose Delete on a card and confirm. Deletion has no immediate restore action; AI no longer references the record. Confirm it is no longer needed first.
 
-## Three-signal retrieval {#book-details-memory-section-15}
+## Automatic recall {#book-details-memory-section-15}
 
-Translation automatically selects relevant memories without manual chapter links.
+During translation, the memories relevant to the chunk of source text being translated are picked automatically and added to the AI context. No manual chapter links are needed.
 
-### Scoring {#book-details-memory-section-16}
+### How relevance is computed {#book-details-memory-section-16}
 
-Scores range from 0 to 1.0.
+Each memory gets a relevance from 0 to 1.0. It is the **stronger** of semantic evidence and literal evidence, not a weighted sum: one strong kind of evidence is enough to bring a memory back.
 
-With embeddings:
+| Evidence            | When it applies                                                                                            | What it means                                                                                                                                                                                                                                                                        |
+| :------------------ | :--------------------------------------------------------------------------------------------------------- | :----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Semantic**        | Local embeddings are on, the model is ready, and the memory has a current vector                           | The source text is cut into overlapping pieces of roughly 160–400 characters. Each piece is compared with each segment of the memory (summary and content, up to 1200 characters each), and the highest cosine similarity counts. Cosine 0.42 maps to relevance 0.30 and 0.62 to 1.0 |
+| **Source spelling** | Always                                                                                                     | A source-language phrase written on its own in the memory occurs in the text being translated or in the chapter title. The memory comes back however low its semantic similarity is. Longer spellings are more certain: 2 characters 0.7, 3 → 0.8, 4 → 0.9, 5 or more → 1.0          |
+| **Chapter title**   | Always                                                                                                     | The memory contains this chapter's title verbatim (the original title or its translation in the current target language, as a whole line of at least 4 characters). This is typical of chapter recap memories. Relevance 0.8                                                         |
+| **Entity mention**  | Only when the memory has no usable vector (embeddings off, model not ready, vector stale or not built yet) | The memory mentions terms or characters that occur in the chunk. The fewer memories mention an entry, the more it counts (a protagonist mentioned by many memories counts little). A mention in the summary counts fully, one only in the content counts 0.6                         |
 
-| Signal   | Weight | Meaning                                                                                                                                                         |
-| :------- | :----- | :-------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Semantic | 0.85   | Cosine similarity calibrated with floor 0.30/full 0.65, batch contrast, and RRF rank                                                                            |
-| Keywords | 0.10   | Hits for current source/target term and character names; a source phrase written on its own in a memory summary counts as a full hit when it occurs in the text |
-| Recency  | 0.05   | Exponential decay with a 30-day half-life                                                                                                                       |
+The semantic numbers are calibrated for the current model, `hotchpotch/bekko-embedding-v1-a25m`. When a book has 8 or more embedded memories, the admission line is also at least "this chunk's median similarity across memories + 0.14", so a chunk that looks vaguely similar to everything brings back nothing. A memory that mentions a term or character occurring in the chunk gets a small bonus (up to 0.03 cosine). A memory with a usable vector is never recalled just for mentioning a term or character.
 
-Without embeddings:
+**Selection**: memories at or above "Minimum relevance" (default 0.30) are ordered from most to least relevant, and at most 8 are brought back per chunk. At most 4 of those may be memories recalled only by a source spelling (longer spellings first), which leaves room for semantically matched ones. Last access time no longer adds to relevance; it only orders memories with equal relevance (more recently accessed first), and nothing is recalled merely for being recent.
 
-| Signal   | Weight | Meaning               |
-| :------- | :----- | :-------------------- |
-| Keywords | 0.75   | Same keyword evidence |
-| Recency  | 0.25   | Same recency evidence |
+**How to write a memory so it is recalled**:
 
-Without embeddings, a translation convention whose summary spells out the source phrase (for example "お嫁さん is always rendered as…", or a repeated symbol written on its own such as `(・・)`) is recalled whenever that phrase occurs in the text, and a memory with a full keyword hit is not dropped merely for being older than the others.
+- Write the source spelling on its own, set apart by spaces, punctuation, arrows, or brackets, for example `ヴァシリ殿 → Lord Vasili` or `《別視点》→ "Another Viewpoint"`. It can be in the summary or the content.
+- Put two-character spellings in the summary. A phrase needs at least 2 characters in the summary and at least 3 in the content, because too many two-character words are written the same in Chinese and Japanese (大人, 先生, 魔法).
+- A katakana word of 3 or more characters is picked out even from the middle of a sentence written in Chinese, for example `最低一级的ホワイト译作纯白级`. A katakana spelling matches only at the start of a katakana word in the source: `ホワイト` matches `ホワイトクラス`, but `クラス` does not match `ホワイトクラス`.
+- The names of terms and characters already matched in the chunk do not count by themselves (the glossary and character list bring those in). A longer spelling such as `アリア様` does.
+- A repeated symbol written on its own in the summary, such as `(・・)`, also counts as a source spelling. Korean is handled like Chinese and Japanese.
 
-**Memories without a usable vector (stale after a model upgrade, or new and not yet embedded)**: when a query vector is available, such a memory switches to the keyword fallback weights above only if its raw keyword confidence is at least 0.8. Partial matches keep the semantic-led weights (keyword 0.10 + time decay 0.05) and stay below the minimum relevance threshold.
-
-> Raw cosine below 0.30 provides no semantic evidence. With at least four candidates, medium similarities need to exceed the batch median by 0.08 for full contrast confidence, preventing an entirely irrelevant batch from gaining maximum relevance by rank alone.
+**Without embeddings**: when local embeddings are off, the model is not ready, or you are on a mobile device, memories are recalled by literal evidence only: source spellings, the chapter title, and entity mentions. There is no separate set of weights. When the model is ready but one memory's vector is stale or not built yet, that memory is judged by literal evidence alone while the others still use semantic evidence.
 
 ### Character budget {#book-details-memory-section-17}
 
-Memories are selected in score order within the character budget, default 2000 characters, including the memory heading, IDs, summaries, and line breaks. Records that exceed the remaining budget are skipped; error fallback obeys the same limit. Normal relevance selection omits memories below the configured minimum score (default 0.30).
+The selected memories fill the character budget (default 2000 characters) from most to least relevant. The budget includes the memory heading, IDs, summaries, and line breaks. Memories that exceed the remaining budget are skipped; error fallback obeys the same limit. Normal selection omits memories below the configured minimum relevance (default 0.30).
 
 ### Semantic retrieval {#book-details-memory-section-18}
 
 Turn on "Enable local embeddings" under **Settings → Local embeddings** to generate 384-dimensional vectors. See [Local embeddings](/help/local-embedding).
 
 - Model: `hotchpotch/bekko-embedding-v1-a25m`, about 123M total / 25M active parameters, 100+ languages, full 384-dimensional L2-normalized vectors and mean pooling. Queries and documents both encode raw text.
-- Long summary/content is split into segments up to 1200 characters and robustly aggregated.
+- Long summary/content is split into segments up to 1200 characters; each is embedded separately and the most similar one counts.
 - Download: both backends share the compact default ONNX artifact, about 190 MiB, cached in the browser after first use.
 - Computation is local, without API usage; WebGPU is preferred with WASM fallback.
-- Physical mobile devices (detected by user agent, regardless of window width) disable embeddings but retain keyword/recency selection.
-- Disabled/unavailable embeddings automatically use fallback weights.
+- Physical mobile devices (detected by user agent, regardless of window width) disable embeddings; literal evidence (source spellings, chapter title, entity mentions) still works.
+- With embeddings disabled or unavailable, memories are still recalled by literal evidence; only memories that mean something similar in different words are missed.
 
 ## Search and filters {#book-details-memory-section-19}
 
 ### Hybrid search {#book-details-memory-section-20}
 
-Type a query to rank content and summaries by keywords and semantic similarity when available.
+Type a query to rank memories (content and summaries) by relevance, best first. Relevance is the stronger of semantic confidence (when semantic retrieval is on) and the literal overlap between the query and the memory text.
+
+**Literal overlap**: the query is split into character pairs (Chinese, Japanese, Korean) or words (other scripts), and rarer terms weigh more. The score is the weight of the terms found in the memory divided by the weight of all query terms; a hit in the summary counts fully, one only in the content counts 0.6. Searching for a source spelling directly also uses the source-spelling rule above.
+
+By default the search returns every memory at or above the minimum relevance, up to the result limit, instead of only those close to the top score.
 
 ### Filters {#book-details-memory-section-21}
 
@@ -153,19 +157,19 @@ Type a query to rank content and summaries by keywords and semantic similarity w
 ### Automatic injection {#book-details-memory-section-23}
 
 1. Extract relevant terms/characters from the current passage.
-2. Score semantic, keyword, and recency evidence.
-3. Select within the character budget.
+2. Compute relevance for each memory: the stronger of semantic evidence and literal evidence (source spelling, chapter title, entity mention).
+3. Keep up to 8 memories at or above the threshold, then fill the character budget.
 4. Add relevant memories to the translation prompt.
 
 ### Preview {#book-details-memory-section-24}
 
-Reference memories in the book toolbar previews current-chapter choices and score components. It refreshes when the chapter changes.
+Reference memories in the book toolbar previews current-chapter choices and each memory's relevance. Hover over a score to see what it rests on: semantic confidence (with the raw cosine), literal match, the matched source spelling if any ("The source contains …"), and relevance as the stronger of the two. Translations saved before this change still show the earlier three-part weighted table. The preview refreshes when the chapter changes.
 
 Preview does not update access times, book revisions, or execution score records. On scoring failure, preview and injection both fall back to the latest 15 memories. Only real injection publishes execution scores, keeping previews from interfering with running tasks.
 
 ### AI search {#book-details-memory-section-25}
 
-`search_memories` accepts natural-language queries and uses the same hybrid approach.
+`search_memories` accepts natural-language queries and computes relevance the same way as the panel search: the stronger of semantic confidence and literal overlap.
 
 ## Recommended practices {#book-details-memory-section-26}
 
@@ -186,8 +190,8 @@ After each volume, remove obsolete records, add new facts, merge duplicates, cor
 
 ### Coordinate with other records {#book-details-memory-section-30}
 
-- Terms provide name translations and keyword evidence; memories explain meaning/background.
-- Characters provide names/aliases and basic details; memories record important experiences.
+- Terms provide name translations, and a memory that mentions a term occurring in the chunk gains entity-mention evidence; memories explain meaning/background.
+- Characters provide names/aliases and basic details, which count as entity mentions in the same way; memories record important experiences.
 - Basic data belongs in Terms/Characters, plot/background in Memories, and translation conventions in Terms/Memories.
 
 ## Frequently asked questions {#book-details-memory-section-31}

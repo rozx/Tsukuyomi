@@ -101,7 +101,7 @@ Two full-screen views:
 >
 > Translation settings are in the reader gear sheet's Book settings tab. Check updates opens `/books/:id/settings/update` full-screen from the book overview.
 >
-> A desktop browser resized to this layout can still view and backfill vectors in the task center's "Background · Embeddings" section when local embeddings are enabled. Physical mobile devices still disable embeddings; keyword/recency memory selection remains, while `query_chapter` is unavailable.
+> A desktop browser resized to this layout can still view and backfill vectors in the task center's "Background · Embeddings" section when local embeddings are enabled. Physical mobile devices still disable embeddings; memories are recalled by literal evidence only (source spellings, chapter title, terms and characters), while `query_chapter` is unavailable.
 
 ---
 

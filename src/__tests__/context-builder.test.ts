@@ -12,6 +12,7 @@ import {
 import { MemoryService } from 'src/services/memory-service';
 import { EmbeddingService } from 'src/services/embedding-service';
 import { MEMORY_EMBEDDING_VERSION } from 'src/utils/memory-embedding-lookup';
+import { RECALL_QUERY_MAX_SEGMENTS } from 'src/utils/embedding-text-segments';
 import type { Memory } from 'src/models/memory';
 import type { Terminology, CharacterSetting } from 'src/models/novel';
 import { useSettingsStore } from '../stores/settings';
@@ -81,8 +82,10 @@ describe('context-builder - getRelatedMemoriesForChunk (打分路径)', () => {
 
   test('高关键词覆盖的记忆被选中，弱匹配不用于凑数', async () => {
     const memories = [
+      // 只在正文里顺带提到本块的角色：不算关于他的记忆
       makeMemory('low', {
-        summary: '小明的普通日常',
+        summary: '普通的日常',
+        content: '放学路上遇到了小明。',
         lastAccessedAt: Date.now() - 3600_000,
       }),
       makeMemory('high', {
@@ -208,7 +211,7 @@ describe('context-builder - getRelatedMemoriesForChunk (打分路径)', () => {
     expect(typeof breakdowns!['m1']!.recency).toBe('number');
   });
 
-  test('长章节按较短段落分批嵌入,并保留后段的语义命中', async () => {
+  test('长章节切成小段分批嵌入,并保留后段的语义命中', async () => {
     const memories = [
       makeMemory('first', {
         embeddings: [[1, 0, 0]],
@@ -243,9 +246,8 @@ describe('context-builder - getRelatedMemoriesForChunk (打分路径)', () => {
     const embeddedSegments = embeddedBatches.flat();
 
     expect(embeddedSegments.length).toBeGreaterThan(1);
-    expect(embeddedSegments.length).toBeLessThanOrEqual(12);
-    expect(embeddedSegments.every((segment) => segment.length <= 1200)).toBe(true);
-    expect(embeddedBatches.every((batch) => batch.length <= 4)).toBe(true);
+    expect(embeddedSegments.length).toBeLessThanOrEqual(RECALL_QUERY_MAX_SEGMENTS);
+    expect(embeddedBatches.every((batch) => batch.length <= 8)).toBe(true);
     expect(embedSpy).not.toHaveBeenCalled();
     expect(result.memories.map((memory) => memory.id)).toContain('later');
   });
@@ -304,18 +306,17 @@ describe('context-builder - getRelatedMemoriesForChunk (打分路径)', () => {
   });
 
   test('字符预算控制:超出预算的记忆不被选中', async () => {
-    const memories = Array.from({ length: 30 }, (_, i) =>
-      makeMemory(`m${i}`, {
-        summary: `小明和明くん的魔法${'x'.repeat(85)}`,
-        lastAccessedAt: Date.now(),
-      }),
+    useSettingsStore().settings.memoryInjection!.charBudget = 300;
+    // 四条都是原文写法命中的翻译约定，每条摘要约 100 字：预算只放得下两条
+    const memories = ['合言葉', '魔導列車', '朗報', '速報'].map((phrase, index) =>
+      makeMemory(`m${index}`, { summary: `${phrase} 的译法 ${'x'.repeat(85)}` }),
     );
     spyOn(MemoryService, 'getAllBookMemories').mockResolvedValue(memories);
     spyOn(EmbeddingService, 'isReady').mockReturnValue(false);
 
     const result = await getRelatedMemoriesForChunk(
       'book-1',
-      '小明使用魔法',
+      '【朗報・速報】合言葉は魔導列車。',
       50,
       undefined,
       terms,
@@ -323,8 +324,8 @@ describe('context-builder - getRelatedMemoriesForChunk (打分路径)', () => {
     );
 
     const matchCount = (result.match(/\[m\d+\]/g) || []).length;
-    expect(matchCount).toBeLessThan(30);
-    expect(matchCount).toBeGreaterThan(0);
+    expect(matchCount).toBe(2);
+    expect(result.length).toBeLessThanOrEqual(300);
   });
 });
 

@@ -237,15 +237,28 @@ export interface Paragraph {
  * 记忆打分详情
  * 记录注入记忆时每个信号的原始值、加权值与总分，用于 UI 的评分详情 tooltip
  */
+/**
+ * 一条记忆被带出时的打分明细。
+ *
+ * version 2（按证据取最强）：total = max(semantic, keyword)，两项都是 [0, 1] 的置信度，
+ * recency 只用于同分排序。没有 version 的旧记录是三信号加权相加的结果，
+ * semanticWeighted / keywordWeighted / recencyWeighted 是各自乘权重后的分量。
+ */
 export interface ScoreBreakdown {
-  scoringMode?: 'semantic' | 'fallback'; // 旧记录可能没有该字段
-  semantic: number; // 单条评分为原始相似度；批量评分为置信度校准后的 dense 信号
-  keyword: number; // 原始关键词命中比例 ∈ [0, 1]
-  recency: number; // 原始时间衰减因子 ∈ [0, 1]
-  semanticWeighted: number; // semantic × 权重
-  keywordWeighted: number; // keyword × 权重
-  recencyWeighted: number; // recency × 当前模式权重
-  total: number; // 三信号融合分
+  version?: 2;
+  /** semantic：用了语义向量；fallback：这条记忆只按字面证据打分。旧记录可能没有该字段 */
+  scoringMode?: 'semantic' | 'fallback';
+  semantic: number; // 语义置信度 ∈ [0, 1]
+  keyword: number; // 字面证据置信度 ∈ [0, 1]（原文写法、条目命中、搜索关键词取最强）
+  recency: number; // 时间衰减因子 ∈ [0, 1]
+  semanticWeighted: number;
+  keywordWeighted: number;
+  recencyWeighted: number;
+  total: number; // 相关度
+  /** 与原文的最大余弦相似度（校准前） */
+  similarity?: number;
+  /** 命中的原文写法：记忆里单独写出、又出现在原文里的那个词 */
+  matchedPhrase?: string;
 }
 
 export interface Translation {

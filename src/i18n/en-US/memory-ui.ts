@@ -110,6 +110,12 @@ export default {
     keywords: 'Keywords',
     timeDecay: 'Time decay',
     relevance: 'Relevance',
+    evidence: 'Evidence',
+    confidence: 'Confidence',
+    literalEvidence: 'Literal match',
+    cosineSimilarity: 'cosine {value}',
+    matchedPhrase: 'The source contains "{phrase}"',
+    strongestEvidence: 'Relevance is the stronger of the two',
     viewDetail: 'View details',
   },
 };

@@ -1782,6 +1782,67 @@ describe('AgentMcp translation tools', () => {
     expect(bytes(bounded)).toBeLessThanOrEqual(9000);
   });
 
+  it('get_translation_chunk 章末只会剩下几段零头时宁可略微超出字节预算（最多 12%），不留一个三五段的尾块', async () => {
+    const base = createTestBook();
+    const bookWith = (count: number, length: number) =>
+      createTestBook({
+        translationInstructions: '',
+        volumes: [
+          {
+            ...base.volumes![0]!,
+            chapters: [
+              {
+                ...base.volumes![0]!.chapters![0]!,
+                translationInstructions: '',
+                content: Array.from({ length: count }, (_, i) => ({
+                  id: `t${String(i).padStart(7, '0')}`,
+                  text: 'あ'.repeat(length),
+                  selectedTranslationId: '',
+                  translations: [],
+                })),
+              },
+            ],
+          },
+        ],
+      });
+    const kernel = createAgentMcpKernel({ tools: agentMcpTranslationTools });
+    const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value)).length;
+    const fetchChunk = async (count: number, length: number) => {
+      await useBooksStore().deleteBook(base.id);
+      await useBooksStore().addBook(bookWith(count, length));
+      const res = await kernel.callTool(
+        'get_translation_chunk',
+        { book_id: base.id, chapter_id: 'ch-1' },
+        { channel: 'desktop-mcp' },
+      );
+      expect(res.isError, res.text).toBe(false);
+      return res.data as { paragraphs: unknown[]; has_more: boolean };
+    };
+
+    // 60 段已经贴近 9000 字节，后面只剩 6 段：并入后超出 5% 但不到 12%，仍然并入
+    const tail = await fetchChunk(66, 33);
+    expect(tail.paragraphs).toHaveLength(66);
+    expect(tail.has_more).toBe(false);
+    expect(bytes(tail)).toBeGreaterThan(9450);
+    expect(bytes(tail)).toBeLessThanOrEqual(10080);
+
+    // 按字节裁短后只会剩 6 段（63 段里装得下 57 段）：同样整章一次给完
+    const cut = await fetchChunk(63, 36);
+    expect(cut.paragraphs).toHaveLength(63);
+    expect(cut.has_more).toBe(false);
+    expect(bytes(cut)).toBeLessThanOrEqual(10080);
+
+    // 剩下的不止几段时照常按预算裁短
+    const many = await fetchChunk(72, 36);
+    expect(many.has_more).toBe(true);
+    expect(bytes(many)).toBeLessThanOrEqual(9000);
+
+    // 零头再少，超出 12% 也不并入
+    const heavy = await fetchChunk(62, 45);
+    expect(heavy.has_more).toBe(true);
+    expect(bytes(heavy)).toBeLessThanOrEqual(9000);
+  });
+
   it('get_translation_chunk 里极短的段落（不计标点不超过 8 个字）按半段计入段数上限，弹幕式的短行不会拆成很多块', async () => {
     const base = createTestBook();
     const bookWith = (texts: string[]) =>

@@ -18,13 +18,14 @@ vi.mock('src/services/memory-scoring', async (importOriginal) => {
       memories.map((memory) => {
         const score = scoreBySummary.get(memory.summary) ?? { total: 0, semantic: 0, keyword: 0 };
         const breakdown: ScoreBreakdown = {
+          version: 2,
           scoringMode: 'semantic',
           semantic: score.semantic,
           keyword: score.keyword,
           recency: 1,
-          semanticWeighted: score.semantic * 0.85,
-          keywordWeighted: score.keyword * 0.1,
-          recencyWeighted: 0.05,
+          semanticWeighted: score.semantic,
+          keywordWeighted: score.keyword,
+          recencyWeighted: 0,
           total: score.total,
         };
         return { memory, breakdown };
@@ -57,9 +58,14 @@ describe('MemoryService.searchMemoriesWithScores 的两种取舍方式', () => {
     vi.restoreAllMocks();
   });
 
-  it('默认方式与翻译注入一致：只保留分数紧贴最高分的条目', async () => {
+  it('默认方式与翻译注入一致：相关度达到阈值的都返回，从高到低', async () => {
     const scored = await MemoryService.searchMemoriesWithScores(BOOK_ID, '任意查询', 8, 'zh-CN');
-    expect(scored.map((item) => item.memory.summary)).toEqual(['最相关']);
+    expect(scored.map((item) => item.memory.summary)).toEqual(['最相关', '比较相关', '有点相关']);
+  });
+
+  it('默认方式遵守条数上限', async () => {
+    const scored = await MemoryService.searchMemoriesWithScores(BOOK_ID, '任意查询', 2, 'zh-CN');
+    expect(scored.map((item) => item.memory.summary)).toEqual(['最相关', '比较相关']);
   });
 
   it('排序方式：有任何命中的都按分数从高到低返回，不套用注入阈值，只去掉完全无关的', async () => {

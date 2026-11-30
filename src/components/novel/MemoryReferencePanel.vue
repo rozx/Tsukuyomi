@@ -6,8 +6,9 @@ import { ref, computed } from 'vue';
 import Button from 'primevue/button';
 import Panel from 'primevue/panel';
 import type { ScoreBreakdown } from 'src/models/novel';
-import { FALLBACK_WEIGHTS, SCORING_WEIGHTS } from 'src/services/memory-scoring';
 import type { MemoryReference } from './memory-reference-types';
+import MemoryScoreEvidence from './memory-reference/MemoryScoreEvidence.vue';
+import MemoryScoreLegacyTable from './memory-reference/MemoryScoreLegacyTable.vue';
 import { formatRelativeTimeWithFallback } from 'src/utils/format';
 const { t, locale } = useI18n();
 
@@ -58,22 +59,6 @@ function viewMemory(memoryId: string) {
 // 获取记忆的打分详情
 function getBreakdown(memoryId: string): ScoreBreakdown | undefined {
   return props.scoreBreakdowns?.[memoryId];
-}
-
-function getSignalWeight(memoryId: string, signal: 'semantic' | 'keyword' | 'recency'): string {
-  const breakdown = getBreakdown(memoryId);
-  if (!breakdown) return '0.00';
-
-  // 旧翻译记录没有 scoringMode；只在展示旧数据时从语义加权值推断。
-  const semanticMode =
-    breakdown.scoringMode === 'semantic' ||
-    (breakdown.scoringMode === undefined && breakdown.semanticWeighted > 0);
-  const weight = semanticMode
-    ? SCORING_WEIGHTS[signal]
-    : signal === 'semantic'
-      ? 0
-      : FALLBACK_WEIGHTS[signal];
-  return weight.toFixed(2);
 }
 
 // 格式化相对时间（≥ 7 天回落到短日期格式）
@@ -167,60 +152,23 @@ function formatRelativeTime(timestamp: number): string {
                 <div
                   class="score-tooltip absolute right-0 bottom-full mb-1 w-64 p-2.5 rounded-lg bg-surface-800 border border-white/15 shadow-lg z-50 text-xs hidden"
                 >
-                  <div class="space-y-1.5">
-                    <!-- 表头 -->
-                    <div
-                      class="flex justify-between text-moon-100/40 pb-1 border-b border-white/10"
-                    >
-                      <span class="w-16">{{ t('memoryUi.signal') }}</span>
-                      <span class="tabular-nums w-9 text-right">{{ t('memoryUi.rawValue') }}</span>
-                      <span class="tabular-nums w-9 text-right">{{ t('memoryUi.weight') }}</span>
-                      <span class="tabular-nums w-10 text-right">{{ t('memoryUi.weighted') }}</span>
-                    </div>
-                    <div class="flex justify-between text-moon-100/70">
-                      <span class="w-16">{{ t('memoryUi.semanticConfidence') }}</span>
-                      <span class="tabular-nums w-9 text-right">
-                        {{ getBreakdown(reference.memoryId)!.semantic.toFixed(2) }}
-                      </span>
-                      <span class="tabular-nums w-9 text-right text-moon-100/40">
-                        ×{{ getSignalWeight(reference.memoryId, 'semantic') }}
-                      </span>
-                      <span class="tabular-nums w-10 text-right">
-                        {{ getBreakdown(reference.memoryId)!.semanticWeighted.toFixed(2) }}
-                      </span>
-                    </div>
-                    <div class="flex justify-between text-moon-100/70">
-                      <span class="w-16">{{ t('memoryUi.keywords') }}</span>
-                      <span class="tabular-nums w-9 text-right">
-                        {{ getBreakdown(reference.memoryId)!.keyword.toFixed(2) }}
-                      </span>
-                      <span class="tabular-nums w-9 text-right text-moon-100/40">
-                        ×{{ getSignalWeight(reference.memoryId, 'keyword') }}
-                      </span>
-                      <span class="tabular-nums w-10 text-right">
-                        {{ getBreakdown(reference.memoryId)!.keywordWeighted.toFixed(2) }}
-                      </span>
-                    </div>
-                    <div class="flex justify-between text-moon-100/70">
-                      <span class="w-16">{{ t('memoryUi.timeDecay') }}</span>
-                      <span class="tabular-nums w-9 text-right">
-                        {{ getBreakdown(reference.memoryId)!.recency.toFixed(2) }}
-                      </span>
-                      <span class="tabular-nums w-9 text-right text-moon-100/40">
-                        ×{{ getSignalWeight(reference.memoryId, 'recency') }}
-                      </span>
-                      <span class="tabular-nums w-10 text-right">
-                        {{ getBreakdown(reference.memoryId)!.recencyWeighted.toFixed(2) }}
-                      </span>
-                    </div>
-                    <div
-                      class="pt-1.5 mt-1 border-t border-white/10 flex justify-between font-medium text-moon-100/90"
-                    >
-                      <span>{{ t('memoryUi.relevance') }}</span>
-                      <span class="tabular-nums">
-                        {{ getBreakdown(reference.memoryId)!.total.toFixed(2) }}
-                      </span>
-                    </div>
+                  <MemoryScoreEvidence
+                    v-if="getBreakdown(reference.memoryId)!.version === 2"
+                    :breakdown="getBreakdown(reference.memoryId)!"
+                  />
+                  <MemoryScoreLegacyTable v-else :breakdown="getBreakdown(reference.memoryId)!" />
+                  <div
+                    class="pt-1.5 mt-1.5 border-t border-white/10 flex justify-between font-medium text-moon-100/90"
+                    :title="
+                      getBreakdown(reference.memoryId)!.version === 2
+                        ? t('memoryUi.strongestEvidence')
+                        : undefined
+                    "
+                  >
+                    <span>{{ t('memoryUi.relevance') }}</span>
+                    <span class="tabular-nums">
+                      {{ getBreakdown(reference.memoryId)!.total.toFixed(2) }}
+                    </span>
                   </div>
                 </div>
               </div>

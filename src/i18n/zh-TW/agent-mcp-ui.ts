@@ -117,7 +117,7 @@ export default {
       workflowsNote: '下面是每類任務的步驟，照著執行即可。',
       wfTranslateTitle: '翻譯一章',
       wfTranslate1:
-        '呼叫 get_translation_chunk，傳入 chapter_id，mode 設為 "untranslated"。一塊最多 60 段（不計標點不超過 8 個字的短行算半段）、約 4000 字原文，整個回應不超過約 9000 位元組（可用 max_paragraphs、chunk_size、max_response_bytes 調整），正好一次譯完、一次提交；續取同一章的後續塊時加上 compact: true，省略第一塊已給過的資訊和為空的清單。下一章的第一塊也可以用 compact: true。',
+        '呼叫 get_translation_chunk，傳入 chapter_id，mode 設為 "untranslated"。一塊最多 60 段（不計標點不超過 8 個字的短行算半段）、約 4000 字原文，整個回應不超過約 9000 位元組（可用 max_paragraphs、chunk_size、max_response_bytes 調整）；續取同一章的後續塊時加上 compact: true，省略第一塊已給過的資訊和空清單。下一章的第一塊也可用；它不帶設定說明，新角色多的新章別用。',
       wfTranslate2:
         '回傳的 paragraphs 是待翻譯段落（含 id 與原文）；context_before 是本章前文已有的譯文，用來銜接語氣；本章還沒有譯文時改看 previous_chapter_tail，它是上一章末尾的原文與譯文，標點習慣和章末固定用語要與它保持一致；style_hints（只在第一塊）統計了前文譯文的引號、破折號、刪節號、對白句末句號、數字與空格的寫法，特殊指令沒有規定時照多數的寫法；recent_chapter_titles 是最近幾章的標題原文與譯名，新章節的標題格式要與它們一致。matched_terms、matched_characters 是這一塊命中的術語和角色；possible_terms、possible_characters 是原文寫法略有出入的近似命中（text_in_source 是原文裡的寫法），可能是原文的錯字或異寫，確認是同一個詞後再使用。repeated_passages 列出本塊裡與前文同文的段落（本章前文或之前 30 章裡原文完全相同、已有譯文）和當時的譯法：回憶、首尾呼應的句子沿用它，語境不同時再調整；更早的章節和只是相近的句子不會列出，遇到前後篇、回憶、複述前文的段落時用 search_paragraphs 查前文的譯法。memories 是相關記憶，special_instructions 是特殊指令，target_language 是目標語言。',
       wfTranslate3:
@@ -161,7 +161,7 @@ export default {
       wfWorld2:
         '遇到作品特有的新術語或新角色時，用 upsert_terms、upsert_characters 記錄下來，之後全書沿用。無歧義的日常詞不建術語；有多種常見譯法、需要全書統一的詞（職業、魔物類別、設定高頻詞，如魔道具、アンデッド）要建，依塊帶出；人名放角色表，不放術語表；建角色前先確認它不是既有角色的別名。更新時只傳 id（或名稱）和要改的欄位，省略的欄位保留原值；給角色補別名用 append_aliases，不會覆蓋既有的別名。',
       wfWorld3:
-        '可重複使用的翻譯決定（稱呼怎麼譯、某個詞固定怎麼譯、文風偏好、固定用語）用 upsert_memory 記下，取翻譯塊時會依相關度自動帶出；劇情、背景和世界觀不要寫進記憶。需要查找時用 search_memories，結果依相關度排序並帶有分數。',
+        '可重複使用的翻譯決定（稱呼、固定譯法、文風、固定用語）用 upsert_memory 記下，取翻譯塊時依相關度自動帶出；單獨寫出原文寫法的（如「ヴァシリ殿 → 瓦西里閣下」），原文出現即帶出。劇情、背景和世界觀不要寫進記憶。查找用 search_memories，結果依相關度排序並帶分數。',
       wfWorld4:
         '每章都要遵守的全書規範（標題格式、標點約定、敘事文風）和使用者的長期要求，用 update_special_instructions 寫成特殊指令（mode 用 append）：特殊指令每次取翻譯塊都會帶上，記憶只依相關度帶出，可能取不到。',
       wfWorld5:

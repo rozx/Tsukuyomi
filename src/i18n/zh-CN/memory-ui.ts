@@ -109,6 +109,12 @@ export default {
     keywords: '关键词',
     timeDecay: '时间衰减',
     relevance: '相关度',
+    evidence: '证据',
+    confidence: '置信度',
+    literalEvidence: '字面证据',
+    cosineSimilarity: '余弦 {value}',
+    matchedPhrase: '原文里出现了「{phrase}」',
+    strongestEvidence: '相关度取较强的一项',
     viewDetail: '查看详情',
   },
 };

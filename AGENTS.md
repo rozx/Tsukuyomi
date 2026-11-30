@@ -129,7 +129,7 @@ src/
 └── __tests__/     # 测试文件 (70+ 测试文件)
 ```
 
-**核心 Services**: `book-service`, `chapter-service`, `chapter-content-service`, `memory-service`, `memory-scoring`, `embedding-service`, `embedding-queue`, `terminology-service`, `sync-data-service`
+**核心 Services**: `book-service`, `chapter-service`, `chapter-content-service`, `memory-service`, `memory-scoring`, `memory-evidence`, `embedding-service`, `embedding-queue`, `terminology-service`, `sync-data-service`
 
 ---
 
@@ -288,9 +288,9 @@ console.error('Failed to load book:', error);
 - **多版本翻译**: 每个 Paragraph 含 `translations: Translation[]`，支持多翻译版本并行
 - **章节懒加载**: 内容存储在独立的 `chapter-contents` IndexedDB store，按需读取
 - **AI 工具循环**: AI 任务通过工具调用循环执行 (function calling)，30+ 工具处理翻译、记忆更新等
-- **记忆注入**: 三信号打分 (语义 0.6 + 关键词 0.3 + 时间衰减 0.1，满分 1.0) 自动选择最相关记忆注入翻译上下文，`memory-scoring.ts` 纯函数实现
+- **记忆注入**: 相关度取语义与字面证据（原文写法、章节标题、术语/角色命中）中较强的一项，时间衰减只在同分时排序；阈值 0.30、每块最多 8 条 + 字符预算。`memory-scoring.ts` + `memory-evidence.ts` 纯函数实现，常量用 `bun run eval:memory` 校准
 - **本地嵌入**: `embedding-service.ts` 为页面端 Worker 接口，`embedding-runtime.ts` 在独立 Worker 内加载 Transformers.js + Bekko a25m（384 维 mean pooling）；`embedding-queue.ts` 异步批量处理，后台限速、查询优先，动态 import 不进主 bundle
-- **记忆搜索**: `search_memories` 工具接收自然语言 query，混合关键词 + 语义检索，复用 `scoreMemory()` 统一评分
+- **记忆搜索**: `search_memories` 工具接收自然语言 query，语义与字面重合取较强的一项，与记忆注入共用 `scoreMemoriesBatch()`
 - **ID 生成**: 书籍用 UUID，其他用 8 位 hex (`generateShortId`)
 - **数据同步**: 基于 manifest 的增量同步。`manifest.json` 为权威索引，记录各条目 SHA-256 哈希；上传/下载按 hash diff 选择性处理。`useSyncExecutor` 用条件 GET（`If-None-Match`）+ 伪 CAS（PATCH 前再验 ETag）检测并发写入。`SyncConfig.lastRemoteETag` / `knownRemoteHashes` 持久化同步状态。Memory / AI 模型 / 封面独立文件存储
 - **IndexedDB**: 使用 `idb` 库操作，`src/utils/indexed-db.ts` 封装了数据库初始化

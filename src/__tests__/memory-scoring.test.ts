@@ -1,31 +1,22 @@
 import { describe, test, expect } from 'bun:test';
 import type { Memory } from 'src/models/memory';
+import type { ScoreBreakdown } from 'src/models/novel';
 import {
-  calculateKeywordHitRatio,
+  calculateMaxSimilarity,
   calculateRecencyFactor,
   calculateSemanticSim,
-  calculateSegmentedSemanticSimilarity,
   calculateQueryKeywordScore,
-  calculateSourcePhraseScore,
-  scoreMemory,
   scoreMemoriesBatch,
   selectByBudget,
-  filterByRelativeRanking,
-  SCORING_WEIGHTS,
-  FALLBACK_WEIGHTS,
-  MAX_TOTAL_SCORE,
+  selectTopRelevant,
   DEFAULT_MIN_SCORE,
-  UNEMBEDDED_FALLBACK_MIN_KEYWORD,
+  PHRASE_ONLY_CAP,
+  SEMANTIC_CALIBRATION,
 } from 'src/services/memory-scoring';
 import type { ScoredMemory } from 'src/services/memory-scoring';
 
-// 部分测试只关心"绝对阈值 / 预算 / hardCap"这一层,不测相对排名收缩。
-// 用这两个参数关掉默认的 top-K + delta 收缩,避免 test fixture 的大幅分差
-// 被相对窗口过滤掉。新行为由专门的 describe 块覆盖。
-const LOOSE_TOPK = 999;
-const LOOSE_DELTA = 999;
-
 const MS_PER_DAY = 24 * 60 * 60 * 1000;
+const MODEL = 'test-model';
 
 function makeMemory(overrides: Partial<Memory> = {}): Memory {
   const mem: Memory = {
@@ -41,49 +32,17 @@ function makeMemory(overrides: Partial<Memory> = {}): Memory {
   return mem;
 }
 
-describe('memory-scoring - calculateKeywordHitRatio', () => {
-  test('空实体集合返回 0', () => {
-    const memory = makeMemory({ summary: '主角叫小明', content: '他是一名学生' });
-    expect(calculateKeywordHitRatio(memory, [])).toBe(0);
-  });
+/** 与查询向量 QUERY 的余弦相似度正好是 similarity 的单位向量 */
+const QUERY = [1, 0];
+const vec = (similarity: number) => [similarity, Math.sqrt(1 - similarity * similarity)];
+const embedded = (id: string, similarity: number, overrides: Partial<Memory> = {}) =>
+  makeMemory({ id, embeddings: [vec(similarity)], embeddingModel: MODEL, ...overrides });
 
-  test('全部命中时返回 1', () => {
-    const memory = makeMemory({
-      summary: '小明和小红在学校',
-      content: '',
-    });
-    const ratio = calculateKeywordHitRatio(memory, [{ name: '小明' }, { name: '小红' }]);
-    expect(ratio).toBe(1);
-  });
-
-  test('部分命中返回正确比例', () => {
-    const memory = makeMemory({
-      summary: '小明在学校',
-      content: '他很努力',
-    });
-    const ratio = calculateKeywordHitRatio(memory, [
-      { name: '小明' },
-      { name: '小红' },
-      { name: '小刚' },
-    ]);
-    expect(ratio).toBeCloseTo(1 / 3, 5);
-  });
-
-  test('跨 summary 与 content 的命中也算', () => {
-    const memory = makeMemory({
-      summary: '小明是学生',
-      content: '他认识小红',
-    });
-    const ratio = calculateKeywordHitRatio(memory, [{ name: '小明' }, { name: '小红' }]);
-    expect(ratio).toBe(1);
-  });
-
-  test('空名称会被跳过,但仍计入分母', () => {
-    const memory = makeMemory({ summary: '小明' });
-    const ratio = calculateKeywordHitRatio(memory, [{ name: '小明' }, { name: '  ' }]);
-    expect(ratio).toBe(0.5);
-  });
-});
+function breakdownOf(scored: ScoredMemory[], id: string): ScoreBreakdown {
+  const found = scored.find((item) => item.memory.id === id);
+  if (!found) throw new Error(`memory ${id} not scored`);
+  return found.breakdown;
+}
 
 describe('memory-scoring - calculateRecencyFactor', () => {
   test('刚刚访问过的记忆接近 1', () => {
@@ -152,812 +111,433 @@ describe('memory-scoring - calculateSemanticSim', () => {
   });
 });
 
-describe('memory-scoring - 多分段语义聚合', () => {
-  test('持续匹配的多个分段应胜过单个偶然高匹配分段', () => {
-    const query = [[1, 0]];
-    const isolatedHit = [
-      [1, 0],
-      [0, 1],
-    ];
-    const consistentHit = [
-      [0.9, Math.sqrt(1 - 0.9 ** 2)],
-      [0.9, Math.sqrt(1 - 0.9 ** 2)],
-    ];
-
-    expect(calculateSegmentedSemanticSimilarity(consistentHit, query)).toBeGreaterThan(
-      calculateSegmentedSemanticSimilarity(isolatedHit, query),
-    );
+describe('memory-scoring - calculateMaxSimilarity', () => {
+  test('取查询分段与记忆分段两两之间最高的相似度', () => {
+    const similarity = calculateMaxSimilarity([vec(0.2), vec(0.7)], [QUERY, [-1, 0]]);
+    expect(similarity).toBeCloseTo(0.7, 5);
   });
 
-  test('摘要向量精准命中时不被无关正文分段稀释', () => {
-    const memoryEmbeddings = [
-      [1, 0],
-      [0, 1],
-      [0, 1],
-    ];
-
-    expect(calculateSegmentedSemanticSimilarity(memoryEmbeddings, [[1, 0]], true)).toBeCloseTo(
-      1,
-      5,
-    );
+  test('任一边没有向量时为 0', () => {
+    expect(calculateMaxSimilarity([], [QUERY])).toBe(0);
+    expect(calculateMaxSimilarity([vec(0.5)], [])).toBe(0);
   });
 });
 
-describe('memory-scoring - scoreMemory', () => {
-  test('语义与关键词加权返回正确总分，并保留时间展示值', () => {
-    const now = 1_000_000_000;
-    const memory = makeMemory({
-      summary: '小明是学生',
-      content: '',
-      embeddings: [[1, 0]],
-      lastAccessedAt: now,
-    });
-    const breakdown = scoreMemory(memory, {
-      chunkEntities: [{ name: '小明' }],
-      chunkEmbedding: [1, 0],
-      now,
-    });
-
-    expect(breakdown.semantic).toBeCloseTo(1, 5);
-    expect(breakdown.keyword).toBeCloseTo(1, 5);
-    expect(breakdown.recency).toBeCloseTo(1, 5);
-    expect(breakdown.semanticWeighted).toBeCloseTo(SCORING_WEIGHTS.semantic, 5);
-    expect(breakdown.keywordWeighted).toBeCloseTo(SCORING_WEIGHTS.keyword, 5);
-    expect(breakdown.recencyWeighted).toBeCloseTo(SCORING_WEIGHTS.recency, 5);
-    expect(breakdown.total).toBeCloseTo(MAX_TOTAL_SCORE, 5);
-  });
-
-  test('查询 embedding 可用但记忆缺向量且关键词只部分命中时不提升辅助信号权重', () => {
-    const now = 1_000_000_000;
-    const memory = makeMemory({
-      summary: '小明',
-      lastAccessedAt: now,
-    });
-    const breakdown = scoreMemory(memory, {
-      chunkEntities: [{ name: '小明' }, { name: '小红' }],
-      chunkEmbedding: [1, 0],
-      now,
-    });
-
-    // 关键词置信度不足时不能切回 fallback 抬高辅助信号，仍按语义模式小权重计分。
-    expect(breakdown.scoringMode).toBe('semantic');
-    expect(breakdown.semantic).toBe(0);
-    expect(breakdown.keyword).toBeCloseTo(0.5, 5);
-    expect(breakdown.keyword).toBeLessThan(UNEMBEDDED_FALLBACK_MIN_KEYWORD);
-    expect(breakdown.keywordWeighted).toBeCloseTo(0.5 * SCORING_WEIGHTS.keyword, 5);
-    expect(breakdown.recencyWeighted).toBeCloseTo(SCORING_WEIGHTS.recency, 5);
-    expect(breakdown.total).toBeLessThan(DEFAULT_MIN_SCORE);
-  });
-
-  test('查询 embedding 可用但记忆缺向量且关键词强命中时按 fallback 权重计分', () => {
-    const now = 1_000_000_000;
-    const memory = makeMemory({
-      summary: '小明',
-      lastAccessedAt: now,
-    });
-    const breakdown = scoreMemory(memory, {
-      chunkEntities: [{ name: '小明' }],
-      chunkEmbedding: [1, 0],
-      now,
-    });
-
-    expect(breakdown.scoringMode).toBe('fallback');
-    expect(breakdown.semantic).toBe(0);
-    expect(breakdown.semanticWeighted).toBe(0);
-    expect(breakdown.keywordWeighted).toBeCloseTo(FALLBACK_WEIGHTS.keyword, 5);
-    expect(breakdown.recencyWeighted).toBeCloseTo(FALLBACK_WEIGHTS.recency, 5);
-    expect(breakdown.total).toBeGreaterThan(DEFAULT_MIN_SCORE);
-  });
-
-  test('版本不匹配的 stale 记忆关键词强命中时同样按 fallback 权重计分', () => {
-    const now = 1_000_000_000;
-    const memory = makeMemory({
-      summary: '小明',
-      embeddings: [[1, 0]],
-      embeddingModel: 'v-old',
-      lastAccessedAt: now,
-    });
-    const breakdown = scoreMemory(memory, {
-      chunkEntities: [{ name: '小明' }],
-      chunkEmbedding: [1, 0],
-      now,
-      expectedModelVersion: 'v-new',
-    });
-
-    expect(breakdown.scoringMode).toBe('fallback');
-    expect(breakdown.semantic).toBe(0);
-    expect(breakdown.total).toBeGreaterThan(DEFAULT_MIN_SCORE);
-  });
-
-  test('旧单向量 embedding 字段不再参与语义评分', () => {
-    const legacyMemory = { ...makeMemory(), embedding: [1, 0] } as Memory & {
-      embedding: number[];
-    };
-
-    const breakdown = scoreMemory(legacyMemory, {
+describe('memory-scoring - scoreMemoriesBatch：语义证据', () => {
+  const now = 1_000 * MS_PER_DAY;
+  const semantic = (
+    memories: Memory[],
+    extra: Partial<Parameters<typeof scoreMemoriesBatch>[1]> = {},
+  ) =>
+    scoreMemoriesBatch(memories, {
       chunkEntities: [],
-      chunkEmbedding: new Float32Array([1, 0]),
-      now: Date.now(),
-    });
-
-    expect(breakdown.semantic).toBe(0);
-    expect(breakdown.semanticWeighted).toBe(0);
-  });
-
-  test('新记忆无向量仍可通过默认阈值', () => {
-    const now = 1_000_000_000;
-    const memory = makeMemory({
-      summary: '小明出场',
-      lastAccessedAt: now,
-    });
-    const breakdown = scoreMemory(memory, {
-      chunkEntities: [{ name: '小明' }],
-      chunkEmbedding: undefined,
+      chunkEmbeddings: [QUERY],
       now,
+      expectedModelVersion: MODEL,
+      ...extra,
     });
-    // 完整关键词命中得 1.0，高于默认阈值。
-    expect(breakdown.total).toBeGreaterThan(DEFAULT_MIN_SCORE);
-  });
 
-  test('没有相关性信号的记忆应低于阈值', () => {
-    const now = 1_000_000_000;
-    const memory = makeMemory({
-      summary: '无关内容',
-      lastAccessedAt: now - 180 * MS_PER_DAY,
-    });
-    const breakdown = scoreMemory(memory, {
-      chunkEntities: [{ name: '小明' }],
-      chunkEmbedding: undefined,
-      now,
-    });
-    expect(breakdown.total).toBeLessThan(DEFAULT_MIN_SCORE);
-  });
-
-  test('关闭 embedding 时访问时间按 fallback 权重参与三信号回退', () => {
-    const now = 1_000_000_000;
-    const recent = scoreMemory(makeMemory({ summary: '小明', lastAccessedAt: now }), {
-      chunkEntities: [{ name: '小明' }],
-      now,
-    });
-    const old = scoreMemory(
-      makeMemory({ summary: '小明', lastAccessedAt: now - 365 * MS_PER_DAY }),
-      { chunkEntities: [{ name: '小明' }], now },
-    );
-
-    expect(recent.recency).toBeGreaterThan(old.recency);
-    expect(recent.recencyWeighted).toBeCloseTo(FALLBACK_WEIGHTS.recency, 5);
-    expect(old.recencyWeighted).toBeLessThan(0.001);
-    expect(recent.total).toBeGreaterThan(old.total);
-  });
-});
-
-describe('memory-scoring - selectByBudget', () => {
-  function scored(id: string, summary: string, total: number): ScoredMemory {
-    return {
-      memory: makeMemory({ id, summary }),
-      breakdown: {
-        semantic: 0,
-        keyword: 0,
-        recency: 0,
-        semanticWeighted: 0,
-        keywordWeighted: 0,
-        recencyWeighted: 0,
-        total,
-      },
-    };
-  }
-
-  test('空候选返回空数组', () => {
-    expect(selectByBudget([])).toEqual([]);
-  });
-
-  test('全部低于阈值返回空数组', () => {
-    const list = [scored('a', 'x', 0.1), scored('b', 'y', 0.2)];
-    expect(selectByBudget(list, 2000, 25, 0.3, LOOSE_TOPK, LOOSE_DELTA)).toEqual([]);
-  });
-
-  test('按分数降序返回', () => {
-    const list = [scored('low', 'aa', 1.0), scored('high', 'bb', 5.0), scored('mid', 'cc', 3.0)];
-    const result = selectByBudget(list, 2000, 25, 0.3, LOOSE_TOPK, LOOSE_DELTA);
-    expect(result.map((m) => m.id)).toEqual(['high', 'mid', 'low']);
-  });
-
-  test('超过字符预算停止填充', () => {
-    const list = [
-      scored('a', 'x'.repeat(60), 5.0),
-      scored('b', 'y'.repeat(60), 4.0),
-      scored('c', 'z'.repeat(60), 3.0),
-    ];
-    // 预算 100,只能装第一条(60),第二条会使总量到 120 超预算
-    const result = selectByBudget(list, 100, 25, 0.3, LOOSE_TOPK, LOOSE_DELTA);
-    expect(result).toHaveLength(1);
-    expect(result[0]?.id).toBe('a');
-  });
-
-  test('超过 hardCap 停止填充', () => {
-    const list = Array.from({ length: 30 }, (_, i) => scored(`m${i}`, 's', 5.0 - i * 0.1));
-    const result = selectByBudget(list, 100_000, 5, 0.3, LOOSE_TOPK, LOOSE_DELTA);
-    expect(result).toHaveLength(5);
-    expect(result.map((m) => m.id)).toEqual(['m0', 'm1', 'm2', 'm3', 'm4']);
-  });
-
-  test('阈值过滤优先于预算/上限', () => {
-    const list = [
-      scored('a', 's', 5.0),
-      scored('b', 's', 0.25), // 低于默认阈值
-      scored('c', 's', 1.0),
-    ];
-    const result = selectByBudget(list, 2000, 25, 0.3, LOOSE_TOPK, LOOSE_DELTA);
-    expect(result.map((m) => m.id)).toEqual(['a', 'c']);
-  });
-
-  test('超预算的首条被跳过，后续可容纳的记忆仍能选入', () => {
-    const list = [scored('big', 'x'.repeat(5000), 5.0), scored('small', '摘要', 4.99)];
-    const result = selectByBudget(list, 100, 25, 0.3, LOOSE_TOPK, LOOSE_DELTA);
-    expect(result.map((memory) => memory.id)).toEqual(['small']);
-  });
-
-  test('默认参数下 top-K + delta 收缩压制"全员高分"', () => {
-    // 模拟向量噪声地板高的场景:所有记忆分数都在 0.6+
-    // 但 top 1 明显高于其它 — 期望只留下靠近 top 的少数几条
-    const list = [
-      scored('a', 's', 0.85),
-      scored('b', 's', 0.82),
-      scored('c', 's', 0.7), // 距 top 0.15 > 默认 delta 0.06
-      scored('d', 's', 0.66),
-      scored('e', 's', 0.6),
-    ];
-    const result = selectByBudget(list);
-    // a、b 在 0.06 窗口内被保留;c、d、e 被挤出
-    expect(result.map((m) => m.id)).toEqual(['a', 'b']);
-  });
-
-  test('默认相对窗口保留同章强匹配并剔除仅语义近似的邻近项', () => {
-    const list = [
-      scored('chapter-primary', 's', 0.396),
-      scored('chapter-secondary', 's', 0.355),
-      scored('same-topic-other-chapter', 's', 0.329),
-    ];
-
-    expect(selectByBudget(list).map((memory) => memory.id)).toEqual([
-      'chapter-primary',
-      'chapter-secondary',
+  test('相似度达到准入线才越过注入阈值，越高相关度越高', () => {
+    const scored = semantic([
+      embedded('strong', SEMANTIC_CALIBRATION.full),
+      embedded('admitted', SEMANTIC_CALIBRATION.admit + 0.02),
+      embedded('weak', SEMANTIC_CALIBRATION.admit - 0.05),
+      embedded('unrelated', 0.1),
     ]);
-  });
-});
-
-describe('memory-scoring - filterByRelativeRanking', () => {
-  function scored(id: string, total: number): ScoredMemory {
-    return {
-      memory: makeMemory({ id }),
-      breakdown: {
-        semantic: 0,
-        keyword: 0,
-        recency: 0,
-        semanticWeighted: 0,
-        keywordWeighted: 0,
-        recencyWeighted: 0,
-        total,
-      },
-    };
-  }
-
-  test('空候选返回空数组', () => {
-    expect(filterByRelativeRanking([])).toEqual([]);
+    expect(breakdownOf(scored, 'strong').total).toBeCloseTo(1, 5);
+    expect(breakdownOf(scored, 'admitted').total).toBeGreaterThanOrEqual(DEFAULT_MIN_SCORE);
+    expect(breakdownOf(scored, 'admitted').total).toBeLessThan(breakdownOf(scored, 'strong').total);
+    expect(breakdownOf(scored, 'weak').total).toBeLessThan(DEFAULT_MIN_SCORE);
+    expect(breakdownOf(scored, 'weak').total).toBeGreaterThan(0);
+    expect(breakdownOf(scored, 'unrelated').total).toBe(0);
+    expect(breakdownOf(scored, 'strong').scoringMode).toBe('semantic');
+    expect(breakdownOf(scored, 'strong').similarity).toBeCloseTo(SEMANTIC_CALIBRATION.full, 5);
   });
 
-  test('top-K 硬上限限制返回数量', () => {
-    const list = Array.from({ length: 20 }, (_, i) => scored(`m${i}`, 5.0 - i * 0.001));
-    // delta 足够大以禁用窗口过滤,仅考察 top-K
-    const result = filterByRelativeRanking(list, 5, 999);
-    expect(result).toHaveLength(5);
-    expect(result.map((s) => s.memory.id)).toEqual(['m0', 'm1', 'm2', 'm3', 'm4']);
+  test('多条记忆同时相关时都能通过：不再只留下相似度最高的一条', () => {
+    const scored = semantic([
+      embedded('a', 0.6),
+      embedded('b', 0.55),
+      embedded('c', 0.5),
+      embedded('d', 0.1),
+    ]);
+    const selected = selectByBudget(scored).map((memory) => memory.id);
+    expect(selected).toEqual(['a', 'b', 'c']);
   });
 
-  test('relativeDelta 窗口剔除远低于 top 的条目', () => {
-    const list = [
-      scored('a', 0.85),
-      scored('b', 0.8), // 距 top 0.05,在 delta=0.08 内
-      scored('c', 0.7), // 距 top 0.15,被剔除
-      scored('d', 0.5),
-    ];
-    const result = filterByRelativeRanking(list, 999, 0.08);
-    expect(result.map((s) => s.memory.id)).toEqual(['a', 'b']);
+  test('整批相似度抱团偏高时，准入线随本批的背景水平上移', () => {
+    // 十条记忆都在 0.44 附近：没有哪条明显高于背景，都不该带出
+    const crowd = Array.from({ length: 10 }, (_, index) => embedded(`crowd-${index}`, 0.44));
+    for (const item of semantic(crowd)) {
+      expect(item.breakdown.total).toBeLessThan(DEFAULT_MIN_SCORE);
+    }
+    // 其中一条明显高于背景时照常通过
+    const scored = semantic([...crowd, embedded('standout', 0.62)]);
+    expect(breakdownOf(scored, 'standout').total).toBeGreaterThanOrEqual(DEFAULT_MIN_SCORE);
   });
 
-  test('所有分数都接近 top 时保留所有(质量均衡)', () => {
-    const list = [scored('a', 0.8), scored('b', 0.79), scored('c', 0.78)];
-    const result = filterByRelativeRanking(list, 999, 0.08);
-    expect(result).toHaveLength(3);
+  test('记忆太少、估不出背景水平时只看绝对准入线', () => {
+    const scored = semantic([embedded('a', 0.44), embedded('b', 0.44), embedded('c', 0.44)]);
+    for (const item of scored) {
+      expect(item.breakdown.total).toBeGreaterThanOrEqual(DEFAULT_MIN_SCORE);
+    }
   });
 
-  test('top-K 与 delta 同时生效:先截 top-K 再在窗口内收缩', () => {
-    const list = [
-      scored('a', 0.9),
-      scored('b', 0.85),
-      scored('c', 0.8), // top-K=3 边界
-      scored('d', 0.79), // 被 top-K 切掉
-    ];
-    // topK=3 先切到 [a,b,c],delta=0.08 窗口内 a(0.90)、b(0.85 在 0.82 以上)、c(0.80 低于 0.82 剔除)
-    const result = filterByRelativeRanking(list, 3, 0.08);
-    expect(result.map((s) => s.memory.id)).toEqual(['a', 'b']);
-  });
-
-  test('不修改输入数组', () => {
-    const list = [scored('a', 0.5), scored('b', 0.9), scored('c', 0.7)];
-    const snapshot = list.map((s) => s.memory.id);
-    filterByRelativeRanking(list);
-    expect(list.map((s) => s.memory.id)).toEqual(snapshot);
-  });
-});
-
-describe('memory-scoring - scoreMemoriesBatch', () => {
-  // 构造一个"抱团"场景:8 条记忆的 embedding 都和 query 极为接近。
-  // 新实现使用 RRF 保留相对顺序，并由 keyword 信号辅助排序，不再整批关闭 semantic。
-  function makeEmbedding(values: number[]): number[] {
-    // L2 归一化
-    let norm = 0;
-    for (const v of values) norm += v * v;
-    norm = Math.sqrt(norm);
-    return values.map((v) => v / (norm || 1));
-  }
-
-  test('余弦抱团时压低 dense 噪声并保留关键词信号', () => {
-    // query 向量固定
-    const query = makeEmbedding([1, 0, 0, 0]);
-    // 8 条 memory 向量都和 query 极其接近(cosine ≈ 1.0,互相差异 <0.001)
-    const tightCluster = [
-      makeEmbedding([1, 0.001, 0, 0]),
-      makeEmbedding([1, 0.002, 0, 0]),
-      makeEmbedding([1, 0.003, 0, 0]),
-      makeEmbedding([1, 0.001, 0.001, 0]),
-      makeEmbedding([1, 0, 0.002, 0]),
-      makeEmbedding([1, 0.001, 0.001, 0.001]),
-      makeEmbedding([1, 0.002, 0.001, 0]),
-      makeEmbedding([1, 0.001, 0.002, 0.001]),
-    ];
-    const memories: Memory[] = tightCluster.map((_, i) =>
-      makeMemory({
-        id: `m${i}`,
-        summary: i === 3 ? '包含关键词小明' : '普通内容',
-        // 最后一条设成很旧
-        lastAccessedAt: i === 7 ? 0 : 1_000_000_000,
-      }),
-    );
-    memories.forEach((m, i) => (m.embeddings = [tightCluster[i]!]));
-
-    const result = scoreMemoriesBatch(memories, {
-      chunkEntities: [{ name: '小明' }],
-      chunkEmbedding: query,
-      now: 1_000_000_000,
-    });
-
-    // raw cosine 抱团时，dense 名次没有足够置信度，不应凭相对第一名获得高分。
-    result.forEach((s) => {
-      expect(s.breakdown.recencyWeighted).toBeLessThanOrEqual(SCORING_WEIGHTS.recency);
-    });
-    expect(Math.max(...result.map((item) => item.breakdown.semantic))).toBeLessThan(0.05);
-
-    // m3 是唯一关键词命中，得到 keyword 排名融合加成。
-    const m3 = result.find((s) => s.memory.id === 'm3')!;
-    expect(m3.breakdown.keywordWeighted).toBeCloseTo(SCORING_WEIGHTS.keyword, 5);
-
-    // m3 应该是排名最高的（有关键词命中）。
-    result.sort((a, b) => b.breakdown.total - a.breakdown.total);
-    expect(result[0]!.memory.id).toBe('m3');
-  });
-
-  test('spread 足够时按 RRF 名次归一化', () => {
-    const query = makeEmbedding([1, 0, 0]);
-    // 3 条 memory:一条高相关、一条中、一条低相关(余弦差距足够大)
-    const high = makeEmbedding([1, 0.1, 0]);
-    const mid = makeEmbedding([0.5, 0.5, 0]);
-    const low = makeEmbedding([0, 1, 0]);
-    const memories: Memory[] = [
-      makeMemory({ id: 'high' }),
-      makeMemory({ id: 'mid' }),
-      makeMemory({ id: 'low' }),
-    ];
-    memories[0]!.embeddings = [high];
-    memories[1]!.embeddings = [mid];
-    memories[2]!.embeddings = [low];
-
-    const result = scoreMemoriesBatch(memories, {
-      chunkEntities: [],
-      chunkEmbedding: query,
-      now: Date.now(),
-    });
-
-    // 语义区分度足够,没有整批降级 — semantic 值应该拉开
-    const resultById = new Map(result.map((s) => [s.memory.id, s]));
-    const highSem = resultById.get('high')!.breakdown.semantic;
-    const lowSem = resultById.get('low')!.breakdown.semantic;
-    expect(highSem).toBeGreaterThan(lowSem + 0.1);
-
-    // 归一化值必须在 [0, 1]
-    result.forEach((s) => {
-      expect(s.breakdown.semantic).toBeGreaterThanOrEqual(0);
-      expect(s.breakdown.semantic).toBeLessThanOrEqual(1);
-    });
-
-    // embedding 模式使用固定权重，不因其他信号缺失而动态放大。
-    result.forEach((s) => {
-      expect(s.breakdown.semanticWeighted).toBeCloseTo(
-        s.breakdown.semantic * SCORING_WEIGHTS.semantic,
-        6,
-      );
-    });
-  });
-
-  test('候选很少时只做绝对置信度校准并保留 dense 排名', () => {
-    const query = makeEmbedding([1, 0, 0]);
-    const memories = [
-      makeMemory({ id: 'best', embeddings: [makeEmbedding([1, 0.02, 0])] }),
-      makeMemory({ id: 'middle', embeddings: [makeEmbedding([1, 0.12, 0])] }),
-      makeMemory({ id: 'last', embeddings: [makeEmbedding([1, 0.2, 0])] }),
-    ];
-
-    const result = scoreMemoriesBatch(memories, {
-      chunkEntities: [],
-      chunkEmbedding: query,
-      now: Date.now(),
-    });
-    const byId = new Map(result.map((item) => [item.memory.id, item.breakdown]));
-
-    expect(byId.get('best')!.semantic).toBeGreaterThan(byId.get('middle')!.semantic);
-    expect(byId.get('middle')!.semantic).toBeGreaterThan(byId.get('last')!.semantic);
-  });
-
-  test('整批只有中等且接近的余弦时不把相对第一名强行抬过注入阈值', () => {
-    const query = makeEmbedding([1, 0]);
-    const similarities = [0.93, 0.928, 0.926, 0.924, 0.922, 0.92, 0.918, 0.916];
-    const memories = similarities.map((similarity, index) =>
-      makeMemory({
-        id: `noise-${index}`,
-        embeddings: [[similarity, Math.sqrt(1 - similarity ** 2)]],
-      }),
-    );
-
-    const scored = scoreMemoriesBatch(memories, {
-      chunkEntities: [],
-      chunkEmbedding: query,
-      now: Date.now(),
-    });
-
-    expect(Math.max(...scored.map((item) => item.breakdown.total))).toBeLessThan(DEFAULT_MIN_SCORE);
-    expect(selectByBudget(scored)).toEqual([]);
-  });
-
-  test('开启 embedding 时语义优先，纯辅助信号不能单独越过注入阈值', () => {
-    const query = makeEmbedding([1, 0]);
-    const memories = [
-      makeMemory({ id: 'semantic', summary: '真正相关', embeddings: [[1, 0]] }),
-      makeMemory({
-        id: 'keyword-only',
-        summary: '516话 对空迎击战 小明',
-        embeddings: [[0, 1]],
-      }),
-      makeMemory({ id: 'background-1', embeddings: [[0, 1]] }),
-      makeMemory({ id: 'background-2', embeddings: [[0, 1]] }),
-    ];
-
-    const scored = scoreMemoriesBatch(memories, {
-      chunkEntities: [{ name: '小明' }],
-      rawQuery: '516话 对空迎击战',
-      chunkEmbedding: query,
-      now: Date.now(),
-    });
-    const byId = new Map(scored.map((item) => [item.memory.id, item.breakdown]));
-
-    expect(byId.get('semantic')!.scoringMode).toBe('semantic');
-    expect(byId.get('keyword-only')!.scoringMode).toBe('semantic');
-    expect(byId.get('semantic')!.total).toBeGreaterThan(DEFAULT_MIN_SCORE);
-    expect(byId.get('keyword-only')!.keyword).toBeCloseTo(1, 5);
-    expect(byId.get('keyword-only')!.total).toBeLessThan(DEFAULT_MIN_SCORE);
-  });
-
-  test('语义候选抱团时，516 的低权重章节信号只校准本章，不扩散到 510', () => {
-    const query = makeEmbedding([1, 0]);
-    const makeVectorAtSimilarity = (similarity: number) =>
-      makeEmbedding([similarity, Math.sqrt(1 - similarity ** 2)]);
-    const memories = [
-      makeMemory({
-        id: 'chapter-516',
-        summary: '516话 对空迎击战',
-        embeddings: [makeVectorAtSimilarity(0.93)],
-      }),
-      ...[0.91, 0.905, 0.9, 0.895, 0.89].map((similarity, index) =>
-        makeMemory({
-          id: `nearby-topic-${index}`,
-          embeddings: [makeVectorAtSimilarity(similarity)],
-        }),
-      ),
-    ];
-    const scoreTarget = (rawQuery: string) =>
-      scoreMemoriesBatch(memories, {
-        chunkEntities: [],
-        rawQuery,
-        chunkEmbedding: query,
-        now: Date.now(),
-      }).find((item) => item.memory.id === 'chapter-516')!.breakdown;
-
-    const chapter516 = scoreTarget('516话 对空迎击战');
-    const chapter510 = scoreTarget('510话 什么都没有改变');
-
-    expect(chapter516.scoringMode).toBe('semantic');
-    expect(chapter516.semanticWeighted).toBeCloseTo(chapter510.semanticWeighted, 6);
-    expect(chapter516.total).toBeGreaterThan(DEFAULT_MIN_SCORE);
-    expect(chapter510.keyword).toBe(0);
-    expect(chapter510.total).toBeLessThan(DEFAULT_MIN_SCORE);
-  });
-
-  test('关闭 embedding 时恢复关键词与时间衰减回退权重', () => {
-    const now = Date.now();
-    const [scored] = scoreMemoriesBatch(
-      [makeMemory({ id: 'fallback', summary: '小明', lastAccessedAt: now })],
-      {
-        chunkEntities: [{ name: '小明' }],
-        now,
-      },
-    );
-
-    expect(FALLBACK_WEIGHTS.keyword).toBeCloseTo(0.75, 5);
-    expect(FALLBACK_WEIGHTS.recency).toBeCloseTo(0.25, 5);
-    expect(scored!.breakdown.scoringMode).toBe('fallback');
-    expect(scored!.breakdown.keywordWeighted).toBeCloseTo(FALLBACK_WEIGHTS.keyword, 5);
-    expect(scored!.breakdown.recencyWeighted).toBeCloseTo(FALLBACK_WEIGHTS.recency, 5);
-    expect(scored!.breakdown.total).toBeCloseTo(1, 5);
-  });
-
-  test('明显高于背景的跨语言中等语义命中可通过注入阈值', () => {
-    const query = makeEmbedding([1, 0]);
-    const memories = [
-      makeMemory({ id: 'cross-language-hit', embeddings: [[0.44, Math.sqrt(1 - 0.44 ** 2)]] }),
-      ...[0.3, 0.28, 0.26, 0.24, 0.22].map((similarity, index) =>
-        makeMemory({
-          id: `background-${index}`,
-          embeddings: [[similarity, Math.sqrt(1 - similarity ** 2)]],
-        }),
-      ),
-    ];
-
-    const scored = scoreMemoriesBatch(memories, {
-      chunkEntities: [],
-      chunkEmbedding: query,
-      now: Date.now(),
-    });
-
-    expect(selectByBudget(scored).map((memory) => memory.id)).toEqual(['cross-language-hit']);
-  });
-
-  test('明显高于背景的强语义命中仍可通过注入阈值', () => {
-    const query = makeEmbedding([1, 0]);
-    const memories = [
-      makeMemory({ id: 'relevant', embeddings: [[0.72, Math.sqrt(1 - 0.72 ** 2)]] }),
-      ...[0.38, 0.36, 0.34, 0.32, 0.3].map((similarity, index) =>
-        makeMemory({
-          id: `background-${index}`,
-          embeddings: [[similarity, Math.sqrt(1 - similarity ** 2)]],
-        }),
-      ),
-    ];
-
-    const scored = scoreMemoriesBatch(memories, {
-      chunkEntities: [],
-      chunkEmbedding: query,
-      now: Date.now(),
-    });
-
-    expect(selectByBudget(scored).map((memory) => memory.id)).toEqual(['relevant']);
-  });
-
-  test('多个查询分段按覆盖率聚合后统一做排名融合', () => {
-    const memories: Memory[] = [
-      makeMemory({ id: 'first' }),
-      makeMemory({ id: 'later' }),
-      makeMemory({ id: 'unrelated' }),
-    ];
-    memories[0]!.embeddings = [makeEmbedding([1, 0, 0])];
-    memories[1]!.embeddings = [makeEmbedding([0, 1, 0])];
-    memories[2]!.embeddings = [makeEmbedding([0, 0, 1])];
-
-    const result = scoreMemoriesBatch(memories, {
-      chunkEntities: [],
-      chunkEmbeddings: [makeEmbedding([1, 0, 0]), makeEmbedding([0, 1, 0])],
-      now: Date.now(),
-    });
-
-    const byId = new Map(result.map((item) => [item.memory.id, item.breakdown]));
-    expect(byId.get('first')!.semantic).toBeCloseTo(byId.get('later')!.semantic, 5);
-    expect(byId.get('first')!.semantic).toBeGreaterThan(byId.get('unrelated')!.semantic + 0.1);
-  });
-
-  test('长记忆的后续分段命中查询时保留强语义信号', () => {
-    const query = makeEmbedding([1, 0, 0]);
-    const memories: Memory[] = [
-      makeMemory({
-        id: 'multi-vector',
-        embeddings: [makeEmbedding([0, 1, 0]), makeEmbedding([1, 0, 0])],
-      }),
-      makeMemory({
-        id: 'partial-match',
-        embeddings: [makeEmbedding([0.6, 0.8, 0])],
-      }),
-      makeMemory({
-        id: 'unrelated',
-        embeddings: [makeEmbedding([0.1, 0.995, 0])],
-      }),
-    ];
-
-    const result = scoreMemoriesBatch(memories, {
-      chunkEntities: [],
-      chunkEmbedding: query,
-      now: Date.now(),
-    });
-
-    const byId = new Map(result.map((item) => [item.memory.id, item.breakdown]));
-    expect(byId.get('multi-vector')!.semantic).toBeGreaterThan(byId.get('partial-match')!.semantic);
-    expect(byId.get('partial-match')!.semantic).toBeGreaterThan(byId.get('unrelated')!.semantic);
-  });
-
-  test('无 chunkEmbedding 时整批 semantic=0,keyword 走 FALLBACK_WEIGHTS', () => {
-    const memories: Memory[] = [
-      makeMemory({ id: 'a', summary: '小明' }),
-      makeMemory({ id: 'b', summary: '小红' }),
-    ];
-    const result = scoreMemoriesBatch(memories, {
-      chunkEntities: [{ name: '小明' }],
-      now: Date.now(),
-    });
-
-    result.forEach((s) => {
-      expect(s.breakdown.semantic).toBe(0);
-      expect(s.breakdown.semanticWeighted).toBe(0);
-    });
-    const a = result.find((s) => s.memory.id === 'a')!;
-    expect(a.breakdown.keywordWeighted).toBeCloseTo(FALLBACK_WEIGHTS.keyword, 5);
-  });
-
-  test('关键词排名融合保留原始命中置信度，不把弱部分匹配抬到接近满分', () => {
-    const memories: Memory[] = [
-      makeMemory({ id: 'exact', summary: '芬恩敬语规则' }),
-      makeMemory({ id: 'partial', summary: '芬恩的其他设定' }),
-    ];
-
-    const result = scoreMemoriesBatch(memories, {
-      chunkEntities: [],
-      rawQuery: '芬恩敬语规则',
-      now: Date.now(),
-    });
-    const byId = new Map(result.map((item) => [item.memory.id, item.breakdown]));
-
-    expect(byId.get('exact')!.keywordWeighted).toBeCloseTo(FALLBACK_WEIGHTS.keyword, 5);
-    expect(byId.get('partial')!.keyword).toBeLessThan(0.5);
-    expect(byId.get('partial')!.keywordWeighted).toBeLessThan(0.5);
-  });
-
-  test('expectedModelVersion 不匹配的 memory 按 per-item 降级', () => {
-    const query = makeEmbedding([1, 0, 0]);
-    const vA = makeEmbedding([1, 0.1, 0]); // 和 query 相似
-    const vB = makeEmbedding([0, 1, 0]); // 不相似
-    const vC = makeEmbedding([1, 0.1, 0.05]); // 相似
-    const memories: Memory[] = [
-      makeMemory({ id: 'a', summary: '', embeddings: [vA], embeddingModel: 'v-new' }),
-      makeMemory({ id: 'b', summary: '', embeddings: [vB], embeddingModel: 'v-new' }),
-      // c 版本不匹配 → semantic 退化,但别人可以用
-      makeMemory({ id: 'c', summary: '小明', embeddings: [vC], embeddingModel: 'v-old' }),
-    ];
-
-    const result = scoreMemoriesBatch(memories, {
-      chunkEntities: [{ name: '小明' }],
-      chunkEmbedding: query,
-      now: Date.now(),
-      expectedModelVersion: 'v-new',
-    });
-
-    const byId = new Map(result.map((s) => [s.memory.id, s]));
-    // c 没有可用向量且关键词完整命中 → 逐条降级为 fallback 权重，重建前仍可被召回。
-    expect(byId.get('c')!.breakdown.semantic).toBe(0);
-    expect(byId.get('c')!.breakdown.scoringMode).toBe('fallback');
-    expect(byId.get('c')!.breakdown.keywordWeighted).toBeCloseTo(FALLBACK_WEIGHTS.keyword, 5);
-    // a、b 有可用向量，仍按语义优先权重计分。
-    expect(byId.get('a')!.breakdown.semantic).toBeGreaterThan(0);
-    expect(byId.get('a')!.breakdown.scoringMode).toBe('semantic');
-    expect(byId.get('b')!.breakdown.scoringMode).toBe('semantic');
-  });
-
-  test('缺向量记忆关键词只部分命中时不降级，达不到注入阈值', () => {
-    const now = Date.now();
-    const memories: Memory[] = [
-      makeMemory({ id: 'embedded', summary: '无关', embeddings: [makeEmbedding([0, 1, 0])] }),
-      makeMemory({ id: 'pending', summary: '小明', lastAccessedAt: now }),
-    ];
-
-    const result = scoreMemoriesBatch(memories, {
-      chunkEntities: [{ name: '小明' }, { name: '小红' }],
-      chunkEmbedding: makeEmbedding([1, 0, 0]),
-      now,
-    });
-    const pending = result.find((s) => s.memory.id === 'pending')!.breakdown;
-
-    expect(pending.scoringMode).toBe('semantic');
-    expect(pending.keyword).toBeLessThan(UNEMBEDDED_FALLBACK_MIN_KEYWORD);
-    expect(pending.total).toBeLessThan(DEFAULT_MIN_SCORE);
-  });
-
-  test('缺向量记忆没有关键词命中时，仅靠时间衰减不能越过注入阈值', () => {
-    const now = Date.now();
-    const result = scoreMemoriesBatch(
+  test('记忆提到本块出现的角色时，略低于准入线的语义命中也能通过', () => {
+    const entities = [{ name: 'ヴァシリ', alternates: ['瓦西里'] }];
+    const below = SEMANTIC_CALIBRATION.admit - 0.02;
+    const scored = semantic(
       [
-        makeMemory({ id: 'embedded', summary: '小明', embeddings: [makeEmbedding([1, 0, 0])] }),
-        makeMemory({ id: 'recent-pending', summary: '其他内容', lastAccessedAt: now }),
+        embedded('about', below, { summary: '瓦西里的身份与口吻' }),
+        embedded('other', below, { summary: '收获祭的习俗' }),
+        embedded('filler', 0.1, { summary: '毒沼的生态' }),
+      ],
+      { chunkEntities: entities },
+    );
+    expect(breakdownOf(scored, 'about').total).toBeGreaterThanOrEqual(DEFAULT_MIN_SCORE);
+    expect(breakdownOf(scored, 'other').total).toBeLessThan(DEFAULT_MIN_SCORE);
+  });
+
+  test('有语义向量的记忆不能只凭提到角色通过：剧情记忆顺带提到主角不该每块都带出', () => {
+    const scored = semantic(
+      [
+        embedded('mention', 0.15, { summary: '瓦西里收到的匿名信' }),
+        embedded('filler', 0.1, { summary: '毒沼的生态' }),
+      ],
+      { chunkEntities: [{ name: 'ヴァシリ', alternates: ['瓦西里'] }] },
+    );
+    expect(breakdownOf(scored, 'mention').total).toBeLessThan(DEFAULT_MIN_SCORE);
+  });
+
+  test('时间衰减只记录、不计入相关度', () => {
+    const scored = semantic([
+      embedded('fresh', 0.5, { lastAccessedAt: now }),
+      embedded('old', 0.5, { lastAccessedAt: now - 300 * MS_PER_DAY }),
+    ]);
+    expect(breakdownOf(scored, 'fresh').total).toBe(breakdownOf(scored, 'old').total);
+    expect(breakdownOf(scored, 'fresh').recency).toBeGreaterThan(
+      breakdownOf(scored, 'old').recency,
+    );
+    expect(breakdownOf(scored, 'fresh').recencyWeighted).toBe(0);
+  });
+
+  test('单个查询向量（chunkEmbedding）与分段向量等价', () => {
+    const memories = [embedded('a', 0.6)];
+    const single = scoreMemoriesBatch(memories, {
+      chunkEntities: [],
+      chunkEmbedding: QUERY,
+      now,
+      expectedModelVersion: MODEL,
+    });
+    expect(single[0]!.breakdown.total).toBe(semantic(memories)[0]!.breakdown.total);
+  });
+
+  test('空数组返回空；结果保持输入顺序', () => {
+    expect(semantic([])).toEqual([]);
+    const scored = semantic([embedded('low', 0.1), embedded('high', 0.6), embedded('mid', 0.5)]);
+    expect(scored.map((item) => item.memory.id)).toEqual(['low', 'high', 'mid']);
+  });
+});
+
+describe('memory-scoring - scoreMemoriesBatch：原文写法触发', () => {
+  const now = 1_000 * MS_PER_DAY;
+
+  test('记忆里单独写出的原文写法出现在本块原文里：语义相似度再低也带出', () => {
+    const scored = scoreMemoriesBatch(
+      [
+        embedded('honorific', 0.12, {
+          summary: '敬称与称呼的翻译约定',
+          content: 'ヴァシリ殿 → 瓦西里阁下',
+        }),
+        embedded('unrelated', 0.12, { summary: '魔導列車 译作「魔导列车」' }),
       ],
       {
-        chunkEntities: [{ name: '小明' }],
-        chunkEmbedding: makeEmbedding([1, 0, 0]),
+        chunkEntities: [{ name: 'ヴァシリ', alternates: ['瓦西里'] }],
+        chunkText: '「ヴァシリ殿、もう一本お願いします」',
+        chunkEmbeddings: [QUERY],
         now,
+        expectedModelVersion: MODEL,
       },
     );
-    const pending = result.find((s) => s.memory.id === 'recent-pending')!.breakdown;
-
-    expect(pending.scoringMode).toBe('semantic');
-    expect(pending.total).toBeLessThan(DEFAULT_MIN_SCORE);
+    const hit = breakdownOf(scored, 'honorific');
+    expect(hit.matchedPhrase).toBe('ヴァシリ殿');
+    expect(hit.keyword).toBe(1);
+    expect(hit.total).toBe(1);
+    expect(breakdownOf(scored, 'unrelated').matchedPhrase).toBeUndefined();
+    expect(breakdownOf(scored, 'unrelated').total).toBeLessThan(DEFAULT_MIN_SCORE);
   });
 
-  test('全部记忆都缺向量时与关闭嵌入的 fallback 打分一致', () => {
-    const now = Date.now();
-    const memories: Memory[] = [
-      makeMemory({ id: 'x', summary: '小明', lastAccessedAt: now }),
-      makeMemory({ id: 'y', summary: '小明和小红', lastAccessedAt: now - 10 * MS_PER_DAY }),
-    ];
-    const context = { chunkEntities: [{ name: '小明' }], now };
+  test('写法越长越确定：两个字的摘要写法也能通过，但排在更长的写法之后', () => {
+    const scored = scoreMemoriesBatch(
+      [
+        makeMemory({ id: 'short', summary: '朗報 译作「好消息」' }),
+        makeMemory({ id: 'long', summary: 'お嫁さん 统一译作「媳妇」' }),
+      ],
+      { chunkEntities: [], chunkText: '【朗報】新しいお嫁さんが来た。', now },
+    );
+    expect(breakdownOf(scored, 'short').total).toBeGreaterThanOrEqual(DEFAULT_MIN_SCORE);
+    expect(breakdownOf(scored, 'long').total).toBeGreaterThan(breakdownOf(scored, 'short').total);
+  });
 
-    const withQuery = scoreMemoriesBatch(memories, {
-      ...context,
-      chunkEmbedding: makeEmbedding([1, 0, 0]),
+  test('章节标题也算正在翻译的原文：标题里的写法同样触发', () => {
+    const scored = scoreMemoriesBatch(
+      [makeMemory({ id: 'pov', summary: '视角标记', content: '《別視点》→《另一视角》' })],
+      { chunkEntities: [], rawQuery: '第44話《別視点》', chunkText: '本文には出てこない。', now },
+    );
+    expect(breakdownOf(scored, 'pov').matchedPhrase).toBe('別視点');
+  });
+
+  test('记忆里原样写着本章标题时带出：章节梗概类的记忆', () => {
+    const scored = scoreMemoriesBatch(
+      [
+        makeMemory({ id: 'recap', summary: 'English heading 的梗概' }),
+        makeMemory({ id: 'other', summary: 'Another heading 的梗概' }),
+      ],
+      { chunkEntities: [], rawQuery: '原始名称\nEnglish heading', chunkText: 'Shared source', now },
+    );
+    expect(breakdownOf(scored, 'recap').total).toBeGreaterThanOrEqual(DEFAULT_MIN_SCORE);
+    expect(breakdownOf(scored, 'recap').matchedPhrase).toBe('English heading');
+    expect(breakdownOf(scored, 'other').total).toBe(0);
+  });
+
+  test('翻译时章节标题不做模糊的部分匹配：只重合两三个字不算证据', () => {
+    const scored = scoreMemoriesBatch(
+      [makeMemory({ id: 'plot', summary: '第五百一十六话梗概：商队遇袭' })],
+      { chunkEntities: [], rawQuery: '第五百一十话', chunkText: '街道は霧に包まれていた。', now },
+    );
+    expect(breakdownOf(scored, 'plot').total).toBe(0);
+  });
+});
+
+describe('memory-scoring - scoreMemoriesBatch：没有语义向量时', () => {
+  const now = 1_000 * MS_PER_DAY;
+  const entities = [
+    { name: 'ヴァシリ', alternates: ['瓦西里'] },
+    { name: 'レイン', alternates: ['雷因'] },
+  ];
+  const pool = [
+    makeMemory({ id: 'about', summary: '瓦西里的身份与口吻', content: '退役的老骑士。' }),
+    makeMemory({ id: 'hero-1', summary: '雷因的故乡', content: '村子被烧毁。' }),
+    makeMemory({ id: 'hero-2', summary: '雷因的噩梦', content: '梦见故乡。' }),
+    makeMemory({ id: 'hero-3', summary: '雷因的魔力', content: '远超常人。' }),
+    makeMemory({ id: 'hero-4', summary: '雷因登记为冒险者', content: '由前台办理。' }),
+    makeMemory({ id: 'other', summary: '收获祭的习俗', content: '放河灯。' }),
+    makeMemory({ id: 'convention', summary: 'お嫁さん 统一译作「媳妇」' }),
+  ];
+
+  test('整批降级：摘要提到本块里少见的角色即可带出，只提到主角的不带', () => {
+    const scored = scoreMemoriesBatch(pool, {
+      chunkEntities: entities,
+      chunkText: 'ヴァシリとレインは、新しいお嫁さんの話をしていた。',
+      now,
     });
-    const withoutQuery = scoreMemoriesBatch(memories, context);
+    expect(breakdownOf(scored, 'about').scoringMode).toBe('fallback');
+    expect(breakdownOf(scored, 'about').semantic).toBe(0);
+    expect(breakdownOf(scored, 'about').total).toBeGreaterThanOrEqual(DEFAULT_MIN_SCORE);
+    expect(breakdownOf(scored, 'hero-1').total).toBeLessThan(DEFAULT_MIN_SCORE);
+    expect(breakdownOf(scored, 'other').total).toBe(0);
+    expect(breakdownOf(scored, 'convention').total).toBeGreaterThanOrEqual(0.8);
+  });
 
-    withQuery.forEach((scored, i) => {
-      expect(scored.breakdown.scoringMode).toBe('fallback');
-      expect(scored.breakdown.total).toBeCloseTo(withoutQuery[i]!.breakdown.total, 6);
+  test('旧的访问时间不影响带出：很久没用过的翻译约定照样命中', () => {
+    const old = makeMemory({
+      id: 'old',
+      summary: '【朗報】译作【好消息】',
+      lastAccessedAt: now - 400 * MS_PER_DAY,
     });
-  });
-
-  test('空数组直接返回空', () => {
-    expect(scoreMemoriesBatch([], { chunkEntities: [], now: 0 })).toEqual([]);
-  });
-
-  test('单条 memory 时仍保留语义和关键词信号', () => {
-    const memories: Memory[] = [makeMemory({ id: 'only', summary: '小明' })];
-    memories[0]!.embeddings = [makeEmbedding([1, 0, 0])];
-    const result = scoreMemoriesBatch(memories, {
-      chunkEntities: [{ name: '小明' }],
-      chunkEmbedding: makeEmbedding([1, 0, 0]),
-      now: Date.now(),
-    });
-    expect(result[0]!.breakdown.semantic).toBe(1);
-    expect(result[0]!.breakdown.semanticWeighted).toBeCloseTo(SCORING_WEIGHTS.semantic, 5);
-    expect(result[0]!.breakdown.keywordWeighted).toBeCloseTo(SCORING_WEIGHTS.keyword, 5);
-  });
-
-  test('保持输入顺序(未按分数排序)', () => {
-    const query = makeEmbedding([1, 0, 0]);
-    const memories: Memory[] = [
-      makeMemory({ id: 'a' }),
-      makeMemory({ id: 'b' }),
-      makeMemory({ id: 'c' }),
-    ];
-    memories[0]!.embeddings = [makeEmbedding([0.1, 1, 0])]; // low
-    memories[1]!.embeddings = [makeEmbedding([1, 0, 0])]; // high
-    memories[2]!.embeddings = [makeEmbedding([0.5, 0.5, 0])]; // mid
-
-    const result = scoreMemoriesBatch(memories, {
+    const scored = scoreMemoriesBatch([old], {
       chunkEntities: [],
-      chunkEmbedding: query,
-      now: Date.now(),
+      chunkText: '【朗報・速報】帰ってきた。',
+      now,
     });
-    expect(result.map((s) => s.memory.id)).toEqual(['a', 'b', 'c']);
+    expect(selectByBudget(scored).map((memory) => memory.id)).toEqual(['old']);
+  });
+
+  test('查询有向量时，缺向量或向量版本过期的记忆逐条按字面证据打分', () => {
+    const scored = scoreMemoriesBatch(
+      [
+        makeMemory({ id: 'missing', summary: '瓦西里的身份与口吻' }),
+        makeMemory({
+          id: 'stale',
+          summary: '瓦西里收到的匿名信',
+          embeddings: [vec(0.9)],
+          embeddingModel: 'old-model',
+        }),
+        embedded('embedded', 0.6, { summary: '古代遗迹的封印' }),
+        embedded('filler', 0.1, { summary: '毒沼的生态' }),
+      ],
+      {
+        chunkEntities: [{ name: 'ヴァシリ', alternates: ['瓦西里'] }],
+        chunkText: 'ヴァシリが剣の柄に手をかけた。',
+        chunkEmbeddings: [QUERY],
+        now,
+        expectedModelVersion: MODEL,
+      },
+    );
+    expect(breakdownOf(scored, 'missing').scoringMode).toBe('fallback');
+    expect(breakdownOf(scored, 'missing').total).toBeGreaterThanOrEqual(DEFAULT_MIN_SCORE);
+    // 过期向量不参与：0.9 的相似度来自另一个向量空间
+    expect(breakdownOf(scored, 'stale').scoringMode).toBe('fallback');
+    expect(breakdownOf(scored, 'stale').semantic).toBe(0);
+    expect(breakdownOf(scored, 'embedded').scoringMode).toBe('semantic');
+  });
+
+  test('没有任何证据的记忆不会只因为刚访问过而带出', () => {
+    const scored = scoreMemoriesBatch(
+      [makeMemory({ id: 'fresh', summary: '收获祭的习俗', lastAccessedAt: now })],
+      { chunkEntities: entities, chunkText: 'ヴァシリが笑った。', now },
+    );
+    expect(scored[0]!.breakdown.total).toBe(0);
+  });
+});
+
+describe('memory-scoring - scoreMemoriesBatch：搜索记忆（只有查询、没有原文）', () => {
+  const now = 1_000 * MS_PER_DAY;
+
+  test('查询与摘要字面重合的程度作为字面证据', () => {
+    const scored = scoreMemoriesBatch(
+      [
+        makeMemory({ id: 'exact', summary: '银之盾小队的成员' }),
+        makeMemory({ id: 'partial', summary: '银之弓的来历' }),
+        makeMemory({ id: 'none', summary: '毒沼的生态' }),
+      ],
+      { chunkEntities: [], rawQuery: '银之盾', now },
+    );
+    expect(breakdownOf(scored, 'exact').total).toBeGreaterThan(
+      breakdownOf(scored, 'partial').total,
+    );
+    expect(breakdownOf(scored, 'exact').total).toBeGreaterThanOrEqual(DEFAULT_MIN_SCORE);
+    expect(breakdownOf(scored, 'none').total).toBe(0);
+  });
+
+  test('直接搜原文写法：记忆正文里单独写出的写法按原文写法命中', () => {
+    const scored = scoreMemoriesBatch(
+      [
+        makeMemory({ id: 'ranks', summary: '冒险者等级', content: 'シルバー（白银级）' }),
+        makeMemory({ id: 'other', summary: '龙族的称呼', content: 'ドラゴン → 龙' }),
+      ],
+      { chunkEntities: [], rawQuery: 'シルバーランク', now },
+    );
+    expect(breakdownOf(scored, 'ranks').matchedPhrase).toBe('シルバー');
+    expect(breakdownOf(scored, 'ranks').total).toBeGreaterThan(breakdownOf(scored, 'other').total);
+  });
+
+  test('语义与字面取较强的一项', () => {
+    const scored = scoreMemoriesBatch(
+      [
+        embedded('semantic-only', 0.6, { summary: '毒沼的生态' }),
+        embedded('literal-only', 0.1, { summary: '银之盾小队的成员' }),
+      ],
+      {
+        chunkEntities: [],
+        rawQuery: '银之盾',
+        chunkEmbeddings: [QUERY],
+        now,
+        expectedModelVersion: MODEL,
+      },
+    );
+    expect(breakdownOf(scored, 'semantic-only').total).toBeGreaterThanOrEqual(DEFAULT_MIN_SCORE);
+    expect(breakdownOf(scored, 'literal-only').total).toBeGreaterThanOrEqual(DEFAULT_MIN_SCORE);
+  });
+});
+
+describe('memory-scoring - selectTopRelevant / selectByBudget', () => {
+  function scored(
+    id: string,
+    total: number,
+    extra: Partial<ScoreBreakdown> & { summary?: string; lastAccessedAt?: number } = {},
+  ): ScoredMemory {
+    const { summary, lastAccessedAt, ...breakdown } = extra;
+    return {
+      memory: makeMemory({ id, summary: summary ?? id, lastAccessedAt: lastAccessedAt ?? 0 }),
+      breakdown: {
+        version: 2,
+        scoringMode: 'semantic',
+        semantic: total,
+        keyword: 0,
+        recency: 0,
+        semanticWeighted: total,
+        keywordWeighted: 0,
+        recencyWeighted: 0,
+        total,
+        ...breakdown,
+      },
+    };
+  }
+  const phraseOnly = (id: string, total: number) =>
+    scored(id, total, {
+      semantic: 0,
+      semanticWeighted: 0,
+      keyword: total,
+      keywordWeighted: total,
+      matchedPhrase: id,
+    });
+
+  test('低于阈值的不选，其余按相关度从高到低', () => {
+    const result = selectTopRelevant([scored('low', 0.2), scored('mid', 0.5), scored('high', 0.9)]);
+    expect(result.map((item) => item.memory.id)).toEqual(['high', 'mid']);
+  });
+
+  test('相关度相同时，最近访问过的排前面', () => {
+    const result = selectTopRelevant([
+      scored('old', 0.8, { lastAccessedAt: 100 }),
+      scored('fresh', 0.8, { lastAccessedAt: 900 }),
+    ]);
+    expect(result.map((item) => item.memory.id)).toEqual(['fresh', 'old']);
+  });
+
+  test('条数不超过上限', () => {
+    const many = Array.from({ length: 12 }, (_, index) => scored(`m${index}`, 0.9 - index * 0.01));
+    expect(selectTopRelevant(many)).toHaveLength(8);
+    expect(selectTopRelevant(many, DEFAULT_MIN_SCORE, 3).map((item) => item.memory.id)).toEqual([
+      'm0',
+      'm1',
+      'm2',
+    ]);
+  });
+
+  test('只靠原文写法带出的记忆有条数上限，不挤掉语义命中的记忆', () => {
+    const phrases = Array.from({ length: 10 }, (_, index) => phraseOnly(`phrase-${index}`, 1));
+    const semantic = [scored('plot-a', 0.6), scored('plot-b', 0.5), scored('plot-c', 0.4)];
+    const ids = selectTopRelevant([...phrases, ...semantic]).map((item) => item.memory.id);
+    expect(ids.filter((id) => id.startsWith('phrase-'))).toHaveLength(PHRASE_ONLY_CAP);
+    expect(ids).toEqual(expect.arrayContaining(['plot-a', 'plot-b', 'plot-c']));
+  });
+
+  test('语义也达标的原文写法命中不占「只靠原文写法」的名额', () => {
+    const both = Array.from({ length: 6 }, (_, index) =>
+      scored(`both-${index}`, 1, { semantic: 0.6, keyword: 1, matchedPhrase: 'x' }),
+    );
+    expect(selectTopRelevant(both)).toHaveLength(6);
+  });
+
+  test('自定义阈值：调高后只留更确定的', () => {
+    const result = selectTopRelevant([scored('a', 0.9), scored('b', 0.45)], 0.5);
+    expect(result.map((item) => item.memory.id)).toEqual(['a']);
+  });
+
+  test('selectByBudget 按字符预算贪心填充：放不下的跳过，后面放得下的照常选', () => {
+    const items = [
+      scored('a', 0.9, { summary: 'x'.repeat(60) }),
+      scored('b', 0.8, { summary: 'y'.repeat(60) }),
+      scored('c', 0.7, { summary: 'z'.repeat(20) }),
+    ];
+    expect(selectByBudget(items, 100).map((memory) => memory.id)).toEqual(['a', 'c']);
+  });
+
+  test('selectByBudget 遵守硬性条数上限与自定义计费', () => {
+    const items = [scored('a', 0.9), scored('b', 0.8), scored('c', 0.7)];
+    expect(selectByBudget(items, 1000, 2).map((memory) => memory.id)).toEqual(['a', 'b']);
+    expect(
+      selectByBudget(items, 25, 10, DEFAULT_MIN_SCORE, undefined, () => 10).map(
+        (memory) => memory.id,
+      ),
+    ).toEqual(['a', 'b']);
+  });
+
+  test('空输入返回空', () => {
+    expect(selectTopRelevant([])).toEqual([]);
+    expect(selectByBudget([])).toEqual([]);
   });
 });
 
@@ -1011,7 +591,7 @@ describe('memory-scoring - calculateQueryKeywordScore (CJK 部分匹配)', () =>
     expect(calculateQueryKeywordScore('query', empty)).toBe(0);
   });
 
-  test('和 FALLBACK_WEIGHTS 配合足以让部分匹配记忆过默认阈值', () => {
+  test('没有嵌入时，部分字面匹配的搜索也能越过默认阈值', () => {
     // 回归测试:LLM 报告的 "闇のマリアンヌ 应该怎么翻译" 这种自然语言查询,
     // memory 里只有部分字面(闇の / 翻译)时应能过 DEFAULT_MIN_SCORE
     const now = 1_000_000_000;
@@ -1019,13 +599,12 @@ describe('memory-scoring - calculateQueryKeywordScore (CJK 部分匹配)', () =>
       summary: '暗黑人格翻译规则:闇の[角色名]统一译为暗黑[角色名]',
       lastAccessedAt: now,
     });
-    const breakdown = scoreMemory(memory, {
+    const [scored] = scoreMemoriesBatch([memory], {
       chunkEntities: [],
       rawQuery: '闇のマリアンヌ 应该怎么翻译 有没有统一规则',
       now,
     });
-    // 无 embedding → FALLBACK_WEIGHTS；仅按部分关键词匹配评分。
-    expect(breakdown.total).toBeGreaterThanOrEqual(DEFAULT_MIN_SCORE);
+    expect(scored!.breakdown.total).toBeGreaterThanOrEqual(DEFAULT_MIN_SCORE);
   });
 
   test('summary 命中比 content-only 命中得分高(检索标题权重 2x)', () => {
@@ -1100,92 +679,5 @@ describe('memory-scoring - calculateQueryKeywordScore (CJK 部分匹配)', () =>
     expect(preciseScore).toBeCloseTo(1.0, 3);
     // partial 只能部分命中 → 明显更低
     expect(preciseScore).toBeGreaterThan(partialScore + 0.5);
-  });
-});
-
-describe('memory-scoring - 摘要里的原文写法出现在正文里', () => {
-  const now = 1_000 * MS_PER_DAY;
-
-  test('摘要里单独写出的原文词出现在正文里即命中，不要求分词', () => {
-    const bride = makeMemory({ summary: 'お嫁さん 统一译作「老婆」' });
-    expect(calculateSourcePhraseScore(bride, '新しいお嫁さんが来た。')).toBe(1);
-    const news = makeMemory({ summary: '弹幕标题【朗報】译作【好消息】' });
-    expect(calculateSourcePhraseScore(news, '【朗報・速報】帰ってきた。')).toBe(1);
-    // 正文里没有摘要记下的写法
-    expect(calculateSourcePhraseScore(bride, '今日は晴れている。')).toBe(0);
-  });
-
-  test('只比对摘要，不比对正文内容；单个字与西文单词不算', () => {
-    const memory = makeMemory({ summary: '剧情梗概', content: 'お嫁さん 出场' });
-    expect(calculateSourcePhraseScore(memory, 'お嫁さんが来た。')).toBe(0);
-    expect(calculateSourcePhraseScore(makeMemory({ summary: '姉 的译法' }), '姉が来た。')).toBe(0);
-    expect(
-      calculateSourcePhraseScore(makeMemory({ summary: 'use the honorific' }), 'the end of use'),
-    ).toBe(0);
-  });
-
-  test('摘要里的词要整段出现：连在一起写的说明文字不会被拆开去碰正文', () => {
-    const memory = makeMemory({ summary: '王国的称呼约定' });
-    expect(calculateSourcePhraseScore(memory, '王国の騎士が来た。')).toBe(0);
-    expect(calculateSourcePhraseScore(makeMemory({ summary: '王国 的称呼' }), '王国の騎士')).toBe(
-      1,
-    );
-  });
-
-  test('摘要里单独写出的重复符号按「同一个符号连写」匹配，不计个数', () => {
-    const dots = makeMemory({ summary: '傍点写法 (・・) 保留在译名后' });
-    expect(calculateSourcePhraseScore(dots, 'フィン(・・・)が笑った。')).toBe(1);
-    expect(calculateSourcePhraseScore(dots, 'アリシア・ラ・アエラス')).toBe(0);
-    // 夹在文字中间的符号是摘要自己的标点，不是在记录写法
-    const prose = makeMemory({ summary: '角色口吻——景胜' });
-    expect(calculateSourcePhraseScore(prose, 'そう——だったのか。')).toBe(0);
-  });
-
-  test('没有正文或摘要时为 0', () => {
-    expect(calculateSourcePhraseScore(makeMemory({ summary: 'お嫁さん' }), undefined)).toBe(0);
-    expect(calculateSourcePhraseScore(makeMemory({ summary: '' }), 'お嫁さん')).toBe(0);
-  });
-
-  test('没有嵌入时，命中原文写法的旧约定不会因为不如别的记忆新而被挤掉', () => {
-    const old = now - 90 * MS_PER_DAY;
-    const memories = [
-      makeMemory({ id: 'fresh', summary: 'お嫁さん 统一译作「老婆」', lastAccessedAt: now }),
-      makeMemory({ id: 'old', summary: '【朗報】译作【好消息】', lastAccessedAt: old }),
-      makeMemory({ id: 'plot', summary: '剧情梗概', content: 'アリス 出场', lastAccessedAt: now }),
-      makeMemory({ id: 'none', summary: '魔導列車 译作「魔导列车」', lastAccessedAt: old }),
-    ];
-    const scored = scoreMemoriesBatch(memories, {
-      chunkEntities: [{ name: 'アリス' }, { name: '爱丽丝' }],
-      chunkText: '新しいお嫁さんが来た。【朗報・速報】とアリスは言った。',
-      now,
-    });
-    const byId = new Map(scored.map((item) => [item.memory.id, item.breakdown]));
-    expect(byId.get('fresh')!.keyword).toBe(1);
-    expect(byId.get('old')!.keyword).toBe(1);
-    expect(byId.get('none')!.keyword).toBe(0);
-
-    const selected = selectByBudget(scored).map((memory) => memory.id);
-    expect(selected).toContain('fresh');
-    // 与最高分相差超过相对窗口（只差在新旧上），但关键词是完整命中：保留
-    expect(selected).toContain('old');
-    expect(selected).not.toContain('none');
-  });
-
-  test('有嵌入时相对窗口照常生效：关键词完整命中也不豁免', () => {
-    const item = (id: string, total: number): ScoredMemory => ({
-      memory: makeMemory({ id }),
-      breakdown: {
-        scoringMode: 'semantic',
-        semantic: total,
-        keyword: 1,
-        recency: 0,
-        semanticWeighted: total,
-        keywordWeighted: 0,
-        recencyWeighted: 0,
-        total,
-      },
-    });
-    const result = filterByRelativeRanking([item('a', 0.9), item('b', 0.6)]);
-    expect(result.map((s) => s.memory.id)).toEqual(['a']);
   });
 });

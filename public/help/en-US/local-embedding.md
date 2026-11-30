@@ -10,7 +10,7 @@ Local embeddings are Tsukuyomi's **offline semantic retrieval engine**. A browse
 
 When enabled, background indexing covers:
 
-- **Memories**: summary and content are split at paragraph/sentence boundaries into segments of at most 1200 characters and robustly aggregated, avoiding semantic drift from truncating long memories. Semantic similarity supplies the 0.85-weight component of relevance scoring during translation. AI can also call `search_memories` with natural-language queries.
+- **Memories**: summary and content are split at paragraph/sentence boundaries into segments of at most 1200 characters and embedded separately, avoiding semantic drift from truncating long memories. During translation the source text is cut into pieces of roughly 160–400 characters and compared with each memory segment; the highest similarity is the semantic evidence for recalling that memory. AI can also call `search_memories` with natural-language queries.
 - **Chapters**: paragraphs form chunks targeting 100 characters; title plus first paragraph has its own chunk. `query_chapter` retrieves relevant passages in natural language without pre-generated summaries.
 
 Chapter semantic vectors consistently encode the source text so translated and untranslated chapters remain comparable; the target translation is used only when source text is missing. Keyword search, previews, and full-text indexes retain the source and the selected translation for the current target. Caches validate the target language and actual input signature, including translation changes that affect keywords and previews. A target change invalidates caches for background rebuild; old computations cannot overwrite the new cache. Retrieval may report rebuilding. Name expansion uses originals and current-target term/character/alias translations, never another language. Shared memories and memory vectors are retained across target changes.
@@ -19,7 +19,7 @@ For vague plot queries, a small set of candidates is reranked using source parag
 
 When disabled:
 
-- Relevance falls back to keyword/recency weights of 0.75/0.25. Similar meaning expressed differently may be missed.
+- Memories are recalled by literal evidence only: source spellings written on their own in a memory, the chapter title, and the terms and characters a memory mentions. Similar meaning expressed differently may be missed.
 - `query_chapter` and its prompt guidance are removed.
 - The task center's "Background · Embeddings" section is not shown.
 
@@ -36,7 +36,9 @@ When disabled:
 - **Default artifact**: official `onnx/model.onnx`, about **190 MiB**. The static vocabulary table is int8-compressed while Transformer computation remains fp32. `dtype: fp32` selects this compact artifact, not a full fp32 vocabulary table.
 - **Version**: `bekko-embedding-v1-a25m@384@mean@raw`. Changes to model ID, dimensions, pooling, or input scheme update the version; old memory and chapter vectors become stale and must be recomputed (see section 5).
 
-> **Upgrading from GTE**: users who previously used the GTE model must download the Bekko model, and all existing vectors must be rebuilt. Until the model finishes downloading, memory scoring uses keywords and time decay. Once the model is ready, an old memory whose vector has not been rebuilt switches to keyword + time-decay scoring on its own when its raw keyword confidence is at least 0.8, so it can still be auto-injected or found by `search_memories`; partial matches are not recalled. Chapter semantic search is unavailable until rebuilt. Opening a book's details page rebuilds that book's vectors automatically, so rebuild soon after upgrading.
+Memory recall relevance is calibrated for this model; the other models compared on a labelled benchmark were not clearly better, so the default model stays the same.
+
+> **Upgrading from GTE**: users who previously used the GTE model must download the Bekko model, and all existing vectors must be rebuilt. Until the model finishes downloading, memories are recalled by literal evidence only (source spellings, chapter title, terms and characters). Once the model is ready, an old memory whose vector has not been rebuilt is judged by literal evidence alone, so with strong enough evidence it can still be auto-injected or found by `search_memories`. Chapter semantic search is unavailable until rebuilt. Opening a book's details page rebuilds that book's vectors automatically, so rebuild soon after upgrading.
 
 ### Backends {#local-embedding-section-5}
 
@@ -51,7 +53,7 @@ Model loading, tokenization, and inference run in a dedicated browser Web Worker
 
 ### Mobile restriction {#local-embedding-section-6}
 
-When Quasar detects a physical mobile device, the "Enable local embeddings" switch is **locked** off. The "Local embeddings" settings tab is still visible, but the switch is grayed out and the reason is shown. Browser WASM memory limits, typically around 2 GB, make loading the model and running several inference chunks prone to crashes. Keyword and recency retrieval remain available. Because vectors are not synced, vectors built on a desktop do not appear on a phone.
+When Quasar detects a physical mobile device, the "Enable local embeddings" switch is **locked** off. The "Local embeddings" settings tab is still visible, but the switch is grayed out and the reason is shown. Browser WASM memory limits, typically around 2 GB, make loading the model and running several inference chunks prone to crashes. Memories are still recalled by literal evidence (source spellings, chapter title, terms and characters). Because vectors are not synced, vectors built on a desktop do not appear on a phone.
 
 This check uses the device type, not the window width: narrowing a desktop browser window does not count as a mobile device.
 
@@ -104,7 +106,7 @@ When the section is expanded on a book details page:
 
 Outside a book details page, the section shows only the global queue status, with the hint "Open a book to backfill or rebuild its embeddings".
 
-**Test vector search dialog**: the intro reads "Describe a scene, character relationship, or keyword to search this book’s chapters and memories." Enter a query, then click "Query chapters" or "Query memories" (Enter runs a chapter query; memory queries match current-model vectors, and memories without a usable vector can also appear on a strong keyword match). The dialog closes automatically when you switch to another book or leave the book details page.
+**Test vector search dialog**: the intro reads "Describe a scene, character relationship, or keyword to search this book’s chapters and memories." Enter a query, then click "Query chapters" or "Query memories" (Enter runs a chapter query; for memory queries, relevance is the stronger of semantic confidence and literal overlap, memories without a usable vector are judged by literal evidence alone, and everything at or above the minimum relevance is returned). The dialog closes automatically when you switch to another book or leave the book details page.
 
 - Before a search, the dialog shows a "Find scenes and memories" prompt.
 - While a search runs, a loading state appears.
@@ -128,9 +130,9 @@ The model version and backend (WebGPU or "WASM (slow)") are shown in the "Embedd
 `MODEL_VERSION` records the current space and is stored on each embedded memory/chunk. Shared `isMemoryEmbeddingStale` / `isChapterChunkStale` checks classify:
 
 - **Current**: eligible for semantic retrieval and counted as embedded.
-- **Stale**: semantic scoring is skipped, and backfill scanning queues a rebuild. While the model is ready, other memories are still scored in semantic mode. A stale record (or a new memory not yet embedded) switches to keyword 0.75 + time decay 0.25 when its raw keyword confidence is at least 0.8; otherwise it keeps only the small semantic-mode weights and misses the injection threshold.
+- **Stale**: semantic scoring is skipped, and backfill scanning queues a rebuild. While the model is ready, other memories still use semantic evidence. A stale record (or a new memory not yet embedded) is judged by literal evidence alone: source spellings, the chapter title, and the terms and characters it mentions.
 
-**A model upgrade does not lose data**: old records and memory content are kept, and until rebuilt only memories with strong keyword matches are retrieved or injected; after rebuilding, full capability returns.
+**A model upgrade does not lose data**: old records and memory content are kept, and until rebuilt these memories are retrieved or injected only when their literal evidence reaches the minimum relevance; after rebuilding, full capability returns.
 
 While local embeddings are enabled, startup removes **old model caches** such as `embeddinggemma` and `qwen3-embedding` from browser Cache Storage to reclaim disk space. The old GTE model cache (about 340–465 MB) is **intentionally kept** for now and not deleted automatically; to reclaim that space, clear this site's data in the browser (the current model then needs to be downloaded again).
 

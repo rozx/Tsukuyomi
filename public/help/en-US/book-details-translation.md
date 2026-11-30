@@ -199,4 +199,4 @@ When the target language is Simplified or Traditional Chinese, the prompt asks t
 - Since v0.15.0, completing an item or having no active item advances the next todo automatically; restoration also advances eligible todo state.
 - Local embeddings build paragraph and title/first-paragraph chunks. `query_chapter` uses semantic confidence, RRF ranking, and keyword fallback, weighted 0.85/0.15. See [Local embeddings](/help/local-embedding).
 - `search_memories` retrieves shared memories with natural language.
-- Disabling embeddings removes `query_chapter` and its prompt guidance; memory scoring falls back to keywords and recency.
+- Disabling embeddings removes `query_chapter` and its prompt guidance; memories are then recalled by literal evidence only (source spellings, chapter title, terms and characters).

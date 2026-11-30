@@ -108,6 +108,12 @@ export default {
     keywords: '關鍵字',
     timeDecay: '時間衰減',
     relevance: '相關度',
+    evidence: '證據',
+    confidence: '信心值',
+    literalEvidence: '字面證據',
+    cosineSimilarity: '餘弦 {value}',
+    matchedPhrase: '原文裡出現了「{phrase}」',
+    strongestEvidence: '相關度取較強的一項',
     viewDetail: '查看詳情',
   },
 };

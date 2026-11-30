@@ -1,55 +1,83 @@
 /**
- * 记忆打分（语义 + 关键词 + 时间衰减）
+ * 记忆打分：按证据取最强的一项，而不是把几个信号加权相加。
  *
- * embedding 可用:score = 0.85·semantic + 0.10·keyword + 0.05·recency
- * embedding 不可用:score = 0.75·keyword + 0.25·recency
- * 批量查询使用 dense / keyword 的归一化 RRF 排名融合。
- * 最大分 = 1.0,默认阈值 0.30。
+ * 一条记忆只要有一种足够强的证据就该带出：
+ * - 语义：正在翻译的原文（切成小段）与记忆分段之间的最大余弦相似度，按当前嵌入模型
+ *   实测的分布校准成 [0, 1] 的置信度（见 SEMANTIC_CALIBRATION）。
+ * - 原文写法：记忆里单独写出的原文写法出现在原文里（见 memory-evidence）。
+ *   翻译约定类记忆与剧情原文的语义相似度很低，只能靠它触发。
+ *   记忆里原样写着本章的标题时同样算（章节梗概类的记忆）。
+ * - 条目：记忆提到本块出现的术语或角色。有语义向量时只作为加成，没有时可以单独带出。
+ * - 搜索关键词：search_memories 的自然语言查询与记忆文本的字面重合。
+ *
+ * 相关度 total = max(语义置信度, 字面证据置信度)，默认阈值 0.30。
+ * 时间衰减只用于相关度相同时的排序，不计入相关度。
+ *
+ * 校准常数与取舍由 scripts/embedding-eval 用真实模型在评测集上测得。
  */
 import type { Memory } from 'src/models/memory';
 import type { ScoreBreakdown } from 'src/models/novel';
 import { cosineSimilarity as calculateSemanticSim } from 'src/utils/cosine-similarity';
+import {
+  calculateEntityEvidence,
+  calculateQueryOverlap,
+  findChapterTitleMention,
+  findSourcePhraseMatch,
+  type RecallEntity,
+} from 'src/services/memory-evidence';
 export { calculateSemanticSim };
-
-export const SCORING_WEIGHTS = {
-  semantic: 0.85,
-  keyword: 0.1,
-  recency: 0.05,
-} as const;
-
-export const MAX_TOTAL_SCORE = 1.0;
 
 export const DEFAULT_CHAR_BUDGET = 2000;
 export const HARD_ITEM_CAP = 25;
 export const DEFAULT_MIN_SCORE = 0.3;
-
-/**
- * 相对排名参数 — 解决部分多语言向量绝对余弦噪声地板偏高导致的
- * 分数膨胀问题(无关记忆也可能越过绝对阈值)。
- *
- * 排序后:
- * - 只保留前 DEFAULT_TOP_K 条(硬上限,防止"全员注入"的极端)
- * - 再剔除分数比 top 低超过 DEFAULT_RELATIVE_DELTA 的条目(质量地板,
- *   top 1 很弱时整体注入数量也相应减少,而不是强行凑满 K 条)
- *
- * 值按经验选定 — 可通过调用 filterByRelativeRanking 覆写。
- */
+/** 一次最多带出多少条记忆 */
 const DEFAULT_TOP_K = 8;
-const DEFAULT_RELATIVE_DELTA = 0.06;
-
-/** RRF 平滑常数。记忆候选通常不超过 500，取 10 能保留足够的头部区分度。 */
-export const RANK_FUSION_K = 10;
+/**
+ * 只靠原文写法带出（语义没有达标）的记忆最多占这么多条：一块原文里的写法能触发很多条约定时，
+ * 留出名额给语义命中的剧情记忆。写法更长（更确定）的优先。
+ */
+export const PHRASE_ONLY_CAP = 4;
 
 /**
- * Dense 置信度校准区间。
+ * 语义相似度到置信度的校准，针对当前嵌入模型（bekko-embedding-v1-a25m）实测：
+ * 按 160–400 字切开的日文原文对中文记忆，相关记忆的最大余弦中位数约 0.47，
+ * 无关记忆的 90 分位约 0.36、99 分位约 0.44。更换模型后要重新测。
  *
- * RRF 只表达“本批第几名”，不能表达“第一名是否真的相关”。低于 floor 的原始余弦
- * 视为无语义证据；达到 full 时绝对置信度饱和，但候选池足够大时仍需批内对比度。
+ * - admit：余弦达到它时置信度正好是默认阈值 DEFAULT_MIN_SCORE。
+ * - full：余弦达到它时置信度为 1。
+ * - backgroundMargin：记忆够多时，准入线不低于「本批相似度的中位数 + 这个差值」。
+ *   整批都偏高（原文与记忆的题材、语言都很接近）时，绝对值会失去区分度。
+ * - minBackground：少于这么多条有向量的记忆时估不出背景水平，只用绝对准入线。
  */
-export const SEMANTIC_CONFIDENCE_FLOOR = 0.3;
+export const SEMANTIC_CALIBRATION = {
+  admit: 0.42,
+  full: 0.62,
+  backgroundMargin: 0.14,
+  minBackground: 8,
+} as const;
+/** 低于准入线这么多时置信度降到 0 */
+const SEMANTIC_FADE_RANGE = 0.12;
+/** 记忆提到本块条目时，折算成余弦相似度的加成上限 */
+const ENTITY_SIMILARITY_BONUS = 0.03;
+/** 没有语义向量时，条目证据（calculateEntityEvidence）达到这个值即到默认阈值 */
+const ENTITY_EVIDENCE_AT_THRESHOLD = 0.6;
+/** 原文写法的置信度：两个字 0.7，每多一个字加 0.1，五个字及以上为 1 */
+const PHRASE_BASE_CONFIDENCE = 0.5;
+/** 记忆里原样写着本章标题时的置信度 */
+const TITLE_MENTION_CONFIDENCE = 0.8;
+const PHRASE_CONFIDENCE_PER_CHAR = 0.1;
+
+/** RRF 平滑常数（章节检索使用）。候选通常不超过 500，取 10 能保留足够的头部区分度。 */
+const RANK_FUSION_K = 10;
+
+/**
+ * 章节检索用的 dense 置信度校准区间：低于 floor 的原始余弦视为无语义证据，
+ * 达到 full 时绝对置信度饱和，候选池足够大时仍需批内对比度。
+ */
+const SEMANTIC_CONFIDENCE_FLOOR = 0.3;
 export const SEMANTIC_CONFIDENCE_FULL = 0.65;
 /** 中等绝对相似度需要至少比本批中位数高出该幅度，才获得完整对比度置信度。 */
-export const SEMANTIC_CONTRAST_FULL_DELTA = 0.08;
+const SEMANTIC_CONTRAST_FULL_DELTA = 0.08;
 const SEMANTIC_CONTRAST_MIN_BATCH = 4;
 
 const RECENCY_HALF_LIFE_DAYS = 30;
@@ -61,27 +89,17 @@ export interface ScoredMemory {
 }
 
 export interface ScoringContext {
+  /** 本块出现的术语与角色（原名加译名、别名）。搜索记忆时传空数组。 */
+  chunkEntities: RecallEntity[];
   /**
-   * 实体列表(翻译注入路径传 terms+characters)。与 `rawQuery` 二选一:
-   * 传 entities 走字面 includes 匹配,适合 proper noun 集合。
-   */
-  chunkEntities: Array<{ name: string }>;
-  /**
-   * 自然语言查询原文(搜索路径传)。传入时优先用部分匹配打分 ——
-   * 按 CJK 连续块切"语义单元",每个单元取在 memory 里的最长公共子串 / 单元长度
-   * 作为命中度,对无空格 CJK 查询比字面 includes 友好得多。
+   * 搜索记忆时是自然语言查询；翻译时是章节标题。
+   * 没有 chunkText 时按搜索处理：查询与记忆文本的字面重合计入字面证据。
    */
   rawQuery?: string | undefined;
-  /**
-   * 正在翻译的原文（翻译注入路径传）。记忆摘要里单独写出的原文写法出现在其中时，
-   * 关键词信号按完整命中计（见 calculateSourcePhraseScore）。
-   */
+  /** 正在翻译的原文。传入时按翻译注入处理：比对记忆里的原文写法，标题不做模糊匹配。 */
   chunkText?: string | undefined;
   chunkEmbedding?: Float32Array | number[] | undefined;
-  /**
-   * 长文本拆分后的多个查询向量。存在时优先于 `chunkEmbedding`；先做多分段稳健聚合，
-   * 再把结果作为 dense 排名信号参与 RRF。
-   */
+  /** 原文切成小段后的多个查询向量，存在时优先于 chunkEmbedding */
   chunkEmbeddings?: ReadonlyArray<Float32Array | number[]> | undefined;
   now: number;
   /**
@@ -89,31 +107,6 @@ export interface ScoringContext {
    * 会被视为无语义向量,避免跨 embedding 空间的余弦相似度退化成噪声。
    */
   expectedModelVersion?: string | undefined;
-}
-
-/**
- * 计算关键词命中比例(基于实体集合)。
- * 统计 chunkEntities 中有多少名称字面出现在 memory.summary + memory.content 中。
- * 空集合时返回 0。
- */
-export function calculateKeywordHitRatio(
-  memory: Memory,
-  chunkEntities: Array<{ name: string }>,
-): number {
-  if (!chunkEntities || chunkEntities.length === 0) return 0;
-
-  const haystack = `${memory.summary ?? ''}\n${memory.content ?? ''}`;
-  if (!haystack) return 0;
-
-  let hits = 0;
-  for (const entity of chunkEntities) {
-    const name = entity?.name?.trim();
-    if (!name) continue;
-    if (haystack.includes(name)) {
-      hits += 1;
-    }
-  }
-  return hits / chunkEntities.length;
 }
 
 /**
@@ -387,37 +380,6 @@ function partialMatchLength(unit: string, haystack: string): number {
 }
 
 /**
- * 摘要里单独写出的重复符号（如 `(・・)`、`「──」`）：记的是标点、傍点一类写法。
- * 夹在文字中间的（`口吻——景胜`）是摘要自己的标点，不算。
- */
-const STANDALONE_SYMBOL_RUN = /(?<![\p{L}\p{N}])([^\p{L}\p{N}\s])\1+(?![\p{L}\p{N}])/gu;
-const CJK_UNIT_START = /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
-
-/**
- * 记忆摘要里记下的原文写法是否出现在正在翻译的原文里：出现返回 1，否则返回 0。
- *
- * 翻译约定类的记忆通常把原文写法写在摘要里（「お嫁さん 统一译作…」「【朗報】译作…」）。
- * 这个词往往不是术语也不是角色，实体命中认不出它；没有嵌入时就只能靠这一条召回。
- *
- * - 只看摘要里的中日文连续片段（至少两个字），并且要整段出现在原文里：连在一起写的说明
- *   文字（「王国的称呼约定」）不会被拆开去碰原文。西文单词不看，常用词太多。
- * - 摘要里单独写出的重复符号按「同一个符号连写两个以上」匹配，不计个数：
- *   摘要写 `(・・)`，原文是 `(・・・)` 也算。
- */
-export function calculateSourcePhraseScore(memory: Memory, chunkText: string | undefined): number {
-  const summary = memory.summary ?? '';
-  if (!chunkText || !summary) return 0;
-  for (const unit of extractQueryUnits(summary)) {
-    if (CJK_UNIT_START.test(unit) && chunkText.includes(unit)) return 1;
-  }
-  for (const match of summary.matchAll(STANDALONE_SYMBOL_RUN)) {
-    const symbol = match[1]!;
-    if (chunkText.includes(symbol + symbol)) return 1;
-  }
-  return 0;
-}
-
-/**
  * 计算时间衰减因子:exp(-ageDays / 30)
  * lastAccessedAt 越新,返回值越接近 1。
  */
@@ -440,199 +402,132 @@ function resolveChunkEmbeddings(context: ScoringContext): EmbeddingVector[] {
 }
 
 function resolveMemoryEmbeddings(memory: Memory): EmbeddingVector[] {
-  const embeddings = memory.embeddings?.filter((embedding) => embedding.length > 0);
-  if (embeddings && embeddings.length > 0) return [...embeddings];
-  return [];
+  return memory.embeddings?.filter((embedding) => embedding.length > 0) ?? [];
 }
 
 /**
- * 多分段语义聚合。
+ * 查询分段与记忆分段两两之间最高的余弦相似度。
  *
- * 摘要向量作为独立标题信号，不被正文稀释；正文同时考虑最佳与次佳分段，避免一个
- * 偶然高余弦分段独占整条记忆。查询侧兼顾最佳子查询和全部子查询覆盖率，避免复合
- * 查询只命中一个子问题就排到最前。
+ * 原文切成小段后，只要有一段与记忆的摘要或某段正文对得上就算相关：
+ * 取平均或做覆盖率加权会让相关的那一小段被前后无关的剧情稀释。
  */
-export function calculateSegmentedSemanticSimilarity(
-  memoryEmbeddings: EmbeddingVector[],
-  chunkEmbeddings: EmbeddingVector[],
-  hasSummaryEmbedding = false,
+export function calculateMaxSimilarity(
+  memoryEmbeddings: ReadonlyArray<EmbeddingVector>,
+  chunkEmbeddings: ReadonlyArray<EmbeddingVector>,
 ): number {
-  if (memoryEmbeddings.length === 0 || chunkEmbeddings.length === 0) return 0;
-
-  const perQueryScores = chunkEmbeddings.map((chunkEmbedding) => {
-    const summarySimilarity = hasSummaryEmbedding
-      ? calculateSemanticSim(memoryEmbeddings[0], chunkEmbedding)
-      : 0;
-    const contentEmbeddings = hasSummaryEmbedding ? memoryEmbeddings.slice(1) : memoryEmbeddings;
-    const contentSimilarities = contentEmbeddings
-      .map((memoryEmbedding) => calculateSemanticSim(memoryEmbedding, chunkEmbedding))
-      .sort((a, b) => b - a);
-    const bestContent = contentSimilarities[0] ?? 0;
-    const supportingContent = contentSimilarities[1] ?? bestContent;
-    const contentScore = bestContent * 0.7 + supportingContent * 0.3;
-    return Math.max(summarySimilarity, contentScore);
-  });
-  const bestQueryScore = Math.max(...perQueryScores);
-  const queryCoverage =
-    perQueryScores.reduce((sum, score) => sum + score, 0) / perQueryScores.length;
-  return bestQueryScore * 0.6 + queryCoverage * 0.4;
-}
-
-/** embedding 不可用时，把权重按原三信号中 keyword:recency = 3:1 重新分配。 */
-export const FALLBACK_WEIGHTS = {
-  keyword: 0.75,
-  recency: 0.25,
-} as const;
-
-/**
- * 语义模式下，没有可用向量的记忆（模型升级后的 stale 向量、尚未嵌入的新记忆）
- * 只有关键词原始置信度达到该值时才逐条降级到 fallback 权重。
- * 部分命中仍按语义权重计分，避免缺向量条目靠弱关键词挤进注入。
- */
-export const UNEMBEDDED_FALLBACK_MIN_KEYWORD = 0.8;
-
-/** 是否对该条记忆使用 fallback 权重：查询无向量时整体降级；记忆缺向量时需关键词强命中。 */
-function shouldUseFallbackWeights(
-  semanticMode: boolean,
-  hasUsableVector: boolean,
-  keyword: number,
-): boolean {
-  if (!semanticMode) return true;
-  return !hasUsableVector && keyword >= UNEMBEDDED_FALLBACK_MIN_KEYWORD;
-}
-
-/**
- * 根据 context 合并低权重辅助信号：章节标题/自然语言 query、正文实体、摘要里的原文写法
- * 各自打分，取最强者。embedding 模式下该信号固定只占 0.10，不能单独决定召回。
- */
-function resolveKeyword(memory: Memory, context: ScoringContext): number {
-  const queryScore = context.rawQuery?.trim()
-    ? calculateQueryKeywordScore(context.rawQuery, memory)
-    : 0;
-  const entityScore = calculateKeywordHitRatio(memory, context.chunkEntities);
-  const phraseScore = calculateSourcePhraseScore(memory, context.chunkText);
-  return Math.max(queryScore, entityScore, phraseScore);
-}
-
-/**
- * 对单条记忆打分,返回完整 breakdown 结构体。
- * embedding 不可用时按原始关键词置信度降级；记忆本身缺可用向量时，
- * 关键词强命中才逐条降级（见 UNEMBEDDED_FALLBACK_MIN_KEYWORD）。
- */
-export function scoreMemory(memory: Memory, context: ScoringContext): ScoreBreakdown {
-  const chunkEmbeddings = resolveChunkEmbeddings(context);
-  const semanticMode = chunkEmbeddings.length > 0;
-  const memoryEmbeddings = resolveMemoryEmbeddings(memory);
-  const versionOk =
-    !context.expectedModelVersion || memory.embeddingModel === context.expectedModelVersion;
-  const canUseSemantic = versionOk && chunkEmbeddings.length > 0 && memoryEmbeddings.length > 0;
-  const semantic = canUseSemantic
-    ? calculateSegmentedSemanticSimilarity(
-        memoryEmbeddings,
-        chunkEmbeddings,
-        Boolean(memory.summary?.trim()),
-      )
-    : 0;
-  const keyword = resolveKeyword(memory, context);
-  const recency = calculateRecencyFactor(memory, context.now);
-  const hasUsableVector = versionOk && memoryEmbeddings.length > 0;
-  const useFallback = shouldUseFallbackWeights(semanticMode, hasUsableVector, keyword);
-
-  let semanticWeighted: number;
-  let keywordWeighted: number;
-  let recencyWeighted: number;
-  if (useFallback) {
-    semanticWeighted = 0;
-    keywordWeighted = keyword * FALLBACK_WEIGHTS.keyword;
-    recencyWeighted = recency * FALLBACK_WEIGHTS.recency;
-  } else {
-    semanticWeighted = semantic * SCORING_WEIGHTS.semantic;
-    keywordWeighted = keyword * SCORING_WEIGHTS.keyword;
-    recencyWeighted = recency * SCORING_WEIGHTS.recency;
+  let best = 0;
+  for (const memoryEmbedding of memoryEmbeddings) {
+    for (const chunkEmbedding of chunkEmbeddings) {
+      const similarity = calculateSemanticSim(memoryEmbedding, chunkEmbedding);
+      if (similarity > best) best = similarity;
+    }
   }
-  const total = semanticWeighted + keywordWeighted + recencyWeighted;
+  return best;
+}
 
-  return {
-    scoringMode: useFallback ? 'fallback' : 'semantic',
-    semantic,
-    keyword,
-    recency,
-    semanticWeighted,
-    keywordWeighted,
-    recencyWeighted,
-    total,
-  };
+function medianOf(values: number[]): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1 ? sorted[middle]! : (sorted[middle - 1]! + sorted[middle]!) / 2;
+}
+
+/** 本批的语义准入线：绝对准入线与「背景中位数 + 差值」取较高者 */
+function resolveSemanticAdmission(similarities: Array<number | null>): number {
+  const valid = similarities.filter((value): value is number => value !== null);
+  if (valid.length < SEMANTIC_CALIBRATION.minBackground) return SEMANTIC_CALIBRATION.admit;
+  return Math.max(
+    SEMANTIC_CALIBRATION.admit,
+    medianOf(valid) + SEMANTIC_CALIBRATION.backgroundMargin,
+  );
+}
+
+/** 余弦相似度校准成置信度：准入线处为 DEFAULT_MIN_SCORE，往上线性升到 1，往下很快降到 0 */
+function calibrateSemanticConfidence(similarity: number, admission: number): number {
+  if (similarity >= admission) {
+    const span = SEMANTIC_CALIBRATION.full - SEMANTIC_CALIBRATION.admit;
+    return (
+      DEFAULT_MIN_SCORE + (1 - DEFAULT_MIN_SCORE) * Math.min(1, (similarity - admission) / span)
+    );
+  }
+  return DEFAULT_MIN_SCORE * Math.max(0, 1 - (admission - similarity) / SEMANTIC_FADE_RANGE);
+}
+
+function phraseConfidence(length: number): number {
+  return Math.min(1, PHRASE_BASE_CONFIDENCE + PHRASE_CONFIDENCE_PER_CHAR * length);
 }
 
 /**
- * 批量打分：用 dense / keyword 的归一化 RRF 融合相对名次。
+ * 批量打分，返回与输入下标一一对应的结果（不排序）。
  *
- * 和 `scoreMemory` 单条打分的关键区别:
- * 1. dense 先做多分段稳健聚合，再用绝对余弦与批内对比度校准置信度，最后乘 RRF 名次分。
- * 2. keyword 同样转成 RRF 名次分，但仍乘原始命中置信度，避免弱部分匹配被抬成高分。
- * 3. query embedding 可用时采用语义优先权重；不可用时整体切换到 fallback 权重。
- *    记忆本身缺可用向量（stale / 未嵌入）且关键词强命中时，该条逐条降级到 fallback 权重。
- *
- * 返回与输入下标一一对应的 ScoredMemory 数组(未排序,保持输入顺序)。
- *
- * `breakdown.semantic` 存归一化后的值(UI 展示的就是"在本批中的相对排名信号")。
+ * 语义的准入线依赖整批的背景水平，条目证据依赖条目在整批记忆里的稀有度，
+ * 所以只提供批量入口。
  */
 export function scoreMemoriesBatch(memories: Memory[], context: ScoringContext): ScoredMemory[] {
   if (!memories || memories.length === 0) return [];
 
   const chunkEmbeddings = resolveChunkEmbeddings(context);
-  const semanticMode = chunkEmbeddings.length > 0;
-
-  // Pass 1:计算 dense 与 keyword 原始信号，再分别转成 RRF 名次分。
-  const rawSemantics: Array<number | null> = memories.map((memory) => {
-    const versionOk =
-      !context.expectedModelVersion || memory.embeddingModel === context.expectedModelVersion;
-    if (!versionOk) return null;
+  const similarities: Array<number | null> = memories.map((memory) => {
+    if (chunkEmbeddings.length === 0) return null;
+    if (context.expectedModelVersion && memory.embeddingModel !== context.expectedModelVersion) {
+      return null;
+    }
     const memoryEmbeddings = resolveMemoryEmbeddings(memory);
-    if (chunkEmbeddings.length === 0 || memoryEmbeddings.length === 0) return null;
-    return calculateSegmentedSemanticSimilarity(
-      memoryEmbeddings,
-      chunkEmbeddings,
-      Boolean(memory.summary?.trim()),
-    );
+    if (memoryEmbeddings.length === 0) return null;
+    return calculateMaxSimilarity(memoryEmbeddings, chunkEmbeddings);
   });
+  const admission = resolveSemanticAdmission(similarities);
 
-  const rawKeywords = memories.map((memory) => resolveKeyword(memory, context));
-  const semanticRanks = calculateNormalizedRrfScores(rawSemantics);
-  const semanticConfidences = calculateSemanticConfidenceScores(rawSemantics);
-  const semanticSignals = semanticRanks.map(
-    (rank, index) => rank * (semanticConfidences[index] ?? 0),
-  );
-  const keywordRanks = calculateNormalizedRrfScores(
-    rawKeywords.map((keyword) => (keyword > 0 ? keyword : null)),
-  );
-  // Pass 2:逐条构造 breakdown。
-  const results: ScoredMemory[] = memories.map((memory, i) => {
-    const semantic = semanticSignals[i] ?? 0;
-    const keyword = rawKeywords[i] ?? 0;
-    const recency = calculateRecencyFactor(memory, context.now);
-    const useFallback = shouldUseFallbackWeights(semanticMode, rawSemantics[i] !== null, keyword);
-    const weights = useFallback ? FALLBACK_WEIGHTS : SCORING_WEIGHTS;
-    const semanticWeighted = useFallback ? 0 : semantic * SCORING_WEIGHTS.semantic;
-    const keywordWeighted = keyword * (keywordRanks[i] ?? 0) * weights.keyword;
-    const recencyWeighted = recency * weights.recency;
+  const entities = context.chunkEntities ?? [];
+  const entityEvidence = calculateEntityEvidence(memories, entities);
+  const entityNames = entities.map((entity) => entity.name).filter(Boolean);
+  const translating = Boolean(context.chunkText);
+  const query = context.rawQuery?.trim() ?? '';
+  // 章节标题也是正在翻译的原文；搜索时查询本身就是要找的写法
+  const sourceText = [query, context.chunkText ?? ''].filter(Boolean).join('\n');
+  // 翻译时章节标题不做模糊的字面比对：只重合两三个字不是证据
+  const queryOverlap = translating ? [] : calculateQueryOverlap(memories, query);
 
-    return {
-      memory,
-      breakdown: {
-        scoringMode: useFallback ? 'fallback' : 'semantic',
-        semantic,
-        keyword,
-        recency,
-        semanticWeighted,
-        keywordWeighted,
-        recencyWeighted,
-        total: semanticWeighted + keywordWeighted + recencyWeighted,
-      },
+  return memories.map((memory, index) => {
+    const similarity = similarities[index] ?? null;
+    const entity = entityEvidence[index] ?? 0;
+    const semantic =
+      similarity === null
+        ? 0
+        : calibrateSemanticConfidence(
+            similarity + ENTITY_SIMILARITY_BONUS * Math.min(1, entity),
+            admission,
+          );
+
+    const phrase = findSourcePhraseMatch(memory, sourceText, entityNames);
+    const titleMention = translating ? findChapterTitleMention(memory, query) : null;
+    const literal = [
+      phrase ? phraseConfidence(phrase.length) : 0,
+      titleMention ? TITLE_MENTION_CONFIDENCE : 0,
+      queryOverlap[index] ?? 0,
+      // 有语义向量的记忆不能只凭提到条目带出：剧情记忆顺带提到主角不该每块都带出
+      similarity === null
+        ? Math.min(1, (entity / ENTITY_EVIDENCE_AT_THRESHOLD) * DEFAULT_MIN_SCORE)
+        : 0,
+    ];
+    const keyword = Math.min(1, Math.max(...literal));
+
+    const breakdown: ScoreBreakdown = {
+      version: 2,
+      scoringMode: similarity === null ? 'fallback' : 'semantic',
+      semantic,
+      keyword,
+      recency: calculateRecencyFactor(memory, context.now),
+      semanticWeighted: semantic,
+      keywordWeighted: keyword,
+      recencyWeighted: 0,
+      total: Math.max(semantic, keyword),
     };
+    if (similarity !== null) breakdown.similarity = similarity;
+    const matchedPhrase = phrase?.phrase ?? titleMention;
+    if (matchedPhrase) breakdown.matchedPhrase = matchedPhrase;
+    return { memory, breakdown };
   });
-
-  return results;
 }
 
 function clamp01(value: number): number {
@@ -696,53 +591,46 @@ export function calculateNormalizedRrfScores(values: Array<number | null>): numb
   return scores;
 }
 
-/**
- * 相对排名过滤:先按 total 降序,再做两步收缩
- *
- * 1. 只保留 top-K(硬上限,防止"全员注入")
- * 2. 在 top-K 内进一步剔除分数比 top 低超过 relativeDelta 的条目(质量地板)；
- *    没有嵌入且关键词强命中的条目除外(见 isStrongFallbackKeywordHit)
- *
- * 这一步独立于 minScore 的绝对阈值 — 用于应对向量绝对余弦分布偏高、
- * 绝对阈值无区分度的情况。调用方可在此之前先用绝对
- * 阈值滤掉噪声地板以下的条目,再交给这里做相对收缩。
- */
-/**
- * 没有嵌入、关键词又是强命中的条目不受相对窗口约束。fallback 模式下访问时间占 0.25，
- * 两条同样完整命中的记忆只因新旧不同就能差出窗口宽度的几倍：窗口是为语义分数挤在一起的
- * 情况定的，不该用它把旧的翻译约定筛掉。top-K 与字符预算仍然照常限制数量。
- */
-function isStrongFallbackKeywordHit(breakdown: ScoreBreakdown): boolean {
-  return (
-    breakdown.scoringMode === 'fallback' && breakdown.keyword >= UNEMBEDDED_FALLBACK_MIN_KEYWORD
-  );
+/** 这条记忆是否只靠原文写法达标（语义没有达标） */
+function isPhraseOnly(breakdown: ScoreBreakdown, minScore: number): boolean {
+  return Boolean(breakdown.matchedPhrase) && breakdown.semantic < minScore;
 }
 
-export function filterByRelativeRanking(
+/**
+ * 选出相关的记忆，按相关度从高到低：
+ * 1. 相关度不低于 minScore
+ * 2. 相关度相同时，最近访问过的在前
+ * 3. 最多 topK 条，其中只靠原文写法带出的最多 PHRASE_ONLY_CAP 条
+ */
+export function selectTopRelevant(
   scoredMemories: ScoredMemory[],
+  minScore: number = DEFAULT_MIN_SCORE,
   topK: number = DEFAULT_TOP_K,
-  relativeDelta: number = DEFAULT_RELATIVE_DELTA,
 ): ScoredMemory[] {
   if (!scoredMemories || scoredMemories.length === 0) return [];
-  const sorted = [...scoredMemories].sort((a, b) => b.breakdown.total - a.breakdown.total);
-  const capped = sorted.slice(0, Math.max(0, topK));
-  if (capped.length === 0) return [];
-  const topScore = capped[0]!.breakdown.total;
-  const threshold = topScore - relativeDelta;
-  return capped.filter(
-    (s) => s.breakdown.total >= threshold || isStrongFallbackKeywordHit(s.breakdown),
-  );
+  const ranked = scoredMemories
+    .filter((item) => item.breakdown.total >= minScore)
+    .sort(
+      (a, b) =>
+        b.breakdown.total - a.breakdown.total ||
+        (b.memory.lastAccessedAt ?? 0) - (a.memory.lastAccessedAt ?? 0),
+    );
+  const selected: ScoredMemory[] = [];
+  let phraseOnly = 0;
+  for (const item of ranked) {
+    if (selected.length >= Math.max(0, topK)) break;
+    if (isPhraseOnly(item.breakdown, minScore)) {
+      if (phraseOnly >= PHRASE_ONLY_CAP) continue;
+      phraseOnly += 1;
+    }
+    selected.push(item);
+  }
+  return selected;
 }
 
 /**
- * 贪心填充:按分数降序,遇到超预算/超上限/低于阈值即停止/跳过。
- *
- * 流程:
- * 1. 绝对阈值过滤(total >= minScore),滤掉噪声地板以下的条目
- * 2. 相对排名收缩(top-K + relativeDelta 窗口),解决"无关记忆也分数高"的膨胀
- * 3. 字符预算贪心填充
- *
- * 返回被选中的原始 Memory 数组(保持分数降序)。
+ * 翻译注入用的选择：先按 selectTopRelevant 选出相关的记忆，再按字符预算贪心填充。
+ * 返回被选中的 Memory（相关度从高到低）。
  */
 export function selectByBudget(
   scoredMemories: ScoredMemory[],
@@ -750,18 +638,10 @@ export function selectByBudget(
   hardCap: number = HARD_ITEM_CAP,
   minScore: number = DEFAULT_MIN_SCORE,
   topK: number = DEFAULT_TOP_K,
-  relativeDelta: number = DEFAULT_RELATIVE_DELTA,
   getCost: (memory: Memory) => number = (memory) => (memory.summary ?? '').length,
 ): Memory[] {
-  if (!scoredMemories || scoredMemories.length === 0) return [];
-
-  const absoluteFiltered = scoredMemories.filter((s) => s.breakdown.total >= minScore);
-  // 绝对阈值通过后再做相对排名收缩 — 即便 minScore 对当前分布无效,
-  // top-K + delta 窗口依然能把"全员膨胀"压回到少数几条真正突出的记忆
-  const ranked = filterByRelativeRanking(absoluteFiltered, topK, relativeDelta);
-
   return selectMemoriesWithinBudget(
-    ranked.map((item) => item.memory),
+    selectTopRelevant(scoredMemories, minScore, topK).map((item) => item.memory),
     charBudget,
     hardCap,
     getCost,

@@ -37,7 +37,8 @@
     "build:electron:app": "cross-env NODE_ENV=production quasar build -m electron",
     "pack:electron": "bun scripts/desktop-release.ts pack",
     "check:i18n": "bun scripts/check-i18n.ts",
-    "screenshots": "bun scripts/screenshots/capture.ts"
+    "screenshots": "bun scripts/screenshots/capture.ts",
+    "eval:memory": "bun scripts/embedding-eval/run.ts"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4",
