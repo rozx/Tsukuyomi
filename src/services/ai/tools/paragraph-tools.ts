@@ -17,7 +17,6 @@ import {
   ensureSingleChapterContentLoaded,
   type ParagraphSearchResult,
 } from 'src/services/chapter-service';
-import { ChapterContentService } from 'src/services/chapter-content-service';
 import { useBooksStore } from 'src/stores/books';
 import { useAIModelsStore } from 'src/stores/ai-models';
 import { getChapterDisplayTitle } from 'src/utils/novel-utils';
@@ -29,7 +28,11 @@ import {
   isEmptyOrSymbolOnly,
 } from 'src/utils/text-utils';
 import { UniqueIdGenerator } from 'src/utils/id-generator';
-import { validateSafeRegexPattern } from 'src/services/agent-base/paragraph-scan';
+import {
+  resolveChapterScope,
+  searchBookParagraphs,
+  type ParagraphSearchHit,
+} from 'src/services/agent-base/paragraph-search';
 import type { Translation, Chapter, Novel, Volume, Paragraph } from 'src/models/novel';
 import type {
   ToolDefinition,
@@ -557,6 +560,40 @@ function emitParagraphReadAction(
   data: Record<string, string>,
 ): void {
   onAction?.({ type: 'read', entity: 'paragraph', data: { tool_name: toolName, ...data } });
+}
+
+/** 搜索范围：给了 chapter_id 就只搜该章节（章节不存在时范围为空，没有命中），否则全书 */
+function resolveSearchChapters(book: Novel, chapterId: string | undefined): Chapter[] {
+  const scope = resolveChapterScope(book, chapterId ? { chapterId } : {});
+  return scope.ok ? scope.chapters : [];
+}
+
+/** 段落数量上限：取整，不是有效数字时按默认的 1 条 */
+function normalizeMaxParagraphs(value: unknown): number {
+  const count = Number(value);
+  return Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 1;
+}
+
+/** 给基底的搜索命中补上卷章位置，供统一的段落负载使用 */
+function toParagraphSearchResults(
+  book: Novel,
+  hits: readonly ParagraphSearchHit[],
+): ParagraphSearchResult[] {
+  const locations = new Map<
+    string,
+    { volume: Volume; volumeIndex: number; chapterIndex: number }
+  >();
+  (book.volumes ?? []).forEach((volume, volumeIndex) =>
+    (volume.chapters ?? []).forEach((chapter, chapterIndex) =>
+      locations.set(chapter.id, { volume, volumeIndex, chapterIndex }),
+    ),
+  );
+  return hits.flatMap((hit) => {
+    const location = locations.get(hit.chapter.id);
+    return location
+      ? [{ paragraph: hit.paragraph, paragraphIndex: hit.index, chapter: hit.chapter, ...location }]
+      : [];
+  });
 }
 
 function buildDirectionalParagraphsHandler(
@@ -1199,7 +1236,6 @@ export const paragraphTools: ToolDefinition[] = [
       );
 
       const book = resolveBookOrThrow(bookId);
-      const resolvedBookId = bookId as string;
 
       // 报告读取操作
       if (onAction) {
@@ -1216,58 +1252,41 @@ export const paragraphTools: ToolDefinition[] = [
         });
       }
 
-      // 收集所有匹配的段落
-      const allResults: Map<string, ParagraphSearchResult> = new Map();
-
-      // 第一阶段：用原文关键词搜索（优先索引、失败回退线性）
-      if (validKeywords.length > 0) {
-        await searchByOriginalKeywords({
-          language,
-          bookId: resolvedBookId,
-          book,
-          validKeywords,
-          validTranslationKeywords,
-          chapter_id,
-          max_paragraphs,
-          only_with_translation,
-          allResults,
+      // 只给了译文关键词而书里没有卷时，直接说明（沿用既有响应）
+      if (!book.volumes && validKeywords.length === 0) {
+        return JSON.stringify({
+          success: true,
+          message: agentText('aiParagraphFeedback.noVolumes'),
+          paragraphs: [],
+          count: 0,
         });
       }
 
-      // 第二阶段：按翻译关键词进一步过滤 / 搜索
-      if (validTranslationKeywords.length > 0) {
-        if (validKeywords.length > 0) {
-          await filterResultsByTranslationKeywords(
-            book,
-            allResults,
-            validTranslationKeywords,
-            language,
-          );
-        } else {
-          const noVolumes = await searchByTranslationKeywordsOnly({
-            language,
-            book,
-            validTranslationKeywords,
-            chapter_id,
-            max_paragraphs,
-            allResults,
-          });
-          if (noVolumes) {
-            return JSON.stringify({
-              success: true,
-              message: agentText('aiParagraphFeedback.noVolumes'),
-              paragraphs: [],
-              count: 0,
-            });
-          }
-        }
-      }
-
-      // 转换为数组并限制数量
-      const results = Array.from(allResults.values()).slice(0, max_paragraphs);
-
-      // 过滤掉空段落或仅包含符号的段落
-      const validResults = results.filter((result) => !isEmptyOrSymbolOnly(result.paragraph.text));
+      // 搜索本身与外部 Agent 的工具共用基底的 searchBookParagraphs，这里只决定选项：
+      // 给了原文关键词时在原文里找（译文关键词作为附加条件），优先用全文索引；
+      // 只给译文关键词时在当前选用的译文里按阅读顺序扫描。只有符号的段落不算。
+      const outcome = await searchBookParagraphs(
+        resolveSearchChapters(book, chapter_id),
+        language,
+        validKeywords.length > 0
+          ? {
+              match: { kind: 'keywords', keywords: validKeywords },
+              searchIn: 'original',
+              translationKeywords: validTranslationKeywords,
+              translatedOnly: only_with_translation,
+              skipSymbolOnly: true,
+              limit: normalizeMaxParagraphs(max_paragraphs),
+              engine: { kind: 'index', book },
+            }
+          : {
+              match: { kind: 'keywords', keywords: validTranslationKeywords },
+              searchIn: 'translation',
+              skipSymbolOnly: true,
+              limit: normalizeMaxParagraphs(max_paragraphs),
+              engine: { kind: 'scan' },
+            },
+      );
+      const validResults = toParagraphSearchResults(book, outcome.hits);
 
       // 搜索相关记忆（使用提供的 keywords 或 translation_keywords）
       const relatedMemories = await lookupRelatedMemoriesForFind({
@@ -1340,22 +1359,31 @@ export const paragraphTools: ToolDefinition[] = [
       }
 
       const book = resolveBookOrThrow(bookId);
-
-      // 验证正则表达式是否安全且有效（防主线程 ReDoS）
       const trimmedPattern = regex_pattern.trim();
+
+      // 搜索本身与外部 Agent 的工具共用基底的 searchBookParagraphs：正则的安全校验、
+      // 在隔离 Worker 里带超时执行都在基底。这个工具区分大小写，只有符号的段落不算。
+      let results: ParagraphSearchResult[];
       try {
-        validateSafeRegexPattern(trimmedPattern);
-        new RegExp(trimmedPattern);
+        const outcome = await searchBookParagraphs(
+          resolveSearchChapters(book, chapter_id),
+          language,
+          {
+            match: { kind: 'regex', pattern: trimmedPattern, caseSensitive: true },
+            searchIn: search_in_translation ? 'translation' : 'original',
+            translatedOnly: only_with_translation,
+            skipSymbolOnly: true,
+            limit: Math.min(Math.max(1, normalizeMaxParagraphs(max_paragraphs)), 200),
+            engine: { kind: 'scan' },
+          },
+        );
+        results = toParagraphSearchResults(book, outcome.hits);
       } catch (error) {
+        // 正则写错、可能卡死、执行超时或 Worker 不可用：返回结构化错误而不是空结果
         return toolErrorJson('PARAGRAPH_REGEX_INVALID', 'aiParagraphFeedback.regexInvalid', {
           detail: error instanceof Error ? error.message : String(error),
         });
       }
-
-      const safeMaxParagraphs = Math.min(
-        Math.max(1, Number.isFinite(max_paragraphs) ? Math.trunc(max_paragraphs) : 1),
-        200,
-      );
 
       // 报告读取操作
       emitParagraphReadAction(onAction, 'search_paragraphs_by_regex', {
@@ -1363,35 +1391,13 @@ export const paragraphTools: ToolDefinition[] = [
         ...(chapter_id ? { chapter_id } : {}),
       });
 
-      // 使用优化的异步方法，按需加载章节内容并在隔离 Worker 中带硬超时匹配
-      try {
-        const results = await ChapterService.searchParagraphsByRegexAsync(
-          book,
-          trimmedPattern,
-          chapter_id || undefined,
-          safeMaxParagraphs,
-          only_with_translation,
-          search_in_translation,
-          language,
-        );
-
-        // 过滤掉空段落或仅包含符号的段落
-        const validResults = results.filter(
-          (result) => !isEmptyOrSymbolOnly(result.paragraph.text),
-        );
-
-        return JSON.stringify({
-          success: true,
-          paragraphs: validResults.map((result) => buildParagraphPayload(result, language)),
-          count: validResults.length,
-          regex_pattern: regex_pattern.trim(),
-          search_in_translation,
-        });
-      } catch (error) {
-        return toolErrorJson('PARAGRAPH_REGEX_INVALID', 'aiParagraphFeedback.regexInvalid', {
-          detail: error instanceof Error ? error.message : String(error),
-        });
-      }
+      return JSON.stringify({
+        success: true,
+        paragraphs: results.map((result) => buildParagraphPayload(result, language)),
+        count: results.length,
+        regex_pattern: trimmedPattern,
+        search_in_translation,
+      });
     },
   },
   {
@@ -1998,88 +2004,6 @@ function normalizeFindKeywords(
 }
 
 /**
- * 用原文关键词在 book 中搜索段落：优先使用全文索引，索引失败时线性回退
- */
-async function searchByOriginalKeywords(params: {
-  language: AppLocale;
-  bookId: string;
-  book: Novel;
-  validKeywords: string[];
-  validTranslationKeywords: string[];
-  chapter_id: string | undefined;
-  max_paragraphs: number;
-  only_with_translation: boolean;
-  allResults: Map<string, ParagraphSearchResult>;
-}): Promise<void> {
-  const {
-    language,
-    bookId,
-    book,
-    validKeywords,
-    validTranslationKeywords,
-    chapter_id,
-    max_paragraphs,
-    only_with_translation,
-    allResults,
-  } = params;
-  try {
-    const { FullTextIndexService } = await import('src/services/full-text-index-service');
-    const indexResults = await FullTextIndexService.search(bookId, validKeywords, {
-      ...(chapter_id ? { chapterId: chapter_id } : {}),
-      maxResults: max_paragraphs * validKeywords.length * 2, // 增加搜索数量以应对去重和后续过滤
-      onlyWithTranslation: only_with_translation,
-      searchInOriginal: true,
-      searchInTranslations: false,
-      // 传入当前 book 引用，确保返回的段落/章节对象与 booksStore 一致
-      novel: book,
-      language,
-      translationKeywords: validTranslationKeywords,
-    });
-    for (const result of indexResults) {
-      if (!allResults.has(result.paragraph.id)) {
-        allResults.set(result.paragraph.id, result);
-      }
-    }
-  } catch (error) {
-    console.warn('Full-text index search failed, falling back to linear search:', error);
-    for (const keyword of validKeywords) {
-      // 使用优化的异步方法，按需加载章节内容（只加载需要搜索的章节）
-      const results = await ChapterService.searchParagraphsByKeywordAsync(
-        book,
-        keyword,
-        chapter_id || undefined,
-        max_paragraphs * validKeywords.length,
-        only_with_translation,
-        language,
-        validTranslationKeywords,
-      );
-      for (const result of results) {
-        if (!allResults.has(result.paragraph.id)) {
-          allResults.set(result.paragraph.id, result);
-        }
-      }
-      // 乘以 2 是为了给后续的翻译文本搜索留出空间
-      if (allResults.size >= max_paragraphs * 2) break;
-    }
-  }
-}
-
-/**
- * 判断段落翻译是否命中给定关键词（小写）。
- * 任一翻译包含任一关键词即视为命中；段落无翻译直接返回 false。
- */
-function matchesTranslationKeyword(
-  paragraph: Paragraph,
-  translationKeywordLower: string[],
-  language: AppLocale,
-): boolean {
-  const translation = getLanguageTranslation(paragraph, language)?.translation;
-  return (
-    !!translation && translationKeywordLower.some((kw) => translation.toLowerCase().includes(kw))
-  );
-}
-
-/**
  * 在 replace_range 指定的卷范围内迭代，统一处理卷级前置校验（有效卷、chapter_id 过滤、
  * 提前退出条件）。调用方通过 `onVolume` 接收已就绪的 { volume, vIndex, startC, endC }。
  */
@@ -2108,318 +2032,6 @@ async function iterateReplaceRangeVolumes(params: {
     const endC = range.endChapterIndex ?? volume.chapters.length - 1;
     await onVolume({ volume, vIndex, startC, endC });
   }
-}
-
-/**
- * 若 allResults 中的章节尚未加载内容，批量加载所需章节
- */
-async function ensureChaptersLoaded(
-  book: Novel,
-  allResults: Map<string, ParagraphSearchResult>,
-): Promise<void> {
-  const chaptersNeeded = new Set<string>();
-  for (const result of allResults.values()) {
-    if (result.chapter.content === undefined) {
-      chaptersNeeded.add(result.chapter.id);
-    }
-  }
-  if (chaptersNeeded.size === 0) return;
-  const chapterIds = Array.from(chaptersNeeded);
-  const contentsMap = await ChapterContentService.loadChapterContentsBatch(chapterIds);
-  for (const chapterId of chapterIds) {
-    const chapter = book.volumes?.flatMap((v) => v.chapters || []).find((c) => c.id === chapterId);
-    if (chapter) {
-      const content = contentsMap.get(chapterId);
-      chapter.content = content || [];
-      chapter.contentLoaded = true;
-    }
-  }
-}
-
-/**
- * 根据翻译关键词过滤已收集的段落（原文关键词同时生效的场景）
- */
-async function filterResultsByTranslationKeywords(
-  book: Novel,
-  allResults: Map<string, ParagraphSearchResult>,
-  validTranslationKeywords: string[],
-  language: AppLocale,
-): Promise<void> {
-  await ensureChaptersLoaded(book, allResults);
-  const translationKeywordLower = validTranslationKeywords.map((k) => k.toLowerCase());
-  const filtered: Map<string, ParagraphSearchResult> = new Map();
-  for (const [paragraphId, result] of allResults) {
-    if (matchesTranslationKeyword(result.paragraph, translationKeywordLower, language)) {
-      filtered.set(paragraphId, result);
-    }
-  }
-  allResults.clear();
-  for (const [id, result] of filtered) {
-    allResults.set(id, result);
-  }
-}
-
-const MAX_FIND_CHAPTERS_TO_LOAD = 50;
-
-/**
- * 扫描单个卷内未加载的章节，写入 chaptersToLoad；返回 true 表示已达 MAX_FIND_CHAPTERS_TO_LOAD 上限。
- */
-function collectVolumeChaptersToLoad(
-  volume: Volume,
-  vIndex: number,
-  startChapterIndex: number,
-  endChapterIndex: number,
-  chaptersToLoad: { chapter: Chapter; vIndex: number; cIndex: number }[],
-): boolean {
-  if (!volume.chapters) return false;
-  for (let cIndex = startChapterIndex; cIndex <= endChapterIndex; cIndex++) {
-    const chapter = volume.chapters[cIndex];
-    if (!chapter) continue;
-    if (chapter.content !== undefined) continue;
-    if (chaptersToLoad.length >= MAX_FIND_CHAPTERS_TO_LOAD) {
-      console.warn(`[paragraphTools] 搜索章节过多，限制在前 ${MAX_FIND_CHAPTERS_TO_LOAD} 章`);
-      return true;
-    }
-    chaptersToLoad.push({ chapter, vIndex, cIndex });
-  }
-  return false;
-}
-
-/**
- * 是否限定到某个具体卷 / 章（chapter_id 与目标索引同时存在）
- */
-function isScopedToIndex(chapter_id: string | undefined, targetIndex: number | null): boolean {
-  return !!(chapter_id && targetIndex !== null);
-}
-
-/**
- * 解析搜索范围：限定时退化为单点 [target, target]，否则使用全书/全卷范围
- */
-function resolveScopedRange(
-  scoped: boolean,
-  target: number,
-  fallbackStart: number,
-  fallbackEnd: number,
-): { start: number; end: number } {
-  return scoped ? { start: target, end: target } : { start: fallbackStart, end: fallbackEnd };
-}
-
-/**
- * 收集仅用翻译关键词搜索时需要加载的章节
- */
-export function collectTranslationSearchChapters(
-  book: Novel,
-  chapter_id: string | undefined,
-  targetVolumeIndex: number | null,
-  targetChapterIndex: number | null,
-): { chapter: Chapter; vIndex: number; cIndex: number }[] {
-  const chaptersToLoad: { chapter: Chapter; vIndex: number; cIndex: number }[] = [];
-  if (!book.volumes) return chaptersToLoad;
-
-  const scopedToVolume = isScopedToIndex(chapter_id, targetVolumeIndex);
-  const volumeRange = resolveScopedRange(
-    scopedToVolume,
-    targetVolumeIndex ?? 0,
-    0,
-    book.volumes.length - 1,
-  );
-
-  for (let vIndex = volumeRange.start; vIndex <= volumeRange.end; vIndex++) {
-    const volume = book.volumes[vIndex];
-    if (!volume || !volume.chapters) continue;
-    if (scopedToVolume && vIndex !== targetVolumeIndex) continue;
-
-    const scopedToChapter = isScopedToIndex(chapter_id, targetChapterIndex);
-    const chapterRange = resolveScopedRange(
-      scopedToChapter,
-      targetChapterIndex ?? 0,
-      0,
-      volume.chapters.length - 1,
-    );
-
-    if (
-      collectVolumeChaptersToLoad(
-        volume,
-        vIndex,
-        chapterRange.start,
-        chapterRange.end,
-        chaptersToLoad,
-      )
-    ) {
-      return chaptersToLoad;
-    }
-  }
-  return chaptersToLoad;
-}
-
-/**
- * 在范围内扫描翻译文本，匹配的段落写入 allResults
- */
-async function scanVolumesForTranslationKeyword(params: {
-  language: AppLocale;
-  book: Novel;
-  chapter_id: string | undefined;
-  targetVolumeIndex: number | null;
-  targetChapterIndex: number | null;
-  translationKeywordLower: string[];
-  max_paragraphs: number;
-  allResults: Map<string, ParagraphSearchResult>;
-}): Promise<void> {
-  const {
-    language,
-    book,
-    chapter_id,
-    targetVolumeIndex,
-    targetChapterIndex,
-    translationKeywordLower,
-    max_paragraphs,
-    allResults,
-  } = params;
-  await iterateReplaceRangeVolumes({
-    book,
-    chapter_id,
-    targetVolumeIndex,
-    targetChapterIndex,
-    shouldStop: () => allResults.size >= max_paragraphs,
-    onVolume: async ({ volume, vIndex, startC, endC }) => {
-      await scanVolumeForTranslationKeyword({
-        language,
-        volume,
-        vIndex,
-        startC,
-        endC,
-        translationKeywordLower,
-        max_paragraphs,
-        allResults,
-      });
-    },
-  });
-}
-
-/**
- * 在单个卷内扫描翻译关键词
- */
-async function scanVolumeForTranslationKeyword(params: {
-  language: AppLocale;
-  volume: Volume;
-  vIndex: number;
-  startC: number;
-  endC: number;
-  translationKeywordLower: string[];
-  max_paragraphs: number;
-  allResults: Map<string, ParagraphSearchResult>;
-}): Promise<void> {
-  const {
-    language,
-    volume,
-    vIndex,
-    startC,
-    endC,
-    translationKeywordLower,
-    max_paragraphs,
-    allResults,
-  } = params;
-  for (let cIndex = startC; cIndex <= endC; cIndex++) {
-    if (allResults.size >= max_paragraphs) break;
-    const chapter = volume.chapters?.[cIndex];
-    if (!chapter) continue;
-    await ensureSingleChapterContentLoaded(chapter);
-    if (!chapter.content) continue;
-    collectTranslationMatchesInChapter({
-      language,
-      chapter,
-      cIndex,
-      volume,
-      vIndex,
-      translationKeywordLower,
-      max_paragraphs,
-      allResults,
-    });
-  }
-}
-
-/**
- * 在单个章节中扫描翻译关键词匹配
- */
-function collectTranslationMatchesInChapter(params: {
-  language: AppLocale;
-  chapter: Chapter;
-  cIndex: number;
-  volume: Volume;
-  vIndex: number;
-  translationKeywordLower: string[];
-  max_paragraphs: number;
-  allResults: Map<string, ParagraphSearchResult>;
-}): void {
-  const {
-    language,
-    chapter,
-    cIndex,
-    volume,
-    vIndex,
-    translationKeywordLower,
-    max_paragraphs,
-    allResults,
-  } = params;
-  const content = chapter.content;
-  if (!content) return;
-  for (let pIndex = 0; pIndex < content.length; pIndex++) {
-    if (allResults.size >= max_paragraphs) return;
-    const paragraph = content[pIndex];
-    if (!paragraph) continue;
-    if (!matchesTranslationKeyword(paragraph, translationKeywordLower, language)) continue;
-    if (!allResults.has(paragraph.id)) {
-      allResults.set(paragraph.id, {
-        paragraph,
-        paragraphIndex: pIndex,
-        chapter,
-        chapterIndex: cIndex,
-        volume,
-        volumeIndex: vIndex,
-      });
-    }
-  }
-}
-
-/**
- * 仅提供翻译关键词时的搜索路径：加载候选章节并扫描。返回 true 表示书籍没有卷需要上层提前返回
- */
-async function searchByTranslationKeywordsOnly(params: {
-  language: AppLocale;
-  book: Novel;
-  validTranslationKeywords: string[];
-  chapter_id: string | undefined;
-  max_paragraphs: number;
-  allResults: Map<string, ParagraphSearchResult>;
-}): Promise<boolean> {
-  const { language, book, validTranslationKeywords, chapter_id, max_paragraphs, allResults } =
-    params;
-  if (!book.volumes) return true;
-
-  const target = locateTargetChapter(book, chapter_id);
-  const targetVolumeIndex = target?.volumeIndex ?? null;
-  const targetChapterIndex = target?.chapterIndex ?? null;
-
-  const chaptersToLoad = collectTranslationSearchChapters(
-    book,
-    chapter_id,
-    targetVolumeIndex,
-    targetChapterIndex,
-  );
-  await bulkLoadMissingChapters(chaptersToLoad);
-
-  const translationKeywordLower = validTranslationKeywords.map((k) => k.toLowerCase());
-  await scanVolumesForTranslationKeyword({
-    language,
-    book,
-    chapter_id,
-    targetVolumeIndex,
-    targetChapterIndex,
-    translationKeywordLower,
-    max_paragraphs,
-    allResults,
-  });
-  return false;
 }
 
 /**

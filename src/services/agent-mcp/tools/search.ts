@@ -11,11 +11,14 @@ import {
   InvalidSearchPatternError,
   countKeywordOccurrences,
   scanChapters,
-  searchParagraphs,
   selectedTranslationText,
-  type ParagraphSearchTarget,
 } from 'src/services/agent-base/paragraph-scan';
-import { listChaptersBefore } from 'src/services/agent-base/chunk-context';
+import {
+  resolveChapterScope,
+  searchBookParagraphs,
+  type ParagraphSearchOutcome,
+  type ParagraphSearchTarget,
+} from 'src/services/agent-base/paragraph-search';
 import type {
   ChapterTranslationEditGroup,
   ParagraphTranslationEdit,
@@ -29,7 +32,6 @@ import {
   type AgentMcpToolSpec,
 } from '../types';
 import {
-  findChapterInBook,
   FUZZY_PROPERTY,
   parseLimit,
   parseNonNegativeInt,
@@ -50,42 +52,32 @@ interface ScanScope {
   chapters: Chapter[];
 }
 
-/** 确定扫描范围：给了 chapter_id 就只扫该章节，否则按卷章顺序扫全书 */
+/**
+ * 确定扫描范围：给了 chapter_id 就只扫该章节，否则按卷章顺序扫全书。
+ * search_paragraphs 另外可以只搜某一卷（volume_id）、只搜某章之前的章节（before_chapter_id），
+ * 两者可以同时用：翻译时查前文已有的译法用后者，不会被后面还没翻译的章节占满名额，也不会剧透。
+ * 范围本身由基底的 resolveChapterScope 确定，这里只读参数、把原因写成错误响应。
+ */
 function resolveScanScope(
   args: Record<string, unknown>,
   ctx: AgentMcpExecutionContext,
+  options: { allowVolumeAndBefore?: boolean } = {},
 ): { ok: true; scope: ScanScope } | { ok: false; error: AgentMcpToolError } {
   const resolved = resolveBookFromArgs(args, ctx);
   if (!resolved.ok) return resolved;
   const { book, targetLanguage } = resolved;
 
-  const chapterId = readTrimmedString(args.chapter_id);
-  if (chapterId) {
-    const chapter = findChapterInBook(book, chapterId);
-    if (!chapter) {
-      return {
-        ok: false,
-        error: agentMcpError('CHAPTER_NOT_FOUND', `Chapter not found: ${chapterId}`),
-      };
-    }
-    return { ok: true, scope: { book, targetLanguage, chapters: [chapter] } };
-  }
-  const chapters = (book.volumes ?? []).flatMap((volume) => volume.chapters ?? []);
-  return { ok: true, scope: { book, targetLanguage, chapters } };
-}
-
-/**
- * search_paragraphs 额外的范围限定：只搜某一卷（volume_id）、只搜某章之前的章节（before_chapter_id），
- * 两者可以同时用。翻译时查前文已有的译法用后者，不会被后面还没翻译的章节占满名额，也不会剧透。
- */
-function narrowSearchScope(
-  scope: ScanScope,
-  args: Record<string, unknown>,
-): { ok: true; chapters: Chapter[] } | { ok: false; error: AgentMcpToolError } {
-  const volumeId = readTrimmedString(args.volume_id);
-  const beforeChapterId = readTrimmedString(args.before_chapter_id);
-  if (!volumeId && !beforeChapterId) return { ok: true, chapters: scope.chapters };
-  if (readTrimmedString(args.chapter_id)) {
+  const scoped = resolveChapterScope(book, {
+    chapterId: readTrimmedString(args.chapter_id),
+    ...(options.allowVolumeAndBefore
+      ? {
+          volumeId: readTrimmedString(args.volume_id),
+          beforeChapterId: readTrimmedString(args.before_chapter_id),
+        }
+      : {}),
+  });
+  if (scoped.ok) return { ok: true, scope: { book, targetLanguage, chapters: scoped.chapters } };
+  if (scoped.reason === 'CONFLICTING_SCOPE') {
     return {
       ok: false,
       error: agentMcpError(
@@ -94,28 +86,13 @@ function narrowSearchScope(
       ),
     };
   }
-  let chapters = scope.chapters;
-  if (beforeChapterId) {
-    if (!findChapterInBook(scope.book, beforeChapterId)) {
-      return {
-        ok: false,
-        error: agentMcpError('CHAPTER_NOT_FOUND', `Chapter not found: ${beforeChapterId}`),
-      };
-    }
-    chapters = listChaptersBefore(scope.book, beforeChapterId);
-  }
-  if (volumeId) {
-    const volume = (scope.book.volumes ?? []).find((vol) => vol.id === volumeId);
-    if (!volume) {
-      return {
-        ok: false,
-        error: agentMcpError('VOLUME_NOT_FOUND', `Volume not found: ${volumeId}`),
-      };
-    }
-    const inVolume = new Set((volume.chapters ?? []).map((ch) => ch.id));
-    chapters = chapters.filter((ch) => inVolume.has(ch.id));
-  }
-  return { ok: true, chapters };
+  return {
+    ok: false,
+    error:
+      scoped.reason === 'VOLUME_NOT_FOUND'
+        ? agentMcpError('VOLUME_NOT_FOUND', `Volume not found: ${scoped.id}`)
+        : agentMcpError('CHAPTER_NOT_FOUND', `Chapter not found: ${scoped.id}`),
+  };
 }
 
 function parseSearchTarget(value: unknown, fallback: ParagraphSearchTarget): ParagraphSearchTarget {
@@ -138,29 +115,26 @@ async function executeSearchParagraphs(
     return agentMcpError('INVALID_ARGS', 'fuzzy and regex cannot be used together.');
   }
 
-  const resolved = resolveScanScope(args, ctx);
+  const resolved = resolveScanScope(args, ctx, { allowVolumeAndBefore: true });
   if (!resolved.ok) return resolved.error;
-  const { book, targetLanguage } = resolved.scope;
-  const narrowed = narrowSearchScope(resolved.scope, args);
-  if (!narrowed.ok) return narrowed.error;
-  const { chapters } = narrowed;
+  const { book, targetLanguage, chapters } = resolved.scope;
 
   const searchIn = parseSearchTarget(args.search_in, 'both');
   const offset = parseNonNegativeInt(args.offset, 0);
   const order = args.order === 'desc' ? 'desc' : 'asc';
-  let result: Awaited<ReturnType<typeof searchParagraphs>>;
+  const caseSensitive = args.case_sensitive === true;
+  let result: ParagraphSearchOutcome;
   try {
-    // 搜索本身与站内工具共用 agent-base/paragraph-scan
-    result = await searchParagraphs(chapters, targetLanguage, {
-      query,
-      regex: useRegex,
-      fuzzy,
-      caseSensitive: args.case_sensitive === true,
+    // 搜索本身与站内工具共用基底的 searchBookParagraphs；这个工具一律线性扫描，
+    // 结果按阅读顺序（或倒序）并可翻页
+    result = await searchBookParagraphs(chapters, targetLanguage, {
+      match: useRegex
+        ? { kind: 'regex', pattern: query, caseSensitive }
+        : { kind: 'keywords', keywords: [query], fuzzy, caseSensitive },
       searchIn,
       translatedOnly: args.only_translated === true,
       limit: parseLimit(args.limit, 20, 100),
-      offset,
-      order,
+      engine: { kind: 'scan', order, offset },
     });
   } catch (error) {
     if (error instanceof InvalidSearchPatternError) {

@@ -160,25 +160,6 @@ describe('书籍和段落查询只自动提供目标成果', () => {
     );
     expect(result.count).toBe(0);
   });
-  it('未指定查询语言时保留旧空选用回退语义', async () => {
-    const chapter = translationChapter('legacy', 'aabbccdd');
-    chapter.content![0]!.translations = [
-      { id: 'first', translation: 'Legacy fallback', aiModelId: '' },
-      { id: 'empty', translation: '', aiModelId: '' },
-    ];
-    chapter.content![0]!.selectedTranslationId = 'empty';
-    const { books } = await chapterTranslationFixture([chapter]);
-    const result = await ChapterService.searchParagraphsByRegexAsync(
-      books.getBookById('fixture-book'),
-      'Legacy fallback',
-      undefined,
-      10,
-      false,
-      true,
-    );
-    expect(result).toHaveLength(1);
-  });
-
   it('正则查询译文只匹配执行目标选用，不匹配其他语言', async () => {
     await fixture();
     const tool = paragraphTools.find(

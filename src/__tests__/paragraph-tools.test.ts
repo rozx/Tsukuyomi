@@ -5,7 +5,6 @@ import { describe, test, expect, beforeEach, afterEach, spyOn, mock } from 'bun:
 import { containsWholeKeyword, replaceWholeKeyword } from '../services/ai/tools/paragraph-tools';
 import { paragraphTools } from '../services/ai/tools/paragraph-tools';
 import { ChapterContentService } from '../services/chapter-content-service';
-import { ChapterService } from '../services/chapter-service';
 import * as BooksStore from '../stores/books';
 import * as AIModelsStore from '../stores/ai-models';
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
@@ -908,6 +907,96 @@ describe('batch_replace_translations', () => {
   });
 });
 
+describe('find_paragraph_by_keywords（搜索走基底的共用入口）', () => {
+  beforeEach(() => {
+    mockBooksStore.books = [];
+    spyOn(BooksStore, 'useBooksStore').mockReturnValue(mockBooksStore as any);
+    spyOn(AIModelsStore, 'useAIModelsStore').mockImplementation(mockUseAIModelsStore as any);
+  });
+
+  afterEach(() => {
+    mock.restore();
+  });
+
+  const findTool = () =>
+    paragraphTools.find((t) => t.definition.function.name === 'find_paragraph_by_keywords')!;
+  const find = async (novel: Novel, args: Record<string, unknown>) =>
+    JSON.parse(
+      await findTool().handler(
+        { include_memory: false, ...args },
+        { bookId: novel.id, languages: captureExecutionLanguages('zh-CN') },
+      ),
+    ) as { success: boolean; count: number; paragraphs: Array<Record<string, unknown>> };
+
+  function createSearchNovel(): Novel {
+    const chapter1 = createTestChapter('chapter1', [
+      createTestParagraph('para2', '……', []),
+      createTestParagraph('para1', '……月光……', [
+        { id: 't1', translation: '……月光……', aiModelId: 'm' },
+      ]),
+      createTestParagraph('para3', '月光石を拾った。', [
+        { id: 't3', translation: '捡起了月光石。', aiModelId: 'm' },
+      ]),
+    ]);
+    const chapter2 = createTestChapter('chapter2', [
+      createTestParagraph('para4', '塔にも月光石があった。', [
+        { id: 't4', translation: '塔里也有月长石。', aiModelId: 'm' },
+      ]),
+    ]);
+    return createTestNovel([createTestVolume('volume1', [chapter1, chapter2])]);
+  }
+
+  test('全文索引不可用时退回线性扫描，仍能找到段落并带上卷章位置', async () => {
+    const novel = createSearchNovel();
+    // 这本书只在书库 store 里、没有写入存储：全文索引建不出来
+    mockBooksStore.books = [novel];
+
+    const result = await find(novel, { keywords: ['月光石'], max_paragraphs: 5 });
+    expect(result.success).toBe(true);
+    expect(result.paragraphs.map((entry) => entry.id)).toEqual(['para3', 'para4']);
+    expect(result.paragraphs[1]).toMatchObject({
+      text: '塔にも月光石があった。',
+      translation: '塔里也有月长石。',
+      chapter: { id: 'chapter2' },
+      volume: { id: 'volume1' },
+      paragraph_index: 1,
+      chapter_index: 1,
+      volume_index: 0,
+    });
+  });
+
+  test('只有符号的段落不算命中，也不占 max_paragraphs 的名额', async () => {
+    const novel = createSearchNovel();
+    mockBooksStore.books = [novel];
+
+    // 「…」先遇到只有符号的 para2，默认只取 1 条：应当跳过它取到下一条
+    const result = await find(novel, { keywords: ['…'] });
+    expect(result.paragraphs.map((entry) => entry.id)).toEqual(['para1']);
+    const translated = await find(novel, { translation_keywords: ['…', '月长石'] });
+    expect(translated.paragraphs.map((entry) => entry.id)).toEqual(['para1']);
+  });
+
+  test('原文与译文关键词同时给出时两边都要满足；chapter_id 限定章节，章节不存在时没有命中', async () => {
+    const novel = createSearchNovel();
+    mockBooksStore.books = [novel];
+
+    const both = await find(novel, {
+      keywords: ['月光石'],
+      translation_keywords: ['月长石'],
+      max_paragraphs: 5,
+    });
+    expect(both.paragraphs.map((entry) => entry.id)).toEqual(['para4']);
+    const scoped = await find(novel, {
+      keywords: ['月光'],
+      chapter_id: 'chapter2',
+      max_paragraphs: 5,
+    });
+    expect(scoped.paragraphs.map((entry) => entry.id)).toEqual(['para4']);
+    const missing = await find(novel, { keywords: ['月光'], chapter_id: 'nope' });
+    expect(missing).toMatchObject({ success: true, count: 0, paragraphs: [] });
+  });
+});
+
 describe('chunk boundary enforcement', () => {
   // 辅助函数：创建块边界信息
   function createChunkBoundaries(paragraphIds: string[]) {
@@ -1225,26 +1314,50 @@ describe('chunk boundary enforcement', () => {
       expect(kwRes.replaced_count).toBeUndefined();
     });
 
-    test('search_paragraphs_by_regex 在 Worker 超时或不可用时返回结构化错误而非静默空结果', async () => {
-      const novel = createTestNovel([]);
+    test('search_paragraphs_by_regex 在 Worker 不可用时返回结构化错误而非静默空结果', async () => {
+      const para = createTestParagraph('para1', 'hello world', []);
+      const novel = createTestNovel([
+        createTestVolume('volume1', [createTestChapter('chapter1', [para])]),
+      ]);
       mockBooksStore.books = [novel];
-      spyOn(ChapterService, 'searchParagraphsByRegexAsync').mockRejectedValueOnce(
-        new Error('regular expression timed out after 1500ms'),
-      );
 
-      const regexTool = paragraphTools.find(
-        (t) => t.definition.function.name === 'search_paragraphs_by_regex',
-      )!;
-      const res = JSON.parse(
-        await regexTool.handler(
-          { regex_pattern: 'hello' },
-          { bookId: novel.id, languages: captureExecutionLanguages('zh-CN') },
-        ),
-      ) as { success: boolean; error_code?: string; error?: string };
+      // 正则在基底里交给隔离的 Worker 执行：Worker 起不来时不能回退主线程，也不能当作没有命中
+      class BrokenWorker {
+        constructor() {
+          throw new Error('worker blocked by CSP');
+        }
+      }
+      const targets: Array<[object, string, unknown]> = [
+        [globalThis, 'Worker', BrokenWorker],
+        [URL, 'createObjectURL', () => 'blob:mock-regex-worker'],
+        [URL, 'revokeObjectURL', () => {}],
+      ];
+      const originals = targets.map(([owner, key]) => Object.getOwnPropertyDescriptor(owner, key));
+      for (const [owner, key, value] of targets) {
+        Object.defineProperty(owner, key, { configurable: true, writable: true, value });
+      }
 
-      expect(res.success).toBe(false);
-      expect(res.error_code).toBe('PARAGRAPH_REGEX_INVALID');
-      expect(res.error).toContain('timed out');
+      try {
+        const regexTool = paragraphTools.find(
+          (t) => t.definition.function.name === 'search_paragraphs_by_regex',
+        )!;
+        const res = JSON.parse(
+          await regexTool.handler(
+            { regex_pattern: 'hello' },
+            { bookId: novel.id, languages: captureExecutionLanguages('zh-CN') },
+          ),
+        ) as { success: boolean; error_code?: string; error?: string };
+
+        expect(res.success).toBe(false);
+        expect(res.error_code).toBe('PARAGRAPH_REGEX_INVALID');
+        expect(res.error).toContain('worker unavailable');
+      } finally {
+        targets.forEach(([owner, key], index) => {
+          const original = originals[index];
+          if (original) Object.defineProperty(owner, key, original);
+          else delete (owner as Record<string, unknown>)[key];
+        });
+      }
     });
   });
 });

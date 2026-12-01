@@ -3,10 +3,11 @@ import type { Chapter, Paragraph } from 'src/models/novel';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { getLanguageTranslation } from 'src/services/localization/selection';
 import { fuzzyMatchIndexes } from './keyword-match';
-import { matchTextsByRegexWithDeadline, RegexMatchTimeoutError } from './regex-worker-matcher';
 
 /**
- * 跨章节扫描段落：搜索与词频统计。站内 Agent 的工具与外部 Agent（MCP）的工具共用这一份。
+ * 跨章节扫描段落的公共部分：逐章读取、词频统计、正则表达式的安全校验。
+ * 站内 Agent 的工具与外部 Agent（MCP）的工具共用这一份；段落搜索见 paragraph-search，
+ * 译文批量替换见 translation-replace。
  *
  * 扫描是确定性的线性扫描：正文不在内存里的章节分批从存储读取，不依赖全文索引是否建好。
  */
@@ -14,12 +15,15 @@ import { matchTextsByRegexWithDeadline, RegexMatchTimeoutError } from './regex-w
 /** 每批从存储读取的章节数：全书扫描时分批读，避免一次把整本书的正文都放进内存 */
 const CHAPTER_LOAD_BATCH = 40;
 
-export type ParagraphSearchTarget = 'original' | 'translation' | 'both';
+const INVALID_PATTERN_PREFIX = 'Invalid regular expression: ';
 
-/** 搜索词不是合法的正则表达式 */
+/** 搜索词不是可用的正则表达式：写错、可能卡死，或执行时超时 */
 export class InvalidSearchPatternError extends Error {
   constructor(detail: string) {
-    super(`Invalid regular expression: ${detail}`);
+    // 引擎自己的报错已经带着同样的开头，不重复一遍
+    super(
+      detail.startsWith(INVALID_PATTERN_PREFIX) ? detail : `${INVALID_PATTERN_PREFIX}${detail}`,
+    );
     this.name = 'InvalidSearchPatternError';
   }
 }
@@ -44,32 +48,6 @@ export async function* scanChapters(
 /** 段落在指定语言下当前选用的译文；没有时为空字符串 */
 export function selectedTranslationText(paragraph: Paragraph, language: AppLocale): string {
   return getLanguageTranslation(paragraph, language)?.translation ?? '';
-}
-
-export interface ParagraphSearchQuery {
-  query: string;
-  /** 把 query 当作正则表达式（与 fuzzy 互斥，由调用方保证） */
-  regex?: boolean;
-  /** 模糊匹配：写法略有出入也算命中 */
-  fuzzy?: boolean;
-  caseSensitive?: boolean;
-  searchIn: ParagraphSearchTarget;
-  /** 只要已有译文（当前选用的译文非空）的段落；在计数分页之前过滤 */
-  translatedOnly?: boolean;
-  limit: number;
-  /** 跳过前面多少条命中 */
-  offset: number;
-  /** desc 时从最后一章的最后一段往前找：长篇里先看到离得最近的用法。默认按阅读顺序 */
-  order?: 'asc' | 'desc';
-}
-
-export interface ParagraphSearchHit {
-  chapter: Chapter;
-  /** 段落在章节里的序号 */
-  index: number;
-  paragraph: Paragraph;
-  /** 当前选用的译文；没有时为空字符串 */
-  translation: string;
 }
 
 /** 正则表达式的长度上限 */
@@ -323,115 +301,6 @@ export function validateSafeRegexPattern(source: string): void {
       `more than ${MAX_VARIABLE_QUANTIFIERS} open-ended repetitions (* / + / {n,}) or ${MAX_TOTAL_BACKTRACK_QUANTIFIERS} total optional/variable quantifiers in one pattern can freeze the app; split it into simpler searches`,
     );
   }
-}
-
-interface CompiledExactMatcher {
-  regex?: { source: string; flags: string };
-  test?: (text: string) => boolean;
-}
-
-function compileExactMatcher(query: ParagraphSearchQuery): CompiledExactMatcher {
-  if (query.regex) {
-    validateSafeRegexPattern(query.query);
-    const flags = query.caseSensitive ? '' : 'i';
-    try {
-      new RegExp(query.query, flags);
-      return { regex: { source: query.query, flags } };
-    } catch (error) {
-      throw new InvalidSearchPatternError(error instanceof Error ? error.message : String(error));
-    }
-  }
-  if (query.caseSensitive) return { test: (text) => text.includes(query.query) };
-  const lowered = query.query.toLowerCase();
-  return { test: (text) => text.toLowerCase().includes(lowered) };
-}
-
-/** 一章里命中的段落序号 */
-async function matchChapterParagraphs(
-  paragraphs: readonly Paragraph[],
-  language: AppLocale,
-  query: ParagraphSearchQuery,
-  exact: CompiledExactMatcher,
-): Promise<Set<number>> {
-  const textsOf = (paragraph: Paragraph): string[] => [
-    query.searchIn !== 'translation' ? paragraph.text : '',
-    query.searchIn !== 'original' ? selectedTranslationText(paragraph, language) : '',
-  ];
-  if (query.fuzzy) {
-    return new Set(
-      fuzzyMatchIndexes(paragraphs, textsOf, query.query, {
-        caseSensitive: query.caseSensitive === true,
-      }),
-    );
-  }
-  if (exact.regex) {
-    const flatTexts: string[] = [];
-    const ownerIndexes: number[] = [];
-    paragraphs.forEach((paragraph, index) => {
-      for (const text of textsOf(paragraph)) {
-        if (text.length > 0) {
-          flatTexts.push(text);
-          ownerIndexes.push(index);
-        }
-      }
-    });
-    try {
-      const matchedFlat = await matchTextsByRegexWithDeadline(
-        flatTexts,
-        exact.regex.source,
-        exact.regex.flags,
-      );
-      const hits = new Set<number>();
-      for (const flatIndex of matchedFlat) {
-        const owner = ownerIndexes[flatIndex];
-        if (owner !== undefined) hits.add(owner);
-      }
-      return hits;
-    } catch (error) {
-      if (error instanceof RegexMatchTimeoutError) {
-        throw new InvalidSearchPatternError(error.message);
-      }
-      throw new InvalidSearchPatternError(error instanceof Error ? error.message : String(error));
-    }
-  }
-  const hits = new Set<number>();
-  paragraphs.forEach((paragraph, index) => {
-    if (textsOf(paragraph).some((text) => text.length > 0 && exact.test!(text))) hits.add(index);
-  });
-  return hits;
-}
-
-/**
- * 按卷章顺序搜索段落。多找到一条就能判断「还有更多」，达到上限后不再继续扫描。
- * @throws InvalidSearchPatternError 正则表达式无法解析
- */
-export async function searchParagraphs(
-  chapters: readonly Chapter[],
-  language: AppLocale,
-  query: ParagraphSearchQuery,
-): Promise<{ hits: ParagraphSearchHit[]; hasMore: boolean }> {
-  const exact = compileExactMatcher(query);
-  const hits: ParagraphSearchHit[] = [];
-  let matchedSoFar = 0;
-  const descending = query.order === 'desc';
-
-  for await (const { chapter, paragraphs } of scanChapters(
-    descending ? [...chapters].reverse() : chapters,
-  )) {
-    const matched = await matchChapterParagraphs(paragraphs, language, query, exact);
-    const indexes = paragraphs.map((_, index) => index);
-    for (const index of descending ? indexes.reverse() : indexes) {
-      if (!matched.has(index)) continue;
-      const paragraph = paragraphs[index]!;
-      const translation = selectedTranslationText(paragraph, language);
-      if (query.translatedOnly && !translation.trim()) continue;
-      matchedSoFar += 1;
-      if (matchedSoFar <= query.offset) continue;
-      if (hits.length >= query.limit) return { hits, hasMore: true };
-      hits.push({ chapter, index, paragraph, translation });
-    }
-  }
-  return { hits, hasMore: false };
 }
 
 export interface KeywordOccurrences {
