@@ -1290,6 +1290,7 @@ async function buildChunkUserContent(params: {
     hasPreviousParagraphs,
     firstParagraphId,
     ctx.languages,
+    actualChunk.paragraphIds,
   );
 }
 

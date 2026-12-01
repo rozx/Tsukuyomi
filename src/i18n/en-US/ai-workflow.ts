@@ -16,6 +16,24 @@ export default {
       '2': 'Correct affected paragraphs directly with {submit}.',
       '3': 'Update terminology, characters, and memories for new, missing, or inaccurate information.',
     },
+    // 翻译参考各项的说明：站内提示词与外部 Agent 指南共用（library-query/chunk-reference-notes）
+    context: {
+      recentTitles: 'Translated titles of recent chapters (match their format in the new title)',
+      similarTitles:
+        'Earlier translated titles of the same kind (given when this chapter title is a form the recent chapters lack, such as an interlude or side story; match their format)',
+      previousTail:
+        'Source and translation of the end of the previous chapter (keep its tone, punctuation habits, and recurring chapter-end phrases)',
+      styleHints:
+        'Punctuation habits of earlier translations (how often each style of quotes, dashes, ellipses, dialogue-final periods, digits, and spaces appears; follow the majority when the special instructions do not say)',
+      ambiguousCharacters:
+        'Characters who may be present (matched only by a surname or form of address shared with another character; confirm who is meant before using)',
+      possibleTerms:
+        'Possibly related terms (the source spelling is close to the term name, perhaps a typo or variant; confirm it is the same word before using)',
+      possibleCharacters:
+        'Possibly related characters (the source spelling is close to the character name, perhaps a typo or variant; confirm it is the same person before using)',
+      repeatedPassages:
+        'Paragraphs identical to earlier text, with the translation used then (same source earlier in this chapter or in the previous {chapters} chapters, already translated; reuse it for flashbacks and echoes, adjust when the context differs)',
+    },
     title: 'Translate chapter title: {title}',
     batch: 'Process paragraph batch {index}/{total} ({count} paragraphs):\n{lines}',
     all: 'Process all paragraphs ({count} paragraphs):\n{lines}',

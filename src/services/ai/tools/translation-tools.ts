@@ -1,3 +1,4 @@
+import { reviewChapterSubmission } from 'src/services/library-query/translation-checks';
 import { agentErrorMessage, localizedErrorCode } from 'src/utils/localized-error';
 import { toolDefinition } from './tool-localization';
 import { describeTool } from './tool-localization';
@@ -1450,6 +1451,23 @@ async function processTranslationBatch(
       enableOriginalTextValidation,
       targetLanguage,
       messages,
+    );
+    // 通过校验的段落再做机械校验（符号、凭空多出的破折号或引号、残留假名、译名没用上），
+    // 与外部 Agent 的 submit_translations 共用同一个入口；只提醒，不拦截。
+    // 站内会把「」还原、丢了引号的段落直接拒收，所以不再比较引号写法
+    summary.warnings.push(
+      ...(await reviewChapterSubmission({
+        book,
+        chapter: undefined,
+        chapterParagraphs: [],
+        batch: summary.acceptedItems.map((item) => ({
+          id: item.paragraphId,
+          original: targetParagraphsMap.get(item.paragraphId)?.text ?? '',
+          translation: item.translatedText,
+        })),
+        language: targetLanguage,
+        quotesEnforced: true,
+      })),
     );
     return buildBatchValidationResult(summary, messages);
   } catch (error) {

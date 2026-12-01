@@ -1037,6 +1037,91 @@ describe('add_translation_batch', () => {
     });
   });
 
+  describe('提交后的机械校验（与外部 Agent 的 submit_translations 共用）', () => {
+    const submit = async (novel: Novel, paragraphs: Array<Record<string, string>>) => {
+      mockGetBookById.mockImplementation(() => Promise.resolve(novel));
+      mockBooksStore.books = [novel];
+      const result = await getTool().handler(
+        { paragraphs },
+        {
+          bookId: 'novel-1',
+          taskId: 'task-1',
+          aiProcessingStore: createMockAIProcessingStore(
+            'task-1',
+            'working',
+            'translation',
+            'chapter1',
+          ),
+          aiModelId: 'model-new',
+        },
+      );
+      return JSON.parse(result);
+    };
+    const novelWith = (paragraphs: Paragraph[]): Novel => ({
+      ...createTestNovel([
+        createTestVolume('volume1', [createTestChapter('chapter1', paragraphs)]),
+      ]),
+      terminologies: [
+        {
+          id: 'term-stone',
+          name: '月光石',
+          translation: { id: 'tt', translation: '月光石', aiModelId: 'm' },
+        },
+      ],
+    });
+
+    test('通过校验的段落里命中的译名没用上、凭空多出破折号时写进 quality_warnings，不拦截', async () => {
+      const novel = novelWith([
+        createTestParagraph('para1', '月光石が輝いた。', []),
+        createTestParagraph('para2', '彼は静かに頷いた。', []),
+      ]);
+      const resultObj = await submit(novel, [
+        { paragraph_id: 'para1', translated_text: '宝石闪耀着。' },
+        { paragraph_id: 'para2', translated_text: '他静静地——点了点头。' },
+      ]);
+      expect(resultObj.success).toBe(true);
+      expect(resultObj.processed_count).toBe(2);
+      const warnings = (resultObj.quality_warnings as string[]).join('\n');
+      expect(warnings).toMatch(/Paragraph para1: .*月光石/);
+      expect(warnings).toMatch(/Paragraph para2: .*adds a dash/);
+    });
+
+    test('译文没有机械问题时不产生提示', async () => {
+      const novel = novelWith([createTestParagraph('para1', '月光石が輝いた。', [])]);
+      const resultObj = await submit(novel, [
+        { paragraph_id: 'para1', translated_text: '月光石闪耀着。' },
+      ]);
+      expect(resultObj.success).toBe(true);
+      expect(resultObj.quality_warnings).toBeUndefined();
+    });
+
+    test('站内会把「」还原、不看多数写法：已有译文多用弯引号时也不提示引号写法', async () => {
+      const curly = Array.from({ length: 25 }, (_, i) =>
+        createTestParagraph(`old${i}`, `「台詞${i}」`, [
+          { id: `tr${i}`, translation: `“台词${i}”`, aiModelId: 'm', language: 'zh-CN' },
+        ]),
+      );
+      const novel = novelWith([...curly, createTestParagraph('para1', '「はい」', [])]);
+      const resultObj = await submit(novel, [{ paragraph_id: 'para1', translated_text: '「是」' }]);
+      expect(resultObj.success).toBe(true);
+      expect(resultObj.quality_warnings).toBeUndefined();
+    });
+
+    test('没通过校验的段落不做机械校验：只报失败原因', async () => {
+      const novel = novelWith([
+        createTestParagraph('para1', '月光石が輝いた。', []),
+        createTestParagraph('para2', '「彼は静かに頷いた」', []),
+      ]);
+      // 丢了对白引号：站内直接拒收这一段
+      const resultObj = await submit(novel, [
+        { paragraph_id: 'para1', translated_text: '月光石闪耀着。' },
+        { paragraph_id: 'para2', translated_text: '他静静地——点了点头' },
+      ]);
+      expect(resultObj.failed_paragraphs).toHaveLength(1);
+      expect(JSON.stringify(resultObj.quality_warnings ?? [])).not.toContain('adds a dash');
+    });
+  });
+
   describe('书籍 ID 验证', () => {
     test('当未提供书籍 ID 时应返回错误', async () => {
       const tool = getTool();

@@ -38,11 +38,15 @@ import {
   type NearNameMatch,
 } from 'src/utils/text-matcher';
 import {
-  collectChunkEntities,
-  collectPreviousChapterTail,
-  collectRecentChapterTitles,
-  listChaptersBefore,
-} from 'src/services/library-query/chunk-context';
+  collectChapterOpening,
+  collectChunkBriefing,
+  type ChunkBriefing,
+} from 'src/services/library-query/chunk-briefing';
+import {
+  chunkReferenceNote,
+  type ChunkReferenceId,
+} from 'src/services/library-query/chunk-reference-notes';
+import type { TranslationStyleHints } from 'src/services/library-query/translation-style';
 import { splitTextForRecallQuery } from 'src/utils/embedding-text-segments';
 import type { RecallEntity } from 'src/services/memory-evidence';
 import { MEMORY_EMBEDDING_VERSION } from 'src/utils/memory-embedding-lookup';
@@ -124,58 +128,80 @@ export function buildPreviousChapterSection(
 ): string {
   if (!title) return '';
   const lines = [agentText('aiContext.previousTitle') + ': ' + title];
-  if (continuity && continuity.recentTitles.length > 0) {
-    lines.push(agentText('aiContext.recentTitles') + ':');
-    for (const recent of continuity.recentTitles) {
-      lines.push('  - ' + recent.original + ' → ' + recent.translation);
+  const titleLines = (id: ChunkReferenceId, titles: PreviousChapterContinuity['recentTitles']) => {
+    if (titles.length === 0) return;
+    lines.push(chunkReferenceNote(id) + ':');
+    for (const entry of titles) lines.push('  - ' + entry.original + ' → ' + entry.translation);
+  };
+  if (continuity) {
+    titleLines('recentTitles', continuity.recentTitles);
+    titleLines('similarTitles', continuity.similarTitles);
+    if (continuity.tail.length > 0) {
+      lines.push(chunkReferenceNote('previousTail') + ':');
+      for (const paragraph of continuity.tail) {
+        lines.push(
+          '  ' + agentText('aiContext.original') + ': ' + paragraph.original,
+          '  ' + agentText('aiContext.translation') + ': ' + paragraph.translation,
+        );
+      }
     }
-  }
-  if (continuity && continuity.tail.length > 0) {
-    lines.push(agentText('aiContext.previousTail') + ':');
-    for (const paragraph of continuity.tail) {
+    if (continuity.styleHints) {
       lines.push(
-        '  ' + agentText('aiContext.original') + ': ' + paragraph.original,
-        '  ' + agentText('aiContext.translation') + ': ' + paragraph.translation,
+        chunkReferenceNote('styleHints') + ':',
+        '  ' + JSON.stringify(continuity.styleHints),
       );
     }
   }
   return '\n\n[' + agentText('aiContext.previous') + ']\n' + lines.join('\n') + '\n';
 }
 
-/** 与上一章的衔接：最近几章的标题译名，以及上一章末尾的已译段落 */
+/**
+ * 与上一章的衔接：开译一章的参考（翻译基底的 ChapterOpening）里站内提示词用到的部分。
+ * 各项的含义见 library-query/chunk-briefing。
+ */
 export interface PreviousChapterContinuity {
   recentTitles: Array<{ original: string; translation: string }>;
+  similarTitles: Array<{ original: string; translation: string }>;
   tail: Array<{ original: string; translation: string }>;
+  styleHints: TranslationStyleHints | null;
 }
 
 /** 前一章节 section 里带上多少段上一章末尾的已译段落 */
 const PREVIOUS_CHAPTER_TAIL_COUNT = 3;
 
 /**
- * 读取与上一章的衔接，供前一章节 section 使用。与外部 Agent 的翻译块共用
- * library-query/chunk-context：语气、标点习惯、章末固定用语与标题格式由此延续到新的一章。
+ * 读取与上一章的衔接，供前一章节 section 使用。数据取自翻译基底
+ * （library-query/chunk-briefing 的 collectChapterOpening），与外部 Agent 翻译块第一块给的是同一份。
  */
 export async function loadPreviousChapterContinuity(
   book: Novel,
   chapterId: string,
   targetLanguage: AppLocale,
 ): Promise<PreviousChapterContinuity> {
-  const previous = listChaptersBefore(book, chapterId);
-  const tail = await collectPreviousChapterTail(
-    previous[previous.length - 1],
-    PREVIOUS_CHAPTER_TAIL_COUNT,
-    targetLanguage,
-  );
+  const chapter = findChapterInBook(book, chapterId);
+  if (!chapter) return { recentTitles: [], similarTitles: [], tail: [], styleHints: null };
+  const opening = await collectChapterOpening({
+    book,
+    chapter,
+    chapterParagraphs: await loadChapterParagraphs(chapter),
+    language: targetLanguage,
+    tailCount: PREVIOUS_CHAPTER_TAIL_COUNT,
+  });
+  const titlePair = (title: { original: string; translation: string }) => ({
+    original: title.original,
+    translation: title.translation,
+  });
   return {
-    recentTitles: collectRecentChapterTitles(previous, targetLanguage).map((title) => ({
-      original: title.original,
-      translation: title.translation,
-    })),
-    tail: (tail?.paragraphs ?? []).map((paragraph) => ({
-      original: paragraph.original,
-      translation: paragraph.translation,
-    })),
+    recentTitles: opening.recentTitles.map(titlePair),
+    similarTitles: opening.similarTitles.map(titlePair),
+    tail: (opening.previousTail?.paragraphs ?? []).map(titlePair),
+    styleHints: opening.styleHints,
   };
+}
+
+/** 章节的全部段落：已在内存里的直接用，否则从存储读取 */
+async function loadChapterParagraphs(chapter: Chapter): Promise<Paragraph[]> {
+  return chapter.content ?? (await ChapterContentService.loadChapterContent(chapter.id)) ?? [];
 }
 
 /**
@@ -704,13 +730,55 @@ function formatNearMatch(
  * 精确匹配找不到它们；单独列为「可能相关」，由模型自行确认是否同一个词。
  */
 function buildNearMatchSection(
-  labelKey: 'aiContext.possibleTerms' | 'aiContext.possibleCharacters',
+  noteId: 'possibleTerms' | 'possibleCharacters',
   matches: ReadonlyArray<NearNameMatch<Terminology | CharacterSetting>>,
   languages: ExecutionLanguages,
 ): string {
   if (matches.length === 0) return '';
   const list = matches.map((match) => formatNearMatch(match, languages)).join('、');
-  return '**' + agentText(labelKey) + '**: ' + list;
+  return '**' + chunkReferenceNote(noteId) + '**: ' + list;
+}
+
+/**
+ * 只靠与别的角色共用的写法（同姓、相同的称呼）带出的角色：在场与否并不确定，
+ * 只给名称、译名与命中的写法，不带设定说明。
+ */
+function buildAmbiguousCharactersSection(
+  entities: ChunkBriefing['entities'],
+  languages: ExecutionLanguages,
+): string {
+  const list = entities.characters.flatMap((character) => {
+    const sharedNames = entities.sharedNameOnly.get(character.id);
+    if (!sharedNames) return [];
+    const translation = getNameTranslation(character, languages.targetLanguage)?.translation ?? '';
+    return [`${character.name} → ${translation}（${sharedNames.join('、')}）`];
+  });
+  return list.length > 0
+    ? '**' + chunkReferenceNote('ambiguousCharacters') + '**: ' + list.join('、')
+    : '';
+}
+
+/** 本块里与前文同文的段落和当时的译法 */
+function buildRepeatedPassagesSection(passages: ChunkBriefing['repeatedPassages']): string {
+  if (passages.length === 0) return '';
+  const lines = passages.map(
+    (passage) => `  - [ID: ${passage.paragraphId}] ${passage.translation}`,
+  );
+  return '\n\n**' + chunkReferenceNote('repeatedPassages') + '**:\n' + lines.join('\n') + '\n';
+}
+
+/** 这一块在哪一章、是哪些段落；章节或段落找不到时为 undefined */
+async function locateChunk(
+  book: Novel,
+  chapterId: string | undefined,
+  paragraphIds: readonly string[] | undefined,
+) {
+  const chapter = chapterId ? findChapterInBook(book, chapterId) : undefined;
+  if (!chapter || !paragraphIds || paragraphIds.length === 0) return undefined;
+  const chapterParagraphs = await loadChapterParagraphs(chapter);
+  const wanted = new Set(paragraphIds);
+  const targets = chapterParagraphs.filter((paragraph) => wanted.has(paragraph.id));
+  return targets.length > 0 ? { chapter, chapterParagraphs, targets } : undefined;
 }
 
 /**
@@ -722,6 +790,7 @@ async function buildCurrentChunkContext(
   chunkText: string,
   chapterId?: string,
   languages: ExecutionLanguages = captureExecutionLanguages('zh-CN'),
+  paragraphIds?: readonly string[],
 ): Promise<string> {
   if (!bookId || !chunkText) return '';
 
@@ -729,20 +798,27 @@ async function buildCurrentChunkContext(
   const book = booksStore.getBookById(bookId);
   if (!book) return '';
 
-  // 与外部 Agent 的翻译块共用同一套匹配（library-query/chunk-context）
-  const { terms, characters, nearTerms, nearCharacters } = collectChunkEntities(book, chunkText);
-  const chapter = chapterId
-    ? book.volumes
-        ?.flatMap((volume) => volume.chapters ?? [])
-        .find((candidate) => candidate.id === chapterId)
-    : undefined;
+  // 参考项取自翻译基底，与外部 Agent 的翻译块是同一份（library-query/chunk-briefing）
+  const location = await locateChunk(book, chapterId, paragraphIds);
+  const { entities, repeatedPassages } = await collectChunkBriefing({
+    book,
+    language: languages.targetLanguage,
+    chunkText,
+    ...(location ? { location } : {}),
+  });
+  const { terms, characters, nearTerms, nearCharacters, sharedNameOnly } = entities;
+  const chapter = location?.chapter ?? (chapterId ? findChapterInBook(book, chapterId) : undefined);
   const semanticQueryContext = buildChapterSemanticQuery(chapter, languages.targetLanguage);
 
   const contextParts = [
     buildChunkTermsSection(terms, languages),
-    buildChunkCharactersSection(characters, languages),
-    buildNearMatchSection('aiContext.possibleTerms', nearTerms, languages),
-    buildNearMatchSection('aiContext.possibleCharacters', nearCharacters, languages),
+    buildChunkCharactersSection(
+      characters.filter((character) => !sharedNameOnly.has(character.id)),
+      languages,
+    ),
+    buildAmbiguousCharactersSection(entities, languages),
+    buildNearMatchSection('possibleTerms', nearTerms, languages),
+    buildNearMatchSection('possibleCharacters', nearCharacters, languages),
   ].filter(Boolean);
 
   let currentChunkContext = '';
@@ -758,6 +834,8 @@ async function buildCurrentChunkContext(
       agentText('aiContext.fresh') +
       '\n';
   }
+
+  currentChunkContext += buildRepeatedPassagesSection(repeatedPassages);
 
   // 获取相关记忆（传入已提取的 terms 和 characters，避免重复计算）
   const memoryContext = await getRelatedMemoriesForChunk(
@@ -856,6 +934,7 @@ function buildSubsequentChunkPrompt(p: SubsequentChunkPromptParams): string {
  * @param bookId 书籍 ID（可选，用于提取当前 chunk 中的术语和角色）
  * @param hasPreviousParagraphs 当前 chunk 的起始段落之前是否还有本章节的段落（可选）
  * @param firstParagraphId 当前 chunk 的第一个段落 ID（可选）
+ * @param paragraphIds 当前 chunk 的段落 ID（可选，用于找出与前文同文的段落）
  * @returns 独立的 chunk 提示
  */
 export async function buildIndependentChunkPrompt(
@@ -871,6 +950,7 @@ export async function buildIndependentChunkPrompt(
   hasPreviousParagraphs?: boolean,
   firstParagraphId?: string,
   languages: ExecutionLanguages = captureExecutionLanguages('zh-CN'),
+  paragraphIds?: readonly string[],
 ): Promise<string> {
   const taskLabel = taskPromptLabel(taskType);
 
@@ -882,6 +962,7 @@ export async function buildIndependentChunkPrompt(
     chunkText,
     chapterId,
     languages,
+    paragraphIds,
   );
 
   const startContextHint = buildStartContextHint(
@@ -1163,7 +1244,7 @@ function buildTermsContextPart(
       (getNameTranslation(term, languages.targetLanguage)?.translation ?? '') +
       (term.description ? ': ' + term.description : ''),
   );
-  const nearSection = buildNearMatchSection('aiContext.possibleTerms', nearTerms, languages);
+  const nearSection = buildNearMatchSection('possibleTerms', nearTerms, languages);
   if (nearSection) lines.push(nearSection);
   return (
     '\n\n' +

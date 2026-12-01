@@ -172,7 +172,9 @@ describe('站内翻译的前一章节信息：带上与上一章的衔接', () =
     // 全书第一章没有可衔接的内容
     expect(await loadPreviousChapterContinuity(book, 'c-prev', 'zh-CN')).toEqual({
       recentTitles: [],
+      similarTitles: [],
       tail: [],
+      styleHints: null,
     });
   });
 

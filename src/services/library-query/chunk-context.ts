@@ -187,6 +187,31 @@ export function collectSimilarChapterTitles(
   return similar;
 }
 
+export interface TitleReferences {
+  /** 最近几章的已译标题 */
+  recent: ChapterTitleRef[];
+  /** 本章标题是最近几章里没有的形式时，之前同一形式的已译标题；否则为空 */
+  similar: ChapterTitleRef[];
+}
+
+/**
+ * 新章节对齐标题格式用的参考，站内翻译与外部 Agent 的翻译块取的是这同一份。
+ * @param recentCount 最近的标题带多少条（见 collectRecentChapterTitles）
+ */
+export function collectTitleReferences(
+  book: Pick<Novel, 'volumes'>,
+  chapter: Chapter,
+  language: AppLocale,
+  recentCount?: number,
+): TitleReferences {
+  const previous = listChaptersBefore(book, chapter.id);
+  const recent = collectRecentChapterTitles(previous, language, recentCount);
+  return {
+    recent,
+    similar: collectSimilarChapterTitles(previous, titleOriginal(chapter.title), recent, language),
+  };
+}
+
 export interface PreviousChapterTail {
   title: ChapterTitleRef;
   paragraphs: ContinuityParagraph[];

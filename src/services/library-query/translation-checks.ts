@@ -1,5 +1,6 @@
 import type { AppLocale } from 'src/models/locale';
-import type { CharacterSetting, Paragraph, Terminology } from 'src/models/novel';
+import type { Chapter, CharacterSetting, Novel, Paragraph, Terminology } from 'src/models/novel';
+import { ChapterContentService } from 'src/services/chapter-content-service';
 import { getNameTranslation } from 'src/services/localization/selection';
 import {
   findUniqueCharactersInText,
@@ -7,6 +8,7 @@ import {
   matchCharactersInText,
   matchTermsInText,
 } from 'src/utils/text-matcher';
+import { listChaptersBefore } from './chunk-context';
 import { selectedTranslationText } from './paragraph-scan';
 
 /**
@@ -36,6 +38,11 @@ export interface ReviewOptions {
   language: AppLocale;
   terms: readonly Terminology[];
   characters: readonly CharacterSetting[];
+  /**
+   * 调用方自己强制保留原文引号（站内提交会把被改写的「」还原，丢了引号的段落直接拒收）：
+   * 不再比较引号写法。
+   */
+  quotesEnforced?: boolean;
 }
 
 /** 必须原样保留的装饰符号 */
@@ -261,7 +268,9 @@ function reviewOne(
   if (symbols.length > 0) {
     issues.push(`source symbol(s) missing in translation: ${symbols.join(' ')}.`);
   }
-  const quotes = quoteIssue(original, translation, language, dominant);
+  const quotes = options.quotesEnforced
+    ? null
+    : quoteIssue(original, translation, language, dominant);
   if (quotes) issues.push(quotes);
   issues.push(...addedPunctuationIssues(original, translation, language));
   for (const pair of unbalancedPairs(original, translation)) {
@@ -300,4 +309,61 @@ export function reviewSubmittedTranslations(
   }
   if (omitted > 0) hints.push(`${omitted} more paragraph(s) have review hints (not listed).`);
   return hints;
+}
+
+/**
+ * 本章里这次提交之外的已译段落少于这么多时，看引号写法再参照上一章：
+ * 新章节的第一块还没有本章的译文可比。
+ */
+const QUOTE_REFERENCE_MIN_PARAGRAPHS = 20;
+
+export interface ChapterSubmission {
+  book: Pick<Novel, 'volumes' | 'terminologies' | 'characterSettings'>;
+  /** 提交所在的章节；不知道时只做不需要参照的校验 */
+  chapter: Chapter | undefined;
+  /** 本章的全部段落（写入之前或之后的都可以：这次提交的段落不作为参照） */
+  chapterParagraphs: readonly Paragraph[];
+  batch: readonly SubmittedTranslation[];
+  language: AppLocale;
+  /** 见 ReviewOptions.quotesEnforced */
+  quotesEnforced?: boolean;
+}
+
+/** 用来看这本书引号写法的已有译文：本章里这次提交之外的，不够时再带上上一章的 */
+async function quoteReference(submission: ChapterSubmission): Promise<Paragraph[]> {
+  const { book, chapter, batch, language } = submission;
+  const submittedIds = new Set(batch.map((item) => item.id));
+  const reference = submission.chapterParagraphs.filter(
+    (paragraph) =>
+      !submittedIds.has(paragraph.id) &&
+      selectedTranslationText(paragraph, language).trim().length > 0,
+  );
+  if (!chapter || reference.length >= QUOTE_REFERENCE_MIN_PARAGRAPHS) return reference;
+  const previous = listChaptersBefore(book, chapter.id).at(-1);
+  if (!previous) return reference;
+  return [
+    ...reference,
+    ...(previous.content ?? (await ChapterContentService.loadChapterContent(previous.id)) ?? []),
+  ];
+}
+
+/**
+ * 对一次提交做机械校验，参照的译文与术语、角色都从书里取。
+ * 站内的 add_translation_batch 与外部 Agent 的 submit_translations 调用的是这同一个函数。
+ * 只是提醒：校验出错时返回空列表，不能让已经通过的提交看起来失败。
+ */
+export async function reviewChapterSubmission(submission: ChapterSubmission): Promise<string[]> {
+  const { book, batch, language } = submission;
+  try {
+    return reviewSubmittedTranslations(batch, {
+      referenceParagraphs: submission.quotesEnforced ? [] : await quoteReference(submission),
+      language,
+      terms: book.terminologies ?? [],
+      characters: book.characterSettings ?? [],
+      ...(submission.quotesEnforced ? { quotesEnforced: true } : {}),
+    });
+  } catch (error) {
+    console.warn('[translation-checks] 提交后的机械校验失败', error);
+    return [];
+  }
 }

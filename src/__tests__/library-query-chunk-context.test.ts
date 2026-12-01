@@ -6,6 +6,7 @@ import {
   collectPreviousChapterTail,
   collectRecentChapterTitles,
   collectSimilarChapterTitles,
+  collectTitleReferences,
   collectTranslatedBefore,
   listChaptersBefore,
 } from 'src/services/library-query/chunk-context';
@@ -138,6 +139,33 @@ describe('翻译块上下文（站内翻译与外部工具共用）', () => {
       '第6話',
       '第7話',
     ]);
+  });
+
+  it('标题参考一次取齐：最近几章的标题，加上本章标题是少见形式时的同类标题（站内与外部共用）', () => {
+    const history = [
+      chapter('r1', '間章　　森にて', '间章　　森林之中', []),
+      chapter('r2', '第1話', '第1话', []),
+      chapter('r3', '第2話', '第2话', []),
+      chapter('r4', '第3話', '第3话', []),
+    ];
+    const current = chapter('r5', '間章　　玉座にて', '', []);
+    const titled: Pick<Novel, 'volumes'> = {
+      volumes: [{ id: 'v', title: '', chapters: [...history, current] }],
+    };
+    const refs = collectTitleReferences(titled, current, 'zh-CN', 3);
+    expect(refs.recent.map((t) => t.original)).toEqual(['第1話', '第2話', '第3話']);
+    expect(refs.similar.map((t) => [t.original, t.translation])).toEqual([
+      ['間章　　森にて', '间章　　森林之中'],
+    ]);
+    // 不指定条数时是 5 条：間章已经在最近几章里，不再重复给
+    const wide = collectTitleReferences(titled, current, 'zh-CN');
+    expect(wide.recent).toHaveLength(4);
+    expect(wide.similar).toEqual([]);
+    // 全书第一章没有参考
+    expect(collectTitleReferences(titled, history[0]!, 'zh-CN')).toEqual({
+      recent: [],
+      similar: [],
+    });
   });
 
   describe('同类标题：本章标题不是最近几章的那种形式时，找之前同一形式的已译标题', () => {
