@@ -6,11 +6,16 @@ import { normalizeNameTranslations } from 'src/services/localization/normalize';
 import { legacyRevision } from 'src/services/localization/revision';
 import { getNameTranslation } from 'src/services/localization/selection';
 import { canonicalStringify } from 'src/utils/canonical-json';
+import { refreshBookKeepingOpenChapter } from './book-access';
+import { deleteEntity } from './entities';
+import type { EntityByKind } from './entities';
 
 /**
  * 基底 · 撤销对术语 / 角色的操作。站内工具上报的操作（创建、更新、删除）在界面上可以撤销：
  * 更新的撤销只把那次操作改过的字段改回去（之后别的编辑保留），删除的撤销按显式身份把整条
  * 恢复回来。工具一侧只负责从操作记录里取出范围与前后内容。
+ * 界面上手动的编辑、批量删除与导入的撤销是把条目整条恢复成操作之前的快照。
+ * 这里的每个操作写入之后都会刷新书库，调用方不用再读一遍。
  */
 
 const RESTORE_NAMESPACE = 'ec7292ea-d584-5bd0-bf2f-8f04c9138121';
@@ -86,6 +91,47 @@ export async function restoreDeletedEntity(
   operationId: string,
 ): Promise<void> {
   await BookService.restoreEntity(bookId, kind, entity, operationId);
+  await refreshBookKeepingOpenChapter(bookId);
+}
+
+/**
+ * 把一批术语 / 角色整条恢复成快照里的样子，一次写入：还在书里的条目整条改回去，已经不在的
+ * 恢复回来（撤销界面上的编辑、批量删除，以及导入时的覆盖）。与撤销删除一样按显式身份恢复，
+ * 同一 operationId 重试不会重复恢复；没有快照时不写入。
+ */
+export async function restoreEntitySnapshots<K extends RestorableEntityKind>(
+  bookId: string,
+  kind: K,
+  snapshots: readonly EntityByKind[K][],
+  operationId: string,
+): Promise<void> {
+  if (snapshots.length === 0) return;
+  await BookService.restoreEntities(
+    bookId,
+    kind === 'term'
+      ? { terminologies: [...snapshots] }
+      : { characterSettings: [...snapshots] as CharacterSetting[] },
+    operationId,
+  );
+  await refreshBookKeepingOpenChapter(bookId);
+}
+
+/**
+ * 撤销一次导入（importEntities 的结果）：删掉导入时新增、现在还在书里的条目，
+ * 再把被覆盖的条目整条恢复成导入之前的样子。
+ */
+export async function revertEntityImport<K extends RestorableEntityKind>(
+  bookId: string,
+  kind: K,
+  imported: {
+    addedIds: readonly string[];
+    updatedBefore: readonly EntityByKind[K][];
+  },
+  operationId: string,
+): Promise<void> {
+  // 新增的条目之后被用户自己删掉了（ID_NOT_FOUND）就不用再删
+  for (const id of imported.addedIds) await deleteEntity(kind, bookId, id);
+  await restoreEntitySnapshots(bookId, kind, imported.updatedBefore, operationId);
 }
 
 export type EntityRevertResult =
@@ -123,6 +169,7 @@ export async function revertEntityUpdate(params: {
       },
       language,
     );
+    await refreshBookKeepingOpenChapter(bookId);
     return { ok: true };
   }
   const current = book.characterSettings?.find((entity) => entity.id === after.id);
@@ -150,5 +197,6 @@ export async function revertEntityUpdate(params: {
     },
     language,
   );
+  await refreshBookKeepingOpenChapter(bookId);
   return { ok: true };
 }

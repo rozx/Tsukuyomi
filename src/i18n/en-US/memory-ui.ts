@@ -28,6 +28,8 @@ export default {
     saveFailed: 'Could not save',
     noBook: 'No book selected',
     contentRequired: 'Memory content is required',
+    summaryRequired: 'Memory summary is required',
+    memoryMissing: 'This memory no longer exists. It may have been deleted.',
     saveSuccess: 'Saved',
     added: 'Memory added',
     updated: 'Memory updated',
@@ -43,10 +45,11 @@ export default {
     importSuccess: 'Imported',
     imported:
       'Imported {count} memory ({added} added, {updated} updated) | Imported {count} memories ({added} added, {updated} updated)',
+    importedSkipped:
+      'Imported {count} memory ({added} added, {updated} updated, {skipped} skipped for empty content or summary) | Imported {count} memories ({added} added, {updated} updated, {skipped} skipped for empty content or summary)',
     importUnknown: 'An unknown error occurred while importing memories',
     addMemory: 'Add memory',
     summary: 'Summary',
-    optional: '(optional)',
     shortDescription: 'A short description of the memory...',
     content: 'Content',
     contentPlaceholder: 'Enter memory details...',

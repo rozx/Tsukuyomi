@@ -1,13 +1,21 @@
 import './setup';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
-import { restoreDeletedEntity, revertEntityUpdate } from 'src/services/agent-base/entity-restore';
+import { importEntities, writeEntity } from 'src/services/agent-base/entities';
+import {
+  restoreDeletedEntity,
+  restoreEntitySnapshots,
+  revertEntityImport,
+  revertEntityUpdate,
+} from 'src/services/agent-base/entity-restore';
 import { BookService } from 'src/services/book-service';
 import { CharacterSettingService } from 'src/services/character-setting-service';
 import { TerminologyService } from 'src/services/terminology-service';
 import { getNameTranslation } from 'src/services/localization/selection';
+import { useBooksStore } from 'src/stores/books';
 
 const BOOK_ID = 'fixture-book';
+const storeTerms = () => useBooksStore().getBookById(BOOK_ID)?.terminologies ?? [];
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -19,7 +27,12 @@ describe('基底 · 撤销对术语 / 角色的操作', () => {
       { name: 'Doctor', translation: '简中旧值' },
       'zh-CN',
     );
-    await TerminologyService.updateTerminology(BOOK_ID, term.id, { translation: 'before' }, 'en-US');
+    await TerminologyService.updateTerminology(
+      BOOK_ID,
+      term.id,
+      { translation: 'before' },
+      'en-US',
+    );
     const before = (await BookService.getBookById(BOOK_ID))!.terminologies![0]!;
     await TerminologyService.updateTerminology(BOOK_ID, term.id, { translation: 'after' }, 'en-US');
     const after = (await BookService.getBookById(BOOK_ID))!.terminologies![0]!;
@@ -131,5 +144,96 @@ describe('基底 · 撤销对术语 / 角色的操作', () => {
     await restoreDeletedEntity(BOOK_ID, 'term', term, 'op-restore');
     const restored = (await BookService.getBookById(BOOK_ID))!.terminologies ?? [];
     expect(restored.map((item) => item.name)).toEqual(['Doctor']);
+    // 书库随之刷新，界面不用再自己读一遍
+    expect(storeTerms().map((item) => item.name)).toEqual(['Doctor']);
+  });
+
+  it('撤销更新之后书库随之刷新', async () => {
+    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    const term = await TerminologyService.addTerminology(
+      BOOK_ID,
+      { name: 'Doctor', translation: '旧' },
+      'zh-CN',
+    );
+    const before = (await BookService.getBookById(BOOK_ID))!.terminologies![0]!;
+    await TerminologyService.updateTerminology(BOOK_ID, term.id, { translation: '新' }, 'zh-CN');
+    const after = (await BookService.getBookById(BOOK_ID))!.terminologies![0]!;
+    await revertEntityUpdate({
+      bookId: BOOK_ID,
+      kind: 'term',
+      before,
+      after,
+      language: 'zh-CN',
+      operationId: 'op-refresh',
+    });
+    expect(getNameTranslation(storeTerms()[0]!, 'zh-CN')?.translation).toBe('旧');
+  });
+
+  it('整条恢复成快照：改过的条目整条改回去，删掉的条目恢复回来，一次写入', async () => {
+    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    const edited = await TerminologyService.addTerminology(
+      BOOK_ID,
+      { name: 'Doctor', translation: '博士', description: '旧说明' },
+      'zh-CN',
+    );
+    const removed = await TerminologyService.addTerminology(
+      BOOK_ID,
+      { name: 'Tower', translation: '塔' },
+      'zh-CN',
+    );
+    const snapshots = (await BookService.getBookById(BOOK_ID))!.terminologies!;
+    await TerminologyService.updateTerminology(
+      BOOK_ID,
+      edited.id,
+      { name: 'Doc', translation: '医生', description: '' },
+      'zh-CN',
+    );
+    await TerminologyService.deleteTerminology(BOOK_ID, removed.id);
+
+    await restoreEntitySnapshots(BOOK_ID, 'term', snapshots, 'op-snapshots');
+
+    // 改过的那条不会与恢复回来的并存；书库随之刷新
+    const restored = storeTerms();
+    expect(restored.map((item) => item.name).sort()).toEqual(['Doctor', 'Tower']);
+    const doctor = restored.find((item) => item.name === 'Doctor')!;
+    expect(doctor.description).toBe('旧说明');
+    expect(getNameTranslation(doctor, 'zh-CN')?.translation).toBe('博士');
+    expect((await BookService.getBookById(BOOK_ID))!.terminologies).toHaveLength(2);
+
+    // 同一操作重试不会再多出一份
+    await restoreEntitySnapshots(BOOK_ID, 'term', snapshots, 'op-snapshots');
+    expect(storeTerms()).toHaveLength(2);
+
+    // 没有要恢复的条目时不写入
+    const restore = vi.spyOn(BookService, 'restoreEntities');
+    await restoreEntitySnapshots(BOOK_ID, 'term', [], 'op-empty');
+    expect(restore).not.toHaveBeenCalled();
+  });
+
+  it('撤销导入：删掉导入时新增、现在还在的条目，被覆盖的条目整条恢复成导入之前的样子', async () => {
+    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    const existing = await writeEntity(
+      'term',
+      BOOK_ID,
+      'zh-CN',
+      { input: { name: 'Doctor', translation: '博士' } },
+      { mode: 'create', emptyTranslation: 'clear' },
+    );
+    if (!existing.ok) throw new Error(existing.issue);
+    const translation = (text: string) => ({ id: `t-${text}`, translation: text, aiModelId: '' });
+    const imported = await importEntities('term', BOOK_ID, [
+      { id: existing.entity.id, name: 'Doctor', translation: translation('医生') },
+      { id: 'new-1', name: 'Tower', translation: translation('塔') },
+      { id: 'new-2', name: 'Castle', translation: translation('城') },
+    ]);
+    if (!imported.ok) throw new Error(imported.issue);
+    // 导入之后用户自己删掉了其中一条新增的
+    await TerminologyService.deleteTerminology(BOOK_ID, 'new-2');
+
+    await revertEntityImport(BOOK_ID, 'term', imported, 'op-import');
+
+    const terms = storeTerms();
+    expect(terms.map((item) => item.name)).toEqual(['Doctor']);
+    expect(getNameTranslation(terms[0]!, 'zh-CN')?.translation).toBe('博士');
   });
 });

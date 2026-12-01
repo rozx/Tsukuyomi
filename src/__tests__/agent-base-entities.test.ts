@@ -2,15 +2,19 @@ import './setup';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { CharacterSetting, Novel, Terminology } from 'src/models/novel';
 import {
+  deleteEntities,
   deleteEntity,
   describeCharacter,
   describeTerm,
   entitiesInChapter,
   findEntity,
+  importEntities,
   normalizeEntityPatch,
   searchEntities,
   writeEntity,
 } from 'src/services/agent-base/entities';
+import { BookService } from 'src/services/book-service';
+import { getNameTranslation } from 'src/services/localization/selection';
 import { useBooksStore } from 'src/stores/books';
 
 const BOOK_ID = 'book-entities';
@@ -177,6 +181,36 @@ describe('基底 · 术语与角色（站内工具与外部 Agent 工具共用�
       expect(
         normalizeEntityPatch('character', { name: 'hero', aliases: [{ name: '' }] }, create),
       ).toEqual({ ok: false, issue: 'CREATE_FIELDS_REQUIRED' });
+    });
+
+    it('新建时允许不给译名（界面上手动添加）：名称仍然必须有，问题按字段报', () => {
+      const create = {
+        emptyTranslation: 'clear',
+        create: true,
+        translationOptional: true,
+      } as const;
+      expect(normalizeEntityPatch('term', { name: ' 塔 ' }, create)).toEqual({
+        ok: true,
+        patch: { name: '塔' },
+      });
+      expect(normalizeEntityPatch('term', { name: '塔', translation: '' }, create)).toEqual({
+        ok: true,
+        patch: { name: '塔', translation: '' },
+      });
+      for (const input of [{ translation: '塔' }, { name: '  ', translation: '塔' }]) {
+        expect(normalizeEntityPatch('term', input, create)).toEqual({
+          ok: false,
+          issue: 'NAME_BLANK',
+        });
+      }
+      expect(normalizeEntityPatch('term', { name: '塔', translation: '  ' }, create)).toEqual({
+        ok: false,
+        issue: 'TRANSLATION_BLANK',
+      });
+      // 其余字段照常校验
+      expect(
+        normalizeEntityPatch('character', { name: '塔', aliases: [{ name: '' }] }, create),
+      ).toEqual({ ok: false, issue: 'ALIAS_INVALID' });
     });
 
     it('性别只接受 male / female / other；没给、null、空字符串视为没给，其余算错误', () => {
@@ -733,6 +767,167 @@ describe('基底 · 术语与角色（站内工具与外部 Agent 工具共用�
         previous: { name: 'レオン' },
       });
       expect(storedCharacters()).toEqual([]);
+    });
+
+    it('新建时允许不给译名：只写名称，译名与说明留空', async () => {
+      const manual = { ...create, translationOptional: true } as const;
+      const result = await writeEntity(
+        'term',
+        BOOK_ID,
+        'zh-CN',
+        { input: { name: ' 魔力炉 ', translation: '', description: '' } },
+        manual,
+      );
+      if (!result.ok) throw new Error(result.issue);
+      expect(result.action).toBe('created');
+      expect(result.entity.name).toBe('魔力炉');
+      expect(getNameTranslation(result.entity, 'zh-CN')).toBeUndefined();
+      expect(result.entity.description).toBeUndefined();
+
+      expect(
+        await writeEntity('term', BOOK_ID, 'zh-CN', { input: { translation: '塔' } }, manual),
+      ).toEqual({ ok: false, issue: 'NAME_BLANK' });
+      // 新增或更新没匹配上已有条目时同样可以只带名称新建
+      expect(
+        await writeEntity(
+          'character',
+          BOOK_ID,
+          'zh-CN',
+          { input: { name: 'レオン' } },
+          { ...upsert, translationOptional: true },
+        ),
+      ).toMatchObject({ ok: true, action: 'created', entity: { name: 'レオン' } });
+      // 没开这个选项时照旧必须带译名
+      expect(
+        await writeEntity('term', BOOK_ID, 'zh-CN', { input: { name: '塔' } }, upsert),
+      ).toEqual({ ok: false, issue: 'CREATE_FIELDS_REQUIRED' });
+    });
+
+    it('按书当前的目标语言写入：书的目标语言已经变了就拒绝，不写进旧的语言', async () => {
+      const guarded = { ...create, followsBookLanguage: true } as const;
+      const input = { name: '魔力炉', translation: 'Mana Furnace' };
+      // 界面拿着的语言与书库里的不一致
+      await expect(writeEntity('term', BOOK_ID, 'en-US', { input }, guarded)).rejects.toThrow(
+        'BOOK_TARGET_LANGUAGE_CHANGED',
+      );
+      // 书库还没刷新、存储里的目标语言已被别处改掉：存储层在提交时拒绝
+      await BookService.saveBook({
+        ...useBooksStore().getBookById(BOOK_ID)!,
+        targetLanguage: 'en-US',
+      });
+      await expect(
+        writeEntity(
+          'term',
+          BOOK_ID,
+          'zh-CN',
+          { input: { ...input, translation: '魔力炉' } },
+          guarded,
+        ),
+      ).rejects.toThrow('BOOK_TARGET_LANGUAGE_CHANGED');
+      expect((await BookService.getBookById(BOOK_ID))!.terminologies ?? []).toEqual([]);
+      // 显式给定执行语言（Agent 的任务）不受影响
+      expect(
+        await writeEntity(
+          'term',
+          BOOK_ID,
+          'zh-CN',
+          { input: { ...input, translation: '魔力炉' } },
+          create,
+        ),
+      ).toMatchObject({ ok: true, action: 'created' });
+    });
+
+    it('批量删除：返回删掉的条目在删除之前的副本，找不到或删除失败的 id 单独列出', async () => {
+      const ids: string[] = [];
+      for (const original of ['魔力炉', '塔', '城']) {
+        const result = await writeEntity(
+          'term',
+          BOOK_ID,
+          'zh-CN',
+          { input: { name: original, translation: original } },
+          create,
+        );
+        if (!result.ok) throw new Error(result.issue);
+        ids.push(result.entity.id);
+      }
+      const result = await deleteEntities('term', BOOK_ID, [ids[0]!, 'nope', ids[2]!]);
+      expect(result.deleted.map((entry) => entry.name)).toEqual(['魔力炉', '城']);
+      expect(result.failedIds).toEqual(['nope']);
+      expect(storedTerms().map((entry) => entry.name)).toEqual(['塔']);
+      expect(await deleteEntities('term', BOOK_ID, [])).toEqual({ deleted: [], failedIds: [] });
+      await expect(deleteEntities('term', 'no-book', ['x'])).rejects.toMatchObject({
+        code: 'BOOK_NOT_FOUND',
+      });
+    });
+  });
+
+  describe('整批导入', () => {
+    beforeEach(async () => {
+      await useBooksStore().loadBooks();
+      await useBooksStore().addBook(createBook());
+    });
+
+    it('按 id 对上已有条目就更新、其余新增；带回新增的 id 与被覆盖条目导入之前的副本，并刷新书库', async () => {
+      const created = await writeEntity(
+        'term',
+        BOOK_ID,
+        'zh-CN',
+        { input: { name: '魔力炉', translation: '旧译名' } },
+        { mode: 'create', emptyTranslation: 'clear' },
+      );
+      if (!created.ok) throw new Error(created.issue);
+      const result = await importEntities('term', BOOK_ID, [
+        term(created.entity.id, '魔力炉', '魔导炉'),
+        term('imported-1', ' 塔 ', '高塔'),
+      ]);
+      if (!result.ok) throw new Error(result.issue);
+      expect(result.addedIds).toEqual(['imported-1']);
+      expect(
+        result.updatedBefore.map((entry) => getNameTranslation(entry, 'zh-CN')?.translation),
+      ).toEqual(['旧译名']);
+      // 名称去掉首尾空白，与单条写入一致
+      expect(
+        storedTerms().map((entry) => [entry.name, getNameTranslation(entry, 'zh-CN')?.translation]),
+      ).toEqual([
+        ['魔力炉', '魔导炉'],
+        ['塔', '高塔'],
+      ]);
+    });
+
+    it('导入前按单条写入的规则检查：有一条不合格整批不导入，并指出是哪一条', async () => {
+      const good = character('c-1', 'レオン', '莱昂');
+      expect(
+        await importEntities('character', BOOK_ID, [
+          good,
+          character('c-2', 'ミラ', '米拉', { sex: 'unknown' as never }),
+        ]),
+      ).toEqual({ ok: false, issue: 'SEX_INVALID', name: 'ミラ' });
+      expect(
+        await importEntities('character', BOOK_ID, [
+          good,
+          character('c-3', 'ノア', '诺亚', {
+            aliases: [{ id: 'a-1', name: '  ', translation: name('小诺') }],
+          }),
+        ]),
+      ).toEqual({ ok: false, issue: 'ALIAS_INVALID', name: 'ノア' });
+      expect(await importEntities('term', BOOK_ID, [term('t-1', '   ', '空')])).toEqual({
+        ok: false,
+        issue: 'NAME_BLANK',
+        name: '',
+      });
+      expect(storedCharacters()).toEqual([]);
+      expect(storedTerms()).toEqual([]);
+
+      // 性别没给（旧文件里可能是 null 或空字符串）视为没给；别名的名称去掉首尾空白
+      const imported = await importEntities('character', BOOK_ID, [
+        character('c-4', 'ミラ', '米拉', {
+          sex: null as never,
+          aliases: [{ id: 'a-2', name: ' ミー ', translation: name('小米') }],
+        }),
+      ]);
+      expect(imported).toMatchObject({ ok: true, addedIds: ['c-4'] });
+      expect(storedCharacters()[0]).toMatchObject({ name: 'ミラ', aliases: [{ name: 'ミー' }] });
+      expect(storedCharacters()[0]!.sex).toBeUndefined();
     });
   });
 });

@@ -12,8 +12,7 @@ import {
   type MessageAction,
   MAX_MESSAGES_PER_SESSION,
 } from 'src/stores/chat-sessions';
-import { CharacterSettingService } from 'src/services/character-setting-service';
-import { TerminologyService } from 'src/services/terminology-service';
+import { undoEntityCreate } from 'src/composables/book-details/manual-entity-edits';
 import { restoreTranslationAction } from 'src/services/ai/tools/translation-action-restore';
 import {
   createMessageActionFromActionInfo,
@@ -130,25 +129,19 @@ export function useChatActionHandler(
     actionSummaryLabel(toastLocale(action), action.type, action.entity);
 
   /**
-   * 构建创建操作的 revert 回调（删除实体）
+   * 构建创建操作的 revert 回调（经由基底删除实体）
    */
   const buildCreateRevert =
     (entityType: 'character' | 'term', entityId: string, bookId: string): (() => Promise<void>) =>
-    async () => {
-      if (entityType === 'character')
-        await CharacterSettingService.deleteCharacterSetting(bookId, entityId);
-      else await TerminologyService.deleteTerminology(bookId, entityId);
-    };
+    () =>
+      undoEntityCreate(entityType, bookId, entityId);
 
   /**
-   * 构建删除操作的 revert 回调（重新创建实体）
+   * 构建更新 / 删除操作的 revert 回调（基底写入之后会刷新书库）
    */
   const buildEntityRestore = (action: ActionInfo, bookId: string): (() => Promise<void>) => {
     const operationId = v4();
-    return async () => {
-      await restoreEntityAction(action, bookId, operationId);
-      await booksStore.refreshBookFromStorage(bookId);
-    };
+    return () => restoreEntityAction(action, bookId, operationId);
   };
 
   /**

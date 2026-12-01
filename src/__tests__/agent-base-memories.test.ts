@@ -5,6 +5,7 @@ import {
   deleteMemory,
   findRelatedMemories,
   getMemory,
+  importMemories,
   listMemories,
   parseMemoryFields,
   saveMemory,
@@ -240,6 +241,44 @@ describe('基底 · 记忆（站内工具与外部 Agent 工具共用）', () =>
         ok: true,
         action: 'created',
       });
+    });
+  });
+
+  describe('整批导入', () => {
+    it('内容相同的更新摘要，其余新增；内容或摘要为空、不是对象的条目跳过并计数', async () => {
+      vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(false);
+      const existing = await MemoryService.createMemory(BOOK_ID, '魔力炉是能源', '旧摘要');
+      const result = await importMemories(BOOK_ID, [
+        { content: ' 魔力炉是能源 ', summary: ' 新摘要 ' },
+        { content: '塔在北方', summary: '塔' },
+        { content: '没有摘要' },
+        { summary: '没有内容' },
+        { content: '   ', summary: '空白内容' },
+        null,
+        '不是对象',
+      ]);
+      expect(result).toEqual({ added: 1, updated: 1, skipped: 5 });
+      const stored = await MemoryService.getAllMemories(BOOK_ID);
+      expect(stored).toHaveLength(2);
+      expect(stored.find((item) => item.id === existing.id)).toMatchObject({
+        content: '魔力炉是能源',
+        summary: '新摘要',
+      });
+      expect(stored.find((item) => item.id !== existing.id)).toMatchObject({
+        content: '塔在北方',
+        summary: '塔',
+      });
+    });
+
+    it('文件里重复的内容只留一条：后面的覆盖前面的摘要', async () => {
+      vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(false);
+      const result = await importMemories(BOOK_ID, [
+        { content: '同一条', summary: '第一次' },
+        { content: '同一条', summary: '第二次' },
+      ]);
+      expect(result).toEqual({ added: 1, updated: 1, skipped: 0 });
+      const stored = await MemoryService.getAllMemories(BOOK_ID);
+      expect(stored.map((item) => item.summary)).toEqual(['第二次']);
     });
   });
 });

@@ -9,6 +9,8 @@ import type { Novel, Terminology, CharacterSetting } from '../models/novel';
 import { TerminologyService } from 'src/services/terminology-service';
 import { CharacterSettingService } from 'src/services/character-setting-service';
 import * as BooksStore from 'src/stores/books';
+import * as EntityRestore from 'src/services/agent-base/entity-restore';
+import * as Entities from 'src/services/agent-base/entities';
 import * as useToastHistory from '../composables/useToastHistory';
 import { useSettingsStore } from '../stores/settings';
 
@@ -173,15 +175,45 @@ describe('useActionInfoToast', () => {
       mockToastAdd.mock.calls as unknown as Array<[{ onRevert: () => Promise<void> }]>
     ).at(-1)![0].onRevert;
     originalBook.value = { id: 'another', title: 'Another' } as Novel;
+    // 撤销经由基底（agent-base/entity-restore）恢复，不再直接调用书库
+    const restore = spyOn(EntityRestore, 'restoreDeletedEntity').mockResolvedValue(undefined);
     await callback();
     await callback();
-    const first = mockRestoreEntity.mock.calls.at(-2);
-    const second = mockRestoreEntity.mock.calls.at(-1);
+    const first = restore.mock.calls.at(-2);
+    const second = restore.mock.calls.at(-1);
     expect(first?.[0]).toBe('original');
     expect(first?.[1]).toBe('term');
     expect(first?.[2]).toEqual(previous);
     expect(first?.[3]).toBeTruthy();
     expect(first).toEqual(second);
+  });
+
+  it('撤销 AI 新建的条目经由基底删除；条目已经不在时算撤销失败', async () => {
+    const { handleActionInfoToast } = useActionInfoToast(
+      ref({ id: 'book-1', title: 'Book' } as Novel),
+    );
+    const created = { id: 'char-1', name: '角色' } as CharacterSetting;
+    handleActionInfoToast(
+      { entity: 'character', type: 'create', data: created },
+      { withRevert: true },
+    );
+    const callback = (
+      mockToastAdd.mock.calls as unknown as Array<[{ onRevert: () => Promise<void> }]>
+    ).at(-1)![0].onRevert;
+    const remove = spyOn(Entities, 'deleteEntity').mockResolvedValue({
+      ok: true,
+      previous: created,
+    });
+    await callback();
+    expect(remove).toHaveBeenCalledWith('character', 'book-1', 'char-1');
+    expect(mockDeleteCharacterSetting).not.toHaveBeenCalled();
+
+    remove.mockResolvedValue({ ok: false, issue: 'ID_NOT_FOUND' });
+    const failure = await callback().then(
+      () => null,
+      (error: unknown) => error,
+    );
+    expect(failure).toMatchObject({ code: 'CHARACTER_NOT_FOUND' });
   });
 
   let mockBook: Novel;

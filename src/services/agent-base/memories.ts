@@ -3,11 +3,11 @@ import type { Memory } from 'src/models/memory';
 import { MemoryService } from 'src/services/memory-service';
 
 /**
- * 基底 · 记忆：列出、搜索、新增、更新与删除。
- * 站内 Agent 的工具（list_memories / search_memories / create_memory 等）与外部 Agent（MCP）
- * 的工具（list_memories / search_memories / upsert_memory / delete_memories）都走这里；
- * 两边只在各自的默认值（每页条数、默认排序、搜索是否排序、空查询是否允许）与结果的
- * 呈现上不同。
+ * 基底 · 记忆：列出、搜索、新增、更新、删除与整批导入。
+ * 站内 Agent 的工具（list_memories / search_memories / create_memory 等）、外部 Agent（MCP）
+ * 的工具（list_memories / search_memories / upsert_memory / delete_memories）与界面上的
+ * 记忆面板都走这里；各方只在各自的默认值（每页条数、默认排序、搜索是否排序、空查询是否允许）
+ * 与结果的呈现上不同。
  */
 
 export type MemorySortKey = 'createdAt' | 'lastAccessedAt';
@@ -208,4 +208,47 @@ export async function deleteMemory(bookId: string, id: string): Promise<MemoryDe
   if (!previous) return { ok: false, reason: 'NOT_FOUND' };
   await MemoryService.deleteMemory(bookId, id);
   return { ok: true, previous };
+}
+
+export interface MemoryImportResult {
+  added: number;
+  updated: number;
+  /** 没有导入的条数：不是对象，或内容、摘要为空 */
+  skipped: number;
+}
+
+/**
+ * 把一批导出的记忆导入一本书：内容与摘要按单条保存的规则校验（都必须有内容，去掉首尾空白），
+ * 不合格的条目跳过并计数；内容与已有记忆相同的更新它的摘要，其余新增。
+ * 文件里重复的内容只留一条，后面的覆盖前面的摘要。
+ */
+export async function importMemories(
+  bookId: string,
+  entries: readonly unknown[],
+): Promise<MemoryImportResult> {
+  const idByContent = new Map<string, string>();
+  for (const memory of await MemoryService.getAllMemories(bookId)) {
+    const content = memory.content.trim();
+    if (!idByContent.has(content)) idByContent.set(content, memory.id);
+  }
+  const result: MemoryImportResult = { added: 0, updated: 0, skipped: 0 };
+  for (const entry of entries) {
+    const fields = parseMemoryFields(
+      entry && typeof entry === 'object' ? (entry as MemorySaveInput) : {},
+    );
+    if (!fields.ok) {
+      result.skipped++;
+      continue;
+    }
+    const existingId = idByContent.get(fields.content);
+    if (existingId) {
+      await MemoryService.updateMemory(bookId, existingId, fields.content, fields.summary);
+      result.updated++;
+    } else {
+      const created = await MemoryService.createMemory(bookId, fields.content, fields.summary);
+      idByContent.set(fields.content, created.id);
+      result.added++;
+    }
+  }
+  return result;
 }

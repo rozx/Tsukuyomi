@@ -20,6 +20,10 @@ import AppMessage from 'src/components/common/AppMessage.vue';
 import type { Novel } from 'src/models/novel';
 import type { Memory } from 'src/models/memory';
 import { MemoryService } from 'src/services/memory-service';
+import { deleteMemory, importMemories, saveMemory } from 'src/services/agent-base/memories';
+import type { MemorySaveResult } from 'src/services/agent-base/memories';
+import { memoryIssueMessageKey } from 'src/composables/book-details/manual-entity-edits';
+import { LocalizedError } from 'src/utils/localized-error';
 import { SettingsService } from 'src/services/settings-service';
 import { EmbeddingQueue } from 'src/services/embedding-queue';
 import type { EmbeddingQueueProgress } from 'src/services/embedding-queue';
@@ -289,7 +293,16 @@ const confirmDeleteMemory = async () => {
   isDeleting.value = true;
 
   try {
-    await MemoryService.deleteMemory(props.book.id, memory.id);
+    const result = await deleteMemory(props.book.id, memory.id);
+    if (!result.ok) {
+      toast.add({
+        severity: 'error',
+        summary: t('memoryUi.deleteFailed'),
+        detail: t('memoryUi.memoryMissing'),
+        life: 5000,
+      });
+      return;
+    }
 
     toast.add({
       severity: 'success',
@@ -320,28 +333,36 @@ const confirmDeleteMemory = async () => {
   }
 };
 
-function getMemorySaveBookId(content: string): string | null {
-  const errorKey = !props.book
-    ? 'memoryUi.noBook'
-    : !content.trim()
-      ? 'memoryUi.contentRequired'
-      : null;
-  if (errorKey) {
+function getMemorySaveBookId(): string | null {
+  if (!props.book) {
     toast.add({
       severity: 'error',
       summary: t('memoryUi.saveFailed'),
-      detail: t(errorKey),
+      detail: t('memoryUi.noBook'),
       life: 3000,
     });
     return null;
   }
-  return props.book!.id;
+  return props.book.id;
 }
 
-async function runMemorySave(operation: () => Promise<void>): Promise<void> {
+/**
+ * 保存一条记忆：内容与摘要的校验、去空白与写入由基底完成。
+ * 没通过校验 / 没找到记忆时提示原因并返回 null，对话框里的内容保留。
+ */
+async function runMemorySave(
+  operation: () => Promise<MemorySaveResult>,
+): Promise<Extract<MemorySaveResult, { ok: true }> | null> {
   isSaving.value = true;
   try {
-    await operation();
+    const result = await operation();
+    if (result.ok) return result;
+    toast.add({
+      severity: 'error',
+      summary: t('memoryUi.saveFailed'),
+      detail: t(memoryIssueMessageKey(result.reason) ?? 'memoryUi.saveUnknown'),
+      life: 3000,
+    });
   } catch (error) {
     console.error('保存 Memory 失败:', error);
     toast.add({
@@ -353,33 +374,43 @@ async function runMemorySave(operation: () => Promise<void>): Promise<void> {
   } finally {
     isSaving.value = false;
   }
+  return null;
 }
 
 // 保存 Memory（仅用于添加新记忆）
 const handleSave = async () => {
-  const bookId = getMemorySaveBookId(formData.value.content);
+  const bookId = getMemorySaveBookId();
   if (bookId === null) return;
-  await runMemorySave(async () => {
-    // 添加新 Memory
-    const newMemory = await MemoryService.createMemory(
+  const saved = await runMemorySave(() =>
+    saveMemory(
       bookId,
-      formData.value.content.trim(),
-      formData.value.summary.trim(),
-    );
+      { content: formData.value.content, summary: formData.value.summary },
+      { mode: 'create' },
+    ),
+  );
+  if (!saved) return;
+  const memoryId = saved.memory.id;
 
-    toast.add({
-      severity: 'success',
-      summary: t('memoryUi.saveSuccess'),
-      detail: t('memoryUi.added'),
-      life: 3000,
-      onRevert: () => MemoryService.deleteMemory(bookId, newMemory.id),
-    });
-
-    showAddDialog.value = false;
-
-    // 重新加载列表
-    await loadMemories();
+  toast.add({
+    severity: 'success',
+    summary: t('memoryUi.saveSuccess'),
+    detail: t('memoryUi.added'),
+    life: 3000,
+    // 撤销新建：那条记忆已经不在时与以前一样算撤销失败
+    onRevert: async () => {
+      const undone = await deleteMemory(bookId, memoryId);
+      if (!undone.ok) {
+        throw new LocalizedError('MEMORY_NOT_FOUND', 'aiEntityFeedback.memoryMissing', {
+          id: memoryId,
+        });
+      }
+    },
   });
+
+  showAddDialog.value = false;
+
+  // 重新加载列表
+  await loadMemories();
 };
 
 // 处理删除（保留兼容性，调用新的删除确认函数）
@@ -390,37 +421,26 @@ const handleDelete = (memory: Memory) => {
 
 // 处理从详情对话框保存记忆
 async function handleSaveMemory(memoryId: string, summary: string, content: string) {
-  const bookId = getMemorySaveBookId(content);
+  const bookId = getMemorySaveBookId();
   if (bookId === null) return;
-  await runMemorySave(async () => {
-    await MemoryService.updateMemory(bookId, memoryId, content.trim(), summary.trim());
+  const saved = await runMemorySave(() =>
+    saveMemory(bookId, { id: memoryId, content, summary }, { mode: 'update' }),
+  );
+  if (!saved) return;
 
-    toast.add({
-      severity: 'success',
-      summary: t('memoryUi.saveSuccess'),
-      detail: t('memoryUi.updated'),
-      life: 3000,
-    });
-
-    // 更新本地数据
-    const index = memories.value.findIndex((m) => m.id === memoryId);
-    if (index !== -1) {
-      memories.value[index] = {
-        ...memories.value[index],
-        summary: summary.trim(),
-        content: content.trim(),
-      } as Memory;
-    }
-
-    // 更新选中的记忆
-    if (selectedMemory.value?.id === memoryId) {
-      selectedMemory.value = {
-        ...selectedMemory.value,
-        summary: summary.trim(),
-        content: content.trim(),
-      } as Memory;
-    }
+  toast.add({
+    severity: 'success',
+    summary: t('memoryUi.saveSuccess'),
+    detail: t('memoryUi.updated'),
+    life: 3000,
   });
+
+  // 更新本地数据（基底返回保存之后的记忆）
+  const index = memories.value.findIndex((m) => m.id === memoryId);
+  if (index !== -1) memories.value[index] = saved.memory;
+
+  // 更新选中的记忆
+  if (selectedMemory.value?.id === memoryId) selectedMemory.value = saved.memory;
 }
 
 // 导出 Memory 为 JSON
@@ -472,43 +492,10 @@ const handleExport = () => {
   }
 };
 
-// 执行 Memory 导入：content 相同的更新，否则新增。content 缺失的条目跳过
-const executeMemoriesImport = async (
-  bookId: string,
-  importedMemories: Partial<Memory>[],
-  existingMemories: Memory[],
-): Promise<{ addedCount: number; updatedCount: number }> => {
-  let addedCount = 0;
-  let updatedCount = 0;
-  for (const importedMemory of importedMemories) {
-    if (!importedMemory.content) continue;
-
-    const existingMemory = existingMemories.find((m) => m.content === importedMemory.content);
-    if (existingMemory) {
-      await MemoryService.updateMemory(
-        bookId,
-        existingMemory.id,
-        importedMemory.content,
-        importedMemory.summary || '',
-      );
-      updatedCount++;
-    } else {
-      await MemoryService.createMemory(
-        bookId,
-        importedMemory.content,
-        importedMemory.summary || '',
-      );
-      addedCount++;
-    }
-  }
-  return { addedCount, updatedCount };
-};
-
 // 处理文件选择
 const handleFileSelect = createFileSelectHandler(async (file) => {
   try {
-    const data = await SettingsService.readJsonFile(file);
-    const importedMemories = data as Partial<Memory>[];
+    const importedMemories: unknown = await SettingsService.readJsonFile(file);
 
     if (!Array.isArray(importedMemories) || importedMemories.length === 0) {
       toast.add({
@@ -530,19 +517,17 @@ const handleFileSelect = createFileSelectHandler(async (file) => {
       return;
     }
 
-    const { addedCount, updatedCount } = await executeMemoriesImport(
-      props.book.id,
-      importedMemories,
-      memories.value,
-    );
+    // 内容相同的更新，否则新增；内容或摘要为空的条目跳过
+    const { added, updated, skipped } = await importMemories(props.book.id, importedMemories);
 
     toast.add({
       severity: 'success',
       summary: t('memoryUi.importSuccess'),
-      detail: t('memoryUi.imported', {
+      detail: t(skipped > 0 ? 'memoryUi.importedSkipped' : 'memoryUi.imported', {
         count: importedMemories.length,
-        added: addedCount,
-        updated: updatedCount,
+        added,
+        updated,
+        skipped,
       }),
       life: 3000,
     });
@@ -734,8 +719,7 @@ const handleFileSelect = createFileSelectHandler(async (file) => {
       <div class="space-y-4">
         <div>
           <label class="block text-sm font-medium text-moon/90 mb-2"
-            >{{ t('memoryUi.summary')
-            }}<span class="text-moon/60">{{ t('memoryUi.optional') }}</span>
+            >{{ t('memoryUi.summary') }}<span class="text-red-500">*</span>
           </label>
           <InputText
             v-model="formData.summary"
