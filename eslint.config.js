@@ -76,6 +76,52 @@ export default defineConfigWithVueTs(
               group: ['**/index', '../index', '../../index', '../../../index'],
               message: '不要从 "./index" 或 "../index" 等 barrel 导入，请使用具体文件路径。',
             },
+            {
+              group: ['src/services/agent-mcp', 'src/services/agent-mcp/**', '**/agent-mcp/**'],
+              message:
+                '站内 Agent 不依赖外部 Agent（MCP）的实现：两边共用的逻辑放进 src/services/agent-base。',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  // 站内 Agent 的工具（services/ai）与外部 Agent 的工具（services/agent-mcp）共用的逻辑
+  // 放在基底 services/agent-base：两边只依赖基底、互不依赖，基底也不依赖任何一边的实现。
+  {
+    files: ['src/services/agent-mcp/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: ['src/services/ai', 'src/services/ai/**', '**/services/ai/**'],
+              message:
+                '外部 Agent（MCP）的工具不从站内 Agent（services/ai）导入：两边共用的逻辑放进 src/services/agent-base。',
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ['src/services/agent-base/**/*.ts'],
+    rules: {
+      'no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              group: [
+                'src/services/agent-mcp',
+                'src/services/agent-mcp/**',
+                'src/services/ai/tools/**',
+                'src/services/ai/tasks/**',
+              ],
+              message:
+                '基底不依赖站内 Agent 或外部 Agent 的实现（只可用 services/ai 的 types 与 constants）。',
+            },
           ],
         },
       ],

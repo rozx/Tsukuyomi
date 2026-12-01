@@ -47,7 +47,19 @@ pages/components (UI) → composables (逻辑复用) → stores (Pinia 状态) �
 - **stores/** — Pinia 状态管理 (12 个): `books`, `book-details`, `ai-models`, `ai-processing`, `settings`, `chat-sessions`, `ui`, `context` 等
 - **composables/** — Vue Composition API 封装，包含 `book-details/`, `chat/` 等
 - **services/ai/** — AI 子系统: `core/` 基础服务, `providers/` (OpenAI/Gemini), `tasks/` (translate/polish/proofread/explain/assistant), `tools/` (30+ AI 工具定义)
+- **services/agent-base/** — 站内 Agent 与外部 Agent（MCP）共用的基底，见下方「Agent 基底规则」
+- **services/agent-mcp/** — 外部 Agent（MCP）的工具、指南与通道
 - **models/** — 数据模型: `novel.ts` (Novel/Volume/Chapter/Paragraph/Translation/ScoreBreakdown), `memory.ts` (Memory + 可选 embedding/embeddingModel), `settings.ts` (含 MemoryInjectionSettings), `sync.ts`
+
+## Agent 基底规则（站内工具与 MCP 工具共用一套逻辑）
+
+**强制规则**: 站内 Agent 的工具与任务（`services/ai/tools`、`services/ai/tasks`）和外部 Agent 的工具（`services/agent-mcp`）需要的同一件事，逻辑只写一次，放在 **`src/services/agent-base/`**。两边都是薄适配层：只做参数解析、把结果呈现成各自的格式（站内是提示词文字与工具 JSON，外部是 MCP 响应），以及各自保留的默认值。
+
+- **依赖方向**（ESLint `no-restricted-imports` 强制）：`agent-mcp` 不得导入 `services/ai`；`services/ai` 不得导入 `agent-mcp`；`agent-base` 不得导入 `agent-mcp`、`services/ai/tools`、`services/ai/tasks`（只可用 `services/ai` 的 `types` 与 `constants`）
+- **新增或修改能力**：先在基底加（或改）函数并写测试，再让两边调用；不要在一边实现后让另一边去导入它，也不要两边各写一份
+- **翻译流程**：一块译文给哪些参考由 `chunk-briefing`（`collectChapterOpening` / `collectChunkBriefing`）和 `chunk-memories` 决定；提交后的机械校验是 `translation-checks` 的 `reviewChapterSubmission`
+- **指南基底** `agent-base/guide/`：任务流程（`task-flow`）、翻译规则（`rules`）、阶段清单（`checklists`）、各项参考的说明（`reference-notes`）。站内提示词与外部指南（`agent-mcp/agent-quick-start`、`workflows`）都从这里取；怎么翻译、怎么复核这类要点写进这里对应的 i18n 文字（`aiText.*`、`aiWorkflow.*`），`agentMcp.guide.*` 里只写外部工具的操作步骤
+- 外部指南保存版有 20,000 字节上限（`agent-mcp-quick-start.test.ts`），改共用文字后要看三种语言、两种通道是否仍在上限内
 
 ## 设备变体规则（Dispatcher + Desktop/Tablet/Mobile）
 

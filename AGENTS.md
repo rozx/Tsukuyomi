@@ -116,6 +116,8 @@ src/
 │   │   ├── providers/   # AI 提供商 (OpenAI/Gemini)
 │   │   ├── tasks/       # AI 任务 (translate/polish/proofread/explain/assistant)
 │   │   └── tools/       # 30+ AI 工具定义 (function calling)
+│   ├── agent-base/  # 站内 Agent 与外部 Agent（MCP）共用的基底（含 guide/ 指南基底）
+│   ├── agent-mcp/   # 外部 Agent（MCP）的工具、指南与通道
 │   └── scraper/   # 小说网站爬虫 (ncode/kakuyomu/syosetu 等)
 ├── composables/   # Vue Composition API 封装
 ├── stores/        # Pinia 状态管理 (12 个 store)
@@ -128,6 +130,8 @@ src/
 ├── types/         # 全局类型定义
 └── __tests__/     # 测试文件 (70+ 测试文件)
 ```
+
+**Agent 基底规则**: 站内 Agent 的工具与任务（`services/ai`）和外部 Agent 的工具（`services/agent-mcp`）共用的逻辑只写一次，放在 `services/agent-base`；两边只做参数解析与结果呈现，互不导入（ESLint 强制）。翻译规则、阶段清单、参考说明这类指南内容在 `agent-base/guide`。详见 CLAUDE.md「Agent 基底规则」。
 
 **核心 Services**: `book-service`, `chapter-service`, `chapter-content-service`, `memory-service`, `memory-scoring`, `memory-evidence`, `embedding-service`, `embedding-queue`, `terminology-service`, `sync-data-service`
 
