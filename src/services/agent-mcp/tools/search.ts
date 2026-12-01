@@ -1,3 +1,4 @@
+import { normalizeTextList } from 'src/services/agent-base/book-info';
 import { withBuiltinGuidance } from './shared-descriptions';
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, Novel } from 'src/models/novel';
@@ -33,7 +34,6 @@ import {
   FUZZY_PROPERTY,
   parseLimit,
   parseNonNegativeInt,
-  readStringList,
   readTrimmedString,
   refreshBookKeepingOpenChapter,
   resolveBookFromArgs,
@@ -162,7 +162,7 @@ async function executeCountOccurrences(
   args: Record<string, unknown>,
   ctx: AgentMcpExecutionContext,
 ) {
-  const keywords = readStringList(args.keywords);
+  const keywords = normalizeTextList(args.keywords);
   if (keywords.length === 0) {
     return agentMcpError('INVALID_ARGS', 'keywords must be a non-empty array of strings.');
   }

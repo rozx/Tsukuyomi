@@ -1,3 +1,4 @@
+import { normalizeTextList } from 'src/services/agent-base/book-info';
 import { withBuiltinGuidance } from './shared-descriptions';
 import type { AppLocale } from 'src/models/locale';
 import {
@@ -35,7 +36,6 @@ import {
   paginate,
   parseLimit,
   parseNonNegativeInt,
-  readStringList,
   readTrimmedString,
   resolveBookFromArgs,
 } from './helpers';
@@ -196,7 +196,7 @@ async function executeDeleteBatch(
 ) {
   const resolved = resolveBookFromArgs(args, ctx);
   if (!resolved.ok) return resolved.error;
-  const ids = readStringList(args[idsKey]);
+  const ids = normalizeTextList(args[idsKey]);
   if (ids.length === 0) {
     return agentMcpError('INVALID_ARGS', `${idsKey} must be a non-empty array of IDs.`);
   }

@@ -19,7 +19,7 @@ export default {
     create_term__parameters__properties__description:
       '术语的简短描述（可选）。[警告] **重要**：描述应该简短，只包含重要信息，避免冗长或不必要的细节。',
     get_term:
-      '根据术语名称获取术语信息。在翻译过程中，如果遇到已存在的术语，可以使用此工具查询其翻译。[注意] **极重要**：如果名称无法精确匹配，该工具会自动在后台对术语的原名、翻译文本记录进行模糊搜索和部分匹配，并返回最相关的结果列表。[警告] **重要**：查询术语信息时，必须**先**使用此工具或 search_terms_by_keywords 查询术语数据库，**只有在数据库中没有找到时**才可以使用 search_memories 搜索记忆。',
+      '根据术语名称获取术语信息。在翻译过程中，如果遇到已存在的术语，可以使用此工具查询其翻译。[注意] **极重要**：如果名称无法精确匹配，该工具会自动在后台对术语的原名、翻译文本记录与说明进行模糊搜索和部分匹配，并返回最相关的结果列表。[警告] **重要**：查询术语信息时，必须**先**使用此工具或 search_terms_by_keywords 查询术语数据库，**只有在数据库中没有找到时**才可以使用 search_memories 搜索记忆。',
     get_term__parameters__properties__name: '术语名称（原文）',
     get_term__parameters__properties__include_memory: '是否在响应中包含相关的记忆信息（默认 true）',
     update_term:
@@ -39,7 +39,7 @@ export default {
       '是否列出所有章节的术语（默认 false）。如果为 true，忽略 chapter_id 参数，返回所有术语。',
     list_terms__parameters__properties__limit: '返回的术语数量限制（可选，默认返回所有）',
     search_terms_by_keywords:
-      '根据多个关键词搜索术语。可以搜索术语名称或翻译。支持多个关键词，返回包含任一关键词的术语（OR 逻辑）。支持可选参数 translation_only 只返回有翻译的术语。[警告] **重要**：查询术语信息时，必须**先**使用此工具或 get_term 查询术语数据库，**只有在数据库中没有找到时**才可以使用 search_memories 搜索记忆。',
+      '根据多个关键词搜索术语。可以搜索术语名称、翻译或说明。支持多个关键词，返回包含任一关键词的术语（OR 逻辑）。支持可选参数 translation_only 只返回有翻译的术语。[警告] **重要**：查询术语信息时，必须**先**使用此工具或 get_term 查询术语数据库，**只有在数据库中没有找到时**才可以使用 search_memories 搜索记忆。',
     search_terms_by_keywords__parameters__properties__keywords:
       '搜索关键词数组（返回包含任一关键词的术语）',
     search_terms_by_keywords__parameters__properties__translation_only:
@@ -74,7 +74,7 @@ export default {
     create_character__parameters__properties__aliases:
       '角色别名数组（可选），包含已知姓或名。不得自动生成带敬语的别名。',
     get_character:
-      '根据角色名称获取角色信息。在翻译过程中，如果遇到已存在的角色，可以使用此工具查询其翻译和设定。[注意] **极重要**：如果名称无法精确匹配，该工具会自动在后台对角色的原名、翻译文本记录以及全部已收录的别名进行模糊搜索和部分匹配，并返回最相关的结果列表。[警告] **重要**：查询角色信息时，必须**先**使用此工具或 search_characters_by_keywords 查询角色数据库，**只有在数据库中没有找到时**才可以使用 search_memories 搜索记忆。',
+      '根据角色名称获取角色信息。在翻译过程中，如果遇到已存在的角色，可以使用此工具查询其翻译和设定。[注意] **极重要**：如果名称无法精确匹配，该工具会自动在后台对角色的原名、翻译文本记录、说明以及全部已收录的别名进行模糊搜索和部分匹配，并返回最相关的结果列表。[警告] **重要**：查询角色信息时，必须**先**使用此工具或 search_characters_by_keywords 查询角色数据库，**只有在数据库中没有找到时**才可以使用 search_memories 搜索记忆。',
     get_character__parameters__properties__name: '角色名称（原文）',
     get_character__parameters__properties__include_memory:
       '是否在响应中包含相关的记忆信息（默认 true）',
@@ -102,7 +102,7 @@ export default {
     delete_character__parameters__properties__character_id:
       '角色 ID（从 get_character 或 list_characters 获取）',
     search_characters_by_keywords:
-      '根据多个关键词搜索角色。可以搜索角色主名称、别名或翻译。支持多个关键词，返回包含任一关键词的角色（OR 逻辑）。支持可选参数 translation_only 只返回有翻译的角色。[警告] **重要**：查询角色信息时，必须**先**使用此工具或 get_character 查询角色数据库，**只有在数据库中没有找到时**才可以使用 search_memories 搜索记忆。',
+      '根据多个关键词搜索角色。可以搜索角色主名称、别名、翻译或说明。支持多个关键词，返回包含任一关键词的角色（OR 逻辑）。支持可选参数 translation_only 只返回有翻译的角色。[警告] **重要**：查询角色信息时，必须**先**使用此工具或 get_character 查询角色数据库，**只有在数据库中没有找到时**才可以使用 search_memories 搜索记忆。',
     search_characters_by_keywords__parameters__properties__keywords:
       '搜索关键词数组（返回包含任一关键词的角色）',
     search_characters_by_keywords__parameters__properties__translation_only:

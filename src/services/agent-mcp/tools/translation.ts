@@ -409,7 +409,7 @@ function describeSubmissionWarnings(validation: SubmissionValidationResult): str
 }
 
 /** 按写入方式生成一条译文修改：追加为新版本并选用，或就地修改当前选用的版本 */
-export function buildEditForParagraph(
+function buildEditForParagraph(
   targetParagraph: Paragraph,
   translatedText: string,
   writeMode: AgentMcpWriteMode,

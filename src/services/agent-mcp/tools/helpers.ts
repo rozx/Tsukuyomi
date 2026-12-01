@@ -1,7 +1,6 @@
 import { translateText } from 'src/i18n/translate';
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, CharacterSetting, Novel, Paragraph, Terminology } from 'src/models/novel';
-import { normalizeTextList } from 'src/services/agent-base/book-info';
 import { describeCharacter, describeTerm } from 'src/services/agent-base/entities';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { titleOriginal } from 'src/services/localization/title-edit';
@@ -144,9 +143,6 @@ export const FUZZY_PROPERTY = {
 };
 
 /** 读取字符串数组参数：去掉首尾空白、空项与重复项（规范化在基底，与站内工具共用） */
-export function readStringList(value: unknown): string[] {
-  return normalizeTextList(value);
-}
 
 /** 术语的外部输出格式；目标语言的译名由基底（agent-base/entities）选取 */
 export function formatTermSummary(term: Terminology, language: AppLocale) {
