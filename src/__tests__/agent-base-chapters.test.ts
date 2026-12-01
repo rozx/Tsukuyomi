@@ -5,7 +5,7 @@ import {
   countLoadedChapterStats,
   findAdjacentChapter,
   listBookChapters,
-  moveChapters,
+  moveBookChapters,
   pickVolumes,
   readChapterPage,
 } from 'src/services/agent-base/chapters';
@@ -240,7 +240,10 @@ describe('基底 · 移动章节', () => {
   });
 
   it('移动并写入书库，返回各章的新位置与移动之后书库里的书', async () => {
-    const result = await moveChapters(BOOK_ID, { chapterIds: ['c', 'a'], beforeChapterId: 'd' });
+    const result = await moveBookChapters(BOOK_ID, {
+      chapterIds: ['c', 'a'],
+      beforeChapterId: 'd',
+    });
     if (!result.ok) throw new Error(result.code);
     expect(result).toMatchObject({
       targetVolumeId: 'v2',
@@ -262,19 +265,21 @@ describe('基底 · 移动章节', () => {
 
   it('顺序没有变化时不写入，仍给出书库里的书', async () => {
     const before = useBooksStore().getBookById(BOOK_ID)?.lastEdited;
-    const result = await moveChapters(BOOK_ID, { chapterIds: ['a'], beforeChapterId: 'b' });
+    const result = await moveBookChapters(BOOK_ID, { chapterIds: ['a'], beforeChapterId: 'b' });
     expect(result).toMatchObject({ ok: true, unchanged: true });
     expect(result.ok && result.book?.id).toBe(BOOK_ID);
     expect(useBooksStore().getBookById(BOOK_ID)?.lastEdited).toEqual(before);
   });
 
   it('失败时只给原因与出问题的 ID，不写入', async () => {
-    expect(await moveChapters('missing-book', { chapterIds: ['a'] })).toEqual({
+    expect(await moveBookChapters('missing-book', { chapterIds: ['a'] })).toEqual({
       ok: false,
       code: 'BOOK_NOT_FOUND',
       id: 'missing-book',
     });
-    expect(await moveChapters(BOOK_ID, { chapterIds: ['a', 'zz'], targetVolumeId: 'v2' })).toEqual({
+    expect(
+      await moveBookChapters(BOOK_ID, { chapterIds: ['a', 'zz'], targetVolumeId: 'v2' }),
+    ).toEqual({
       ok: false,
       code: 'CHAPTER_NOT_FOUND',
       id: 'zz',

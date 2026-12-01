@@ -13,12 +13,16 @@ import {
   type BookInfoPlan,
   type BookInfoSnapshot,
 } from 'src/services/agent-base/book-info';
-import { getLibraryBook, loadStoredBook } from 'src/services/agent-base/book-access';
+import {
+  findChapterInBook,
+  getLibraryBook,
+  loadStoredBook,
+} from 'src/services/agent-base/book-access';
 import {
   countLoadedChapterStats,
   findAdjacentChapter,
   listBookChapters,
-  moveChapters,
+  moveBookChapters,
   moveChaptersParameters,
   pickVolumes,
   readChapterPage,
@@ -1056,14 +1060,13 @@ export const bookTools: ToolDefinition[] = [
         }
 
         // 查找章节
-        const chapterInfo = findChapterById(book, chapter_id);
-        if (!chapterInfo) {
+        const existingChapter = findChapterInBook(book, chapter_id);
+        if (!existingChapter) {
           return toolErrorJson('CHAPTER_NOT_FOUND', 'aiEntityFeedback.chapterMissing', {
             id: chapter_id,
           });
         }
 
-        const { chapter: existingChapter } = chapterInfo;
         const displayBook = { ...book, targetLanguage: language };
         const oldTitle = getChapterDisplayTitle(existingChapter, displayBook);
         // 标题的写入在基底（agent-base/book-info），与外部 Agent 的同名工具共用
@@ -1130,7 +1133,7 @@ export const bookTools: ToolDefinition[] = [
     handler: async (args, { bookId, onAction, languages }) => {
       if (!bookId) return toolErrorJson('BOOK_ID_REQUIRED', 'aiEntityFeedback.bookRequired');
       try {
-        const result = await moveChapters(bookId, readMoveChaptersRequest(parseToolArgs(args)));
+        const result = await moveBookChapters(bookId, readMoveChaptersRequest(parseToolArgs(args)));
         if (!result.ok) return moveChaptersErrorJson(result);
 
         const { book } = result;
@@ -1138,8 +1141,8 @@ export const bookTools: ToolDefinition[] = [
           ? { ...book, targetLanguage: languages?.targetLanguage ?? 'zh-CN' }
           : undefined;
         const titleOf = (chapterId: string): string => {
-          const found = book ? findChapterById(book, chapterId) : null;
-          return found ? getChapterDisplayTitle(found.chapter, displayBook) : chapterId;
+          const found = book ? findChapterInBook(book, chapterId) : null;
+          return found ? getChapterDisplayTitle(found, displayBook) : chapterId;
         };
         const first = result.moved[0];
         if (onAction && first && !result.unchanged) {

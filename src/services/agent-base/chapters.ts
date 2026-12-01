@@ -119,7 +119,7 @@ export interface ChapterMoveResult extends MoveChaptersPlan {
  * 移动章节（调整卷内顺序、移到另一卷或新建的卷）并写入书库；顺序没有变化时不写入。
  * 失败时给出原因与出问题的 ID。
  */
-export async function moveChapters(
+export async function moveBookChapters(
   bookId: string,
   request: MoveChaptersRequest,
 ): Promise<ChapterMoveResult | MoveChaptersFailure> {
