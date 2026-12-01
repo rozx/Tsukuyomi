@@ -1,13 +1,20 @@
 import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
-import { askUserQuestion, askUserQuestions } from 'src/services/agent-base/user-questions';
-import { parseToolArgs, type ActionInfo, type ToolDefinition, type ToolContext } from './types';
-import type { AskUserBatchPayload, AskUserPayload, AskUserResult } from 'src/stores/ask-user';
+import {
+  askUserQuestion,
+  askUserQuestions,
+  describeAnswer,
+  describeAnswers,
+  readUserQuestion,
+  readUserQuestions,
+} from 'src/services/agent-base/user-questions';
+import type { ActionInfo, ToolDefinition, ToolContext } from './types';
+import type { AskUserPayload, AskUserResult } from 'src/stores/ask-user';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import { localizedErrorMessage, localizedErrorCode } from 'src/utils/localized-error';
 
 /**
- * 追问工具。是否跳过追问、把问题交给界面并等待回答都在基底（agent-base/user-questions）；
- * 这里只整理问题、上报操作并把结果写成工具 JSON。
+ * 追问工具。问题的整理、是否跳过追问、把问题交给界面并等待回答、回答写成什么结果都在基底
+ * （agent-base/user-questions）；这里只上报操作并把各种结局写成工具 JSON。
  */
 
 type AskUserOnAction = ToolContext['onAction'];
@@ -49,11 +56,8 @@ const ASK_USER_QUESTION_PROPERTIES = {
 
 const ASK_USER_QUESTION_REQUIRED: string[] = ['question'];
 
-function handleAskUserSkipped(
-  question: string,
-  parsedArgs: AskUserPayload,
-  onAction: AskUserOnAction,
-): string {
+function handleAskUserSkipped(payload: AskUserPayload, onAction: AskUserOnAction): string {
+  const { question } = payload;
   onAction?.({
     type: 'ask',
     entity: 'user',
@@ -61,37 +65,14 @@ function handleAskUserSkipped(
       tool_name: 'ask_user',
       question,
       cancelled: true,
-      ...(Array.isArray(parsedArgs.suggested_answers)
-        ? { suggested_answers: parsedArgs.suggested_answers }
-        : {}),
+      ...(payload.suggested_answers ? { suggested_answers: payload.suggested_answers } : {}),
     },
   });
-  return JSON.stringify({ success: false, cancelled: true, question });
-}
-
-function buildAskUserPayload(question: string, parsedArgs: AskUserPayload): AskUserPayload {
-  return {
-    question,
-    ...(Array.isArray(parsedArgs.suggested_answers)
-      ? { suggested_answers: parsedArgs.suggested_answers }
-      : {}),
-    ...(typeof parsedArgs.allow_free_text === 'boolean'
-      ? { allow_free_text: parsedArgs.allow_free_text }
-      : {}),
-    ...(typeof parsedArgs.placeholder === 'string' ? { placeholder: parsedArgs.placeholder } : {}),
-    ...(typeof parsedArgs.submit_label === 'string'
-      ? { submit_label: parsedArgs.submit_label }
-      : {}),
-    ...(typeof parsedArgs.cancel_label === 'string'
-      ? { cancel_label: parsedArgs.cancel_label }
-      : {}),
-    ...(typeof parsedArgs.max_length === 'number' ? { max_length: parsedArgs.max_length } : {}),
-  };
+  return JSON.stringify(describeAnswer(question, { cancelled: true }));
 }
 
 /** 用户回答或取消之后：上报操作并写成工具 JSON */
 function presentAskUserResult(
-  question: string,
   payload: AskUserPayload,
   result: AskUserResult,
   onAction: AskUserOnAction,
@@ -100,14 +81,11 @@ function presentAskUserResult(
     onAction?.({
       type: 'ask',
       entity: 'user',
-      data: buildAskUserActionData(question, payload, result),
+      data: buildAskUserActionData(payload, result),
     });
-    if (result.cancelled) {
-      return JSON.stringify(buildAskUserCancelledJson(question, result));
-    }
-    return JSON.stringify(buildAskUserSuccessJson(question, result));
+    return JSON.stringify(describeAnswer(payload.question, result));
   } catch (error) {
-    return JSON.stringify(buildAskUserErrorJson(question, error));
+    return JSON.stringify(buildAskUserErrorJson(payload.question, error));
   }
 }
 
@@ -115,44 +93,16 @@ function presentAskUserResult(
  * 构造 ask_user 的 read/ask 操作回调数据（仅含实际存在的字段）
  */
 function buildAskUserActionData(
-  question: string,
   payload: AskUserPayload,
   result: AskUserResult,
 ): Extract<ActionInfo['data'], { tool_name: 'ask_user' }> {
   return {
     tool_name: 'ask_user',
-    question,
-    ...(Array.isArray(payload.suggested_answers)
-      ? { suggested_answers: payload.suggested_answers }
-      : {}),
+    question: payload.question,
+    ...(payload.suggested_answers ? { suggested_answers: payload.suggested_answers } : {}),
     ...(typeof result.answer === 'string' ? { answer: result.answer } : {}),
     ...(typeof result.selected_index === 'number' ? { selected_index: result.selected_index } : {}),
     ...(result.cancelled ? { cancelled: true } : {}),
-  };
-}
-
-/**
- * ask_user 用户取消时的 JSON 响应体
- */
-function buildAskUserCancelledJson(question: string, result: AskUserResult) {
-  return {
-    success: false,
-    cancelled: true,
-    question,
-    ...(typeof result.answer === 'string' ? { answer: result.answer } : {}),
-    ...(typeof result.selected_index === 'number' ? { selected_index: result.selected_index } : {}),
-  };
-}
-
-/**
- * ask_user 成功时的 JSON 响应体
- */
-function buildAskUserSuccessJson(question: string, result: AskUserResult) {
-  return {
-    success: true,
-    question,
-    answer: result.answer,
-    ...(typeof result.selected_index === 'number' ? { selected_index: result.selected_index } : {}),
   };
 }
 
@@ -173,9 +123,8 @@ export const askUserTools: ToolDefinition[] = [
     }),
     handler: async (args, context: ToolContext) => {
       const { onAction } = context;
-      const parsedArgs = parseToolArgs<AskUserPayload>(args);
-      const question = typeof parsedArgs?.question === 'string' ? parsedArgs.question.trim() : '';
-      if (!question) {
+      const payload = readUserQuestion(args);
+      if (!payload) {
         return JSON.stringify({
           success: false,
           error_code: 'QUESTION_REQUIRED',
@@ -184,11 +133,10 @@ export const askUserTools: ToolDefinition[] = [
       }
 
       const bookId = typeof context?.bookId === 'string' ? context.bookId : undefined;
-      const payload = buildAskUserPayload(question, parsedArgs);
       const outcome = await askUserQuestion(bookId, payload);
       switch (outcome.status) {
         case 'skipped':
-          return handleAskUserSkipped(question, parsedArgs, onAction);
+          return handleAskUserSkipped(payload, onAction);
         case 'unavailable':
           return JSON.stringify({
             success: false,
@@ -196,9 +144,9 @@ export const askUserTools: ToolDefinition[] = [
             error: translateText(AGENT_LOCALE, 'aiEntityFeedback.askUnavailable'),
           });
         case 'failed':
-          return JSON.stringify(buildAskUserErrorJson(question, outcome.error));
+          return JSON.stringify(buildAskUserErrorJson(payload.question, outcome.error));
         case 'answered':
-          return presentAskUserResult(question, payload, outcome.result, onAction);
+          return presentAskUserResult(payload, outcome.result, onAction);
       }
     },
   },
@@ -220,18 +168,15 @@ export const askUserTools: ToolDefinition[] = [
     }),
     handler: async (args, context: ToolContext) => {
       const { onAction } = context;
-      const parsedArgs = parseToolArgs<AskUserBatchPayload>(args);
-
-      const questions = Array.isArray(parsedArgs?.questions) ? parsedArgs.questions : [];
-      // 注意：ask-user store 会过滤空问题，但会保留原始 question_index（基于输入数组下标）。
-      // 因此这里用于 action 记录的 questions 也必须保持“按原始下标对齐”的数组，避免后续通过
-      // questions[question_index] 映射时发生错位/越界。
-      const questionTextsByIndex = questions.map((q) =>
-        typeof q?.question === 'string' ? q.question.trim() : '',
+      // 空白的问题跳过但保留位置：ask-user store 按输入数组的下标给出 question_index，交给界面
+      // 的问题与 action 记录的 questions 都必须按原始下标对齐，避免之后用
+      // questions[question_index] 对回问题时错位或越界。
+      const questions = readUserQuestions(args.questions).map(
+        (question) => question ?? { question: '' },
       );
-      const nonEmptyQuestionTexts = questionTextsByIndex.filter((q) => !!q);
+      const questionTextsByIndex = questions.map((question) => question.question);
 
-      if (nonEmptyQuestionTexts.length === 0) {
+      if (!questionTextsByIndex.some(Boolean)) {
         return JSON.stringify({
           success: false,
           error_code: 'QUESTIONS_REQUIRED',
@@ -247,10 +192,7 @@ export const askUserTools: ToolDefinition[] = [
         });
 
       const bookId = typeof context?.bookId === 'string' ? context.bookId : undefined;
-      const payload: AskUserBatchPayload = {
-        questions,
-      };
-      const outcome = await askUserQuestions(bookId, payload);
+      const outcome = await askUserQuestions(bookId, { questions });
 
       // 书籍级配置：若开启“跳过 AI 追问”，则直接返回 cancelled（不弹 UI）
       if (outcome.status === 'skipped') {
@@ -267,11 +209,7 @@ export const askUserTools: ToolDefinition[] = [
           });
         }
 
-        return JSON.stringify({
-          success: false,
-          cancelled: true,
-          answers: [],
-        });
+        return JSON.stringify(describeAnswers({ cancelled: true, answers: [] }));
       }
 
       if (outcome.status === 'unavailable') {
@@ -299,18 +237,7 @@ export const askUserTools: ToolDefinition[] = [
           });
         }
 
-        if (result.cancelled) {
-          return JSON.stringify({
-            success: false,
-            cancelled: true,
-            answers: result.answers,
-          });
-        }
-
-        return JSON.stringify({
-          success: true,
-          answers: result.answers,
-        });
+        return JSON.stringify(describeAnswers(result));
       } catch (error) {
         return batchErrorJson(error);
       }

@@ -8,6 +8,15 @@ import type {
 } from 'src/models/import';
 import { ImportRepository } from './import-repository';
 import type { NewEvent } from './import-repository';
+import {
+  ANSWER_PENDING,
+  askUserThrough,
+  describeAnswer,
+  describeAnswers,
+  readUserQuestion,
+  readUserQuestions,
+} from 'src/services/agent-base/user-questions';
+import type { AskUserPayload } from 'src/stores/ask-user';
 
 type AskTool = 'ask_user' | 'ask_user_batch';
 type AnswerInput = ImportQuestionAnswer['answers'];
@@ -17,54 +26,97 @@ export function awaitingImportAnswer(task: ImportTask): boolean {
   return Boolean(task.pendingQuestion?.required && !task.pendingQuestion.answer);
 }
 
-function questionItem(value: unknown): ImportQuestionItem {
-  const entry = value as Record<string, unknown>;
-  const question = typeof entry.question === 'string' ? entry.question.trim() : '';
+/** 基底整理好的问题存成导入任务上的题目；问题为空白时报参数错误 */
+function questionItem(question: AskUserPayload | null): ImportQuestionItem {
   if (!question)
     throw importError('INVALID_ARGUMENTS', 'invalidArgumentsQuestionMustBeNonempty', {});
-  const suggestedAnswers = Array.isArray(entry.suggested_answers)
-    ? (entry.suggested_answers as string[]).map((answer) => answer.trim()).filter(Boolean)
-    : [];
   return {
-    question,
-    suggestedAnswers,
-    // 没有候选时禁止自由输入会让问题无法回答
-    allowFreeText: entry.allow_free_text !== false || suggestedAnswers.length === 0,
-    ...(typeof entry.placeholder === 'string' ? { placeholder: entry.placeholder } : {}),
-    ...(typeof entry.max_length === 'number' && entry.max_length > 0
-      ? { maxLength: Math.floor(entry.max_length) }
-      : {}),
+    question: question.question,
+    suggestedAnswers: question.suggested_answers ?? [],
+    allowFreeText: question.allow_free_text !== false,
+    ...(question.placeholder !== undefined ? { placeholder: question.placeholder } : {}),
+    ...(question.max_length !== undefined ? { maxLength: question.max_length } : {}),
   };
 }
 
+/** 问题的整理用基底的同一份；与普通助手不同，一批里有空白的问题时整次报错 */
 function questionItems(tool: AskTool, args: Record<string, unknown>): ImportQuestionItem[] {
-  if (tool === 'ask_user') return [questionItem(args)];
-  const items = (args.questions as unknown[]).map(questionItem);
+  if (tool === 'ask_user') return [questionItem(readUserQuestion(args))];
+  const items = readUserQuestions(args.questions).map(questionItem);
   if (!items.length)
     throw importError('INVALID_ARGUMENTS', 'invalidArgumentsQuestionsMustBeNonempty', {});
   return items;
 }
 
-/** 与普通问答工具的成功结果格式一致，模型在恢复后看到的是同一种回答。 */
+/** 已保存的回答按基底的写法写成工具结果，模型在恢复后看到的与普通问答工具是同一种回答。 */
 function answerResult(question: ImportPendingQuestion): Record<string, unknown> {
-  const answers = question.answer!.answers;
-  if (question.tool === 'ask_user') {
-    const [first] = answers;
-    return {
-      success: true,
-      question: question.question,
-      answer: first!.answer,
-      ...(first!.selectedIndex !== undefined ? { selected_index: first!.selectedIndex } : {}),
-    };
+  const answers = question.answer!.answers.map((entry) => ({
+    question_index: entry.questionIndex,
+    answer: entry.answer,
+    ...(entry.selectedIndex !== undefined ? { selected_index: entry.selectedIndex } : {}),
+  }));
+  if (question.tool !== 'ask_user') return describeAnswers({ cancelled: false, answers });
+  const { question_index: _, ...first } = answers[0]!;
+  return describeAnswer(question.question, { cancelled: false, ...first });
+}
+
+/**
+ * 导入的提问方式：问题存进导入任务并让出运行，不等待界面；用户回答后恢复执行同一调用时
+ * 取出回答、移除问题。恢复时不再整理参数，已保存的问题就是当时问的问题。
+ */
+async function presentOnTask(
+  run: ImportRunContext,
+  callId: string,
+  tool: AskTool,
+  args: Record<string, unknown>,
+  finish: (data: unknown) => { events?: NewEvent[] },
+): Promise<Record<string, unknown> | typeof ANSWER_PENDING> {
+  const task = await ImportRepository.getTask(run.taskId);
+  const existing = task?.pendingQuestion;
+  if (existing?.toolCallId === callId && existing.answer) {
+    return ImportRepository.mutateTask(
+      run.taskId,
+      (current) => {
+        const question = current.pendingQuestion;
+        if (question?.toolCallId !== callId || !question.answer)
+          throw importError('QUESTION_CHANGED', 'questionChangedTheQuestionChanged', {});
+        delete current.pendingQuestion;
+        return Promise.resolve(answerResult(question));
+      },
+      { run, finish },
+    );
   }
-  return {
-    success: true,
-    answers: answers.map((entry) => ({
-      question_index: entry.questionIndex,
-      answer: entry.answer,
-      ...(entry.selectedIndex !== undefined ? { selected_index: entry.selectedIndex } : {}),
-    })),
-  };
+  if (existing?.toolCallId === callId) return ANSWER_PENDING;
+  const items = questionItems(tool, args);
+  await ImportRepository.mutateTask(
+    run.taskId,
+    (current) => {
+      const id = crypto.randomUUID();
+      current.pendingQuestion = {
+        id,
+        toolCallId: callId,
+        kind: 'general',
+        required: true,
+        tool,
+        items,
+        question: items.map((item) => item.question).join('\n'),
+        options: items[0]!.suggestedAnswers.map((label, index) => ({
+          id: String(index),
+          label,
+        })),
+        scopeRevision: current.draft.novelScope.revision,
+        draftRevision: current.draft.revision,
+      };
+      return Promise.resolve(id);
+    },
+    {
+      run,
+      finish: (questionId) => ({
+        events: [{ kind: 'question', callId, toolName: tool, data: { questionId, items } }],
+      }),
+    },
+  );
+  return ANSWER_PENDING;
 }
 
 function checkAnswer(item: ImportQuestionItem, entry: AnswerInput[number]): void {
@@ -98,8 +150,8 @@ function normalizedAnswers(question: ImportPendingQuestion, answers: AnswerInput
 
 export class ImportQuestionService {
   /**
-   * Agent 提问：保存问题并让出运行，不等待界面。已回答时返回原格式的工具结果并移除问题。
-   * 返回 undefined 表示仍在等待用户回答。
+   * Agent 提问：经由基底向用户提问，提问方式是「存进导入任务并让出运行」。已回答时返回原格式
+   * 的工具结果并移除问题；返回 undefined 表示仍在等待用户回答。
    */
   static async ask(
     run: ImportRunContext,
@@ -108,52 +160,18 @@ export class ImportQuestionService {
     args: Record<string, unknown>,
     finish: (data: unknown) => { events?: NewEvent[] },
   ): Promise<unknown> {
-    const task = await ImportRepository.getTask(run.taskId);
-    const existing = task?.pendingQuestion;
-    if (existing?.toolCallId === callId && existing.answer) {
-      return ImportRepository.mutateTask(
-        run.taskId,
-        (current) => {
-          const question = current.pendingQuestion;
-          if (question?.toolCallId !== callId || !question.answer)
-            throw importError('QUESTION_CHANGED', 'questionChangedTheQuestionChanged', {});
-          delete current.pendingQuestion;
-          return Promise.resolve(answerResult(question));
-        },
-        { run, finish },
-      );
-    }
-    if (existing?.toolCallId === callId) return undefined;
-    const items = questionItems(tool, args);
-    await ImportRepository.mutateTask(
-      run.taskId,
-      (current) => {
-        const id = crypto.randomUUID();
-        current.pendingQuestion = {
-          id,
-          toolCallId: callId,
-          kind: 'general',
-          required: true,
-          tool,
-          items,
-          question: items.map((item) => item.question).join('\n'),
-          options: items[0]!.suggestedAnswers.map((label, index) => ({
-            id: String(index),
-            label,
-          })),
-          scopeRevision: current.draft.novelScope.revision,
-          draftRevision: current.draft.revision,
-        };
-        return Promise.resolve(id);
-      },
-      {
-        run,
-        finish: (questionId) => ({
-          events: [{ kind: 'question', callId, toolName: tool, data: { questionId, items } }],
-        }),
-      },
+    // 不给书籍：导入的问题不受目标小说「跳过 AI 追问」设置的影响
+    const outcome = await askUserThrough(args, (asked) =>
+      presentOnTask(run, callId, tool, asked, finish),
     );
-    return undefined;
+    switch (outcome.status) {
+      case 'answered':
+        return outcome.result;
+      case 'failed':
+        throw outcome.error;
+      default:
+        return undefined;
+    }
   }
 
   /** 用户在导入工作台回答 Agent 的问题；取消、部分回答或其他任务的回答都不解除等待。 */
