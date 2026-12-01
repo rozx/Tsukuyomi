@@ -26,15 +26,10 @@ const mockUseToastWithHistory = mock(() => ({
 }));
 
 const mockBooksStoreGetBookById = mock(() => null);
-const mockRestoreEntity = mock(
-  (_bookId: string, _kind: string, _entity: Terminology | CharacterSetting, _operationId: string) =>
-    Promise.resolve({} as Terminology),
-);
 const mockBooksStoreUpdateBook = mock(() => Promise.resolve());
 const mockUseBooksStore = mock(() => ({
   getBookById: mockBooksStoreGetBookById,
   updateBook: mockBooksStoreUpdateBook,
-  restoreEntity: mockRestoreEntity,
 }));
 
 const mockDeleteTerminology = mock(() => Promise.resolve());
@@ -222,7 +217,6 @@ describe('useActionInfoToast', () => {
     mockToastAdd.mockClear();
     mockBooksStoreGetBookById.mockClear();
     mockBooksStoreUpdateBook.mockClear();
-    mockRestoreEntity.mockClear();
     mockDeleteTerminology.mockClear();
     mockUpdateTerminology.mockClear();
     mockDeleteCharacterSetting.mockClear();
@@ -239,7 +233,6 @@ describe('useActionInfoToast', () => {
     spyOn(BooksStore, 'useBooksStore').mockReturnValue({
       getBookById: mockBooksStoreGetBookById,
       updateBook: mockBooksStoreUpdateBook,
-      restoreEntity: mockRestoreEntity,
     } as any);
     spyOn(useToastHistory, 'useToastWithHistory').mockImplementation(mockUseToastWithHistory);
 

@@ -211,7 +211,7 @@ describe('TodoListTools', () => {
       const todo1 = TodoListService.createTodo('Todo 1', taskId);
       TodoListService.createTodo('Todo 2', taskId);
       TodoListService.markTodoAsWorking(todo1.id);
-      TodoListService.markTodoAsDone(todo1.id);
+      TodoListService.updateTodo(todo1.id, { status: 'done' });
 
       const tool = todoListTools.find((t) => t.definition.function.name === 'list_todos');
       const result = await tool!.handler({ filter: 'active' }, context);
@@ -226,7 +226,7 @@ describe('TodoListTools', () => {
       const todo1 = TodoListService.createTodo('Todo 1', taskId);
       TodoListService.createTodo('Todo 2', taskId);
       TodoListService.markTodoAsWorking(todo1.id);
-      TodoListService.markTodoAsDone(todo1.id);
+      TodoListService.updateTodo(todo1.id, { status: 'done' });
 
       const tool = todoListTools.find((t) => t.definition.function.name === 'list_todos');
       const result = await tool!.handler({ filter: 'completed' }, context);
@@ -488,7 +488,7 @@ describe('TodoListTools', () => {
     test('mark_todo_working：已完成的待办不能再标记为进行中，其余照常', async () => {
       const done = TodoListService.createTodo('已完成', taskId);
       const pending = TodoListService.createTodo('待处理', taskId);
-      TodoListService.markTodoAsDone(done.id);
+      TodoListService.updateTodo(done.id, { status: 'done' });
 
       const parsed = JSON.parse(
         (await tool('mark_todo_working').handler(

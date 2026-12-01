@@ -159,12 +159,12 @@ describe('基底 · 待办（站内待办工具的逻辑）', () => {
       const second = TodoListService.createTodo('二', 'task-1');
       const third = TodoListService.createTodo('三', 'task-1');
       const result = markTodosDone([first.id, '', 'missing', second.id], scope);
-      expect(result.changes.map((change) => [change.previous.status, change.updated.status])).toEqual(
-        [
-          ['pending', 'done'],
-          ['pending', 'done'],
-        ],
-      );
+      expect(
+        result.changes.map((change) => [change.previous.status, change.updated.status]),
+      ).toEqual([
+        ['pending', 'done'],
+        ['pending', 'done'],
+      ]);
       expect(result.failures).toEqual([
         { reason: 'ID_REQUIRED' },
         { reason: 'NOT_FOUND', id: 'missing' },
@@ -175,7 +175,7 @@ describe('基底 · 待办（站内待办工具的逻辑）', () => {
     it('标记进行中：不做推进；已完成的待办不能再标记为进行中', () => {
       const first = TodoListService.createTodo('一', 'task-1');
       const second = TodoListService.createTodo('二', 'task-1');
-      TodoListService.markTodoAsDone(second.id);
+      TodoListService.updateTodo(second.id, { status: 'done' });
       const result = markTodosWorking([first.id, second.id], scope);
       expect(result.changes.map((change) => change.updated.status)).toEqual(['working']);
       expect(result.failures).toHaveLength(1);
@@ -209,7 +209,7 @@ describe('基底 · 待办（站内待办工具的逻辑）', () => {
     it('有会话时按会话列出，否则按任务；可只看未完成或已完成', () => {
       const a = TodoListService.createTodo('一', 'task-1', 'session-1');
       const b = TodoListService.createTodo('二', 'task-1', 'session-2');
-      TodoListService.markTodoAsDone(b.id);
+      TodoListService.updateTodo(b.id, { status: 'done' });
       const ids = (todos: Array<{ id: string }>) => todos.map((todo) => todo.id);
       expect(ids(listTodos({ taskId: 'task-1' }, 'all'))).toEqual([a.id, b.id]);
       expect(ids(listTodos({ taskId: 'task-1' }, 'active'))).toEqual([a.id]);
@@ -221,7 +221,7 @@ describe('基底 · 待办（站内待办工具的逻辑）', () => {
       const a = TodoListService.createTodo('一', 'task-1');
       const b = TodoListService.createTodo('二', 'task-1');
       TodoListService.createTodo('别的任务', 'task-2');
-      TodoListService.markTodoAsDone(a.id);
+      TodoListService.updateTodo(a.id, { status: 'done' });
       expect(listIncompleteTodos('task-1').map((todo) => todo.id)).toEqual([b.id]);
     });
   });

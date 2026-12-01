@@ -130,7 +130,6 @@ function createIndexPageContext() {
 
   const handleSave = createSaveNewBookHandler({
     getUiLocale: () => settingsStore.uiLocale,
-    booksStore,
     coverHistoryStore,
     toast,
     onAfterImport: () => {

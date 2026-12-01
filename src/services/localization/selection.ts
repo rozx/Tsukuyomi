@@ -118,22 +118,6 @@ export function removeLanguageTranslation(
   return withSelection(remaining, locale, next?.id ?? null, revision, updatedAt);
 }
 
-export function updateLanguageTranslation(
-  paragraph: Paragraph,
-  locale: AppLocale,
-  id: string,
-  text: string,
-): Paragraph {
-  const normalized = normalizeParagraphLanguages(paragraph);
-  targetVersion(normalized, locale, id);
-  return {
-    ...normalized,
-    translations: normalized.translations.map((value) =>
-      value.id === id ? { ...value, translation: text } : value,
-    ),
-  };
-}
-
 /**
  * 持久化的译文修改：保持版本 ID 不变（界面、撤销和工具都按 ID 引用），并为该版本记录新的
  * revision。合并同 ID 的两份副本时取 revision 较新的一份，另一设备携带的旧副本不会覆盖本次修改。

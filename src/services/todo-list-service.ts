@@ -225,16 +225,6 @@ export class TodoListService {
   }
 
   /**
-   * 标记待办事项为完成
-   *
-   * 允许从 pending 直接完成：强制 pending → working → done 会让每个待办产生两次
-   * 工具调用，一个阶段的模板就要多烧十几轮 LLM 请求。working 仍可选，用于 UI 展示进度。
-   */
-  static markTodoAsDone(id: string): TodoItem {
-    return this.updateTodo(id, { status: 'done' });
-  }
-
-  /**
    * 标记待办事项为进行中
    */
   static markTodoAsWorking(id: string): TodoItem {
@@ -243,29 +233,6 @@ export class TodoListService {
       throw new LocalizedError('TODO_ALREADY_DONE', 'aiTodoFeedback.alreadyDone');
     }
     return this.updateTodo(id, { status: 'working' });
-  }
-
-  /**
-   * 自动推进：若范围内（会话优先，否则任务）没有进行中的待办，
-   * 把按插入顺序第一个 pending 的待办标记为 working 并返回；无需推进时返回 null。
-   */
-  static ensureWorkingTodo(taskId: string, sessionId?: string): TodoItem | null {
-    const scoped = sessionId
-      ? this.getTodosBySessionId(sessionId)
-      : taskId
-        ? this.getTodosByTaskId(taskId)
-        : [];
-
-    if (scoped.some((todo) => todo.status === 'working')) {
-      return null;
-    }
-
-    const next = scoped.find((todo) => todo.status === 'pending');
-    if (!next) {
-      return null;
-    }
-
-    return this.updateTodo(next.id, { status: 'working' });
   }
 
   /**

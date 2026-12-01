@@ -8,7 +8,6 @@ import {
   removeLanguageTranslation,
   setNameTranslation,
   getNameTranslation,
-  updateLanguageTranslation,
 } from '../services/localization/selection';
 
 describe('按目标语言操作译文', () => {
@@ -85,18 +84,6 @@ describe('按目标语言操作译文', () => {
     expect(getNameTranslation(cleared, 'en-US')).toBeUndefined();
     expect(getNameTranslation(cleared, 'zh-CN')?.translation).toBe('爱丽丝');
     expect(cleared.name).toBe('Alice');
-    let p = appendLanguageTranslation(
-      { id: 'p', text: 'A', translations: [], selectedTranslationId: '' },
-      'en-US',
-      { id: 'en', translation: 'A', aiModelId: 'm' },
-      { counter: 1, actorId: 'A' },
-      10,
-    );
-    expect(() => updateLanguageTranslation(p, 'zh-CN', 'en', '乙')).toThrow(
-      'TRANSLATION_LANGUAGE_MISMATCH',
-    );
-    p = updateLanguageTranslation(p, 'en-US', 'en', 'B');
-    expect(getLanguageTranslation(p, 'en-US')?.translation).toBe('B');
   });
 
   it('拒绝跨语言 ID 复用；重复选用不刷新槽版本，过时修改不能回退版本', () => {

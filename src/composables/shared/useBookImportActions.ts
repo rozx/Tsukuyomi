@@ -1,5 +1,4 @@
 import type { Novel } from 'src/models/novel';
-import type { useBooksStore } from 'src/stores/books';
 import type { useCoverHistoryStore } from 'src/stores/cover-history';
 import type { useToastWithHistory } from 'src/composables/useToastHistory';
 import type { AppLocale } from 'src/models/locale';
@@ -19,8 +18,6 @@ import { createBookWithChapters, deleteBook } from 'src/services/agent-base/libr
  */
 export interface CreateImportBookHandlerOptions {
   getUiLocale: () => AppLocale;
-  /** 写入已改由基底完成，这里不再使用；调用方不再传入后即可删除 */
-  booksStore?: ReturnType<typeof useBooksStore>;
   coverHistoryStore: ReturnType<typeof useCoverHistoryStore>;
   toast: ReturnType<typeof useToastWithHistory>;
   /** 保存成功后的副作用（例如 `showAddDialog.value = false`）。 */

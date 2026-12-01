@@ -103,7 +103,7 @@ describe('基底 · 任务各阶段的预定义待办', () => {
 
     it('已生成过且没有进行中的待办：返回 true，并把第一条未开始的推进为进行中', () => {
       const [first] = createPhaseTodos(planning, [{ text: '一' }, { text: '二' }], 'zh-CN');
-      TodoListService.markTodoAsDone(first!.id);
+      TodoListService.updateTodo(first!.id, { status: 'done' });
 
       expect(resumePhaseTodos(planning)).toBe(true);
       expect(statuses()).toEqual(['一:done', '二:working']);

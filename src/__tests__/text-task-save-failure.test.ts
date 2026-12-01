@@ -42,7 +42,7 @@ describe('正文结果保存失败', () => {
         generateText: () => {
           const task = store.activeTasks.at(-1)!;
           for (const todo of TodoListService.getTodosByTaskId(task.id))
-            if (todo.status !== 'done') TodoListService.markTodoAsDone(todo.id);
+            if (todo.status !== 'done') TodoListService.updateTodo(todo.id, { status: 'done' });
           requests++;
           if (requests === 1) return call('update_task_status', { status: 'working' }, requests);
           if (requests === 2 && kind === 'title')

@@ -96,7 +96,6 @@ describe('新增书籍成功提示按界面语言渲染', () => {
     const add = vi.fn();
     const save = createSaveNewBookHandler({
       getUiLocale: () => locale,
-      booksStore: { addBook: vi.fn(() => Promise.resolve()), deleteBook: vi.fn() } as never,
       coverHistoryStore: { addCover: vi.fn() } as never,
       toast: { add } as never,
     });

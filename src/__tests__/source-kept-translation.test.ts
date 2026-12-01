@@ -45,7 +45,7 @@ function scriptModel(answer: (id: string) => string) {
     generateText: (_config: AIServiceConfig, request: TextGenerationRequest) => {
       const task = useAIProcessingStore().activeTasks.at(-1)!;
       for (const todo of TodoListService.getTodosByTaskId(task.id))
-        if (todo.status !== 'done') TodoListService.markTodoAsDone(todo.id);
+        if (todo.status !== 'done') TodoListService.updateTodo(todo.id, { status: 'done' });
       turn++;
       if (turn === 1) {
         const users = request

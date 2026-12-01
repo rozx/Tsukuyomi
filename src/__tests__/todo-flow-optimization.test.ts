@@ -153,7 +153,7 @@ describe('翻译流程 todo 优化', () => {
       const { workflow, todos } = makeWorkingTodos();
       // 自动推进会把标题待办标记为 working，先完成它再把段落批次标记为进行中
       const titleTodo = todos.find((t) => t.text.includes('翻译章节标题'))!;
-      TodoListService.markTodoAsDone(titleTodo.id);
+      TodoListService.updateTodo(titleTodo.id, { status: 'done' });
       const batchTodo = todos.find((t) => t.text.includes('p001'))!;
       TodoListService.markTodoAsWorking(batchTodo.id);
 
@@ -191,7 +191,7 @@ describe('翻译流程 todo 优化', () => {
     test('已完成项始终折叠为首行', () => {
       const { workflow, todos } = makeWorkingTodos();
       const batchTodo = todos.find((t) => t.text.includes('p001'))!;
-      TodoListService.markTodoAsDone(batchTodo.id);
+      TodoListService.updateTodo(batchTodo.id, { status: 'done' });
 
       const block = workflow.buildTodoContextBlock('working');
       expect(block).toContain('✅');
@@ -202,22 +202,22 @@ describe('翻译流程 todo 优化', () => {
   describe('4. 放宽打卡协议', () => {
     test('pending 待办应可直接标记 done（无需先 working）', () => {
       const todo = TodoListService.createTodo('直接完成', taskId);
-      const updated = TodoListService.markTodoAsDone(todo.id);
+      const updated = TodoListService.updateTodo(todo.id, { status: 'done' });
 
       expect(updated.status).toBe('done');
     });
 
     test('已完成的待办重复标记 done 应保持幂等，不抛错', () => {
       const todo = TodoListService.createTodo('幂等测试', taskId);
-      TodoListService.markTodoAsDone(todo.id);
+      TodoListService.updateTodo(todo.id, { status: 'done' });
 
-      expect(() => TodoListService.markTodoAsDone(todo.id)).not.toThrow();
+      expect(() => TodoListService.updateTodo(todo.id, { status: 'done' })).not.toThrow();
       expect(TodoListService.getTodoById(todo.id)!.status).toBe('done');
     });
 
     test('已完成的待办仍不允许回退为 working', () => {
       const todo = TodoListService.createTodo('回退测试', taskId);
-      TodoListService.markTodoAsDone(todo.id);
+      TodoListService.updateTodo(todo.id, { status: 'done' });
 
       expect(() => TodoListService.markTodoAsWorking(todo.id)).toThrow();
     });
@@ -226,7 +226,7 @@ describe('翻译流程 todo 优化', () => {
       const workflow = new TodoWorkflow('translation', taskId);
       const todos = workflow.generateForState('planning');
 
-      todos.forEach((t) => TodoListService.markTodoAsDone(t.id));
+      todos.forEach((t) => TodoListService.updateTodo(t.id, { status: 'done' }));
 
       expect(workflow.checkGate('planning').allowed).toBe(true);
     });

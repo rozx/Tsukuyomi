@@ -160,7 +160,7 @@ describe('crossCheckMissingWithDB（review 状态数据库交叉验证）', () =
         const todo = origCreateTodo(...args);
         if (todo.predefined) {
           TodoListService.markTodoAsWorking(todo.id);
-          TodoListService.markTodoAsDone(todo.id);
+          TodoListService.updateTodo(todo.id, { status: 'done' });
         }
         return todo;
       },
@@ -327,7 +327,7 @@ describe('crossCheckMissingWithDB（review 状态数据库交叉验证）', () =
         const todo = origCreateTodo(...args);
         if (todo.predefined) {
           TodoListService.markTodoAsWorking(todo.id);
-          TodoListService.markTodoAsDone(todo.id);
+          TodoListService.updateTodo(todo.id, { status: 'done' });
         }
         return todo;
       },
@@ -510,7 +510,7 @@ describe('crossCheckMissingWithDB（review 状态数据库交叉验证）', () =
         const todo = origCreateTodo2(...args);
         if (todo.predefined) {
           TodoListService.markTodoAsWorking(todo.id);
-          TodoListService.markTodoAsDone(todo.id);
+          TodoListService.updateTodo(todo.id, { status: 'done' });
         }
         return todo;
       },
@@ -665,7 +665,7 @@ describe('crossCheckMissingWithDB（review 状态数据库交叉验证）', () =
         const todo = origCreateTodo3(...args);
         if (todo.predefined) {
           TodoListService.markTodoAsWorking(todo.id);
-          TodoListService.markTodoAsDone(todo.id);
+          TodoListService.updateTodo(todo.id, { status: 'done' });
         }
         return todo;
       },

@@ -381,17 +381,6 @@ export const useBooksStore = defineStore('books', {
       this.books = await BookService.getAllBooks();
     },
 
-    async restoreEntity<T extends Terminology | CharacterSetting>(
-      bookId: string,
-      kind: 'term' | 'character',
-      entity: T,
-      operationId: string,
-    ): Promise<T> {
-      const value = await BookService.restoreEntity(bookId, kind, entity, operationId);
-      await this.refreshBookFromStorage(bookId);
-      return value;
-    },
-
     /** 多个实体在同一事务中恢复，供撤销 / 重做快照使用。 */
     async restoreEntities(
       bookId: string,

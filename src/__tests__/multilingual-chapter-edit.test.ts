@@ -6,6 +6,7 @@ import ToastService from 'primevue/toastservice';
 import './setup';
 import type { Chapter, Novel, Paragraph } from '../models/novel';
 import { ChapterService } from '../services/chapter-service';
+import { planChapterMove } from '../services/agent-base/move-chapters';
 import { normalizeParagraphLanguages } from '../services/localization/normalize';
 import { useEditMode } from '../composables/book-details/useEditMode';
 import { useBooksStore } from '../stores/books';
@@ -147,7 +148,9 @@ describe('多语言原文编辑', () => {
 
   it('跨卷移动和章节删除不修改其他章节的多语言数据', () => {
     const original = book([paragraph('p1')]);
-    const moved = ChapterService.moveChapter(original, 'c1', 'v2');
+    const plan = planChapterMove(original, { chapterIds: ['c1'], targetVolumeId: 'v2' });
+    if (!plan.ok) throw new Error(plan.code);
+    const moved = plan.volumes;
     expect(moved[1]?.chapters?.[0]).toEqual(original.volumes?.[0]?.chapters?.[0]);
     const removed = ChapterService.deleteChapter({ ...original, volumes: moved }, 'c1');
     expect(removed[1]?.chapters).toEqual([]);

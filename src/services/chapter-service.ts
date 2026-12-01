@@ -881,65 +881,6 @@ export class ChapterService {
   }
 
   /**
-   * 添加新章节
-   * @param novel 小说对象
-   * @param volumeId 卷 ID
-   * @param title 章节标题
-   * @param content 章节内容（可选）
-   * @returns 更新后的卷列表
-   */
-  static addChapter(
-    novel: Novel,
-    volumeId: string,
-    title: string,
-    content?: Paragraph[],
-  ): Volume[] {
-    const existingVolumes = novel.volumes || [];
-    const volumeIndex = existingVolumes.findIndex((v) => v.id === volumeId);
-    if (volumeIndex === -1) return existingVolumes;
-
-    const volume = existingVolumes[volumeIndex];
-    if (!volume) return existingVolumes;
-
-    const existingChapters = volume.chapters || [];
-    // 优化：直接使用 Set 来检查唯一性，避免创建完整的ID数组
-    // 只在必要时生成新ID（如果发生冲突，概率极低）
-    const existingIdsSet = new Set(existingChapters.map((ch) => ch.id));
-    let newChapterId = generateShortId();
-    // 如果发生冲突（概率极低），生成新ID
-    let attempts = 0;
-    while (existingIdsSet.has(newChapterId) && attempts < 10) {
-      newChapterId = generateShortId();
-      attempts++;
-    }
-    const now = new Date();
-
-    const trimmedTitle = title.trim();
-    const translation: Translation = {
-      id: generateShortId(),
-      translation: '',
-      aiModelId: '',
-    };
-
-    const newChapter: Chapter = {
-      id: newChapterId,
-      title: {
-        original: trimmedTitle,
-        translation,
-      },
-      lastEdited: now,
-      createdAt: now,
-      content: content,
-    };
-
-    const updatedChapters = [...existingChapters, newChapter];
-    const updatedVolumes = [...existingVolumes];
-    updatedVolumes[volumeIndex] = { ...volume, chapters: updatedChapters };
-
-    return updatedVolumes;
-  }
-
-  /**
    * 更新章节
    * @param novel 小说对象
    * @param chapterId 章节 ID
@@ -1046,57 +987,6 @@ export class ChapterService {
   }
 
   /**
-   * 移动章节（拖拽排序）
-   * @param novel 小说对象
-   * @param chapterId 章节 ID
-   * @param targetVolumeId 目标卷 ID
-   * @param targetIndex 目标索引（可选，如果不传则添加到末尾）
-   * @returns 更新后的卷列表
-   */
-  static moveChapter(
-    novel: Novel,
-    chapterId: string,
-    targetVolumeId: string,
-    targetIndex?: number,
-  ): Volume[] {
-    const existingVolumes = [...(novel.volumes || [])];
-    const {
-      sourceVolumeIndex,
-      chapterIndex,
-      chapter: chapterToMove,
-    } = ChapterService.findChapterSourceIndex(existingVolumes, chapterId);
-
-    if (!chapterToMove || sourceVolumeIndex === -1) return existingVolumes;
-
-    // 1. 验证目标卷是否存在
-    const targetVolumeIndex = existingVolumes.findIndex((v) => v.id === targetVolumeId);
-    if (targetVolumeIndex === -1) return existingVolumes;
-
-    // 2. 从源卷移除 + 克隆目标卷 chapters
-    // 注意：如果源卷和目标卷相同，helper 内部会读取 splice 后写回 existingVolumes 的新对象
-    const sourceVolume = existingVolumes[sourceVolumeIndex];
-    if (!sourceVolume) return existingVolumes;
-
-    const moved = ChapterService.spliceSourceAndCloneTargetChapters(
-      existingVolumes,
-      sourceVolumeIndex,
-      sourceVolume,
-      chapterIndex,
-      targetVolumeIndex,
-    );
-    if (!moved) return existingVolumes;
-
-    // 3. 按指定位置插入目标章节
-    const insertIndex =
-      targetIndex !== undefined && targetIndex !== null ? targetIndex : moved.targetChapters.length;
-
-    moved.targetChapters.splice(insertIndex, 0, chapterToMove);
-    existingVolumes[targetVolumeIndex] = { ...moved.targetVolume, chapters: moved.targetChapters };
-
-    return existingVolumes;
-  }
-
-  /**
    * 通过段落 ID 查找段落位置信息
    * @param novel 小说对象
    * @param paragraphId 段落 ID
@@ -1163,9 +1053,9 @@ export class ChapterService {
   }
 
   /**
-   * updateChapter / moveChapter 跨卷搬运的共用块：
+   * updateChapter 跨卷搬运用的块：
    *   1) 从源卷克隆一份 chapters 并 splice 掉第 chapterIndex 项，写回 existingVolumes；
-   *   2) 定位目标卷并克隆其 chapters 数组返回，供调用方 push 或 splice 插入。
+   *   2) 定位目标卷并克隆其 chapters 数组返回，供调用方 push 插入。
    * 若目标卷下标无效则返回 null，调用方应返回 existingVolumes。
    */
   private static spliceSourceAndCloneTargetChapters(
@@ -1204,7 +1094,7 @@ export class ChapterService {
 
   /**
    * 在 `existingVolumes` 里查找某章所在的卷下标 / 章下标 / 章对象。
-   * updateChapter / moveChapter 等多个 mutation 入口共用。
+   * 供 updateChapter 使用。
    */
   private static findChapterSourceIndex(
     existingVolumes: Volume[],

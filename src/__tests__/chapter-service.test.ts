@@ -194,35 +194,6 @@ describe('ChapterService', () => {
     });
   });
 
-  describe('addChapter', () => {
-    it('应该向卷中添加章节', () => {
-      const volume1: Volume = {
-        id: 'v1',
-        title: {
-          original: 'V1',
-          translation: { id: generateShortId(), translation: '', aiModelId: '' },
-        },
-        chapters: [],
-      };
-      const novel = createTestNovel([volume1]);
-
-      const updatedVolumes = ChapterService.addChapter(novel, 'v1', 'New Chapter');
-
-      expect(updatedVolumes[0]?.chapters?.length).toBe(1);
-      const chapter = updatedVolumes[0]?.chapters?.[0];
-      if (!chapter) throw new Error('Chapter not found');
-      const title = chapter.title;
-      expect(typeof title === 'string' ? title : title.original).toBe('New Chapter');
-      expect(chapter.id).toBeDefined();
-    });
-
-    it('如果卷不存在则不做任何更改', () => {
-      const novel = createTestNovel();
-      const updatedVolumes = ChapterService.addChapter(novel, 'v1', 'Chapter');
-      expect(updatedVolumes).toEqual([]);
-    });
-  });
-
   describe('updateChapter', () => {
     it('应该更新章节标题', () => {
       const chapter1: Chapter = {
@@ -313,74 +284,6 @@ describe('ChapterService', () => {
       const updatedVolumes = ChapterService.deleteChapter(novel, 'c1');
 
       expect(updatedVolumes[0]?.chapters?.length).toBe(0);
-    });
-  });
-
-  describe('moveChapter', () => {
-    it('应该在同一卷中重新排序', () => {
-      const createTestChapter = (id: string, title: string): Chapter => ({
-        id,
-        title: {
-          original: title,
-          translation: { id: generateShortId(), translation: '', aiModelId: '' },
-        },
-        lastEdited: new Date(),
-        createdAt: new Date(),
-      });
-      const c1 = createTestChapter('c1', 'C1');
-      const c2 = createTestChapter('c2', 'C2');
-      const c3 = createTestChapter('c3', 'C3');
-      const volume1: Volume = {
-        id: 'v1',
-        title: {
-          original: 'V1',
-          translation: { id: generateShortId(), translation: '', aiModelId: '' },
-        },
-        chapters: [c1, c2, c3],
-      };
-      const novel = createTestNovel([volume1]);
-
-      // Move c1 to end (index 2)
-      // Note: logic is splice out then splice in.
-      // remove c1 -> [c2, c3]. insert at 2 -> [c2, c3, c1]
-      const updatedVolumes = ChapterService.moveChapter(novel, 'c1', 'v1', 2);
-
-      expect(updatedVolumes[0]?.chapters?.map((c) => c.id)).toEqual(['c2', 'c3', 'c1']);
-    });
-
-    it('应该移动到另一个卷', () => {
-      const c1: Chapter = {
-        id: 'c1',
-        title: {
-          original: 'C1',
-          translation: { id: generateShortId(), translation: '', aiModelId: '' },
-        },
-        lastEdited: new Date(),
-        createdAt: new Date(),
-      };
-      const volume1: Volume = {
-        id: 'v1',
-        title: {
-          original: 'V1',
-          translation: { id: generateShortId(), translation: '', aiModelId: '' },
-        },
-        chapters: [c1],
-      };
-      const volume2: Volume = {
-        id: 'v2',
-        title: {
-          original: 'V2',
-          translation: { id: generateShortId(), translation: '', aiModelId: '' },
-        },
-        chapters: [],
-      };
-      const novel = createTestNovel([volume1, volume2]);
-
-      const updatedVolumes = ChapterService.moveChapter(novel, 'c1', 'v2');
-
-      expect(updatedVolumes[0]?.chapters?.length).toBe(0);
-      expect(updatedVolumes[1]?.chapters?.length).toBe(1);
-      expect(updatedVolumes[1]?.chapters?.[0]?.id).toBe('c1');
     });
   });
 
