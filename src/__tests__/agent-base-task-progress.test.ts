@@ -2,7 +2,9 @@ import './setup';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Chapter, Novel, Paragraph } from 'src/models/novel';
 import {
+  findFirstNonEmptyParagraphId,
   findTranslationReviewBlocker,
+  loadStoredTranslations,
   loadSubmissionParagraphs,
 } from 'src/services/agent-base/task-progress';
 import { BookService } from 'src/services/book-service';
@@ -203,5 +205,56 @@ describe('基底 · 翻译任务进入复核前的完整性检查', () => {
     expect(
       await findTranslationReviewBlocker({ ...base, submitted: new Map([['p1', '译']]) }),
     ).toEqual({ reason: 'PARAGRAPHS_UNTRANSLATED', scope: 'chapter', ids: ['p1'] });
+  });
+});
+
+describe('基底 · 章节第一个非空段落', () => {
+  it('跳过空段落与只有空白的段落，取存储里第一个有文字的', async () => {
+    stubStorage(undefined, {
+      c1: [paragraph('p1', ''), paragraph('p2', '  '), paragraph('p3', '三')],
+    });
+    expect(await findFirstNonEmptyParagraphId('c1')).toBe('p3');
+  });
+
+  it('章节没有正文记录或全是空段落时为 undefined', async () => {
+    stubStorage(undefined, { c1: [paragraph('p1', '')] });
+    expect(await findFirstNonEmptyParagraphId('c1')).toBeUndefined();
+    expect(await findFirstNonEmptyParagraphId('missing')).toBeUndefined();
+  });
+});
+
+describe('基底 · 存储里这些段落现在选用的译文', () => {
+  const request = {
+    bookId: 'book-1',
+    chapterId: 'c1',
+    paragraphIds: ['p1', 'p2', 'p9'],
+    language: 'zh-CN' as const,
+  };
+
+  it('只给有选用译文的段落；没有译文、不在这一章的段落不出现', async () => {
+    stubStorage(book([chapter('c1', '一')]), {
+      c1: [paragraph('p1', '一', '译一'), paragraph('p2', '二'), paragraph('p3', '三', '译三')],
+    });
+    expect(await loadStoredTranslations(request)).toEqual(new Map([['p1', '译一']]));
+  });
+
+  it('按目标语言取：别的语言的译文不算', async () => {
+    stubStorage(book([chapter('c1', '一')]), { c1: [paragraph('p1', '一', '译一')] });
+    expect(await loadStoredTranslations({ ...request, language: 'en-US' })).toEqual(new Map());
+  });
+
+  it('章节正文已随书读到时直接用，不再读一次', async () => {
+    const load = stubStorage(book([chapter('c1', '一', [paragraph('p1', '一', '译一')])]), {});
+    expect(await loadStoredTranslations(request)).toEqual(new Map([['p1', '译一']]));
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('书、章节或正文取不到时为 null（无从判断）', async () => {
+    stubStorage(undefined, {});
+    expect(await loadStoredTranslations(request)).toBeNull();
+    stubStorage(book([chapter('other', '一')]), {});
+    expect(await loadStoredTranslations(request)).toBeNull();
+    stubStorage(book([chapter('c1', '一')]), {});
+    expect(await loadStoredTranslations(request)).toBeNull();
   });
 });

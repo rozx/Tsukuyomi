@@ -7,7 +7,8 @@ import { loadStoredBook } from './book-access';
 
 /**
  * 基底 · 站内翻译 / 润色 / 校对任务推进时要读的数据：提交一批译文前取出要对照的段落
- * （add_translation_batch），以及翻译任务进入复核前的完整性检查（update_task_status）。
+ * （add_translation_batch）、翻译任务进入复核前的完整性检查（update_task_status），
+ * 以及任务执行器自己要读的正文（任务从章节的哪里开始、存储里哪些段落已经有译文）。
  * 任务状态机本身与批次大小属于站内任务通道，留在工具里；这里只读书、章节与正文并给出结论。
  */
 
@@ -205,4 +206,44 @@ export async function findTranslationReviewBlocker(params: {
     return checkAgainstStored(chapterId, language, chunk);
   }
   return null;
+}
+
+// ---- 任务执行器读的正文 ----
+
+/**
+ * 存储里这一章第一个非空段落（有非空白文字的）的 ID，用来判断任务是不是从章节中间开始。
+ * 章节没有正文记录或没有非空段落时为 undefined。
+ */
+export async function findFirstNonEmptyParagraphId(chapterId: string): Promise<string | undefined> {
+  const content = await ChapterContentService.loadChapterContent(chapterId);
+  return content?.find((paragraph) => !!paragraph?.text?.trim())?.id;
+}
+
+/**
+ * 存储里这些段落在目标语言下现在选用的译文（段落 ID → 译文）；没有选用译文、不在这一章的
+ * 段落不出现。任务记着的「还没提交」的段落用它对一遍：模型重交同样的译文会被当作重复拒收，
+ * 任务这边没记上，但存储里其实已经有了。书、章节或正文取不到时为 null（无从判断）。
+ */
+export async function loadStoredTranslations(params: {
+  bookId: string;
+  chapterId: string;
+  paragraphIds: readonly string[];
+  language: AppLocale;
+}): Promise<Map<string, string> | null> {
+  const book = await loadStoredBook(params.bookId);
+  if (!book) return null;
+  const found = ChapterService.findChapterById(book, params.chapterId);
+  if (!found) return null;
+  const content =
+    found.chapter.content || (await ChapterContentService.loadChapterContent(params.chapterId));
+  if (!content) return null;
+
+  const byId = new Map(content.map((paragraph) => [paragraph.id, paragraph]));
+  const translations = new Map<string, string>();
+  for (const id of params.paragraphIds) {
+    const paragraph = byId.get(id);
+    const selected = paragraph ? getLanguageTranslation(paragraph, params.language) : undefined;
+    if (selected) translations.set(id, selected.translation);
+  }
+  return translations;
 }

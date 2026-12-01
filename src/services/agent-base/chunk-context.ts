@@ -1,4 +1,4 @@
-import { loadChapterParagraphs } from './book-access';
+import { getLibraryBook, loadChapterParagraphs, loadStoredBook } from './book-access';
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, CharacterSetting, Novel, Paragraph, Terminology } from 'src/models/novel';
 import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';
@@ -78,6 +78,22 @@ export function collectChunkEntities(
     nearTerms: findNearTermsInText(chunkText, allTerms, allCharacters),
     nearCharacters: findNearCharactersInText(chunkText, allCharacters, allTerms),
     sharedNameOnly: findSharedNameOnlyCharacters(chunkText, allCharacters),
+  };
+}
+
+/**
+ * 按书籍 ID 找出一段文字里确切出现的术语与角色（术语翻译等只有一小段文字的任务用，
+ * 不找写法接近的条目）。书取书库里的，书库里没有时从存储读；书不存在时为 null。
+ */
+export async function findBookEntitiesInText(
+  bookId: string,
+  text: string,
+): Promise<Pick<ChunkEntities, 'terms' | 'characters'> | null> {
+  const book = getLibraryBook(bookId) ?? (await loadStoredBook(bookId, false));
+  if (!book) return null;
+  return {
+    terms: findUniqueTermsInText(text, book.terminologies ?? []),
+    characters: findUniqueCharactersInText(text, book.characterSettings ?? []),
   };
 }
 

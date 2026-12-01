@@ -65,8 +65,8 @@ import { measureContext, modelContextKey } from 'src/services/ai/context/measure
 import { withContextUsage } from 'src/services/ai/context/task-context';
 import { resolveModelLimits } from 'src/services/ai/model-limits/resolve';
 import { isSymbolOnly } from 'src/utils/text-utils';
-import { useBooksStore } from 'src/stores/books';
-import { ChapterService } from 'src/services/chapter-service';
+import { getLibraryBook } from 'src/services/agent-base/book-access';
+import { findAdjacentChapter } from 'src/services/agent-base/chapters';
 import { getChapterDisplayTitle } from 'src/utils/novel-utils';
 
 /**
@@ -622,12 +622,11 @@ async function resolvePreviousChapterSection(params: {
     return '';
   }
   try {
-    const booksStore = useBooksStore();
-    const book = booksStore.getBookById(bookId);
+    const book = getLibraryBook(bookId);
     if (!book) {
       return '';
     }
-    const prev = ChapterService.getPreviousChapter(book, chapterId);
+    const prev = findAdjacentChapter(book, chapterId, 'previous');
     if (!prev) {
       return '';
     }

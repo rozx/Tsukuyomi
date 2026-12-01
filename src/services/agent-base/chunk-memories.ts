@@ -51,12 +51,25 @@ function memoryContentBudget(charBudget: number): number {
   return Math.max(0, charBudget - memoryContextPrefix().length + 1);
 }
 
-export function budgetFallbackMemories(memories: Memory[]): Memory[] {
+function budgetFallbackMemories(memories: Memory[]): Memory[] {
   return selectMemoriesWithinBudget(
     memories,
     memoryContentBudget(readMemoryInjectionBudget().charBudget),
     HARD_ITEM_CAP,
     memoryContextCost,
+  );
+}
+
+/**
+ * 相关性打分用不了时的兜底：按最近访问取 count 条记忆（读取不算一次访问），装进字符预算。
+ * selectRelevantMemoriesForChunk 自己的兜底与站内翻译注入的兜底都是它。
+ */
+export async function selectRecentMemoriesWithinBudget(
+  bookId: string,
+  count: number,
+): Promise<Memory[]> {
+  return budgetFallbackMemories(
+    await MemoryService.getRecentMemories(bookId, count, 'lastAccessedAt', false),
   );
 }
 
@@ -315,9 +328,7 @@ export async function selectRelevantMemoriesForChunk(
     );
   } catch (error) {
     console.warn('[chunk-memories] 混合相关性打分失败,退回最近记忆:', error);
-    const memories = budgetFallbackMemories(
-      await MemoryService.getRecentMemories(bookId, 15, 'lastAccessedAt', false),
-    );
+    const memories = await selectRecentMemoriesWithinBudget(bookId, 15);
     return { memories, breakdowns: {}, fromFallback: true, totalMemoryCount: memories.length };
   }
 }

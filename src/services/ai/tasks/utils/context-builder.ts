@@ -1,10 +1,20 @@
-import { findChapterInBook, loadChapterParagraphs } from 'src/services/agent-base/book-access';
+import {
+  findChapterInBook,
+  getLibraryBook,
+  loadChapterParagraphs,
+} from 'src/services/agent-base/book-access';
+import {
+  isAskUserSkippedForBook,
+  isOriginalTextValidatedForBook,
+  readBookBrief,
+} from 'src/services/agent-base/task-execution';
+import { findFirstNonEmptyParagraphId } from 'src/services/agent-base/task-progress';
 import { resolveSpecialInstructionsForTask } from 'src/services/agent-base/special-instructions';
 import {
-  budgetFallbackMemories,
   buildChapterSemanticQuery,
   formatMemoryContext,
   publishLastScoreBreakdowns,
+  selectRecentMemoriesWithinBudget,
   selectRelevantMemoriesForChunk,
 } from 'src/services/agent-base/chunk-memories';
 import type { AppLocale } from 'src/models/locale';
@@ -12,15 +22,12 @@ import { agentText } from 'src/i18n/translate';
 import { getNameTranslation } from 'src/services/localization/selection';
 import type { Paragraph, CharacterSetting, Terminology, Novel } from 'src/models/novel';
 import { getSelectedTranslation } from 'src/utils/text-utils';
-import { ChapterContentService } from 'src/services/chapter-content-service';
-import { MemoryService } from 'src/services/memory-service';
 import { type TaskType, MAX_DESC_LEN } from './task-types';
 import { taskPromptLabel } from '../prompts/runner';
 import type { ExecutionLanguages } from 'src/models/locale';
 import { captureExecutionLanguages } from './execution-languages';
 import { getPostToolCallReminder } from './todo-helper';
 import { getCurrentStatusInfo } from '../prompts/common';
-import { useBooksStore } from 'src/stores/books';
 import {
   findNearTermsInText,
   findUniqueCharactersInText,
@@ -49,8 +56,7 @@ export async function getChapterFirstNonEmptyParagraphId(
 ): Promise<string | undefined> {
   if (!chapterId) return undefined;
   try {
-    const chapterContent = await ChapterContentService.loadChapterContent(chapterId);
-    return chapterContent?.find((p) => !!p?.text?.trim())?.id;
+    return await findFirstNonEmptyParagraphId(chapterId);
   } catch (e) {
     console.warn(
       `[${logLabel}] ⚠️ 无法获取章节首段信息（chapterId: ${chapterId}）`,
@@ -246,8 +252,7 @@ export async function buildBookContextSection(bookId?: string): Promise<string> 
   if (!bookId) return '';
 
   try {
-    const { GlobalConfig } = await import('src/services/global-config-cache');
-    const source = await GlobalConfig.getBookContextSource(bookId);
+    const source = await readBookBrief(bookId);
     if (source) {
       return buildBookContextSectionFromBook(source);
     }
@@ -268,8 +273,7 @@ export async function isSkipAskUserEnabled(bookId?: string): Promise<boolean> {
   if (!bookId) return false;
 
   try {
-    const { GlobalConfig } = await import('src/services/global-config-cache');
-    return await GlobalConfig.isSkipAskUserEnabledForBook(bookId);
+    return await isAskUserSkippedForBook(bookId);
   } catch (e) {
     console.warn(
       `[isSkipAskUserEnabled] ⚠️ 获取书籍设置失败（书籍ID: ${bookId}）`,
@@ -288,9 +292,7 @@ export function isOriginalTextValidationEnabled(bookId?: string): boolean {
   if (!bookId) return false;
 
   try {
-    const booksStore = useBooksStore();
-    const book = booksStore.getBookById(bookId);
-    return book?.enableOriginalTextValidation === true;
+    return isOriginalTextValidatedForBook(bookId);
   } catch (e) {
     console.warn(
       `[isOriginalTextValidationEnabled] ⚠️ 获取书籍设置失败（书籍ID: ${bookId}）`,
@@ -315,14 +317,7 @@ export async function getRelatedMemoriesForChunkLegacy(
 ): Promise<string> {
   if (!bookId || !chunkText) return '';
   try {
-    const recentMemories = await MemoryService.getRecentMemories(
-      bookId,
-      maxMemories,
-      'lastAccessedAt',
-      false,
-    );
-    if (recentMemories.length === 0) return '';
-    return formatMemoryContext(budgetFallbackMemories(recentMemories));
+    return formatMemoryContext(await selectRecentMemoriesWithinBudget(bookId, maxMemories));
   } catch (error) {
     console.warn('Failed to get related memories (legacy fallback):', error);
     return '';
@@ -484,8 +479,7 @@ async function buildCurrentChunkContext(
 ): Promise<string> {
   if (!bookId || !chunkText) return '';
 
-  const booksStore = useBooksStore();
-  const book = booksStore.getBookById(bookId);
+  const book = getLibraryBook(bookId);
   if (!book) return '';
 
   // 参考项取自翻译基底，与外部 Agent 的翻译块是同一份（agent-base/chunk-briefing）
@@ -724,9 +718,7 @@ export function getSpecialInstructions(
   }
 
   try {
-    // 动态导入 store 以避免循环依赖
-    const booksStore = useBooksStore();
-    const book = booksStore.getBookById(bookId);
+    const book = getLibraryBook(bookId);
 
     if (!book) {
       return undefined;
@@ -865,8 +857,7 @@ function buildCharactersContextPart(
   languages: ExecutionLanguages,
 ): string {
   if (!bookId) return '';
-  const booksStore = useBooksStore();
-  const book = booksStore.getBookById(bookId);
+  const book = getLibraryBook(bookId);
   if (!book) return '';
   // 用全章段落文本匹配角色
   const allText = allChapterParagraphs.map((p) => p.text).join('\n');
@@ -884,8 +875,7 @@ function buildTermsContextPart(
   languages: ExecutionLanguages,
 ): string {
   if (!bookId) return '';
-  const booksStore = useBooksStore();
-  const book = booksStore.getBookById(bookId);
+  const book = getLibraryBook(bookId);
   const currentParagraph = allChapterParagraphs.find((p) => p.id === currentParagraphId);
   if (!book || !currentParagraph?.text) return '';
   const terms = findUniqueTermsInText(currentParagraph.text, book.terminologies || []);

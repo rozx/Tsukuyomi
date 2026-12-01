@@ -1,5 +1,5 @@
 import type { TodoParagraphInput } from 'src/services/todo-list-service';
-import { getLanguageTranslation } from 'src/services/localization/selection';
+import { loadStoredTranslations } from 'src/services/agent-base/task-progress';
 import type { ExecutionLanguages } from 'src/models/locale';
 import { detectRepeatingCharacters } from 'src/services/ai/degradation-detector';
 import { ToolRegistry } from 'src/services/ai/tools/tool-registry';
@@ -959,30 +959,18 @@ class TaskLoopSession {
     }
 
     try {
-      const { BookService } = await import('src/services/book-service');
-      const { ChapterService } = await import('src/services/chapter-service');
-      const { ChapterContentService } = await import('src/services/chapter-content-service');
+      const stored = await loadStoredTranslations({
+        bookId,
+        chapterId,
+        paragraphIds: missingIds,
+        language: this.config.languages.targetLanguage,
+      });
+      if (!stored) return missingIds;
 
-      const book = await BookService.getBookById(bookId);
-      if (!book) return missingIds;
-
-      const chapterInfo = ChapterService.findChapterById(book, chapterId);
-      if (!chapterInfo) return missingIds;
-
-      const { chapter } = chapterInfo;
-      const content =
-        chapter.content || (await ChapterContentService.loadChapterContent(chapterId));
-      if (!content) return missingIds;
-
-      const contentMap = new Map(content.map((p) => [p.id, p]));
       const stillMissing: string[] = [];
-
       for (const id of missingIds) {
-        const paragraph = contentMap.get(id);
-        const selected = paragraph
-          ? getLanguageTranslation(paragraph, this.config.languages.targetLanguage)
-          : undefined;
-        if (selected) this.accumulatedParagraphs.set(id, selected.translation);
+        const translation = stored.get(id);
+        if (translation !== undefined) this.accumulatedParagraphs.set(id, translation);
         else stillMissing.push(id);
       }
 

@@ -1,5 +1,5 @@
 import './setup';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Chapter, Novel, Paragraph } from 'src/models/novel';
 import {
   collectChunkEntities,
@@ -8,8 +8,10 @@ import {
   collectSimilarChapterTitles,
   collectTitleReferences,
   collectTranslatedBefore,
+  findBookEntitiesInText,
   listChaptersBefore,
 } from 'src/services/agent-base/chunk-context';
+import { BookService } from 'src/services/book-service';
 import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';
 
@@ -251,5 +253,43 @@ describe('翻译块上下文（站内翻译与外部工具共用）', () => {
     expect(await collectPreviousChapterTail(chapters[1], 3, 'zh-CN')).toBeNull();
     expect(await collectPreviousChapterTail(undefined, 3, 'zh-CN')).toBeNull();
     expect(await collectPreviousChapterTail(chapters[2], 0, 'zh-CN')).toBeNull();
+  });
+});
+
+describe('按书籍 ID 找出一段文字涉及的术语与角色（术语翻译的参考）', () => {
+  const stored = {
+    ...book,
+    id: 'entities-book',
+    title: '书',
+    createdAt: new Date(0),
+    lastEdited: new Date(0),
+  } as Novel;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('书在书库里：只给确切命中的术语与角色，不读存储', async () => {
+    await useBooksStore().addBook(stored);
+    const load = vi.spyOn(BookService, 'getBookById');
+    const found = await findBookEntitiesInText(
+      'entities-book',
+      '優さんは月光石を持つエロ性女に会った。',
+    );
+    expect(found?.terms.map((term) => term.name)).toEqual(['月光石']);
+    expect(found?.characters.map((character) => character.name)).toEqual(['月岡 優']);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('书不在书库里时从存储读（不带正文）', async () => {
+    const load = vi.spyOn(BookService, 'getBookById').mockResolvedValue(stored);
+    const found = await findBookEntitiesInText('entities-book', '月光石');
+    expect(found?.terms.map((term) => term.name)).toEqual(['月光石']);
+    expect(found?.characters).toEqual([]);
+    expect(load).toHaveBeenCalledWith('entities-book', false);
+  });
+
+  it('书不存在时为 null', async () => {
+    expect(await findBookEntitiesInText('missing-book', '月光石')).toBeNull();
   });
 });
