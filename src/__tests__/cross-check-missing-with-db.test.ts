@@ -296,7 +296,7 @@ describe('crossCheckMissingWithDB（review 状态数据库交叉验证）', () =
     expect(result.status).toBe('end');
 
     // 验证 BookService.getBookById 被调用（说明触发了数据库交叉检查）
-    expect(mockGetBookById).toHaveBeenCalledWith('book-1');
+    expect(mockGetBookById).toHaveBeenCalledWith('book-1', false);
 
     // 验证内存中的段落映射应包含 p3（从数据库同步过来的）
     expect(result.paragraphs.has('p3')).toBe(true);

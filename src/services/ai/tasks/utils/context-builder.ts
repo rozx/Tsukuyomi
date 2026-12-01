@@ -245,7 +245,7 @@ export function buildBookContextSectionFromBook(book: {
 }
 
 /**
- * 获取书籍上下文信息（从 store 获取；必要时回退到 BookService）
+ * 获取书籍上下文信息（书籍资料经由基底读取）
  * @param bookId 书籍 ID
  */
 export async function buildBookContextSection(bookId?: string): Promise<string> {
@@ -267,7 +267,7 @@ export async function buildBookContextSection(bookId?: string): Promise<string> 
 }
 
 /**
- * 获取书籍级配置：是否跳过 ask_user（优先 store，必要时回退 BookService）
+ * 获取书籍级配置：是否跳过 ask_user（经由基底读取）
  */
 export async function isSkipAskUserEnabled(bookId?: string): Promise<boolean> {
   if (!bookId) return false;
