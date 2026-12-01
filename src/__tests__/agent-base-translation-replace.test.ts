@@ -134,6 +134,36 @@ describe('译文批量替换（站内工具与外部工具共用）', () => {
       expect(containsKeyword('a Test', 'test', sensitive)).toBe(false);
       expect(containsKeyword('a Test', 'test', WHOLE_WORD)).toBe(true);
     });
+
+    it('同一标点的不同写法：默认严格按字面；开启后半角与全角视为相同，只换掉命中的片段', () => {
+      const loose = { match: 'substring', caseSensitive: false, equivalentSymbols: true } as const;
+      const strict = { match: 'substring', caseSensitive: false } as const;
+      expect(containsKeyword('你好,世界', '好，世', strict)).toBe(false);
+      expect(containsKeyword('你好,世界', '好，世', loose)).toBe(true);
+      expect(containsKeyword('他说:"走吧!"', '：“走吧！”', loose)).toBe(true);
+      expect(containsKeyword('第[1]章 <完>', '第【1】章\u3000《完》', loose)).toBe(true);
+      expect(containsKeyword('A-B~C', 'a—b～c', loose)).toBe(true);
+      // 其余文字仍按字面：正则里有特殊含义的字符不会被当成写法
+      expect(containsKeyword('abc', 'a.c', loose)).toBe(false);
+      expect(containsKeyword('a+b', 'A+B', loose)).toBe(true);
+      // 省略号与三个以上的句点互通；反过来三个句点不算省略号
+      expect(containsKeyword('等等....', '等…', loose)).toBe(true);
+      expect(containsKeyword('等等。。。', '等…', loose)).toBe(true);
+      expect(containsKeyword('等等…', '等...', loose)).toBe(false);
+      // 替换只动命中的片段，写入的替换内容原样不变
+      expect(replaceKeyword('你好,世界。你好，世界.', '好，世', '$& 好, 世', loose)).toEqual({
+        text: '你$& 好, 世界。你$& 好, 世界.',
+        count: 2,
+      });
+      expect(replaceKeyword('等等......走', '…', '——', loose)).toEqual({
+        text: '等等——走',
+        count: 1,
+      });
+      expect(replaceKeyword('你好,世界', '好，世', 'x', strict)).toEqual({
+        text: '你好,世界',
+        count: 0,
+      });
+    });
   });
 
   describe('计划（只算出要改什么，不写入）', () => {
@@ -275,6 +305,58 @@ describe('译文批量替换（站内工具与外部工具共用）', () => {
         caseSensitive: false,
       });
       expect(unchanged.planned).toEqual([]);
+    });
+
+    it('替换后会变成空白的段落：明确允许时照改，不计入跳过', async () => {
+      const result = await plan({ replaceWith: '', allowBlankResult: true });
+      expect(summarize(result).at(-1)).toEqual(['p2000003', '', 1]);
+      expect(result.skippedEmpty).toBe(0);
+    });
+
+    it('只有空白的写法默认忽略；明确要查找空白时照样替换', async () => {
+      const spaced = [chapter('ch-1', [paragraph('p1', '原文', 'a  b\u3000c')])];
+      expect((await plan({ find: [' ', ''], replaceWith: '_' }, spaced)).planned).toEqual([]);
+      expect(
+        summarize(await plan({ find: ['', ' '], replaceWith: '_', matchWhitespace: true }, spaced)),
+      ).toEqual([['p1', 'a__b\u3000c', 2]]);
+    });
+
+    it('只动指定的段落：其余段落即使出现了也不算', async () => {
+      const result = await plan({ paragraphIds: ['p1000002', 'p2000003'] });
+      expect(plannedIds(result)).toEqual(['p1000002', 'p2000003']);
+      expect((await plan({ paragraphIds: [] })).planned).toEqual([]);
+    });
+
+    it('还没保存的译文：给出时以它为准来查找与替换，没有选用译文的段落仍然不动', async () => {
+      const result = await plan({
+        translationOverrides: new Map([
+          ['p1000001', '正在编辑：月光石！'],
+          ['p1000002', '改掉了'],
+          ['p1000003', '月光石（这一段没有选用的译文）'],
+        ]),
+        paragraphIds: ['p1000001', 'p1000002', 'p1000003'],
+      });
+      expect(result.planned.map((item) => [item.paragraph.id, item.before, item.after])).toEqual([
+        ['p1000001', '正在编辑：月光石！', '正在编辑：月辉石！'],
+      ]);
+      expect(result.planned[0]!.selected.translation).toBe('爱丽丝捡起了月光石。');
+    });
+
+    it('保留行首缩进：每行开头的空白不参与替换，其余位置照常', async () => {
+      const indented = [
+        chapter('ch-1', [
+          paragraph('p1', '原文', '\u3000\u3000第一行\u3000完\n  第二行'),
+          paragraph('p2', '原文', '\u3000只有缩进里有'),
+        ]),
+      ];
+      const query = { find: ['\u3000'], replaceWith: '', matchWhitespace: true } as const;
+      expect(summarize(await plan(query, indented))).toEqual([
+        ['p1', '第一行完\n  第二行', 3],
+        ['p2', '只有缩进里有', 1],
+      ]);
+      expect(summarize(await plan({ ...query, keepLineIndents: true }, indented))).toEqual([
+        ['p1', '\u3000\u3000第一行完\n  第二行', 1],
+      ]);
     });
   });
 

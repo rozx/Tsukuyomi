@@ -11,12 +11,13 @@ import { CJK_CHAR_CLASS, hasCJK } from 'src/utils/text-utils';
 import { scanChapters } from './paragraph-scan';
 
 /**
- * 基底 · 在已选用的译文里批量替换文字。站内 Agent 的 batch_replace_translations 与外部 Agent
- * （MCP）的 replace_in_translations 都走这里：先用 planTranslationReplacements 算出要改哪些段落、
- * 改成什么（不写入），再用 applyTranslationReplacements 写入。
+ * 基底 · 在已选用的译文里批量替换文字。站内 Agent 的 batch_replace_translations、外部 Agent
+ * （MCP）的 replace_in_translations 与界面上的查找替换都走这里：先用 planTranslationReplacements
+ * 算出要改哪些段落、改成什么（不写入），再用 applyTranslationReplacements 写入。
  *
- * 两边的不同只是选项：外部工具按子串匹配、默认区分大小写、可以预览与续传、默认追加新版本；
- * 站内工具按整词匹配、不区分大小写、就地修改当前选用的版本并校验选用没有变。
+ * 各处的不同只是选项：外部工具按子串匹配、默认区分大小写、可以预览与续传、默认追加新版本；
+ * 站内工具按整词匹配、不区分大小写、就地修改当前选用的版本并校验选用没有变；
+ * 界面按子串匹配、不区分大小写、就地修改，可以查找空白，并以正在编辑的文字为准。
  */
 
 /**
@@ -31,19 +32,65 @@ export type KeywordMatchMode = 'substring' | 'wholeWord';
 export interface KeywordMatchRule {
   match: KeywordMatchMode;
   caseSensitive: boolean;
+  /**
+   * 同一个标点的半角、全角等写法视为相同（, 与 ，、" 与 “ ”、… 与三个以上的句点等）。
+   * 界面把译文里的符号规范化后显示时，用户照着看到的写法查找，存着的文字可能是另一种写法。
+   * 只放宽查找：替换时只换掉命中的片段，替换内容原样写入。默认严格按字面。
+   */
+  equivalentSymbols?: boolean;
 }
 
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+/** 视为同一个标点的各组写法 */
+const EQUIVALENT_SYMBOL_GROUPS = [
+  ' \u3000',
+  ',，',
+  '.。',
+  '?？',
+  '!！',
+  ':：',
+  ';；',
+  '(（',
+  ')）',
+  '[【',
+  ']】',
+  '<＜《',
+  '>＞》',
+  '"“”',
+  "'‘’",
+  '~～',
+  '-－—–',
+];
+
+/** 每个标点对应的正则写法：同组的任一写法；省略号另外与三个以上的句点互通 */
+const EQUIVALENT_SYMBOL_SOURCES = new Map<string, string>([
+  ...EQUIVALENT_SYMBOL_GROUPS.flatMap((group) => {
+    const source = `[${group.replace(/[\]\\^[-]/g, '\\$&')}]`;
+    return [...group].map((symbol): [string, string] => [symbol, source]);
+  }),
+  ['…', '(?:…|\\.{3,}|。{3,})'],
+]);
+
+/** 关键词本身的正则写法：按字面；放宽标点时把每个标点换成它的各种写法 */
+function keywordSource(keyword: string, rule: KeywordMatchRule): string {
+  if (!rule.equivalentSymbols) return escapeRegExp(keyword);
+  let source = '';
+  for (const char of keyword) {
+    source += EQUIVALENT_SYMBOL_SOURCES.get(char) ?? escapeRegExp(char);
+  }
+  return source;
+}
+
 /**
  * 整词的边界：前后是文字开头 / 结尾、非字母数字（含组合符）的字符，或中日韩文字。
  * 前后的边界字符各占一个捕获组，替换时原样放回。
  */
-function buildWholeWordPattern(keyword: string, flags: string): RegExp {
+function buildWholeWordPattern(keyword: string, rule: KeywordMatchRule, flags: string): RegExp {
   const boundary = `[^\\p{L}\\p{N}\\p{M}]|[${CJK_CHAR_CLASS}]`;
-  return new RegExp(`(^|${boundary})${escapeRegExp(keyword)}(${boundary}|$)`, flags);
+  return new RegExp(`(^|${boundary})${keywordSource(keyword, rule)}(${boundary}|$)`, flags);
 }
 
 /** 含中日韩文字的关键词没有词边界可言，整词与子串是一回事 */
@@ -55,11 +102,14 @@ function matchesAsSubstring(keyword: string, rule: KeywordMatchRule): boolean {
 export function containsKeyword(text: string, keyword: string, rule: KeywordMatchRule): boolean {
   if (!text || !keyword) return false;
   if (matchesAsSubstring(keyword, rule)) {
+    if (rule.equivalentSymbols) {
+      return new RegExp(keywordSource(keyword, rule), rule.caseSensitive ? '' : 'i').test(text);
+    }
     return rule.caseSensitive
       ? text.includes(keyword)
       : text.toLowerCase().includes(keyword.toLowerCase());
   }
-  return buildWholeWordPattern(keyword, rule.caseSensitive ? 'u' : 'iu').test(text);
+  return buildWholeWordPattern(keyword, rule, rule.caseSensitive ? 'u' : 'iu').test(text);
 }
 
 /** 把 text 里出现的 keyword 全部换成 replacement（按字面，不解释 $ 占位符），并给出换了几处 */
@@ -72,14 +122,14 @@ export function replaceKeyword(
   if (!text || !keyword) return { text, count: 0 };
   let count = 0;
   if (matchesAsSubstring(keyword, rule)) {
-    const pattern = new RegExp(escapeRegExp(keyword), rule.caseSensitive ? 'g' : 'gi');
+    const pattern = new RegExp(keywordSource(keyword, rule), rule.caseSensitive ? 'g' : 'gi');
     const replaced = text.replace(pattern, () => {
       count += 1;
       return replacement;
     });
     return { text: replaced, count };
   }
-  const pattern = buildWholeWordPattern(keyword, rule.caseSensitive ? 'gu' : 'giu');
+  const pattern = buildWholeWordPattern(keyword, rule, rule.caseSensitive ? 'gu' : 'giu');
   const replaced = text.replace(pattern, (_match, before: string, after: string) => {
     count += 1;
     return `${before}${replacement}${after}`;
@@ -99,7 +149,20 @@ export interface TranslationReplacementQuery extends KeywordMatchRule {
    * （一段只替换一种写法）；空白的忽略。
    */
   find: readonly string[];
+  /** 只有空白的写法（如一个空格）也照样查找；空字符串始终忽略 */
+  matchWhitespace?: boolean;
   replaceWith: string;
+  /** 只动这些段落 */
+  paragraphIds?: readonly string[];
+  /**
+   * 这些段落的译文以这里给的为准（界面上正在编辑、还没保存的文字），按段落 ID 给出。
+   * 写入时改的仍是段落当前选用的版本；没有选用版本的段落不动。
+   */
+  translationOverrides?: ReadonlyMap<string, string>;
+  /** 每行开头的空白不参与替换（界面不显示行首缩进时，不去动用户看不见的缩进） */
+  keepLineIndents?: boolean;
+  /** 替换后变成空白的段落也照改；默认跳过并计入 skippedEmpty */
+  allowBlankResult?: boolean;
   /** 只动原文包含其中任一词的段落（不区分大小写） */
   originalFilter?: { keywords: readonly string[]; match: KeywordMatchMode };
   /** 最多改多少段；不满足条件、替换后没有变化或会变成空白的段落不占名额 */
@@ -115,6 +178,7 @@ export interface PlannedReplacement {
   selected: Translation;
   /** 这一段替换的是哪个写法 */
   keyword: string;
+  /** 替换前的文字：选用版本的译文，或调用方给出的还没保存的文字 */
   before: string;
   after: string;
   /** 这一段里替换了几处 */
@@ -136,6 +200,25 @@ export type TranslationReplacementPlan =
   // 续传位置的章节不在范围内，或段落已不在那一章里（章节被改动过）：不猜位置，由调用方重新开始
   | { ok: false; reason: 'CURSOR_NOT_FOUND' };
 
+/** 把一种写法全部换掉；要保留行首缩进时逐行只换缩进之后的部分 */
+function replaceInTranslation(
+  translation: string,
+  keyword: string,
+  query: TranslationReplacementQuery,
+): { text: string; count: number } {
+  if (!query.keepLineIndents) {
+    return replaceKeyword(translation, keyword, query.replaceWith, query);
+  }
+  let count = 0;
+  const lines = translation.split('\n').map((line) => {
+    const indent = /^\s*/.exec(line)?.[0] ?? '';
+    const replaced = replaceKeyword(line.slice(indent.length), keyword, query.replaceWith, query);
+    count += replaced.count;
+    return indent + replaced.text;
+  });
+  return { text: lines.join('\n'), count };
+}
+
 /** 一段里要做的替换；这一段不用改时返回 null */
 function planParagraph(
   translation: string,
@@ -143,7 +226,7 @@ function planParagraph(
   query: TranslationReplacementQuery,
 ): { keyword: string; after: string; count: number } | null {
   for (const keyword of find) {
-    const replaced = replaceKeyword(translation, keyword, query.replaceWith, query);
+    const replaced = replaceInTranslation(translation, keyword, query);
     if (replaced.count > 0) {
       // 只差大小写的替换可能让文字原样不变：没有变化就不算
       return replaced.text === translation
@@ -152,6 +235,57 @@ function planParagraph(
     }
   }
   return null;
+}
+
+/** 一次替换里不变的部分：有效的写法、限定的段落、原文条件，供逐段复用 */
+interface ReplacementCriteria {
+  query: TranslationReplacementQuery;
+  language: AppLocale;
+  find: string[];
+  only: Set<string> | null;
+  originalKeywords: string[];
+  originalRule: KeywordMatchRule;
+}
+
+function compileReplacement(
+  query: TranslationReplacementQuery,
+  language: AppLocale,
+): ReplacementCriteria {
+  return {
+    query,
+    language,
+    find: query.find.filter(
+      (keyword) => (query.matchWhitespace ? keyword : keyword.trim()).length > 0,
+    ),
+    only: query.paragraphIds ? new Set(query.paragraphIds) : null,
+    originalKeywords: (query.originalFilter?.keywords ?? []).filter(
+      (keyword) => keyword.trim().length > 0,
+    ),
+    originalRule: { match: query.originalFilter?.match ?? 'substring', caseSensitive: false },
+  };
+}
+
+/**
+ * 这一段要改成什么。不在限定的段落里、没有选用的译文、不满足原文条件，
+ * 或替换前后没有变化时为 null。
+ */
+function planParagraphReplacement(
+  paragraph: Paragraph,
+  criteria: ReplacementCriteria,
+): Omit<PlannedReplacement, 'chapterId'> | null {
+  const { query, originalKeywords, originalRule } = criteria;
+  if (criteria.only && !criteria.only.has(paragraph.id)) return null;
+  const selected = getLanguageTranslation(paragraph, criteria.language);
+  if (!selected) return null;
+  if (
+    originalKeywords.length > 0 &&
+    !originalKeywords.some((keyword) => containsKeyword(paragraph.text, keyword, originalRule))
+  ) {
+    return null;
+  }
+  const before = query.translationOverrides?.get(paragraph.id) ?? selected.translation;
+  const replaced = planParagraph(before, criteria.find, query);
+  return replaced ? { paragraph, selected, before, ...replaced } : null;
 }
 
 /**
@@ -163,15 +297,7 @@ export async function planTranslationReplacements(
   language: AppLocale,
   query: TranslationReplacementQuery,
 ): Promise<TranslationReplacementPlan> {
-  const find = query.find.filter((keyword) => keyword.trim().length > 0);
-  const originalKeywords = (query.originalFilter?.keywords ?? []).filter(
-    (keyword) => keyword.trim().length > 0,
-  );
-  const originalRule: KeywordMatchRule = {
-    match: query.originalFilter?.match ?? 'substring',
-    caseSensitive: false,
-  };
-
+  const criteria = compileReplacement(query, language);
   const { cursor } = query;
   const startIndex = cursor ? chapters.findIndex((chapter) => chapter.id === cursor.chapterId) : 0;
   if (startIndex < 0) return { ok: false, reason: 'CURSOR_NOT_FOUND' };
@@ -189,17 +315,9 @@ export async function planTranslationReplacements(
       resumeAt = undefined;
     }
     for (const paragraph of remaining) {
-      const selected = getLanguageTranslation(paragraph, language);
-      if (!selected) continue;
-      if (
-        originalKeywords.length > 0 &&
-        !originalKeywords.some((keyword) => containsKeyword(paragraph.text, keyword, originalRule))
-      ) {
-        continue;
-      }
-      const replaced = planParagraph(selected.translation, find, query);
-      if (!replaced) continue;
-      if (!replaced.after.trim()) {
+      const replacement = planParagraphReplacement(paragraph, criteria);
+      if (!replacement) continue;
+      if (!query.allowBlankResult && !replacement.after.trim()) {
         skippedEmpty += 1;
         continue;
       }
@@ -211,13 +329,7 @@ export async function planTranslationReplacements(
           skippedEmpty,
         };
       }
-      planned.push({
-        chapterId: chapter.id,
-        paragraph,
-        selected,
-        before: selected.translation,
-        ...replaced,
-      });
+      planned.push({ chapterId: chapter.id, ...replacement });
     }
   }
   return { ok: true, planned, nextCursor: null, skippedEmpty };

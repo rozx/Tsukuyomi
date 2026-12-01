@@ -5,6 +5,7 @@ import { InvalidSearchPatternError } from 'src/services/agent-base/paragraph-sca
 import {
   resolveChapterScope,
   searchBookParagraphs,
+  searchLoadedParagraphs,
   type ParagraphSearchRequest,
 } from 'src/services/agent-base/paragraph-search';
 import { FullTextIndexService } from 'src/services/full-text-index-service';
@@ -145,6 +146,42 @@ describe('段落搜索（站内工具与外部工具共用的入口）', () => {
           fuzzy: true,
         }),
       ).toEqual(['p1', 'p7']);
+    });
+
+    it('只有空白的词默认忽略；明确要找空白时照样匹配', async () => {
+      const spaced = [
+        chapter('ch-s', [paragraph('s1', '原文', 'a b'), paragraph('s2', '原文', 'ab')]),
+      ];
+      const blank = (matchWhitespace: boolean) =>
+        ids(
+          {
+            match: { kind: 'keywords', keywords: [' ', ''], matchWhitespace },
+            searchIn: 'translation',
+          },
+          spaced,
+        );
+      expect(await blank(false)).toEqual([]);
+      expect(await blank(true)).toEqual(['s1']);
+    });
+
+    it('同一标点的不同写法：开启后半角与全角视为相同，默认严格按字面', async () => {
+      const punctuated = [
+        chapter('ch-p', [
+          paragraph('q1', '原文', '你好,世界'),
+          paragraph('q2', '原文', '你好，世界'),
+          paragraph('q3', '原文', '你好世界'),
+        ]),
+      ];
+      const find = (equivalentSymbols: boolean) =>
+        ids(
+          {
+            match: { kind: 'keywords', keywords: ['好，世'], equivalentSymbols },
+            searchIn: 'translation',
+          },
+          punctuated,
+        );
+      expect(await find(false)).toEqual(['q2']);
+      expect(await find(true)).toEqual(['q1', 'q2']);
     });
 
     it('译文关键词：还要求当前选用的译文包含其中任一词（不区分大小写），先过滤再计数', async () => {
@@ -409,6 +446,77 @@ describe('段落搜索（站内工具与外部工具共用的入口）', () => {
         }),
       ).toEqual(['p1']);
       expect(indexSearch).not.toHaveBeenCalled();
+    });
+
+    it('索引不认识的匹配选项（标点的不同写法、查找空白）一律线性扫描', async () => {
+      const indexSearch = mockIndex([]);
+      expect(
+        await ids({
+          match: { kind: 'keywords', keywords: ['月光石.'], equivalentSymbols: true },
+          searchIn: 'translation',
+          engine: indexEngine,
+        }),
+      ).toEqual(['p1', 'p2', 'p5']);
+      expect(
+        await ids(
+          {
+            match: { kind: 'keywords', keywords: [' '], matchWhitespace: true },
+            searchIn: 'original',
+            engine: indexEngine,
+          },
+          [chapter('ch-s', [paragraph('s1', 'a b'), paragraph('s2', 'ab')])],
+        ),
+      ).toEqual(['s1']);
+      expect(indexSearch).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('已在内存里的一组段落（界面在打开着的那一章里搜索）', () => {
+    const words = (...list: string[]) => ({ kind: 'keywords', keywords: list }) as const;
+    const found = (
+      request: Partial<Parameters<typeof searchLoadedParagraphs>[2]>,
+      paragraphs: readonly Paragraph[] = ch1.content!,
+    ) =>
+      searchLoadedParagraphs(paragraphs, 'zh-CN', {
+        match: words('月光石'),
+        searchIn: 'translation',
+        ...request,
+      }).map((hit) => [hit.index, hit.paragraph.id]);
+
+    it('同步给出命中的段落及其序号，命中规则与全书搜索相同', () => {
+      expect(found({})).toEqual([
+        [0, 'p1'],
+        [1, 'p2'],
+      ]);
+      expect(found({ match: words('moon'), searchIn: 'original' })).toEqual([[0, 'p1']]);
+      expect(
+        found({
+          match: { kind: 'keywords', keywords: ['moon'], caseSensitive: true },
+          searchIn: 'original',
+        }),
+      ).toEqual([]);
+      expect(found({ match: words('風'), searchIn: 'both' })).toEqual([[2, 'p3']]);
+      expect(found({ match: words('', ' ') })).toEqual([]);
+      expect(found({ searchIn: 'both', skipSymbolOnly: true, match: words('！') })).toEqual([]);
+      expect(found({ searchIn: 'original', translatedOnly: true })).toEqual([
+        [0, 'p1'],
+        [1, 'p2'],
+      ]);
+    });
+
+    it('还没保存的译文：给出时以它为准（界面上正在编辑的段落），原文不受影响', () => {
+      const translationOverrides = new Map([
+        ['p1', '编辑中，已经删掉了那个词'],
+        ['p3', '编辑中：月光石'],
+      ]);
+      expect(found({ translationOverrides })).toEqual([
+        [1, 'p2'],
+        [2, 'p3'],
+      ]);
+      expect(found({ translationOverrides, searchIn: 'original' })).toEqual([
+        [0, 'p1'],
+        [1, 'p2'],
+      ]);
     });
   });
 

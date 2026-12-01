@@ -4,12 +4,14 @@ import { useSettingsStore } from 'src/stores/settings';
 import { ref, computed, nextTick, watch } from 'vue';
 import type { Ref } from 'vue';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
+import { searchLoadedParagraphs } from 'src/services/agent-base/paragraph-search';
 import {
-  getLanguageTranslation,
-  updateLanguageTranslation,
-} from 'src/services/localization/selection';
-import type { ParagraphTranslationEdit } from 'src/services/localization/paragraph-edit';
+  applyTranslationReplacements,
+  planTranslationReplacements,
+} from 'src/services/agent-base/translation-replace';
+import type { PlannedReplacement } from 'src/services/agent-base/translation-replace';
 import { useBooksStore } from 'src/stores/books';
+import type { AppLocale } from 'src/models/locale';
 import type { Chapter, Paragraph, Novel, Volume } from 'src/models/novel';
 import type { ChapterScrollToIndex } from 'src/composables/book-details/useChapterVirtualizer';
 
@@ -55,13 +57,13 @@ export function useSearchReplace(
   const replaceQuery = ref('');
   const currentSearchMatchIndex = ref(-1);
 
+  const targetLanguage = (): AppLocale => book.value?.targetLanguage ?? 'zh-CN';
+
   /**
-   * 获取段落翻译文本（原始数据源，禁止应用显示层格式化）
+   * 段落正在编辑时，从 DOM 中的 textarea 获取当前编辑内容（不应用任何显示层过滤器）。
    *
-   * 重要：搜索/替换必须基于“原始翻译文本”，否则会把显示层的缩进过滤/符号规范化结果
-   * 写回数据库，导致原始缩进与标点永久丢失。
-   *
-   * 如果段落正在编辑，从 DOM 中的 textarea 获取当前编辑内容（不应用任何显示层过滤器）
+   * 重要：搜索/替换必须基于“原始翻译文本”（已保存的译文，或这里的编辑内容），否则会把
+   * 显示层的缩进过滤/符号规范化结果写回数据库，导致原始缩进与标点永久丢失。
    */
   const getLiveTextareaValue = (paragraphId: string): string | undefined => {
     const paragraphElement = document.getElementById(`paragraph-${paragraphId}`);
@@ -70,143 +72,65 @@ export function useSearchReplace(
     const textarea = paragraphElement.querySelector<HTMLTextAreaElement>(
       '.paragraph-translation-edit textarea',
     );
-    return textarea?.dataset.targetLanguage &&
-      textarea.dataset.targetLanguage !== (book.value?.targetLanguage ?? 'zh-CN')
+    return textarea?.dataset.targetLanguage && textarea.dataset.targetLanguage !== targetLanguage()
       ? undefined
       : textarea?.value;
   };
 
-  const getSavedTranslationText = (paragraph: Paragraph): string => {
-    return (
-      getLanguageTranslation(paragraph, book.value?.targetLanguage ?? 'zh-CN')?.translation || ''
-    );
-  };
-
-  const getParagraphRawTranslationText = (paragraph: Paragraph): string => {
-    if (currentlyEditingParagraphId?.value === paragraph.id) {
-      const live = getLiveTextareaValue(paragraph.id);
-      if (live !== undefined) return live;
-    }
-    return getSavedTranslationText(paragraph);
-  };
-
-  // Regex escape helper（用于构建“严格匹配”模式）
-  function escapeRegex(str: string): string {
-    return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  }
-
-  /**
-   * 构建搜索/替换的正则：
-   * - 默认严格按用户输入匹配
-   * - 当开启“显示层符号规范化”时，为提升一致性，允许匹配半角/全角等常见变体
-   *
-   * 注意：即使做“宽松匹配”，我们也只替换命中的片段，不会把整段文本规范化后写回。
-   */
-  const buildSearchRegex = (query: string, flags: string): RegExp => {
-    const q = query ?? '';
-    if (!q) {
-      return new RegExp('$a'); // 永远不匹配
-    }
-
-    const normalizeOnDisplay = book.value?.normalizeSymbolsOnDisplay ?? false;
-    if (!normalizeOnDisplay || book.value?.targetLanguage === 'en-US') {
-      return new RegExp(escapeRegex(q), flags);
-    }
-
-    // 宽松匹配：把常见的半角/全角符号视为等价
-    const symbolMap: Record<string, string> = {
-      ' ': '[ \\u3000]',
-      '　': '[ \\u3000]',
-      ',': '[,，]',
-      '，': '[,，]',
-      '.': '[\\.。]',
-      '。': '[\\.。]',
-      '?': '[\\?？]',
-      '？': '[\\?？]',
-      '!': '[!！]',
-      '！': '[!！]',
-      ':': '[:：]',
-      '：': '[:：]',
-      ';': '[;；]',
-      '；': '[;；]',
-      '(': '[\\(（]',
-      '（': '[\\(（]',
-      ')': '[\\)）]',
-      '）': '[\\)）]',
-      '[': '[\\[【]',
-      '【': '[\\[【]',
-      ']': '[\\]】]',
-      '】': '[\\]】]',
-      '<': '[<＜《]',
-      '＜': '[<＜《]',
-      '《': '[<＜《]',
-      '>': '[>＞》]',
-      '＞': '[>＞》]',
-      '》': '[>＞》]',
-      '"': '["“”]',
-      '“': '["“”]',
-      '”': '["“”]',
-      "'": "['‘’]",
-      '‘': "['‘’]",
-      '’': "['‘’]",
-      '~': '[~～]',
-      '～': '[~～]',
-      '-': '[-－—–]',
-      '－': '[-－—–]',
-      '—': '[-－—–]',
-      '–': '[-－—–]',
-      '…': '(?:…|\\.{3,}|。{3,})',
-    };
-
-    let pattern = '';
-    for (const ch of q) {
-      const mapped = symbolMap[ch];
-      pattern += mapped ?? escapeRegex(ch);
-    }
-    return new RegExp(pattern, flags);
+  /** 正在编辑的段落里还没保存的文字：查找与替换都以它为准 */
+  const liveTranslations = (): ReadonlyMap<string, string> => {
+    const editingId = currentlyEditingParagraphId?.value;
+    const live = editingId ? getLiveTextareaValue(editingId) : undefined;
+    return new Map(editingId && live !== undefined ? [[editingId, live]] : []);
   };
 
   /**
-   * 在“原始翻译文本”上执行替换，并尽量保留原始格式：
-   * - preserveIndents=false 时：仅对每行“去掉行首缩进后的内容”做替换，缩进保持不动
-   * - preserveIndents=true 时：直接在整段原文上替换
+   * 界面的查找方式，作为选项交给基底：按字面子串、不区分大小写，可以查找空白。
+   * 开启「显示层符号规范化」时，用户照着规范化后的写法输入，所以把同一标点的半角 / 全角
+   * 等写法视为相同（英文译文不做规范化，仍严格按字面）。
    */
-  const replaceOnRawText = (rawText: string): string => {
-    if (!rawText) return rawText;
+  const matchOptions = () => ({
+    caseSensitive: false,
+    matchWhitespace: true,
+    equivalentSymbols:
+      (book.value?.normalizeSymbolsOnDisplay ?? false) && book.value?.targetLanguage !== 'en-US',
+  });
 
-    const chapter = selectedChapter.value || undefined;
-    const preserveIndents = chapter?.preserveIndents ?? book.value?.preserveIndents ?? true;
-    const regex = buildSearchRegex(searchQuery.value, 'gi');
-
-    if (preserveIndents) {
-      return rawText.replace(regex, replaceQuery.value);
-    }
-
-    return rawText
-      .split('\n')
-      .map((line) => {
-        const leadingMatch = line.match(/^(\s*)/);
-        const leading = leadingMatch ? leadingMatch[1]! : '';
-        const rest = line.slice(leading.length);
-        return leading + rest.replace(regex, replaceQuery.value);
-      })
-      .join('\n');
-  };
-
-  // Search Matches
+  // Search Matches：基底在已加载的段落里查找；这里只保留命中段落的序号与 ID
   const searchMatches = computed(() => {
     if (!searchQuery.value || !selectedChapterParagraphs.value) return [];
-    const matches: { index: number; id: string }[] = [];
-    // 使用与替换一致的匹配逻辑（大小写不敏感）
-    const re = buildSearchRegex(searchQuery.value, 'i');
-    selectedChapterParagraphs.value.forEach((p, index) => {
-      const text = getParagraphRawTranslationText(p);
-      if (text && re.test(text)) {
-        matches.push({ index, id: p.id });
-      }
-    });
-    return matches;
+    return searchLoadedParagraphs(selectedChapterParagraphs.value, targetLanguage(), {
+      match: { kind: 'keywords', keywords: [searchQuery.value], ...matchOptions() },
+      searchIn: 'translation',
+      translationOverrides: liveTranslations(),
+    }).map(({ index, paragraph }) => ({ index, id: paragraph.id }));
   });
+
+  /**
+   * 由基底算出当前章节里要替换的段落（不写入）。替换基于原始译文而不是显示层格式化后的
+   * 文字，只换掉命中的片段；章节不保留缩进（显示时隐藏行首缩进）时不去动行首的空白。
+   */
+  const planReplacements = async (
+    chapter: Chapter,
+    options: { paragraphIds?: readonly string[]; allowBlankResult?: boolean } = {},
+  ): Promise<PlannedReplacement[]> => {
+    const paragraphs = selectedChapterParagraphs.value;
+    const plan = await planTranslationReplacements(
+      [{ ...chapter, content: paragraphs }],
+      targetLanguage(),
+      {
+        match: 'substring',
+        ...matchOptions(),
+        find: [searchQuery.value],
+        replaceWith: replaceQuery.value,
+        translationOverrides: liveTranslations(),
+        keepLineIndents: !(chapter.preserveIndents ?? book.value?.preserveIndents ?? true),
+        max: paragraphs.length,
+        ...options,
+      },
+    );
+    return plan.ok ? plan.planned : [];
+  };
 
   // Actions
   const scrollToMatch = (id: string) => {
@@ -259,112 +183,52 @@ export function useSearchReplace(
 
   const replaceCurrent = async () => {
     const match = searchMatches.value[currentSearchMatchIndex.value];
-    if (!match) return;
+    const chapter = selectedChapter.value;
+    if (!match || !chapter) return;
 
-    // 从 selectedChapterParagraphs 中查找段落，确保使用正确的数据源（包含当前编辑内容）
-    const paragraph = selectedChapterParagraphs.value.find((p) => p.id === match.id);
-    if (!paragraph) return;
+    // 单段替换可以把整段译文清空（与直接编辑段落一致）
+    const [replacement] = await planReplacements(chapter, {
+      paragraphIds: [match.id],
+      allowBlankResult: true,
+    });
+    if (!replacement) return;
 
-    // 重要：替换必须基于原始文本，避免把显示层格式化结果写回数据库
-    const rawText = getParagraphRawTranslationText(paragraph);
-    const newText = replaceOnRawText(rawText);
-
-    if (newText !== rawText) {
-      // 如果段落正在编辑，需要先更新 DOM 中的 textarea，然后再保存
-      if (currentlyEditingParagraphId?.value === paragraph.id) {
-        syncParagraphEditTextarea(paragraph.id, newText);
-      }
-
-      try {
-        const saved = await updateParagraphTranslation(match.id, newText);
-        if (saved !== false)
-          toast.add({ severity: 'success', summary: text('translationUi.replaced'), life: 3000 });
-      } catch (error) {
-        console.error('Failed to replace paragraph translation:', error);
-        toast.add({
-          severity: 'error',
-          summary: text('translationUi.replaceFailed'),
-          detail: text('translationUi.cannotSaveChanges'),
-          life: 3000,
-        });
-      }
-    }
-  };
-
-  type ReplacementPlan = {
-    updates: Map<string, string>;
-    editedParagraphIds: string[];
-  };
-
-  const buildReplacementPlan = (paragraphs: readonly Paragraph[]): ReplacementPlan => {
-    const updates = new Map<string, string>();
-    const editedParagraphIds: string[] = [];
-
-    for (const match of searchMatches.value) {
-      const paragraph = paragraphs.find((p) => p.id === match.id);
-      if (!paragraph) continue;
-
-      const rawText = getParagraphRawTranslationText(paragraph);
-      const newText = replaceOnRawText(rawText);
-      if (newText === rawText) continue;
-
-      updates.set(paragraph.id, newText);
-      if (currentlyEditingParagraphId?.value === paragraph.id) {
-        editedParagraphIds.push(paragraph.id);
-      }
+    // 如果段落正在编辑，需要先更新 DOM 中的 textarea，然后再保存
+    if (currentlyEditingParagraphId?.value === match.id) {
+      syncParagraphEditTextarea(match.id, replacement.after);
     }
 
-    return { updates, editedParagraphIds };
-  };
-
-  const applyReplacementsToContent = (
-    paragraphs: readonly Paragraph[],
-    updates: Map<string, string>,
-  ): Paragraph[] =>
-    paragraphs.map((para) => {
-      const newTranslation = updates.get(para.id);
-      if (newTranslation === undefined) return para;
-      const language = book.value?.targetLanguage ?? 'zh-CN';
-      const selected = getLanguageTranslation(para, language);
-      return selected
-        ? updateLanguageTranslation(para, language, selected.id, newTranslation)
-        : para;
-    });
-
-  const persistReplacedChapter = async (
-    chapter: Chapter,
-    updatedContent: Paragraph[],
-    bookValue: NonNullable<typeof book.value>,
-    changedIds: ReadonlyMap<string, string>,
-  ): Promise<boolean> => {
-    const booksStore = useBooksStore();
-    const language = bookValue.targetLanguage ?? 'zh-CN';
-    const edits: ParagraphTranslationEdit[] = updatedContent.flatMap((paragraph) => {
-      if (!changedIds.has(paragraph.id)) return [];
-      const selected = getLanguageTranslation(paragraph, language);
-      return selected
-        ? [
-            {
-              type: 'update' as const,
-              paragraphId: paragraph.id,
-              originalText: paragraph.text,
-              translationId: selected.id,
-              text: selected.translation,
-            },
-          ]
-        : [];
-    });
     try {
-      await booksStore.editParagraphTranslations(
-        bookValue.id,
-        chapter.id,
-        language,
-        edits,
-        language,
-      );
-      const current = booksStore.getBookById(bookValue.id);
+      const saved = await updateParagraphTranslation(match.id, replacement.after);
+      if (saved !== false)
+        toast.add({ severity: 'success', summary: text('translationUi.replaced'), life: 3000 });
+    } catch (error) {
+      console.error('Failed to replace paragraph translation:', error);
+      toast.add({
+        severity: 'error',
+        summary: text('translationUi.replaceFailed'),
+        detail: text('translationUi.cannotSaveChanges'),
+        life: 3000,
+      });
+    }
+  };
+
+  /** 由基底就地改写各段选用的版本，再把书库与打开着的章节换成写入后的正文 */
+  const writeReplacements = async (
+    bookValue: Novel,
+    chapter: Chapter,
+    planned: readonly PlannedReplacement[],
+  ): Promise<boolean> => {
+    const language = bookValue.targetLanguage ?? 'zh-CN';
+    try {
+      await applyTranslationReplacements(bookValue.id, language, planned, {
+        mode: 'overwrite',
+        expectedBookLanguage: language,
+      });
+      const booksStore = useBooksStore();
+      await booksStore.refreshBookFromStorage(bookValue.id, chapter.id);
       if (book.value?.id === bookValue.id && selectedChapter.value?.id === chapter.id)
-        updateSelectedChapterWithContent?.(current?.volumes ?? []);
+        updateSelectedChapterWithContent?.(booksStore.getBookById(bookValue.id)?.volumes ?? []);
       return true;
     } catch (error) {
       console.error('Failed to replace all:', error);
@@ -378,46 +242,27 @@ export function useSearchReplace(
     }
   };
 
-  const syncEditingStateAfterReplace = (plan: ReplacementPlan): void => {
-    for (const [paragraphId, newText] of plan.updates.entries()) {
-      if (plan.editedParagraphIds.includes(paragraphId)) {
-        syncParagraphEditTextarea(paragraphId, newText);
-      }
-    }
-    for (const id of plan.editedParagraphIds) {
-      if (currentlyEditingParagraphId?.value === id) {
-        currentlyEditingParagraphId.value = null;
-      }
-    }
-  };
-
   const replaceAll = async () => {
     if (!searchMatches.value.length) return;
-    const paragraphs = selectedChapterParagraphs.value;
-    if (!paragraphs || paragraphs.length === 0) return;
-
     const chapter = selectedChapter.value;
     const bookValue = book.value;
     if (!chapter || !bookValue) return;
 
     saveState?.(text('translationUi.bulkReplace'));
 
-    const plan = buildReplacementPlan(paragraphs);
-    if (plan.updates.size === 0) return;
+    const planned = await planReplacements(chapter);
+    if (planned.length === 0) return;
+    if (!(await writeReplacements(bookValue, chapter, planned))) return;
 
-    const updatedContent = applyReplacementsToContent(paragraphs, plan.updates);
-    const persisted = await persistReplacedChapter(
-      chapter,
-      updatedContent,
-      bookValue,
-      plan.updates,
-    );
-    if (!persisted) return;
-
-    syncEditingStateAfterReplace(plan);
+    // 被替换的段落若正在编辑：把编辑框同步为新文字并退出编辑
+    for (const { paragraph, after } of planned) {
+      if (currentlyEditingParagraphId?.value !== paragraph.id) continue;
+      syncParagraphEditTextarea(paragraph.id, after);
+      currentlyEditingParagraphId.value = null;
+    }
     toast.add({
       severity: 'success',
-      summary: text('translationUi.replacedCount', { count: plan.updates.size }),
+      summary: text('translationUi.replacedCount', { count: planned.length }),
       life: 3000,
     });
   };

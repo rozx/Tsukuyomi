@@ -11,13 +11,15 @@ import {
   validateSafeRegexPattern,
 } from './paragraph-scan';
 import { matchTextsByRegexWithDeadline } from './regex-worker-matcher';
+import { containsKeyword, type KeywordMatchRule } from './translation-replace';
 
 /**
  * 基底 · 段落搜索：站内 Agent 的工具（find_paragraph_by_keywords、search_paragraphs_by_regex）
- * 与外部 Agent（MCP）的工具（search_paragraphs）都走 searchBookParagraphs。
+ * 与外部 Agent（MCP）的工具（search_paragraphs）都走 searchBookParagraphs；界面在打开着的
+ * 那一章里查找走 searchLoadedParagraphs（段落已在内存里，结果要随输入即时更新，所以是同步的）。
  *
  * 怎么算命中、怎么算「已有译文」、只有符号的段落算不算，只在这里写一次；
- * 两边的工具只决定各自的选项（匹配方式、搜原文还是译文、范围、上限、用哪种引擎）。
+ * 各处只决定各自的选项（匹配方式、搜原文还是译文、范围、上限、用哪种引擎）。
  */
 
 export type ParagraphSearchTarget = 'original' | 'translation' | 'both';
@@ -31,6 +33,10 @@ export type ParagraphMatcher =
       /** 模糊匹配：写法略有出入也算命中 */
       fuzzy?: boolean;
       caseSensitive?: boolean;
+      /** 同一个标点的半角、全角等写法视为相同（见 KeywordMatchRule）；模糊匹配时不起作用 */
+      equivalentSymbols?: boolean;
+      /** 只有空白的词（如一个空格）也照样查找；空字符串始终忽略 */
+      matchWhitespace?: boolean;
     }
   | { kind: 'regex'; pattern: string; caseSensitive?: boolean };
 
@@ -82,6 +88,16 @@ export interface ParagraphSearchOutcome {
   hasMore: boolean;
 }
 
+/** 在已经在内存里的一组段落里搜索：条件与全书搜索相同，只能按关键词（正则要在 Worker 里异步执行） */
+interface LoadedParagraphSearchRequest extends Omit<
+  ParagraphSearchRequest,
+  'match' | 'limit' | 'engine'
+> {
+  match: Extract<ParagraphMatcher, { kind: 'keywords' }>;
+  /** 这些段落的译文以这里给的为准（界面上正在编辑、还没保存的文字），按段落 ID 给出 */
+  translationOverrides?: ReadonlyMap<string, string>;
+}
+
 export type ChapterScopeResult =
   | { ok: true; chapters: Chapter[] }
   | { ok: false; reason: 'CHAPTER_NOT_FOUND' | 'VOLUME_NOT_FOUND'; id: string }
@@ -124,7 +140,7 @@ export function resolveChapterScope(
 
 /** 一次搜索里不变的部分：匹配方式校验、编译一次，供逐章复用 */
 interface CompiledSearch {
-  request: ParagraphSearchRequest;
+  request: Omit<ParagraphSearchRequest, 'limit' | 'engine'>;
   language: AppLocale;
   /** 有效的关键词（已去掉空白的词）；正则搜索时为空 */
   keywords: string[];
@@ -132,15 +148,19 @@ interface CompiledSearch {
   regex?: { source: string; flags: string };
   /** 译文关键词（小写） */
   translationNeedles: string[];
+  /** 以调用方给出的文字为准的译文（按段落 ID） */
+  translationOverrides?: ReadonlyMap<string, string> | undefined;
 }
 
-function compileSearch(request: ParagraphSearchRequest, language: AppLocale): CompiledSearch {
+function compileSearch(request: CompiledSearch['request'], language: AppLocale): CompiledSearch {
   const translationNeedles = (request.translationKeywords ?? [])
     .filter((keyword) => keyword.trim().length > 0)
     .map((keyword) => keyword.toLowerCase());
   const { match } = request;
   if (match.kind === 'keywords') {
-    const keywords = match.keywords.filter((keyword) => keyword.trim().length > 0);
+    const keywords = match.keywords.filter(
+      (keyword) => (match.matchWhitespace ? keyword : keyword.trim()).length > 0,
+    );
     return { request, language, keywords, translationNeedles };
   }
   validateSafeRegexPattern(match.pattern);
@@ -159,12 +179,20 @@ function compileSearch(request: ParagraphSearchRequest, language: AppLocale): Co
   };
 }
 
+/** 段落当前选用的译文；调用方另外给了文字的段落以给的为准 */
+function translationOf(paragraph: Paragraph, search: CompiledSearch): string {
+  return (
+    search.translationOverrides?.get(paragraph.id) ??
+    selectedTranslationText(paragraph, search.language)
+  );
+}
+
 /** 与匹配方式无关的条件：译文关键词、只要已有译文、跳过只有符号的段落 */
 function passesFilters(paragraph: Paragraph, search: CompiledSearch): boolean {
   const { request, translationNeedles } = search;
   if (request.skipSymbolOnly && isEmptyOrSymbolOnly(paragraph.text)) return false;
   if (!request.translatedOnly && translationNeedles.length === 0) return true;
-  const translation = selectedTranslationText(paragraph, search.language);
+  const translation = translationOf(paragraph, search);
   if (!translation) return false;
   if (translationNeedles.length === 0) return true;
   const lowered = translation.toLowerCase();
@@ -176,7 +204,7 @@ function matchTexts(paragraph: Paragraph, search: CompiledSearch): string[] {
   const { searchIn } = search.request;
   return [
     searchIn !== 'translation' ? paragraph.text : '',
-    searchIn !== 'original' ? selectedTranslationText(paragraph, search.language) : '',
+    searchIn !== 'original' ? translationOf(paragraph, search) : '',
   ].filter((text) => text.length > 0);
 }
 
@@ -215,14 +243,17 @@ function matchByKeywords(candidates: readonly Paragraph[], search: CompiledSearc
       ),
     );
   }
-  const normalize = (text: string): string => (caseSensitive ? text : text.toLowerCase());
-  const needles = search.keywords.map(normalize);
+  // 子串怎么算出现与译文替换是同一个函数：查到的就是替换会动的
+  const rule: KeywordMatchRule = {
+    match: 'substring',
+    caseSensitive,
+    equivalentSymbols: match.kind === 'keywords' && match.equivalentSymbols === true,
+  };
   return new Set(
     candidates.filter((paragraph) =>
-      textsOf(paragraph).some((text) => {
-        const haystack = normalize(text);
-        return needles.some((needle) => haystack.includes(needle));
-      }),
+      textsOf(paragraph).some((text) =>
+        search.keywords.some((keyword) => containsKeyword(text, keyword, rule)),
+      ),
     ),
   );
 }
@@ -239,13 +270,36 @@ async function matchParagraphs(
   return matchByKeywords(candidates, search);
 }
 
+/**
+ * 在已经在内存里的一组段落里按关键词搜索，按原有顺序给出命中的段落及其序号。
+ * 同步完成：界面的查找结果是随输入即时重算的，不能等章节读取或 Worker。
+ */
+export function searchLoadedParagraphs(
+  paragraphs: readonly Paragraph[],
+  language: AppLocale,
+  request: LoadedParagraphSearchRequest,
+): Array<{ index: number; paragraph: Paragraph }> {
+  const search: CompiledSearch = {
+    ...compileSearch(request, language),
+    translationOverrides: request.translationOverrides,
+  };
+  if (search.keywords.length === 0) return [];
+  const matched = matchByKeywords(
+    paragraphs.filter((paragraph) => passesFilters(paragraph, search)),
+    search,
+  );
+  return paragraphs.flatMap((paragraph, index) =>
+    matched.has(paragraph) ? [{ index, paragraph }] : [],
+  );
+}
+
 /** 线性扫描：多找到一条就能判断「还有更多」，达到上限后不再继续读取章节 */
 async function scanForHits(
   chapters: readonly Chapter[],
   search: CompiledSearch,
+  limit: number,
   paging: { order?: 'asc' | 'desc'; offset?: number },
 ): Promise<ParagraphSearchOutcome> {
-  const { limit } = search.request;
   const offset = paging.offset ?? 0;
   const descending = paging.order === 'desc';
   const hits: ParagraphSearchHit[] = [];
@@ -286,10 +340,11 @@ async function searchIndexForHits(
   book: Novel,
   chapters: readonly Chapter[],
   search: CompiledSearch,
+  limit: number,
 ): Promise<ParagraphSearchOutcome | null> {
   const { request, language } = search;
   const inScope = new Set(chapters.map((chapter) => chapter.id));
-  const wanted = request.limit + 1;
+  const wanted = limit + 1;
   try {
     if (!(await FullTextIndexService.loadIndex(book.id, book))) return null;
     for (let maxResults = wanted; ; maxResults *= 4) {
@@ -312,13 +367,13 @@ async function searchIndexForHits(
       const exhausted = candidates.length < maxResults || maxResults >= MAX_INDEX_CANDIDATES;
       if (kept.length < wanted && !exhausted) continue;
       return {
-        hits: kept.slice(0, request.limit).map((candidate) => ({
+        hits: kept.slice(0, limit).map((candidate) => ({
           chapter: candidate.chapter,
           index: candidate.paragraphIndex,
           paragraph: candidate.paragraph,
           translation: selectedTranslationText(candidate.paragraph, language),
         })),
-        hasMore: kept.length > request.limit,
+        hasMore: kept.length > limit,
       };
     }
   } catch (error) {
@@ -327,11 +382,16 @@ async function searchIndexForHits(
   }
 }
 
-/** 全文索引能替代线性扫描的情形：不区分大小写的关键词子串匹配 */
+/** 全文索引能替代线性扫描的情形：不区分大小写的关键词子串匹配，严格按字面、不找空白 */
 function indexCanServe(search: CompiledSearch): boolean {
   const { match } = search.request;
   return (
-    match.kind === 'keywords' && !match.fuzzy && !match.caseSensitive && search.keywords.length > 0
+    match.kind === 'keywords' &&
+    !match.fuzzy &&
+    !match.caseSensitive &&
+    !match.equivalentSymbols &&
+    !match.matchWhitespace &&
+    search.keywords.length > 0
   );
 }
 
@@ -347,8 +407,8 @@ export async function searchBookParagraphs(
   const search = compileSearch(request, language);
   const { engine } = request;
   if (engine.kind === 'index' && indexCanServe(search)) {
-    const indexed = await searchIndexForHits(engine.book, chapters, search);
+    const indexed = await searchIndexForHits(engine.book, chapters, search, request.limit);
     if (indexed) return indexed;
   }
-  return scanForHits(chapters, search, engine.kind === 'scan' ? engine : {});
+  return scanForHits(chapters, search, request.limit, engine.kind === 'scan' ? engine : {});
 }
