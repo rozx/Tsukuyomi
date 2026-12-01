@@ -2,8 +2,8 @@ import { translateText } from 'src/i18n/translate';
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, CharacterSetting, Novel, Paragraph, Terminology } from 'src/models/novel';
 import { normalizeTextList } from 'src/services/agent-base/book-info';
+import { describeCharacter, describeTerm } from 'src/services/agent-base/entities';
 import { ChapterContentService } from 'src/services/chapter-content-service';
-import { getNameTranslation } from 'src/services/localization/selection';
 import { titleOriginal } from 'src/services/localization/title-edit';
 import { useBooksStore } from 'src/stores/books';
 import { useContextStore } from 'src/stores/context';
@@ -148,30 +148,27 @@ export function readStringList(value: unknown): string[] {
   return normalizeTextList(value);
 }
 
-export function readOptionalTrimmedString(value: unknown): string | undefined {
-  return typeof value === 'string' ? value.trim() : undefined;
-}
-
+/** 术语的外部输出格式；目标语言的译名由基底（agent-base/entities）选取 */
 export function formatTermSummary(term: Terminology, language: AppLocale) {
+  const view = describeTerm(term, language);
   return {
-    id: term.id,
-    name: term.name,
-    translation: getNameTranslation(term, language)?.translation ?? '',
-    description: term.description ?? '',
+    id: view.id,
+    name: view.name,
+    translation: view.translation,
+    description: view.description ?? '',
   };
 }
 
+/** 角色的外部输出格式；目标语言的译名与别名由基底（agent-base/entities）选取 */
 export function formatCharacterSummary(char: CharacterSetting, language: AppLocale) {
+  const view = describeCharacter(char, language);
   return {
-    id: char.id,
-    name: char.name,
-    translation: getNameTranslation(char, language)?.translation ?? '',
-    sex: char.sex ?? null,
-    description: char.description ?? '',
-    speaking_style: char.speakingStyle ?? '',
-    aliases: (char.aliases ?? []).map((alias) => ({
-      name: alias.name,
-      translation: getNameTranslation(alias, language)?.translation ?? '',
-    })),
+    id: view.id,
+    name: view.name,
+    translation: view.translation,
+    sex: view.sex ?? null,
+    description: view.description ?? '',
+    speaking_style: view.speakingStyle ?? '',
+    aliases: view.aliases.map((alias) => ({ name: alias.name, translation: alias.translation })),
   };
 }

@@ -1,6 +1,13 @@
 import { withBuiltinGuidance } from './shared-descriptions';
-import { matchByKeywords } from 'src/services/agent-base/keyword-match';
 import type { AppLocale } from 'src/models/locale';
+import {
+  deleteEntity,
+  searchEntities,
+  writeEntity,
+  type EntityByKind,
+  type EntityKind,
+  type EntityWriteIssue,
+} from 'src/services/agent-base/entities';
 import {
   getDataManagementRules,
   getMemoryWorkflowRules,
@@ -12,13 +19,13 @@ import {
   type InstructionMode,
   type InstructionTask,
 } from 'src/services/agent-base/special-instructions';
+import {
+  deleteMemory,
+  listMemories,
+  saveMemory,
+  searchMemories,
+} from 'src/services/agent-base/memories';
 import { describeTool, stringToolParameter } from 'src/services/agent-base/tool-descriptions';
-import type { Memory } from 'src/models/memory';
-import type { CharacterSetting } from 'src/models/novel';
-import { CharacterSettingService } from 'src/services/character-setting-service';
-import { MemoryService } from 'src/services/memory-service';
-import { TerminologyService } from 'src/services/terminology-service';
-import { useBooksStore } from 'src/stores/books';
 import { agentMcpError, type AgentMcpExecutionContext, type AgentMcpToolSpec } from '../types';
 import {
   findChapterInBook,
@@ -27,7 +34,7 @@ import {
   FUZZY_PROPERTY,
   paginate,
   parseLimit,
-  readOptionalTrimmedString,
+  parseNonNegativeInt,
   readStringList,
   readTrimmedString,
   resolveBookFromArgs,
@@ -40,196 +47,78 @@ interface UpsertItemResult {
   error?: string;
 }
 
-function parseSex(raw: unknown): 'male' | 'female' | 'other' | undefined {
-  if (raw === 'male' || raw === 'female' || raw === 'other') return raw;
-  return undefined;
-}
-
-type AliasInput = { id?: string; name: string; translation?: string };
-
-function parseAliases(raw: unknown): Array<{ name: string; translation: string }> | undefined {
-  if (!Array.isArray(raw)) return undefined;
-  return raw
-    .filter((a): a is Record<string, unknown> => Boolean(a && typeof a === 'object'))
-    .map((a) => ({
-      name: readTrimmedString(a.name),
-      translation: readTrimmedString(a.translation),
-    }))
-    .filter((a) => a.name.length > 0 && a.translation.length > 0);
+/** 基底校验 / 查找没通过时给外部 Agent 的说明 */
+function upsertIssueMessage(issue: EntityWriteIssue, id: string): string {
+  switch (issue) {
+    case 'TARGET_REQUIRED':
+      return 'Give id or name to identify the entry.';
+    case 'ID_NOT_FOUND':
+      return `No entry with id ${id}. Omit id to update by name or create a new entry.`;
+    case 'NAME_AMBIGUOUS':
+      return 'Several entries share this name: give the id of the one to update.';
+    case 'CREATE_FIELDS_REQUIRED':
+      return 'No existing entry matched: both name and translation are required to create one.';
+    case 'NAME_BLANK':
+      return 'name must not be blank: omit it to keep the stored name.';
+    case 'TRANSLATION_BLANK':
+      return 'translation must not be only whitespace: omit it to keep the stored translation.';
+    case 'SEX_INVALID':
+      return 'sex must be "male", "female" or "other".';
+    case 'ALIAS_INVALID':
+      return 'aliases and append_aliases must be arrays of { name, translation } with non-empty name and translation.';
+    case 'WRITE_REJECTED':
+      return 'The entry could not be read back after saving.';
+  }
 }
 
 /**
- * 算出要写入的别名列表。aliases 整体替换；append_aliases 在此基础上（没给 aliases 时
- * 在已有别名上）追加，名称已存在的改写它的译名。返回 undefined 表示别名不变。
- * 沿用的已有别名只带 id、不带译名，保留它在其他语言下的译名。
+ * 新增或按补丁更新一个术语 / 角色。校验、查找与写入都在基底（agent-base/entities），
+ * 与站内的 create_* / update_* 工具共用；这里只把参数名对应过去、把结果写成逐项报告。
+ * 空字符串的译名按省略处理：清空译名没有意义，误传时也不会把译名抹掉。
  */
-function resolveAliasUpdate(
-  existing: CharacterSetting | undefined,
-  replace: Array<{ name: string; translation: string }> | undefined,
-  append: Array<{ name: string; translation: string }> | undefined,
-): AliasInput[] | undefined {
-  if (!append || append.length === 0) return replace;
-  const merged: AliasInput[] =
-    replace ??
-    (existing?.aliases ?? []).map((alias) => ({
-      ...(alias.id ? { id: alias.id } : {}),
-      name: alias.name,
-    }));
-  for (const alias of append) {
-    const index = merged.findIndex((entry) => entry.name === alias.name);
-    if (index >= 0) merged[index] = { ...merged[index]!, translation: alias.translation };
-    else merged.push(alias);
-  }
-  return merged;
-}
-
-/** 解析出的条目：更新时 name、translation 都可以省略（保留原值），id 与 name 至少给一个 */
-interface NamedEntityItem {
-  rec: Record<string, unknown>;
-  id: string;
-  name: string;
-  translation: string | undefined;
-}
-
-function parseNamedEntityItem(
+async function upsertItem(
+  kind: EntityKind,
+  bookId: string,
+  language: AppLocale,
   item: unknown,
-): { ok: true; item: NamedEntityItem } | { ok: false; failure: UpsertItemResult } {
+): Promise<UpsertItemResult> {
   if (!item || typeof item !== 'object') {
-    return { ok: false, failure: { name: '', action: 'failed', error: 'Item must be an object.' } };
+    return { name: '', action: 'failed', error: 'Item must be an object.' };
   }
   const rec = item as Record<string, unknown>;
   const id = readTrimmedString(rec.id);
   const name = readTrimmedString(rec.name);
-  // 空字符串的译名按省略处理：清空译名没有意义，误传时也不会把译名抹掉
-  const translation = readTrimmedString(rec.translation) || undefined;
-  if (!id && !name) {
-    return {
-      ok: false,
-      failure: { name, action: 'failed', error: 'Give id or name to identify the entry.' },
-    };
-  }
-  return { ok: true, item: { rec, id, name, translation } };
-}
-
-/**
- * 找出要更新的已有条目。给了 id 就只按 id 找：按「id 或名称」一起找时，
- * 名称撞上排在前面的另一个条目，会把内容写到那个条目上。
- * id 找不到时返回 missingId，不退回按名称匹配。
- */
-function findUpsertTarget<T extends { id: string; name: string }>(
-  entries: readonly T[],
-  id: string,
-  name: string,
-): { existing: T | undefined; missingId: boolean } {
-  if (!id) return { existing: entries.find((entry) => entry.name === name), missingId: false };
-  const existing = entries.find((entry) => entry.id === id);
-  return { existing, missingId: !existing };
-}
-
-const missingIdFailure = (name: string, id: string): UpsertItemResult => ({
-  name,
-  action: 'failed',
-  error: `No entry with id ${id}. Omit id to update by name or create a new entry.`,
-});
-
-/**
- * 新增或按补丁更新一个术语 / 角色：省略的字段保留原值。
- * 新建时名称与译名都必须给；更新时都可以省略。
- */
-async function upsertNamedEntity<E extends { id: string; name: string }, F extends object>(
-  item: unknown,
-  options: {
-    entries: () => readonly E[];
-    /** 名称、译名以外要写入的字段（未传的字段不出现） */
-    fields: (rec: Record<string, unknown>, existing: E | undefined) => F;
-    update: (
-      existing: E,
-      payload: { name?: string; translation?: string } & F,
-    ) => Promise<{ id: string; name: string }>;
-    create: (payload: { name: string; translation: string } & F) => Promise<{
-      id: string;
-      name: string;
-    }>;
-  },
-): Promise<UpsertItemResult> {
-  const parsed = parseNamedEntityItem(item);
-  if (!parsed.ok) return parsed.failure;
-  const { rec, id, name, translation } = parsed.item;
-
   try {
-    const { existing, missingId } = findUpsertTarget(options.entries(), id, name);
-    if (missingId) return missingIdFailure(name, id);
-    const fields = options.fields(rec, existing);
-    if (existing) {
-      const updated = await options.update(existing, {
-        ...(name ? { name } : {}),
-        ...(translation !== undefined ? { translation } : {}),
-        ...fields,
-      });
-      return { id: updated.id, name: updated.name, action: 'updated' };
+    const result = await writeEntity(
+      kind,
+      bookId,
+      language,
+      {
+        id,
+        input: {
+          name: rec.name,
+          translation: rec.translation,
+          description: rec.description,
+          sex: rec.sex,
+          speakingStyle: rec.speaking_style,
+          aliases: rec.aliases,
+          appendAliases: rec.append_aliases,
+        },
+      },
+      { mode: 'upsert', emptyTranslation: 'keep' },
+    );
+    if (!result.ok) {
+      return { name, action: 'failed', error: upsertIssueMessage(result.issue, id) };
     }
-    if (!name || translation === undefined) {
-      return {
-        name,
-        action: 'failed',
-        error: 'No existing entry matched: both name and translation are required to create one.',
-      };
-    }
-    const created = await options.create({ name, translation, ...fields });
-    return { id: created.id, name: created.name, action: 'created' };
+    return { id: result.entity.id, name: result.entity.name, action: result.action };
   } catch (error) {
+    // 存储层的拒绝（重名、与术语 / 角色冲突等）
     return {
       name,
       action: 'failed',
       error: error instanceof Error ? error.message : String(error),
     };
   }
-}
-
-function upsertSingleTerm(
-  bookId: string,
-  language: AppLocale,
-  item: unknown,
-): Promise<UpsertItemResult> {
-  return upsertNamedEntity(item, {
-    entries: () => useBooksStore().getBookById(bookId)?.terminologies ?? [],
-    fields: (rec) => {
-      const description = readOptionalTrimmedString(rec.description);
-      return description !== undefined ? { description } : {};
-    },
-    update: (existing, payload) =>
-      TerminologyService.updateTerminology(bookId, existing.id, payload, language),
-    create: (payload) => TerminologyService.addTerminology(bookId, payload, language),
-  });
-}
-
-function upsertSingleCharacter(
-  bookId: string,
-  language: AppLocale,
-  item: unknown,
-): Promise<UpsertItemResult> {
-  return upsertNamedEntity(item, {
-    entries: () => useBooksStore().getBookById(bookId)?.characterSettings ?? [],
-    fields: (rec, existing: CharacterSetting | undefined) => {
-      const sex = parseSex(rec.sex);
-      const description = readOptionalTrimmedString(rec.description);
-      const speakingStyle = readOptionalTrimmedString(rec.speaking_style);
-      const aliases = resolveAliasUpdate(
-        existing,
-        parseAliases(rec.aliases),
-        parseAliases(rec.append_aliases),
-      );
-      return {
-        ...(sex !== undefined ? { sex } : {}),
-        ...(description !== undefined ? { description } : {}),
-        ...(speakingStyle !== undefined ? { speakingStyle } : {}),
-        ...(aliases !== undefined ? { aliases } : {}),
-      };
-    },
-    update: (existing, payload) =>
-      CharacterSettingService.updateCharacterSetting(bookId, existing.id, payload, language),
-    create: (payload) => CharacterSettingService.addCharacterSetting(bookId, payload, language),
-  });
 }
 
 /** upsert_terms / upsert_characters 共用的补丁语义说明 */
@@ -273,7 +162,7 @@ async function executeUpsertBatch(
   args: Record<string, unknown>,
   ctx: AgentMcpExecutionContext,
   arrayKey: 'terms' | 'characters',
-  upsertItem: (bookId: string, language: AppLocale, item: unknown) => Promise<UpsertItemResult>,
+  kind: EntityKind,
 ) {
   const resolved = resolveBookFromArgs(args, ctx);
   if (!resolved.ok) return resolved.error;
@@ -282,8 +171,8 @@ async function executeUpsertBatch(
     return agentMcpError('INVALID_ARGS', `${arrayKey} must be a non-empty array.`);
   }
   const results: UpsertItemResult[] = [];
-  for (const item of items) {
-    results.push(await upsertItem(resolved.book.id, resolved.targetLanguage, item));
+  for (const item of items as unknown[]) {
+    results.push(await upsertItem(kind, resolved.book.id, resolved.targetLanguage, item));
   }
   return { book_id: resolved.book.id, results };
 }
@@ -296,17 +185,14 @@ interface DeleteItemResult {
 }
 
 /**
- * 按 ID 批量删除：逐项查找并删除，找不到或删除失败的逐项报告，不影响其余项。
- * lookup 返回待删条目的显示名；返回 null 表示不存在。
+ * 按 ID 批量删除：逐项删除，找不到或删除失败的逐项报告，不影响其余项。
+ * remove 返回删掉的条目的显示名；返回 null 表示不存在。
  */
 async function executeDeleteBatch(
   args: Record<string, unknown>,
   ctx: AgentMcpExecutionContext,
   idsKey: 'term_ids' | 'character_ids' | 'memory_ids',
-  prepare: (bookId: string) => Promise<{
-    lookup: (id: string) => string | null;
-    remove: (id: string) => Promise<void>;
-  }>,
+  remove: (bookId: string, id: string) => Promise<string | null>,
 ) {
   const resolved = resolveBookFromArgs(args, ctx);
   if (!resolved.ok) return resolved.error;
@@ -316,21 +202,14 @@ async function executeDeleteBatch(
   }
 
   const bookId = resolved.book.id;
-  const { lookup, remove } = await prepare(bookId);
   const results: DeleteItemResult[] = [];
   for (const id of ids) {
-    const name = lookup(id);
-    if (name === null) {
-      results.push({ id, action: 'not_found' });
-      continue;
-    }
     try {
-      await remove(id);
-      results.push({ id, name, action: 'deleted' });
+      const name = await remove(bookId, id);
+      results.push(name === null ? { id, action: 'not_found' } : { id, name, action: 'deleted' });
     } catch (error) {
       results.push({
         id,
-        name,
         action: 'failed',
         error: error instanceof Error ? error.message : String(error),
       });
@@ -343,15 +222,10 @@ async function executeDeleteBatch(
   };
 }
 
-/** 术语、角色都挂在书上：每次删除前从书库里取最新的一份来查找 */
-function namedEntityLookup(
-  bookId: string,
-  kind: 'terminologies' | 'characterSettings',
-): (id: string) => string | null {
-  return (id) => {
-    const book = useBooksStore().getBookById(bookId);
-    return (book?.[kind] ?? []).find((entity) => entity.id === id)?.name ?? null;
-  };
+/** 删除一个术语 / 角色（查找与删除在基底），返回它的名称 */
+async function removeEntity(kind: EntityKind, bookId: string, id: string) {
+  const result = await deleteEntity(kind, bookId, id);
+  return result.ok ? result.previous.name : null;
 }
 
 function deleteIdsSchema(idsKey: string, noun: string) {
@@ -387,31 +261,33 @@ const LIST_PAGING_PROPERTIES = {
   },
 };
 
-function executeListEntity<T extends object>(
+/**
+ * 列出或按关键词筛选术语 / 角色。匹配规则在基底（searchEntities），与站内的
+ * get_* / search_*_by_keywords 共用；这里只负责分页与输出格式。
+ */
+function executeListEntity<K extends EntityKind, T extends object>(
   args: Record<string, unknown>,
   ctx: AgentMcpExecutionContext,
+  kind: K,
   resultKey: 'terms' | 'characters',
   compactKeys: ReadonlyArray<keyof T>,
-  listItems: (
-    book: NonNullable<ReturnType<ReturnType<typeof useBooksStore>['getBookById']>>,
-    language: AppLocale,
-  ) => T[],
-  /** 每个条目参与关键词匹配的文字 */
-  searchTexts: (item: T) => string[],
+  format: (entity: EntityByKind[K], language: AppLocale) => T,
 ) {
   const resolved = resolveBookFromArgs(args, ctx);
   if (!resolved.ok) return resolved.error;
   const { book, targetLanguage } = resolved;
-  const keyword = readTrimmedString(args.keyword);
-  // 与站内工具共用同一套匹配：精确保持原有顺序，模糊按接近程度排序
-  const matched = matchByKeywords(listItems(book, targetLanguage), searchTexts, [keyword], {
+  const entities = ((kind === 'term' ? book.terminologies : book.characterSettings) ??
+    []) as EntityByKind[K][];
+  const matched = searchEntities(kind, entities, [readTrimmedString(args.keyword)], {
+    language: targetLanguage,
     fuzzy: args.fuzzy === true,
   });
   const { page, ...paging } = paginate(matched, args, { defaultLimit: null, maxLimit: 500 });
+  const formatted = page.map((entity) => format(entity, targetLanguage));
   const entries =
     args.compact === true
-      ? page.map((item) => Object.fromEntries(compactKeys.map((key) => [key, item[key]])))
-      : page;
+      ? formatted.map((item) => Object.fromEntries(compactKeys.map((key) => [key, item[key]])))
+      : formatted;
   return {
     book_id: book.id,
     target_language: targetLanguage,
@@ -444,11 +320,10 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
       executeListEntity(
         args,
         ctx,
+        'term',
         'terms',
         ['id', 'name', 'translation'],
-        (book, language) =>
-          (book.terminologies ?? []).map((term) => formatTermSummary(term, language)),
-        (term) => [term.name, term.translation, term.description],
+        formatTermSummary,
       ),
   },
   {
@@ -484,7 +359,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
       },
       required: ['terms'],
     },
-    execute: (args, ctx) => executeUpsertBatch(args, ctx, 'terms', upsertSingleTerm),
+    execute: (args, ctx) => executeUpsertBatch(args, ctx, 'terms', 'term'),
   },
   {
     name: 'list_characters',
@@ -509,16 +384,10 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
       executeListEntity(
         args,
         ctx,
+        'character',
         'characters',
         ['id', 'name', 'translation', 'aliases'],
-        (book, language) =>
-          (book.characterSettings ?? []).map((char) => formatCharacterSummary(char, language)),
-        (char) => [
-          char.name,
-          char.translation,
-          char.description,
-          ...char.aliases.flatMap((alias) => [alias.name, alias.translation]),
-        ],
+        formatCharacterSummary,
       ),
   },
   {
@@ -592,7 +461,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
       },
       required: ['characters'],
     },
-    execute: (args, ctx) => executeUpsertBatch(args, ctx, 'characters', upsertSingleCharacter),
+    execute: (args, ctx) => executeUpsertBatch(args, ctx, 'characters', 'character'),
   },
   {
     name: 'search_memories',
@@ -617,38 +486,24 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
       if (!resolved.ok) return resolved.error;
       const { book } = resolved;
 
-      const query = readTrimmedString(args.query);
-      const limit = parseLimit(args.limit, 10, 30);
-      const describe = (m: Memory) => ({
-        id: m.id,
-        summary: m.summary,
-        content: m.content,
-        updated_at: m.updatedAt ?? m.lastAccessedAt,
+      // 主动搜索由 Agent 自己判断相关性：按分数排序返回，不套用翻译注入时的严格阈值；
+      // 不给查询时列出最近的记忆。检索在基底（agent-base/memories），与站内的同名工具共用
+      const result = await searchMemories(book.id, args.query, {
+        limit: parseLimit(args.limit, 10, 30),
+        language: resolved.targetLanguage,
+        ranked: true,
+        emptyQuery: 'recent',
       });
-
-      if (!query) {
-        const recent = await MemoryService.getRecentMemories(
-          book.id,
-          limit,
-          'lastAccessedAt',
-          false,
-        );
-        return { book_id: book.id, query, memories: recent.map(describe) };
-      }
-      // 主动搜索由 Agent 自己判断相关性：按分数排序返回，不套用翻译注入时的严格阈值
-      const scored = await MemoryService.searchMemoriesWithScores(
-        book.id,
-        query,
-        limit,
-        book.targetLanguage ?? 'zh-CN',
-        { ranked: true },
-      );
+      if (!result.ok) return agentMcpError('INVALID_ARGS', 'query must be a non-empty string.');
       return {
         book_id: book.id,
-        query,
-        memories: scored.map(({ memory, breakdown }) => ({
-          ...describe(memory),
-          score: Math.round(breakdown.total * 1000) / 1000,
+        query: result.query,
+        memories: result.hits.map(({ memory, score }) => ({
+          id: memory.id,
+          summary: memory.summary,
+          content: memory.content,
+          updated_at: memory.updatedAt ?? memory.lastAccessedAt,
+          ...(score !== undefined ? { score: Math.round(score * 1000) / 1000 } : {}),
         })),
       };
     },
@@ -679,23 +534,22 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
       if (!resolved.ok) return resolved.error;
       const { book } = resolved;
 
-      const memoryId = readTrimmedString(args.memory_id);
-      const summary = readTrimmedString(args.summary);
-      const content = readTrimmedString(args.content);
-      if (!summary || !content) {
-        return agentMcpError('INVALID_ARGS', 'Both summary and content must be non-empty.');
+      // 校验与写入在基底（agent-base/memories），与站内的 create_memory / update_memory 共用
+      const result = await saveMemory(
+        book.id,
+        { id: args.memory_id, summary: args.summary, content: args.content },
+        { mode: 'upsert' },
+      );
+      if (!result.ok) {
+        return result.reason === 'NOT_FOUND'
+          ? agentMcpError(
+              'MEMORY_NOT_FOUND',
+              `Memory not found: ${readTrimmedString(args.memory_id)}`,
+            )
+          : agentMcpError('INVALID_ARGS', 'Both summary and content must be non-empty.');
       }
-
-      if (memoryId) {
-        const existing = await MemoryService.getMemory(book.id, memoryId);
-        if (!existing) {
-          return agentMcpError('MEMORY_NOT_FOUND', `Memory not found: ${memoryId}`);
-        }
-        const updated = await MemoryService.updateMemory(book.id, memoryId, content, summary);
-        return { book_id: book.id, id: updated.id, action: 'updated', summary: updated.summary };
-      }
-      const created = await MemoryService.createMemory(book.id, content, summary);
-      return { book_id: book.id, id: created.id, action: 'created', summary: created.summary };
+      const { memory, action } = result;
+      return { book_id: book.id, id: memory.id, action, summary: memory.summary };
     },
   },
   {
@@ -727,15 +581,18 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
       const { book } = resolved;
 
       const includeContent = args.include_content === true;
-      // 按创建时间从新到旧，同一时刻按 ID 排，保证翻页顺序稳定
-      const all = (await MemoryService.getAllMemories(book.id)).sort(
-        (a, b) => b.createdAt - a.createdAt || a.id.localeCompare(b.id),
-      );
-      const { page, ...paging } = paginate(all, args, { defaultLimit: 50, maxLimit: 200 });
+      // 排序与分页在基底（agent-base/memories）：按创建时间从新到旧
+      const page = await listMemories(book.id, {
+        sortBy: 'createdAt',
+        offset: parseNonNegativeInt(args.offset, 0),
+        limit: parseLimit(args.limit, 50, 200),
+      });
       return {
         book_id: book.id,
-        ...paging,
-        memories: page.map((m) => ({
+        total: page.total,
+        has_more: page.hasMore,
+        next_offset: page.nextOffset,
+        memories: page.memories.map((m) => ({
           id: m.id,
           summary: m.summary,
           ...(includeContent ? { content: m.content } : {}),
@@ -758,12 +615,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     serializeWritesPerBook: true,
     inputSchema: deleteIdsSchema('term_ids', 'terms'),
     execute: (args, ctx) =>
-      executeDeleteBatch(args, ctx, 'term_ids', (bookId) =>
-        Promise.resolve({
-          lookup: namedEntityLookup(bookId, 'terminologies'),
-          remove: (id) => TerminologyService.deleteTerminology(bookId, id),
-        }),
-      ),
+      executeDeleteBatch(args, ctx, 'term_ids', (bookId, id) => removeEntity('term', bookId, id)),
   },
   {
     name: 'delete_characters',
@@ -776,11 +628,8 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     serializeWritesPerBook: true,
     inputSchema: deleteIdsSchema('character_ids', 'characters'),
     execute: (args, ctx) =>
-      executeDeleteBatch(args, ctx, 'character_ids', (bookId) =>
-        Promise.resolve({
-          lookup: namedEntityLookup(bookId, 'characterSettings'),
-          remove: (id) => CharacterSettingService.deleteCharacterSetting(bookId, id),
-        }),
+      executeDeleteBatch(args, ctx, 'character_ids', (bookId, id) =>
+        removeEntity('character', bookId, id),
       ),
   },
   {
@@ -795,14 +644,9 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     requiresBookStore: true,
     inputSchema: deleteIdsSchema('memory_ids', 'memories'),
     execute: (args, ctx) =>
-      executeDeleteBatch(args, ctx, 'memory_ids', async (bookId) => {
-        const summaries = new Map(
-          (await MemoryService.getAllMemories(bookId)).map((m) => [m.id, m.summary]),
-        );
-        return {
-          lookup: (id) => summaries.get(id) ?? null,
-          remove: (id) => MemoryService.deleteMemory(bookId, id),
-        };
+      executeDeleteBatch(args, ctx, 'memory_ids', async (bookId, id) => {
+        const result = await deleteMemory(bookId, id);
+        return result.ok ? result.previous.summary : null;
       }),
   },
   {

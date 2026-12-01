@@ -1,38 +1,45 @@
-import { matchByKeywords } from 'src/services/agent-base/keyword-match';
-import { singleIdToolParameters } from 'src/services/agent-base/tool-descriptions';
-import { bookToolContext, fuzzyMatches } from './tool-feedback';
-import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
+import {
+  deleteEntity,
+  entitiesInChapter,
+  findEntity,
+  searchEntities,
+  writeEntity,
+  type EntityPatchInput,
+} from 'src/services/agent-base/entities';
+import {
+  describeTool,
+  singleIdToolParameters,
+  stringToolParameter,
+  toolDefinition,
+} from 'src/services/agent-base/tool-descriptions';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import { LocalizedError } from 'src/utils/localized-error';
-import { describeTool, stringToolParameter } from 'src/services/agent-base/tool-descriptions';
-import { CharacterSettingService } from 'src/services/character-setting-service';
-import { getNameTranslation } from 'src/services/localization/selection';
-import { useBooksStore } from 'src/stores/books';
-import type { CharacterSetting } from 'src/models/novel';
-import { parseToolArgs, type ToolDefinition, type ToolContext } from './types';
-import { findUniqueCharactersInText } from 'src/utils/text-matcher';
+import { requireValidKeywords, resolveBookSync } from './chapter-scope-helpers';
+import { characterEditContext, serializeCharacterForTool } from './character-tool-helpers';
+import { entityIssueError } from './entity-tool-feedback';
 import { searchRelatedMemoriesHybrid } from './memory-helper';
-import {
-  filterEntitiesForChapter,
-  requireValidKeywords,
-  resolveBookSync,
-} from './chapter-scope-helpers';
-import {
-  assertAliasesNotBlank,
-  normalizeAliasList,
-  characterEditContext,
-  resolveCharacterForTool,
-  serializeCharacterForTool,
-} from './character-tool-helpers';
+import { bookToolContext, fuzzyMatches } from './tool-feedback';
+import { parseToolArgs, type ToolDefinition, type ToolContext } from './types';
+
+/**
+ * 角色工具。校验、查找、筛选与写入都在基底（agent-base/entities），与外部 Agent 的
+ * upsert_characters / list_characters / delete_characters 共用；这里只解析参数、
+ * 上报操作（供撤销）并把结果写成工具 JSON。
+ */
 
 /** 回退搜索最大返回条目数，避免 token 膨胀 */
 const MAX_FALLBACK_RESULTS = 10;
 
-function savedCharacter(bookId: string, id: string): CharacterSetting {
-  const character = resolveCharacterForTool(bookId, id).character;
-  if (!character)
-    throw new LocalizedError('CHARACTER_WRITE_REJECTED', 'aiEntityFeedback.characterWriteRejected');
-  return character;
+/** 把工具参数对应到基底的补丁字段 */
+function characterInput(args: Record<string, unknown>): EntityPatchInput {
+  return {
+    name: args.name,
+    translation: args.translation,
+    sex: args.sex,
+    description: args.description,
+    speakingStyle: args.speaking_style,
+    aliases: args.aliases,
+  };
 }
 
 export const characterTools: ToolDefinition[] = [
@@ -94,60 +101,17 @@ export const characterTools: ToolDefinition[] = [
     }),
     handler: async (args, context: ToolContext) => {
       const { bookId, onAction, language } = bookToolContext(context);
-      const parsedArgs = parseToolArgs<{
-        name: string;
-        translation: string;
-        sex?: string;
-        description?: string;
-        speaking_style?: string;
-        aliases?: Array<{ id?: string; name: string; translation: string }>;
-      }>(args);
-      const { name, translation, sex, description, speaking_style, aliases } = parsedArgs;
-      if (!name?.trim() || !translation?.trim()) {
-        throw new LocalizedError(
-          'CHARACTER_FIELDS_REQUIRED',
-          'aiEntityFeedback.characterNameAndTranslation',
-          {},
-        );
-      }
-      assertAliasesNotBlank(aliases);
-
-      const characterData: {
-        name: string;
-        translation: string;
-        sex?: 'male' | 'female' | 'other';
-        description?: string;
-        speakingStyle?: string;
-        aliases?: Array<{ id?: string; name: string; translation: string }>;
-      } = {
-        name: name.trim(),
-        translation: translation.trim(),
-      };
-
-      // 规范化别名翻译
-      if (aliases && Array.isArray(aliases)) {
-        characterData.aliases = normalizeAliasList(aliases, language);
-      }
-
-      if (sex) characterData.sex = sex as 'male' | 'female' | 'other';
-      if (description) characterData.description = description;
-      if (speaking_style) characterData.speakingStyle = speaking_style;
-
-      const created = await CharacterSettingService.addCharacterSetting(
+      const result = await writeEntity(
+        'character',
         bookId,
-        characterData,
         language,
+        { input: characterInput(args) },
+        { mode: 'create', emptyTranslation: 'clear' },
       );
+      if (!result.ok) throw entityIssueError('character', result.issue, undefined);
+      const character = result.entity;
 
-      const character = savedCharacter(bookId, created.id);
-
-      if (onAction) {
-        onAction({
-          type: 'create',
-          entity: 'character',
-          data: character,
-        });
-      }
+      onAction?.({ type: 'create', entity: 'character', data: character });
 
       return JSON.stringify({
         success: true,
@@ -187,48 +151,21 @@ export const characterTools: ToolDefinition[] = [
 
       const book = resolveBookSync(bookId);
 
-      const exactMatches = book.characterSettings?.filter((c) => c.name === name) ?? [];
-      if (exactMatches.length > 1)
-        throw new LocalizedError(
-          'AMBIGUOUS_CHARACTER_NAME',
-          'aiEntityFeedback.ambiguousCharacter',
-          {},
-        );
-      const character = exactMatches[0];
+      const allCharacters = book.characterSettings ?? [];
+      const found = findEntity(allCharacters, { name });
+      if (found.status === 'ambiguous') {
+        throw entityIssueError('character', 'NAME_AMBIGUOUS', undefined);
+      }
 
-      if (!character) {
-        // Fallback search
-        const keywordLower = name.toLowerCase();
-        const allCharacters = book.characterSettings || [];
-        const fallbackMatches = allCharacters.filter((char) => {
-          if (char.name.toLowerCase().includes(keywordLower)) return true;
-          if (getNameTranslation(char, language)?.translation.toLowerCase().includes(keywordLower))
-            return true;
-          if (
-            char.aliases?.some(
-              (alias) =>
-                alias.name.toLowerCase().includes(keywordLower) ||
-                getNameTranslation(alias, language)
-                  ?.translation.toLowerCase()
-                  .includes(keywordLower),
-            )
-          ) {
-            return true;
-          }
-          return false;
-        });
-
+      if (found.status !== 'found') {
+        // 精确匹配没有：给出名称、译名、说明或别名里含有它的角色
+        const fallbackMatches = searchEntities('character', allCharacters, [name], { language });
         if (fallbackMatches.length > 0) {
-          if (onAction) {
-            onAction({
-              type: 'read',
-              entity: 'character',
-              data: {
-                character_name: name,
-                tool_name: 'get_character (fallback search)',
-              },
-            });
-          }
+          onAction?.({
+            type: 'read',
+            entity: 'character',
+            data: { character_name: name, tool_name: 'get_character (fallback search)' },
+          });
 
           // 限制返回条目数，避免 token 膨胀
           const { items: limitedMatches, ...matchSummary } = fuzzyMatches(
@@ -236,7 +173,6 @@ export const characterTools: ToolDefinition[] = [
             MAX_FALLBACK_RESULTS,
             name,
           );
-
           return JSON.stringify({
             ...matchSummary,
             characters: limitedMatches.map((char) => serializeCharacterForTool(char, language)),
@@ -249,6 +185,7 @@ export const characterTools: ToolDefinition[] = [
           message: translateText(AGENT_LOCALE, 'aiEntityFeedback.characterNoMatch', { name }),
         });
       }
+      const character = found.entity;
 
       // 报告读取操作
       if (onAction) {
@@ -342,83 +279,26 @@ export const characterTools: ToolDefinition[] = [
       required: ['character_id'],
     }),
     handler: async (args, context: ToolContext) => {
-      const { parsedArgs, bookId, onAction, language, character_id } = characterEditContext<{
-        character_id: string;
-        name?: string;
-        translation?: string;
-        sex?: string;
-        description?: string;
-        speaking_style?: string;
-        aliases?: Array<{ id?: string; name: string; translation: string }>;
-      }>(args, context);
-      const { name, translation, sex, description, speaking_style, aliases } = parsedArgs;
-      if (name !== undefined && !name.trim()) {
-        throw new LocalizedError(
-          'CHARACTER_NAME_REQUIRED',
-          'aiEntityFeedback.characterNameRequired',
-          {},
-        );
-      }
-      if (translation !== undefined && translation !== '' && !translation.trim()) {
-        throw new LocalizedError(
-          'CHARACTER_TRANSLATION_REQUIRED',
-          'aiEntityFeedback.characterTranslationRequired',
-          {},
-        );
-      }
+      const { bookId, onAction, language, character_id } = characterEditContext(args, context);
 
-      if (aliases !== undefined) {
-        assertAliasesNotBlank(aliases);
-      }
-
-      // 在更新前获取原始数据，用于 revert
-      const { previousData } = resolveCharacterForTool(bookId, character_id);
-
-      const updates: {
-        name?: string;
-        sex?: 'male' | 'female' | 'other' | undefined;
-        translation?: string;
-        description?: string;
-        speakingStyle?: string;
-        aliases?: Array<{ id?: string; name: string; translation: string }>;
-      } = {};
-
-      if (name !== undefined) {
-        updates.name = name.trim();
-      }
-      if (translation !== undefined) {
-        updates.translation = translation.trim();
-      }
-      if (sex !== undefined) {
-        updates.sex = sex as 'male' | 'female' | 'other' | undefined;
-      }
-      if (description !== undefined) {
-        updates.description = description;
-      }
-      if (speaking_style !== undefined) {
-        updates.speakingStyle = speaking_style;
-      }
-      if (aliases !== undefined) {
-        updates.aliases = normalizeAliasList(aliases, language);
-      }
-
-      const changed = await CharacterSettingService.updateCharacterSetting(
+      // 空字符串的译名（角色或别名）表示清除执行语言下的译名
+      const result = await writeEntity(
+        'character',
         bookId,
-        character_id,
-        updates,
         language,
+        { id: character_id, input: characterInput(args) },
+        { mode: 'update', emptyTranslation: 'clear' },
       );
+      if (!result.ok) throw entityIssueError('character', result.issue, character_id);
+      const character = result.entity;
 
-      const character = savedCharacter(bookId, changed.id);
-
-      if (onAction) {
-        onAction({
-          type: 'update',
-          entity: 'character',
-          data: character,
-          ...(previousData !== undefined ? { previousData } : {}),
-        });
-      }
+      // previousData 是改之前的副本，用于 revert
+      onAction?.({
+        type: 'update',
+        entity: 'character',
+        data: character,
+        ...(result.previous ? { previousData: result.previous } : {}),
+      });
 
       return JSON.stringify({
         success: true,
@@ -433,23 +313,18 @@ export const characterTools: ToolDefinition[] = [
       singleIdToolParameters('delete_character', 'character_id'),
     ),
     handler: async (args, context: ToolContext) => {
-      const { parsedArgs, bookId, onAction, language, character_id } = characterEditContext<{
-        character_id: string;
-      }>(args, context);
+      const { bookId, onAction, character_id } = characterEditContext(args, context);
 
-      // 在删除前获取角色信息，以便在 toast 中显示详细信息和 revert
-      const { character, previousData } = resolveCharacterForTool(bookId, character_id);
+      const result = await deleteEntity('character', bookId, character_id);
+      if (!result.ok) throw entityIssueError('character', result.issue, character_id);
 
-      await CharacterSettingService.deleteCharacterSetting(bookId, character_id);
-
-      if (onAction) {
-        onAction({
-          type: 'delete',
-          entity: 'character',
-          data: character ? { id: character_id, name: character.name } : { id: character_id },
-          ...(previousData !== undefined ? { previousData } : {}),
-        });
-      }
+      // previousData 是删之前的副本，用于在 toast 中显示详细信息和 revert
+      onAction?.({
+        type: 'delete',
+        entity: 'character',
+        data: { id: character_id, name: result.previous.name },
+        previousData: result.previous,
+      });
 
       return JSON.stringify({
         success: true,
@@ -517,23 +392,14 @@ export const characterTools: ToolDefinition[] = [
         });
       }
 
-      // 名称、译名或别名匹配任一关键词即可（OR 逻辑）；translation_only 时不看原名，
-      // 并且角色本身必须有译名。匹配规则与外部 Agent 的工具共用 matchByKeywords。
-      const filteredCharacters = matchByKeywords(
-        book.characterSettings || [],
-        (char) => {
-          const translation = getNameTranslation(char, language)?.translation ?? '';
-          const aliasTexts = (char.aliases ?? []).flatMap((alias) => [
-            alias.name,
-            getNameTranslation(alias, language)?.translation ?? '',
-          ]);
-          return translation_only
-            ? [translation, ...aliasTexts]
-            : [char.name, translation, ...aliasTexts];
-        },
+      // 名称、译名、说明或别名匹配任一关键词即可（OR 逻辑）；translation_only 时不看原名与
+      // 说明，并且角色本身必须有译名。匹配规则在基底，与外部 Agent 的 list_characters 共用。
+      const filteredCharacters = searchEntities(
+        'character',
+        book.characterSettings ?? [],
         validKeywords,
-        { fuzzy },
-      ).filter((char) => !translation_only || getNameTranslation(char, language)?.translation);
+        { language, fuzzy, translationOnly: translation_only },
+      );
 
       // 搜索相关记忆
       let relatedMemories: Array<{ id: string; summary: string }> = [];
@@ -553,9 +419,7 @@ export const characterTools: ToolDefinition[] = [
 
       return JSON.stringify({
         success: true,
-        characters: filteredCharacters.map((char: CharacterSetting) =>
-          serializeCharacterForTool(char, language),
-        ),
+        characters: filteredCharacters.map((char) => serializeCharacterForTool(char, language)),
         count: filteredCharacters.length,
         ...(include_memory && relatedMemories.length > 0
           ? { related_memories: relatedMemories }
@@ -604,17 +468,11 @@ export const characterTools: ToolDefinition[] = [
         });
       }
 
-      let characters: CharacterSetting[] = book.characterSettings || [];
-
-      // 如果 all_chapters 为 false 且提供了 chapter_id，按章节文本过滤
-      if (!all_chapters && chapter_id) {
-        characters = await filterEntitiesForChapter(
-          book,
-          chapter_id,
-          characters,
-          findUniqueCharactersInText,
-        );
-      }
+      // all_chapters 为 false 且提供了 chapter_id 时，只留在该章原文里出现的角色
+      let characters =
+        !all_chapters && chapter_id
+          ? await entitiesInChapter('character', book, chapter_id)
+          : (book.characterSettings ?? []);
 
       if (limit && limit > 0) {
         characters = characters.slice(0, limit);

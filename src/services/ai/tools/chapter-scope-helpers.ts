@@ -1,49 +1,6 @@
 import { LocalizedError } from 'src/utils/localized-error';
 import { useBooksStore } from 'src/stores/books';
-import { ensureChapterContentLoaded, getChapterContentText } from 'src/utils/novel-utils';
-import type { Chapter, Novel } from 'src/models/novel';
-
-/**
- * 在书籍中查找指定 ID 的章节，未找到返回 null
- */
-function findChapterInBook(book: Novel, chapterId: string): Chapter | null {
-  for (const volume of book.volumes || []) {
-    for (const chapter of volume.chapters || []) {
-      if (chapter.id === chapterId) {
-        return chapter;
-      }
-    }
-  }
-  return null;
-}
-
-/**
- * 按章节范围过滤实体列表：
- * 1. 查找章节；找不到 -> 返回空数组
- * 2. 加载章节内容并取纯文本；为空 -> 返回空数组
- * 3. 以文本匹配器过滤实体
- *
- * 用于 list_characters / list_terms 等按章节缩减候选集的工具。
- */
-export async function filterEntitiesForChapter<T>(
-  book: Novel,
-  chapterId: string,
-  allEntities: T[],
-  matcher: (text: string, entities: T[]) => T[],
-): Promise<T[]> {
-  const foundChapter = findChapterInBook(book, chapterId);
-  if (!foundChapter) {
-    return [];
-  }
-
-  const chapterWithContent = await ensureChapterContentLoaded(foundChapter);
-  const chapterText = getChapterContentText(chapterWithContent);
-  if (!chapterText) {
-    return [];
-  }
-
-  return matcher(chapterText, allEntities);
-}
+import type { Novel } from 'src/models/novel';
 
 /**
  * 校验关键词数组：必须非空，剔除空白字符串，否则抛错

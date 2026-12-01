@@ -1,59 +1,40 @@
-import { matchByKeywords } from 'src/services/agent-base/keyword-match';
-import { countKeywordOccurrences } from 'src/services/agent-base/paragraph-scan';
-import { bookToolContext, fuzzyMatches } from './tool-feedback';
-import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
-import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
-import { LocalizedError } from 'src/utils/localized-error';
-import { describeTool } from 'src/services/agent-base/tool-descriptions';
-import { TerminologyService } from 'src/services/terminology-service';
-import type { AppLocale } from 'src/models/locale';
-import { getNameTranslation } from 'src/services/localization/selection';
-import { useBooksStore } from 'src/stores/books';
-import type { Terminology, Novel } from 'src/models/novel';
-import type { ToolDefinition } from './types';
-import { cloneDeep } from 'lodash';
-import { findUniqueTermsInText } from 'src/utils/text-matcher';
-import { searchRelatedMemoriesHybrid } from './memory-helper';
 import {
-  filterEntitiesForChapter,
-  requireValidKeywords,
-  resolveBookSync,
-} from './chapter-scope-helpers';
+  deleteEntity,
+  describeTerm,
+  entitiesInChapter,
+  findEntity,
+  searchEntities,
+  writeEntity,
+} from 'src/services/agent-base/entities';
+import { countKeywordOccurrences } from 'src/services/agent-base/paragraph-scan';
+import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
+import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
+import type { AppLocale } from 'src/models/locale';
+import type { Terminology } from 'src/models/novel';
+import { LocalizedError } from 'src/utils/localized-error';
+import { requireValidKeywords, resolveBookSync } from './chapter-scope-helpers';
+import { entityIssueError } from './entity-tool-feedback';
+import { searchRelatedMemoriesHybrid } from './memory-helper';
+import { bookToolContext, fuzzyMatches } from './tool-feedback';
+import type { ToolDefinition } from './types';
+
+/**
+ * 术语工具。校验、查找、筛选与写入都在基底（agent-base/entities），与外部 Agent 的
+ * upsert_terms / list_terms / delete_terms 共用；这里只解析参数、上报操作（供撤销）
+ * 并把结果写成工具 JSON。
+ */
 
 /** 回退搜索最大返回条目数，避免 token 膨胀 */
 const MAX_FALLBACK_RESULTS = 10;
 
-/** 保存后的语言槽由事务生成，响应读取持久化后的对象。 */
-function savedTerm(bookId: string, id: string): Terminology {
-  const term = useBooksStore()
-    .getBookById(bookId)
-    ?.terminologies?.find((value) => value.id === id);
-  if (!term) throw new LocalizedError('TERM_WRITE_REJECTED', 'aiEntityFeedback.termWriteRejected');
-  return term;
-}
-
-/**
- * 构造 list_terms 工具的统一响应体（含分章/全量标记）
- */
-function buildListTermsResponse(
-  terms: Terminology[],
-  book: Novel,
-  chapter_id: string | undefined,
-  all_chapters: boolean,
-  language: AppLocale,
-) {
+/** 术语在工具结果里的写法（译名取执行语言） */
+function serializeTerm(term: Terminology, language: AppLocale) {
+  const view = describeTerm(term, language);
   return {
-    success: true,
-    terms: terms.map((term) => ({
-      id: term.id,
-      name: term.name,
-      translation: getNameTranslation(term, language)?.translation ?? '',
-      description: term.description,
-    })),
-    total: terms.length,
-    all_terms_count: book.terminologies?.length || 0,
-    ...(chapter_id ? { chapter_id } : {}),
-    ...(all_chapters ? { all_chapters: true } : {}),
+    id: view.id,
+    name: view.name,
+    translation: view.translation,
+    description: view.description,
   };
 }
 
@@ -79,50 +60,25 @@ export const terminologyTools: ToolDefinition[] = [
     }),
     handler: async (args, context) => {
       const { bookId, onAction, language } = bookToolContext(context);
-      const { name, translation, description } = args as {
-        name: string;
-        translation: string;
-        description?: string;
-      };
-      if (!name?.trim() || !translation?.trim()) {
-        throw new LocalizedError(
-          'TERM_FIELDS_REQUIRED',
-          'aiEntityFeedback.termNameAndTranslation',
-          {},
-        );
-      }
-
-      const created = await TerminologyService.addTerminology(
+      const result = await writeEntity(
+        'term',
         bookId,
-        {
-          name: name.trim(),
-          translation: translation.trim(),
-          ...(description !== undefined ? { description } : {}),
-        },
         language,
+        {
+          input: { name: args.name, translation: args.translation, description: args.description },
+        },
+        { mode: 'create', emptyTranslation: 'clear' },
       );
-
-      const term = savedTerm(bookId, created.id);
+      if (!result.ok) throw entityIssueError('term', result.issue, undefined);
+      const term = result.entity;
 
       // 通过 onAction 回调传递操作信息，统一由 handleActionInfoToast 处理 toast
-      // 不再直接调用 showToolToast，避免重复显示 toast
-      if (onAction) {
-        onAction({
-          type: 'create',
-          entity: 'term',
-          data: term,
-        });
-      }
+      onAction?.({ type: 'create', entity: 'term', data: term });
 
       return JSON.stringify({
         success: true,
         message: translateText(AGENT_LOCALE, 'aiEntityFeedback.termCreated'),
-        term: {
-          id: term.id,
-          name: term.name,
-          translation: getNameTranslation(term, language)?.translation ?? '',
-          description: term.description,
-        },
+        term: serializeTerm(term, language),
       });
     },
   },
@@ -153,30 +109,19 @@ export const terminologyTools: ToolDefinition[] = [
 
       const book = resolveBookSync(bookId);
 
-      const term = book.terminologies?.find((t) => t.name === name);
+      const allTerms = book.terminologies ?? [];
+      const found = findEntity(allTerms, { name });
+      if (found.status === 'ambiguous') throw entityIssueError('term', 'NAME_AMBIGUOUS', undefined);
 
-      if (!term) {
-        // Fallback search
-        const keywordLower = name.toLowerCase();
-        const allTerms = book.terminologies || [];
-        const fallbackMatches = allTerms.filter((t) => {
-          if (t.name.toLowerCase().includes(keywordLower)) return true;
-          if (getNameTranslation(t, language)?.translation.toLowerCase().includes(keywordLower))
-            return true;
-          return false;
-        });
-
+      if (found.status !== 'found') {
+        // 精确匹配没有：给出名称、译名或说明里含有它的条目
+        const fallbackMatches = searchEntities('term', allTerms, [name], { language });
         if (fallbackMatches.length > 0) {
-          if (onAction) {
-            onAction({
-              type: 'read',
-              entity: 'term',
-              data: {
-                name,
-                tool_name: 'get_term (fallback search)',
-              },
-            });
-          }
+          onAction?.({
+            type: 'read',
+            entity: 'term',
+            data: { name, tool_name: 'get_term (fallback search)' },
+          });
 
           // 限制返回条目数，避免 token 膨胀
           const { items: limitedMatches, ...matchSummary } = fuzzyMatches(
@@ -184,15 +129,9 @@ export const terminologyTools: ToolDefinition[] = [
             MAX_FALLBACK_RESULTS,
             name,
           );
-
           return JSON.stringify({
             ...matchSummary,
-            terms: limitedMatches.map((t) => ({
-              id: t.id,
-              name: t.name,
-              translation: getNameTranslation(t, language)?.translation ?? '',
-              description: t.description,
-            })),
+            terms: limitedMatches.map((t) => serializeTerm(t, language)),
           });
         }
 
@@ -202,6 +141,7 @@ export const terminologyTools: ToolDefinition[] = [
           message: translateText(AGENT_LOCALE, 'aiEntityFeedback.termNoMatch', { name }),
         });
       }
+      const term = found.entity;
 
       // 报告读取操作
       if (onAction) {
@@ -234,12 +174,7 @@ export const terminologyTools: ToolDefinition[] = [
 
       return JSON.stringify({
         success: true,
-        term: {
-          id: term.id,
-          name: term.name,
-          translation: getNameTranslation(term, language)?.translation ?? '',
-          description: term.description,
-        },
+        term: serializeTerm(term, language),
         ...(include_memory && relatedMemories.length > 0
           ? { related_memories: relatedMemories }
           : {}),
@@ -267,68 +202,32 @@ export const terminologyTools: ToolDefinition[] = [
     }),
     handler: async (args, context) => {
       const { bookId, onAction, language } = bookToolContext(context);
-      const { term_id, translation, description } = args as {
-        term_id: string;
-        translation?: string;
-        description?: string;
-      };
-      if (!term_id) {
-        throw new LocalizedError('TERM_ID_REQUIRED', 'aiEntityFeedback.termIdRequired', {});
-      }
+      const termId = args.term_id as string | undefined;
+      if (!termId) throw entityIssueError('term', 'TARGET_REQUIRED', undefined);
 
-      if (translation !== undefined && translation !== '' && !translation.trim()) {
-        throw new LocalizedError(
-          'TERM_TRANSLATION_REQUIRED',
-          'aiEntityFeedback.termTranslationRequired',
-          {},
-        );
-      }
-
-      // 在更新前获取原始数据，用于 revert
-      const booksStore = useBooksStore();
-      const book = booksStore.getBookById(bookId);
-      const previousTerm = book?.terminologies?.find((t) => t.id === term_id);
-      const previousData = previousTerm ? cloneDeep(previousTerm) : undefined;
-
-      const updates: {
-        translation?: string;
-        description?: string;
-      } = {};
-
-      if (translation !== undefined) {
-        updates.translation = translation.trim();
-      }
-      if (description !== undefined) {
-        updates.description = description;
-      }
-
-      const changed = await TerminologyService.updateTerminology(
+      // 空字符串的译名表示清除执行语言下的译名
+      const result = await writeEntity(
+        'term',
         bookId,
-        term_id,
-        updates,
         language,
+        { id: termId, input: { translation: args.translation, description: args.description } },
+        { mode: 'update', emptyTranslation: 'clear' },
       );
+      if (!result.ok) throw entityIssueError('term', result.issue, termId);
+      const term = result.entity;
 
-      const term = savedTerm(bookId, changed.id);
-
-      if (onAction) {
-        onAction({
-          type: 'update',
-          entity: 'term',
-          data: term,
-          ...(previousData !== undefined ? { previousData } : {}),
-        });
-      }
+      // previousData 是改之前的副本，用于 revert
+      onAction?.({
+        type: 'update',
+        entity: 'term',
+        data: term,
+        ...(result.previous ? { previousData: result.previous } : {}),
+      });
 
       return JSON.stringify({
         success: true,
         message: translateText(AGENT_LOCALE, 'aiEntityFeedback.termUpdated'),
-        term: {
-          id: term.id,
-          name: term.name,
-          translation: getNameTranslation(term, language)?.translation ?? '',
-          description: term.description,
-        },
+        term: serializeTerm(term, language),
       });
     },
   },
@@ -345,29 +244,19 @@ export const terminologyTools: ToolDefinition[] = [
     }),
     handler: async (args, context) => {
       const { bookId, onAction } = bookToolContext(context);
-      const { term_id } = args as {
-        term_id: string;
-      };
-      if (!term_id) {
-        throw new LocalizedError('TERM_ID_REQUIRED', 'aiEntityFeedback.termIdRequired', {});
-      }
+      const termId = args.term_id as string | undefined;
+      if (!termId) throw entityIssueError('term', 'TARGET_REQUIRED', undefined);
 
-      // 在删除前获取术语信息，以便在 toast 中显示详细信息和 revert
-      const booksStore = useBooksStore();
-      const book = booksStore.getBookById(bookId);
-      const term = book?.terminologies?.find((t) => t.id === term_id);
-      const previousData = term ? cloneDeep(term) : undefined;
+      const result = await deleteEntity('term', bookId, termId);
+      if (!result.ok) throw entityIssueError('term', result.issue, termId);
 
-      await TerminologyService.deleteTerminology(bookId, term_id);
-
-      if (onAction) {
-        onAction({
-          type: 'delete',
-          entity: 'term',
-          data: term ? { id: term_id, name: term.name } : { id: term_id },
-          ...(previousData !== undefined ? { previousData } : {}),
-        });
-      }
+      // previousData 是删之前的副本，用于在 toast 中显示详细信息和 revert
+      onAction?.({
+        type: 'delete',
+        entity: 'term',
+        data: { id: termId, name: result.previous.name },
+        previousData: result.previous,
+      });
 
       return JSON.stringify({
         success: true,
@@ -419,20 +308,24 @@ export const terminologyTools: ToolDefinition[] = [
         });
       }
 
-      let terms: Terminology[] = book.terminologies || [];
-
-      // 如果 all_chapters 为 false 且提供了 chapter_id，按章节文本过滤
-      if (!all_chapters && chapter_id) {
-        terms = await filterEntitiesForChapter(book, chapter_id, terms, findUniqueTermsInText);
-      }
+      // all_chapters 为 false 且提供了 chapter_id 时，只留在该章原文里出现的术语
+      let terms =
+        !all_chapters && chapter_id
+          ? await entitiesInChapter('term', book, chapter_id)
+          : (book.terminologies ?? []);
 
       if (limit && limit > 0) {
         terms = terms.slice(0, limit);
       }
 
-      return JSON.stringify(
-        buildListTermsResponse(terms, book, chapter_id, all_chapters, language),
-      );
+      return JSON.stringify({
+        success: true,
+        terms: terms.map((term) => serializeTerm(term, language)),
+        total: terms.length,
+        all_terms_count: book.terminologies?.length || 0,
+        ...(chapter_id ? { chapter_id } : {}),
+        ...(all_chapters ? { all_chapters: true } : {}),
+      });
     },
   },
   {
@@ -494,17 +387,13 @@ export const terminologyTools: ToolDefinition[] = [
         });
       }
 
-      // 名称或译名匹配任一关键词即可（OR 逻辑）；translation_only 时只看译名。
-      // 匹配规则与外部 Agent 的工具共用 matchByKeywords。
-      const filteredTerms = matchByKeywords(
-        book.terminologies || [],
-        (term) => {
-          const translation = getNameTranslation(term, language)?.translation ?? '';
-          return translation_only ? [translation] : [term.name, translation];
-        },
-        validKeywords,
-        { fuzzy },
-      );
+      // 名称、译名或说明匹配任一关键词即可（OR 逻辑）；translation_only 时只看译名。
+      // 匹配规则在基底，与外部 Agent 的 list_terms 共用。
+      const filteredTerms = searchEntities('term', book.terminologies ?? [], validKeywords, {
+        language,
+        fuzzy,
+        translationOnly: translation_only,
+      });
 
       // 搜索相关记忆
       let relatedMemories: Array<{ id: string; summary: string }> = [];
@@ -524,12 +413,7 @@ export const terminologyTools: ToolDefinition[] = [
 
       return JSON.stringify({
         success: true,
-        terms: filteredTerms.map((term: Terminology) => ({
-          id: term.id,
-          name: term.name,
-          translation: getNameTranslation(term, language)?.translation ?? '',
-          description: term.description,
-        })),
+        terms: filteredTerms.map((term) => serializeTerm(term, language)),
         count: filteredTerms.length,
         ...(include_memory && relatedMemories.length > 0
           ? { related_memories: relatedMemories }
