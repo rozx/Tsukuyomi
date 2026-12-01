@@ -51,12 +51,14 @@ pages/components (UI) → composables (逻辑复用) → stores (Pinia 状态) �
 - **services/agent-mcp/** — 外部 Agent（MCP）的工具、指南与通道
 - **models/** — 数据模型: `novel.ts` (Novel/Volume/Chapter/Paragraph/Translation/ScoreBreakdown), `memory.ts` (Memory + 可选 embedding/embeddingModel), `settings.ts` (含 MemoryInjectionSettings), `sync.ts`
 
-## Agent 基底规则（站内工具与 MCP 工具共用一套逻辑）
+## Agent 基底规则（基底是所有工具的标准）
 
-**强制规则**: 站内 Agent 的工具与任务（`services/ai/tools`、`services/ai/tasks`）和外部 Agent 的工具（`services/agent-mcp`）需要的同一件事，逻辑只写一次，放在 **`src/services/agent-base/`**。两边都是薄适配层：只做参数解析、把结果呈现成各自的格式（站内是提示词文字与工具 JSON，外部是 MCP 响应），以及各自保留的默认值。
+**强制规则**: **`src/services/agent-base/`** 是所有 Agent 工具的标准——不论一个工具两边都有，还是只有站内或只有外部才有，它的逻辑都写在基底里。工具文件（`services/ai/tools`、`services/agent-mcp/tools`）是薄适配层，只做四件事：解析参数、给出各自的默认值与上限、把结果呈现成各自的格式与提示语（站内是工具 JSON 与提示词文字，外部是 MCP 响应）、以及通道自身的机制（站内的 `onAction` / 撤销数据与任务阶段限制，外部的工具规格与权限）。查找、校验、业务判断、调用数据服务或 store、写入，一律是基底里按「做什么」命名的函数（如 `planInstructionsUpdate`、`validateTranslationSubmission`），返回结构化的数据与结果代码，不含提示语。
+
+- **适配层不直接碰数据**（ESLint 强制，静态与动态导入都查）：两个工具目录里的文件不得导入 `src/stores/**`，也不得导入 `src/services/**` 里基底、自己通道（`services/ai` / `services/agent-mcp`）与 `services/localization`（按语言取译文这类纯模型读取）以外的模块；只导入类型不受限。不要用 eslint-disable 绕开，缺什么就在基底里加
 
 - **依赖方向**（ESLint `no-restricted-imports` 强制）：`agent-mcp` 不得导入 `services/ai`；`services/ai` 不得导入 `agent-mcp`；`agent-base` 不得导入 `agent-mcp`、`services/ai/tools`、`services/ai/tasks`（只可用 `services/ai` 的 `types` 与 `constants`）
-- **新增或修改能力**：先在基底加（或改）函数并写测试，再让两边调用；不要在一边实现后让另一边去导入它，也不要两边各写一份
+- **新增或修改工具**：先在基底加（或改）函数并写测试，再写适配层；只有一边需要的工具也一样。不要在一边实现后让另一边去导入它，也不要两边各写一份
 - **基底里已有的模块**：`entities`（术语、角色的校验、查找与写入）、`memories`（记忆的列出、搜索与写入）、`translation-submission`（提交译文的校验）、`translation-checks`（提交后的机械校验）、`paragraph-search` / `paragraph-scan`（段落搜索与词频）、`translation-replace`（译文批量替换）、`book-info` / `chapter-progress` / `chapter-search`（书籍信息、章节进度、章节语义搜索）、`special-instructions`、`translation-edit`（构造写入译文的修改）、`book-access`（按 ID 找章节、读正文、写入后刷新书库）、`tool-args`（读取文字、数字与分页参数）、`chunk-briefing` / `chunk-context` / `chunk-memories` / `chunk-formatter`（翻译块）、`tool-descriptions`（工具说明文字）
 - 两边确实需要不同的行为（默认值、上限、匹配方式）做成基底函数的选项，由适配层传入；不要为此再写一份实现
 - **翻译流程**：一块译文给哪些参考由 `chunk-briefing`（`collectChapterOpening` / `collectChunkBriefing`）和 `chunk-memories` 决定；提交后的机械校验是 `translation-checks` 的 `reviewChapterSubmission`

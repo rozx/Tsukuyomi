@@ -131,7 +131,7 @@ src/
 └── __tests__/     # 测试文件 (70+ 测试文件)
 ```
 
-**Agent 基底规则**: 站内 Agent 的工具与任务（`services/ai`）和外部 Agent 的工具（`services/agent-mcp`）共用的逻辑只写一次，放在 `services/agent-base`；两边只做参数解析与结果呈现，互不导入（ESLint 强制）。翻译规则、阶段清单、参考说明这类指南内容在 `agent-base/guide`。详见 CLAUDE.md「Agent 基底规则」。
+**Agent 基底规则**: `services/agent-base` 是所有 Agent 工具的标准：站内工具（`services/ai/tools`）与外部工具（`services/agent-mcp/tools`）的逻辑都写在基底，不论是否两边都有；工具文件只做参数解析、默认值、结果呈现与通道机制，不直接使用数据服务与 store，两边互不导入（ESLint 强制）。翻译规则、阶段清单、参考说明这类指南内容在 `agent-base/guide`。详见 CLAUDE.md「Agent 基底规则」。
 
 **核心 Services**: `book-service`, `chapter-service`, `chapter-content-service`, `memory-service`, `memory-scoring`, `memory-evidence`, `embedding-service`, `embedding-queue`, `terminology-service`, `sync-data-service`
 
