@@ -2,7 +2,7 @@ import './setup';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Chapter, Novel, Volume } from 'src/models/novel';
 import { ChapterContentService } from 'src/services/chapter-content-service';
-import { moveChapters, planChapterMove } from 'src/services/library-structure/move-chapters';
+import { moveChapters, planChapterMove } from 'src/services/agent-base/move-chapters';
 import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';
 

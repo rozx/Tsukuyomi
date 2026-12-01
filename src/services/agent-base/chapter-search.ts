@@ -1,11 +1,10 @@
+import { isLocalEmbeddingAvailable } from './tool-availability';
 import type { AppLocale } from 'src/models/locale';
 import {
   ChapterEmbeddingService,
   type ChapterQueryMatch,
 } from 'src/services/chapter-embedding-service';
 import { EmbeddingService } from 'src/services/embedding-service';
-import { useSettingsStore } from 'src/stores/settings';
-import { isLocalEmbeddingEffectivelyEnabled } from 'src/utils/local-embedding';
 import { isMobileDevice } from 'src/utils/platform';
 
 /**
@@ -27,7 +26,7 @@ export type ChapterSearchAvailability =
 
 /** 现在能不能按语义找章节；不能时给出原因 */
 export function checkChapterSearchAvailability(): ChapterSearchAvailability {
-  if (!isLocalEmbeddingEffectivelyEnabled(useSettingsStore().settings.enableLocalEmbedding)) {
+  if (!isLocalEmbeddingAvailable()) {
     return { available: false, reason: isMobileDevice() ? 'mobile_device' : 'user_disabled' };
   }
   if (!EmbeddingService.isReady()) {

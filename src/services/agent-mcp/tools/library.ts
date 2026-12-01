@@ -1,4 +1,9 @@
-import type { MoveChaptersFailureCode } from 'src/services/library-structure/move-chapters';
+import { moveBookChapters } from 'src/services/agent-base/chapters';
+import {
+  moveChaptersParameters,
+  readMoveChaptersRequest,
+} from 'src/services/agent-base/move-chapters';
+import type { MoveChaptersFailureCode } from 'src/services/agent-base/move-chapters';
 import {
   countChaptersInVolumes,
   formatTitle,
@@ -14,9 +19,6 @@ import {
   describeBookOutline,
   listLibraryBooks,
   listRecentBooksWithProgress,
-  moveChaptersInBook,
-  moveChaptersParameters,
-  readMoveChaptersRequest,
   type ChapterDraft,
 } from 'src/services/agent-base/library';
 import { describeTool } from 'src/services/agent-base/tool-descriptions';
@@ -565,7 +567,7 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
     execute: async (args, ctx) => {
       const bookRes = resolveBookFromArgs(args, ctx);
       if (!bookRes.ok) return bookRes.error;
-      const result = await moveChaptersInBook(bookRes.book, readMoveChaptersRequest(args));
+      const result = await moveBookChapters(bookRes.book.id, readMoveChaptersRequest(args));
       if (!result.ok) {
         return agentMcpError(
           result.code,
@@ -573,7 +575,7 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
           result.id !== undefined ? { id: result.id } : undefined,
         );
       }
-      const { book } = result;
+      const book = result.book ?? bookRes.book;
       const titles = new Map(
         (book.volumes ?? []).flatMap((vol) =>
           (vol.chapters ?? []).map((ch) => [ch.id, titleOriginal(ch.title)] as const),

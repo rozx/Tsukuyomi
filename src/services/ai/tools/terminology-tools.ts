@@ -14,7 +14,7 @@ import type { Terminology } from 'src/models/novel';
 import { LocalizedError } from 'src/utils/localized-error';
 import { requireValidKeywords, resolveBookSync } from './chapter-scope-helpers';
 import { entityIssueError } from './entity-tool-feedback';
-import { searchRelatedMemoriesHybrid } from './memory-helper';
+import { findRelatedMemories } from 'src/services/agent-base/memories';
 import { bookToolContext, fuzzyMatches } from './tool-feedback';
 import type { ToolDefinition } from './types';
 
@@ -159,13 +159,7 @@ export const terminologyTools: ToolDefinition[] = [
       let relatedMemories: Array<{ id: string; summary: string }> = [];
       if (include_memory && bookId) {
         try {
-          relatedMemories = await searchRelatedMemoriesHybrid(
-            bookId,
-            [{ type: 'term', id: term.id }],
-            [name],
-            5,
-            language,
-          );
+          relatedMemories = await findRelatedMemories(bookId, [name], 5, language);
         } catch (error) {
           // 静默失败，不影响主要功能
           console.warn('Failed to search related memories:', error);
@@ -398,17 +392,7 @@ export const terminologyTools: ToolDefinition[] = [
       // 搜索相关记忆
       let relatedMemories: Array<{ id: string; summary: string }> = [];
       if (include_memory && bookId) {
-        const attachments = filteredTerms.map((term) => ({
-          type: 'term' as const,
-          id: term.id,
-        }));
-        relatedMemories = await searchRelatedMemoriesHybrid(
-          bookId,
-          attachments,
-          validKeywords,
-          5,
-          language,
-        );
+        relatedMemories = await findRelatedMemories(bookId, validKeywords, 5, language);
       }
 
       return JSON.stringify({

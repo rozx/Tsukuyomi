@@ -34,7 +34,7 @@ import {
 } from 'src/services/agent-base/translation-replace';
 import type { Translation, Chapter, Novel, Paragraph } from 'src/models/novel';
 import type { ToolDefinition, ToolHandler, ActionInfo, ToolContext } from './types';
-import { searchRelatedMemoriesHybrid } from './memory-helper';
+import { findRelatedMemories } from 'src/services/agent-base/memories';
 
 /**
  * 从段落文本中提取关键词（用于记忆搜索）
@@ -263,7 +263,7 @@ async function loadRelatedMemoriesFromFirstParagraph(
   }
   const keywords = extractKeywordsFromParagraph(firstParagraphText, 20);
   if (keywords.length === 0) return [];
-  return searchRelatedMemoriesHybrid(bookId, [], keywords, 5, language);
+  return findRelatedMemories(bookId, keywords, 5, language);
 }
 
 /**
@@ -1477,7 +1477,7 @@ async function lookupRelatedMemoriesForFind(params: {
   if (!include_memory || !bookId) return [];
   const searchKeywords: string[] = [...validKeywords, ...validTranslationKeywords];
   if (searchKeywords.length === 0) return [];
-  return searchRelatedMemoriesHybrid(bookId, [], searchKeywords, 5, language);
+  return findRelatedMemories(bookId, searchKeywords, 5, language);
 }
 
 /**

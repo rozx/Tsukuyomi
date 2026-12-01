@@ -4,7 +4,7 @@ import { terminologyTools } from 'src/services/ai/tools/terminology-tools';
 import { characterTools } from 'src/services/ai/tools/character-tools';
 import { bookTools } from 'src/services/ai/tools/book-tools';
 import { paragraphTools } from 'src/services/ai/tools/paragraph-tools';
-import * as MemoryHelperModule from 'src/services/ai/tools/memory-helper';
+import * as MemoriesModule from 'src/services/agent-base/memories';
 import { MemoryService } from 'src/services/memory-service';
 // 使用 spyOn 替代 mock.module，避免全局污染 BookService 模块缓存
 import { BookService } from 'src/services/book-service';
@@ -14,11 +14,10 @@ import type { Novel } from 'src/models/novel';
 import * as AIModelsStore from 'src/stores/ai-models';
 import * as BooksStore from 'src/stores/books';
 
-// Mock searchRelatedMemoriesHybrid（局部使用，不在文件顶层全局 mock）
+// Mock 基底的 findRelatedMemories（局部使用，不在文件顶层全局 mock）
 const mockSearchRelatedMemoriesHybrid = mock(
   (
     _bookId: string,
-    _attachments: Array<{ type: string; id: string }>,
     _keywords: string[],
     _limit: number = 5,
   ): Promise<Array<{ id: string; summary: string }>> => {
@@ -70,11 +69,10 @@ describe('include_memory 参数测试', () => {
       searchRelatedMemoriesSpy.mockRestore();
     }
     const hybridMock =
-      mockSearchRelatedMemoriesHybrid as unknown as typeof MemoryHelperModule.searchRelatedMemoriesHybrid;
-    searchRelatedMemoriesSpy = spyOn(
-      MemoryHelperModule,
-      'searchRelatedMemoriesHybrid',
-    ).mockImplementation(hybridMock);
+      mockSearchRelatedMemoriesHybrid as unknown as typeof MemoriesModule.findRelatedMemories;
+    searchRelatedMemoriesSpy = spyOn(MemoriesModule, 'findRelatedMemories').mockImplementation(
+      hybridMock,
+    );
 
     // 使用 spyOn 拦截 BookService.getBookById（避免全局污染模块缓存）
     mockBookServiceGetBookById = spyOn(BookService, 'getBookById').mockResolvedValue(
@@ -149,13 +147,7 @@ describe('include_memory 参数测试', () => {
       expect(parsed.success).toBe(true);
       expect(parsed.term).toBeDefined();
       expect(parsed.related_memories).toEqual(mockMemories);
-      expect(mockSearchRelatedMemoriesHybrid).toHaveBeenCalledWith(
-        bookId,
-        [{ type: 'term', id: 'term-1' }],
-        ['テスト'],
-        5,
-        'zh-CN',
-      );
+      expect(mockSearchRelatedMemoriesHybrid).toHaveBeenCalledWith(bookId, ['テスト'], 5, 'zh-CN');
     });
 
     test('get_term: include_memory=false 时不应该搜索相关记忆', async () => {
@@ -205,13 +197,7 @@ describe('include_memory 参数测试', () => {
       expect(parsed.success).toBe(true);
       expect(parsed.terms).toBeDefined();
       expect(parsed.related_memories).toEqual(mockMemories);
-      expect(mockSearchRelatedMemoriesHybrid).toHaveBeenCalledWith(
-        bookId,
-        [{ type: 'term', id: 'term-1' }],
-        ['テスト'],
-        5,
-        'zh-CN',
-      );
+      expect(mockSearchRelatedMemoriesHybrid).toHaveBeenCalledWith(bookId, ['テスト'], 5, 'zh-CN');
     });
 
     test('search_terms_by_keywords: include_memory=false 时不应该搜索相关记忆', async () => {
@@ -277,7 +263,6 @@ describe('include_memory 参数测试', () => {
       expect(parsed.related_memories).toEqual(mockMemories);
       expect(mockSearchRelatedMemoriesHybrid).toHaveBeenCalledWith(
         bookId,
-        [{ type: 'character', id: 'char-1' }],
         ['テストキャラ'],
         5,
         'zh-CN',
@@ -314,13 +299,7 @@ describe('include_memory 参数测试', () => {
       expect(parsed.success).toBe(true);
       expect(parsed.characters).toBeDefined();
       expect(parsed.related_memories).toEqual(mockMemories);
-      expect(mockSearchRelatedMemoriesHybrid).toHaveBeenCalledWith(
-        bookId,
-        [{ type: 'character', id: 'char-1' }],
-        ['テスト'],
-        5,
-        'zh-CN',
-      );
+      expect(mockSearchRelatedMemoriesHybrid).toHaveBeenCalledWith(bookId, ['テスト'], 5, 'zh-CN');
     });
   });
 
@@ -358,7 +337,6 @@ describe('include_memory 参数测试', () => {
       expect(parsed.related_memories).toEqual(mockMemories);
       expect(mockSearchRelatedMemoriesHybrid).toHaveBeenCalledWith(
         bookId,
-        [{ type: 'book', id: bookId }],
         ['Test Book', 'Test Author'],
         5,
         'zh-CN',
@@ -488,13 +466,7 @@ describe('include_memory 参数测试', () => {
       expect(parsed.success).toBe(true);
       expect(parsed.paragraphs).toBeDefined();
       expect(parsed.related_memories).toEqual(mockMemories);
-      expect(mockSearchRelatedMemoriesHybrid).toHaveBeenCalledWith(
-        bookId,
-        [],
-        ['テスト'],
-        5,
-        'zh-CN',
-      );
+      expect(mockSearchRelatedMemoriesHybrid).toHaveBeenCalledWith(bookId, ['テスト'], 5, 'zh-CN');
     });
   });
 

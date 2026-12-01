@@ -1,3 +1,4 @@
+import { isLocalEmbeddingAvailable } from './tool-availability';
 import type { AppLocale } from 'src/models/locale';
 import { agentText } from 'src/i18n/translate';
 import { getNameTranslation } from 'src/services/localization/selection';
@@ -18,7 +19,6 @@ import { useSettingsStore } from 'src/stores/settings';
 import { splitTextForRecallQuery } from 'src/utils/embedding-text-segments';
 import type { RecallEntity } from 'src/services/memory-evidence';
 import { MEMORY_EMBEDDING_VERSION } from 'src/utils/memory-embedding-lookup';
-import { isLocalEmbeddingEffectivelyEnabled } from 'src/utils/local-embedding';
 
 /**
  * 翻译基底 · 一块原文带出哪些记忆。站内翻译的自动注入、界面上的预览、外部 Agent 的翻译块
@@ -117,8 +117,7 @@ async function computeChunkEmbeddings(chunkText: string): Promise<Float32Array[]
   try {
     const settings = useSettingsStore();
     enableSemantic =
-      isLocalEmbeddingEffectivelyEnabled(settings.settings.enableLocalEmbedding) &&
-      settings.settings.memoryInjection?.enableSemantic !== false;
+      isLocalEmbeddingAvailable() && settings.settings.memoryInjection?.enableSemantic !== false;
   } catch {
     enableSemantic = false;
   }

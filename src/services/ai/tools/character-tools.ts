@@ -17,7 +17,7 @@ import { LocalizedError } from 'src/utils/localized-error';
 import { requireValidKeywords, resolveBookSync } from './chapter-scope-helpers';
 import { characterEditContext, serializeCharacterForTool } from './character-tool-helpers';
 import { entityIssueError } from './entity-tool-feedback';
-import { searchRelatedMemoriesHybrid } from './memory-helper';
+import { findRelatedMemories } from 'src/services/agent-base/memories';
 import { bookToolContext, fuzzyMatches } from './tool-feedback';
 import { parseToolArgs, type ToolDefinition, type ToolContext } from './types';
 
@@ -203,13 +203,7 @@ export const characterTools: ToolDefinition[] = [
       let relatedMemories: Array<{ id: string; summary: string }> = [];
       if (include_memory && bookId) {
         const aliasKeywords = character.aliases?.map((alias) => alias.name) || [];
-        relatedMemories = await searchRelatedMemoriesHybrid(
-          bookId,
-          [{ type: 'character', id: character.id }],
-          [name, ...aliasKeywords],
-          5,
-          language,
-        );
+        relatedMemories = await findRelatedMemories(bookId, [name, ...aliasKeywords], 5, language);
       }
 
       return JSON.stringify({
@@ -404,17 +398,7 @@ export const characterTools: ToolDefinition[] = [
       // 搜索相关记忆
       let relatedMemories: Array<{ id: string; summary: string }> = [];
       if (include_memory && bookId) {
-        const attachments = filteredCharacters.map((char) => ({
-          type: 'character' as const,
-          id: char.id,
-        }));
-        relatedMemories = await searchRelatedMemoriesHybrid(
-          bookId,
-          attachments,
-          validKeywords,
-          5,
-          language,
-        );
+        relatedMemories = await findRelatedMemories(bookId, validKeywords, 5, language);
       }
 
       return JSON.stringify({

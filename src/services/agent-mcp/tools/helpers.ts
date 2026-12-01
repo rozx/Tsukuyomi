@@ -1,15 +1,9 @@
-import { getUiLocale } from 'src/services/agent-base/app-context';
 import { findChapterInBook, getLibraryBook } from 'src/services/agent-base/book-access';
-import { translateText } from 'src/i18n/translate';
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, CharacterSetting, Novel, Terminology } from 'src/models/novel';
 import { describeCharacter, describeTerm } from 'src/services/agent-base/entities';
 import { titleOriginal } from 'src/services/localization/title-edit';
 import { agentMcpError, type AgentMcpExecutionContext, type AgentMcpToolError } from '../types';
-
-export function resolveDefaultVolumeTitle(): string {
-  return translateText(getUiLocale(), 'aiImportErrors.defaultVolume');
-}
 
 export function describeChapters(book: Novel, include: (chapter: Chapter) => boolean) {
   return (book.volumes ?? []).flatMap((volume) =>

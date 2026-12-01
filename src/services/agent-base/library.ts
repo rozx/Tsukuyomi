@@ -3,12 +3,6 @@ import { translateText } from 'src/i18n/translate';
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, Novel, Paragraph, Volume } from 'src/models/novel';
 import { ChapterService } from 'src/services/chapter-service';
-import {
-  moveChapters,
-  type MoveChaptersFailure,
-  type MoveChaptersPlan,
-  type MoveChaptersRequest,
-} from 'src/services/library-structure/move-chapters';
 import { titleOriginal } from 'src/services/localization/title-edit';
 import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';
@@ -26,13 +20,6 @@ import {
  * 基底 · 书库：列出与描述书籍、建书（可带章节）、往书里加章节、删书、移动章节，
  * 以及把正文转成段落、建卷这类写入书库前的准备。工具只解析参数、把这里的结果写成各自的响应。
  */
-
-// 移动章节的参数定义与读取在站内与外部的同名工具里相同，实现在 library-structure/move-chapters；
-// 工具经由基底取用
-export {
-  moveChaptersParameters,
-  readMoveChaptersRequest,
-} from 'src/services/library-structure/move-chapters';
 
 /**
  * 把章节正文转成段落。与站内导入用同一个转换（ChapterService.convertContentToParagraphs）：
@@ -347,29 +334,5 @@ export async function describeBookOutline(
     listedChapterIds: new Set(truncated ? ids.slice(0, options.limit) : ids),
     truncated,
     progress: options.includeStats ? progress : null,
-  };
-}
-
-export type MoveChaptersInBookResult =
-  | MoveChaptersFailure
-  /** book 是移动之后书库里的这本书 */
-  | (Pick<MoveChaptersPlan, 'ok' | 'targetVolumeId' | 'createdVolume' | 'moved' | 'unchanged'> & {
-      book: Novel;
-    });
-
-/** 移动章节（调整卷内顺序，或移到另一卷、新建的卷），带回各章的新位置与移动之后的书 */
-export async function moveChaptersInBook(
-  book: Novel,
-  request: MoveChaptersRequest,
-): Promise<MoveChaptersInBookResult> {
-  const result = await moveChapters(book.id, request);
-  if (!result.ok) return result;
-  return {
-    ok: true,
-    targetVolumeId: result.targetVolumeId,
-    createdVolume: result.createdVolume,
-    moved: result.moved,
-    unchanged: result.unchanged,
-    book: useBooksStore().getBookById(book.id) ?? book,
   };
 }

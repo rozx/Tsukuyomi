@@ -1,3 +1,4 @@
+import { isLocalEmbeddingAvailable } from './tool-availability';
 import { APP_VERSION } from 'src/constants/version';
 import type { AppLocale } from 'src/models/locale';
 import type { Novel, Paragraph } from 'src/models/novel';
@@ -6,7 +7,6 @@ import { titleOriginal } from 'src/services/localization/title-edit';
 import { useBooksStore } from 'src/stores/books';
 import { useContextStore } from 'src/stores/context';
 import { useSettingsStore } from 'src/stores/settings';
-import { isLocalEmbeddingEffectivelyEnabled } from 'src/utils/local-embedding';
 import { isElectron } from 'src/utils/platform';
 import { findChapterInBook, loadChapterParagraphs } from './book-access';
 
@@ -223,8 +223,6 @@ export async function readAppContext(options: {
     isElectron: isElectron(),
     booksLoaded: booksStore.isLoaded,
     bookCount: booksStore.books.length,
-    localEmbeddingEnabled: isLocalEmbeddingEffectivelyEnabled(
-      settingsStore.settings.enableLocalEmbedding,
-    ),
+    localEmbeddingEnabled: isLocalEmbeddingAvailable(),
   };
 }

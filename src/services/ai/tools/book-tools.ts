@@ -1,3 +1,7 @@
+import {
+  moveChaptersParameters,
+  readMoveChaptersRequest,
+} from 'src/services/agent-base/move-chapters';
 import { parseLimit, parseNonNegativeInt } from 'src/services/agent-base/tool-args';
 import type { MessageKey } from 'src/i18n/types';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
@@ -23,10 +27,8 @@ import {
   findAdjacentChapter,
   listBookChapters,
   moveBookChapters,
-  moveChaptersParameters,
   pickVolumes,
   readChapterPage,
-  readMoveChaptersRequest,
   type ChapterPage,
   type ChapterStats,
 } from 'src/services/agent-base/chapters';
@@ -41,8 +43,8 @@ import { titleOriginal } from 'src/services/localization/title-edit';
 import { findChapterById, getChapterDisplayTitle } from 'src/utils/novel-utils';
 import { parseToolArgs, type ToolDefinition, type ToolContext } from './types';
 import type { Chapter, Novel, Paragraph, Volume } from 'src/models/novel';
-import { searchRelatedMemoriesHybrid } from './memory-helper';
-import type { MoveChaptersFailure } from 'src/services/library-structure/move-chapters';
+import { findRelatedMemories } from 'src/services/agent-base/memories';
+import type { MoveChaptersFailure } from 'src/services/agent-base/move-chapters';
 
 /**
  * 统一的 bookId 校验 + 加载：若缺失返回 error JSON，否则返回 book。
@@ -106,13 +108,7 @@ async function fetchChapterRelatedMemories(
 ): Promise<Array<{ id: string; summary: string }>> {
   if (!includeMemory || !bookId) return [];
   const original = titleOriginal(chapter.title);
-  return searchRelatedMemoriesHybrid(
-    bookId,
-    [{ type: 'chapter', id: chapter.id }],
-    original ? [original] : [],
-    5,
-    language,
-  );
+  return findRelatedMemories(bookId, original ? [original] : [], 5, language);
 }
 
 function summarizeVolumeForBookInfo(
@@ -210,7 +206,7 @@ async function maybeFetchBookRelatedMemories(
   const keywords: string[] = [];
   if (book.title) keywords.push(book.title);
   if (book.author) keywords.push(book.author);
-  return searchRelatedMemoriesHybrid(bookId, [{ type: 'book', id: bookId }], keywords, 5, language);
+  return findRelatedMemories(bookId, keywords, 5, language);
 }
 
 /**

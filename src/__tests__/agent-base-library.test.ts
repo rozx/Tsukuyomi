@@ -11,7 +11,6 @@ import {
   linesToParagraphs,
   listLibraryBooks,
   listRecentBooksWithProgress,
-  moveChaptersInBook,
   textToParagraphs,
 } from 'src/services/agent-base/library';
 import { ChapterContentService } from 'src/services/chapter-content-service';
@@ -386,40 +385,6 @@ describe('基底 · 书库（列出与描述书籍、建书、加章节、删书
       expect(
         listed(await describeBookOutline(allDone, 'zh-CN', { ...base, fromFirstUnfinished: true })),
       ).toEqual([]);
-    });
-  });
-
-  describe('移动章节', () => {
-    it('移动后带回书库里最新的书；失败时带回原因', async () => {
-      const book = await createBook({
-        chapters: [
-          { title: '第一章', text: '一' },
-          { title: '第二章', text: '二' },
-        ],
-      });
-      const [first, second] = book.volumes![0]!.chapters!;
-      const moved = await moveChaptersInBook(book, {
-        chapterIds: [second!.id],
-        beforeChapterId: first!.id,
-      });
-      expect(moved.ok).toBe(true);
-      if (!moved.ok) return;
-      expect(moved.unchanged).toBe(false);
-      expect(moved.moved).toEqual([
-        {
-          chapterId: second!.id,
-          fromVolumeId: book.volumes![0]!.id,
-          toVolumeId: book.volumes![0]!.id,
-          index: 0,
-        },
-      ]);
-      expect(moved.book.volumes![0]!.chapters!.map((ch) => ch.id)).toEqual([second!.id, first!.id]);
-
-      expect(await moveChaptersInBook(moved.book, { chapterIds: ['nope'] })).toEqual({
-        ok: false,
-        code: 'CHAPTER_NOT_FOUND',
-        id: 'nope',
-      });
     });
   });
 });

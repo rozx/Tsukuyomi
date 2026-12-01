@@ -89,7 +89,8 @@ export async function restoreDeletedEntity(
 }
 
 export type EntityRevertResult =
-  { ok: true } | { ok: false; reason: 'BOOK_MISSING' | 'ENTITY_DELETED' };
+  | { ok: true }
+  | { ok: false; reason: 'BOOK_MISSING' | 'ENTITY_DELETED' };
 
 /**
  * 撤销一次单语言更新：对比那次操作前后的内容，只把它改过的字段与该语言的译名改回去；

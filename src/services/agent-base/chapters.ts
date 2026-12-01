@@ -3,12 +3,10 @@ import type { Chapter, Novel, Paragraph, Volume } from 'src/models/novel';
 import { ChapterService } from 'src/services/chapter-service';
 import {
   moveChapters as moveChaptersInLibrary,
-  moveChaptersParameters,
-  readMoveChaptersRequest,
   type MoveChaptersFailure,
   type MoveChaptersPlan,
   type MoveChaptersRequest,
-} from 'src/services/library-structure/move-chapters';
+} from 'src/services/agent-base/move-chapters';
 import { getLibraryBook, loadChapterParagraphs } from './book-access';
 import { countChapterProgress } from './chapter-progress';
 
@@ -126,6 +124,3 @@ export async function moveBookChapters(
   const result = await moveChaptersInLibrary(bookId, request);
   return result.ok ? { ...result, book: getLibraryBook(bookId) } : result;
 }
-
-/** move_chapters 工具的参数定义与读法：站内与外部的同名工具参数相同，共用一份 */
-export { moveChaptersParameters, readMoveChaptersRequest };
