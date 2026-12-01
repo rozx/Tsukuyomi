@@ -1,4 +1,3 @@
-import { buildTranslationEdit } from 'src/services/agent-base/translation-edit';
 import { updateChapterTitle } from 'src/services/agent-base/book-info';
 import { countChapterProgress } from 'src/services/agent-base/chapter-progress';
 import { selectChapterParagraphs } from 'src/services/agent-base/chapters';
@@ -27,10 +26,9 @@ import {
   buildChapterSemanticQuery,
   selectRelevantMemoriesForChunk,
 } from 'src/services/agent-base/chunk-memories';
-import {
-  validateTranslationSubmission,
-  type SubmissionFailure,
-  type SubmissionValidationResult,
+import type {
+  SubmissionFailure,
+  SubmissionValidationResult,
 } from 'src/services/agent-base/translation-submission';
 import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';
 import { titleOriginal } from 'src/services/localization/title-edit';
@@ -50,7 +48,6 @@ import {
   type PreviousChapterTail,
 } from 'src/services/agent-base/chunk-context';
 import type { RepeatedPassage } from 'src/services/agent-base/repeated-passages';
-import { reviewChapterSubmission } from 'src/services/agent-base/translation-checks';
 import type { TranslationStyleHints } from 'src/services/agent-base/translation-style';
 import { buildExternalTranslationModelId } from 'src/utils/translation-model-label';
 import {
@@ -73,7 +70,7 @@ import {
   readTrimmedString,
 } from 'src/services/agent-base/tool-args';
 import { loadChapterParagraphs } from 'src/services/agent-base/book-access';
-import { saveParagraphTranslations } from 'src/services/agent-base/translation-write';
+import { submitChapterTranslations } from 'src/services/agent-base/translation-write';
 
 /**
  * 一块默认最多多少段。字符预算（书籍的分块大小）是按站内翻译定的，短段落多的章节一块能有
@@ -112,24 +109,6 @@ interface FailedBatchItem {
   paragraph_id: string;
   error_code: string;
   error: string;
-}
-
-async function persistChapterTitleTranslation(
-  bookId: string,
-  chapter: Chapter,
-  targetLanguage: AppLocale,
-  titleTranslation: string,
-  externalModelId: string,
-  keepChapterLoaded: boolean,
-): Promise<void> {
-  // 标题的写入在基底（agent-base/book-info），与站内的 update_chapter_title 共用
-  await updateChapterTitle(
-    bookId,
-    chapter,
-    targetLanguage,
-    { translation: titleTranslation },
-    { aiModelId: externalModelId, expectedBookLanguage: targetLanguage, keepChapterLoaded },
-  );
 }
 
 function getChapterTitleTranslation(chapter: Chapter, language: AppLocale): string {
@@ -772,75 +751,34 @@ async function executeSubmitTranslations(
     typeof args.model_label === 'string' ? args.model_label : undefined,
   );
 
-  const allParagraphs = await loadChapterParagraphs(chapter);
+  // 校验、写入、写入后的机械校验与标题的先后都在基底（agent-base/translation-write）。
   // 这个工具只用两边共有的校验（条目写法、段落 ID、批内重复）加原文前缀；
-  // 丢引号、长度这些站内才拦截或提醒的规则不打开，机械校验在写入后只作为警告返回
-  const validation = validateTranslationSubmission(allParagraphs, args.paragraphs, {
+  // 丢引号、长度这些站内才拦截或提醒的规则不打开，机械校验只作为警告返回
+  const submission = await submitChapterTranslations(
+    book,
+    chapter,
     targetLanguage,
-    prefixValidation: book.enableOriginalTextValidation === true,
-  });
-  const failedItems = validation.failed.map(describeSubmissionFailure);
-  const warnings = describeSubmissionWarnings(validation);
-  const edits = validation.accepted.map((item) =>
-    // 构造写入与批量替换译文共用基底的 buildTranslationEdit
-    buildTranslationEdit(item.paragraph, item.text, {
+    args.paragraphs,
+    {
+      validation: { prefixValidation: book.enableOriginalTextValidation === true },
       mode: writeMode,
-      language: targetLanguage,
       modelId: externalModelId,
-    }),
+      titleTranslation: readTrimmedString(args.chapter_title_translation),
+      expectedBookLanguage: targetLanguage,
+    },
   );
-
-  let updatedParagraphs = allParagraphs;
-  if (edits.length > 0) {
-    // 落盘与刷新书库在基底（agent-base/translation-write）
-    updatedParagraphs = await saveParagraphTranslations(
-      book.id,
-      chapter.id,
-      targetLanguage,
-      edits,
-      { expectedBookLanguage: targetLanguage },
-    );
-    // 写入之后做机械校验（与站内 add_translation_batch 共用），结果作为警告返回
-    warnings.push(
-      ...(await reviewChapterSubmission({
-        book,
-        chapter,
-        chapterParagraphs: updatedParagraphs,
-        batch: validation.accepted.map((item) => ({
-          id: item.paragraph.id,
-          original: item.paragraph.text,
-          translation: item.text,
-        })),
-        language: targetLanguage,
-      })),
-    );
-  }
-
-  let chapterTitleUpdated = false;
-  const titleTranslation = readTrimmedString(args.chapter_title_translation);
-  if (titleTranslation) {
-    await persistChapterTitleTranslation(
-      book.id,
-      chapter,
-      targetLanguage,
-      titleTranslation,
-      externalModelId,
-      true,
-    );
-    chapterTitleUpdated = true;
-  }
-
-  const progress = countChapterProgress(updatedParagraphs, targetLanguage);
+  const { validation, progress } = submission;
+  const failedItems = validation.failed.map(describeSubmissionFailure);
   const result = {
     book_id: book.id,
     chapter_id: chapter.id,
     target_language: targetLanguage,
     write_mode: writeMode,
     model_id: externalModelId,
-    saved_count: edits.length,
+    saved_count: submission.savedCount,
     failed_items: failedItems,
-    warnings,
-    chapter_title_updated: chapterTitleUpdated,
+    warnings: [...describeSubmissionWarnings(validation), ...submission.reviewNotes],
+    chapter_title_updated: submission.titleUpdated,
     chapter_total_count: progress.total,
     chapter_translated_count: progress.translated,
     remaining_untranslated_count: progress.remainingUntranslated,

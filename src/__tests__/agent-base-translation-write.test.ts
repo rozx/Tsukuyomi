@@ -2,9 +2,12 @@ import './setup';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Novel, Paragraph } from 'src/models/novel';
 import { buildTranslationEdit } from 'src/services/agent-base/translation-edit';
-import { saveParagraphTranslations } from 'src/services/agent-base/translation-write';
+import {
+  saveParagraphTranslations,
+  submitChapterTranslations,
+} from 'src/services/agent-base/translation-write';
 import { ChapterContentService } from 'src/services/chapter-content-service';
-import { getLanguageTranslation } from 'src/services/localization/selection';
+import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';
 import { useBooksStore } from 'src/stores/books';
 
 /**
@@ -96,5 +99,132 @@ describe('基底 · 写入段落译文', () => {
       { expectedBookLanguage: 'zh-CN' },
     );
     expect(getLanguageTranslation(updated[0]!, 'zh-CN')?.translation).toBe('第一段');
+  });
+});
+
+describe('基底 · 提交一批译文（校验 → 写入 → 机械校验 → 标题）', () => {
+  beforeEach(async () => {
+    await useBooksStore().addBook(testBook());
+  });
+
+  const libraryChapter = () => useBooksStore().getBookById(BOOK_ID)!.volumes![0]!.chapters![0]!;
+  const submit = (
+    items: unknown[],
+    options: Partial<Parameters<typeof submitChapterTranslations>[4]> = {},
+  ) =>
+    submitChapterTranslations(
+      useBooksStore().getBookById(BOOK_ID)!,
+      libraryChapter(),
+      'zh-CN',
+      items,
+      {
+        validation: {},
+        mode: 'append',
+        modelId: 'external:test',
+        ...options,
+      },
+    );
+
+  it('通过校验的条目写入，没通过的只在校验结果里；带回写入后的段落与进度', async () => {
+    const result = await submit([
+      { paragraph_id: 'p0', translated_text: '第一段' },
+      { paragraph_id: 'nope-nope', translated_text: '没有这一段' },
+    ]);
+
+    expect(result.savedCount).toBe(1);
+    expect(result.validation.accepted.map((item) => item.paragraph.id)).toEqual(['p0']);
+    expect(result.validation.failed.map((item) => item.code)).toEqual(['PARAGRAPH_NOT_FOUND']);
+    expect(getLanguageTranslation(result.paragraphs[0]!, 'zh-CN')?.translation).toBe('第一段');
+    expect(result.progress).toEqual({
+      total: 2,
+      translated: 1,
+      remainingUntranslated: 1,
+      firstUntranslatedIndex: 1,
+    });
+    expect(result.titleUpdated).toBe(false);
+
+    const stored = (await ChapterContentService.loadChapterContent('c1'))!;
+    expect(getLanguageTranslation(stored[0]!, 'zh-CN')?.translation).toBe('第一段');
+    expect(stored[0]!.translations[0]!.aiModelId).toBe('external:test');
+  });
+
+  it('append 追加新版本并选用；overwrite 就地改写当前选用的版本', async () => {
+    await submit([{ paragraph_id: 'p0', translated_text: '初稿' }]);
+    await submit([{ paragraph_id: 'p0', translated_text: '二稿' }]);
+    let stored = (await ChapterContentService.loadChapterContent('c1'))![0]!;
+    expect(stored.translations.map((value) => value.translation)).toEqual(['初稿', '二稿']);
+
+    await submit([{ paragraph_id: 'p0', translated_text: '改过的二稿' }], { mode: 'overwrite' });
+    stored = (await ChapterContentService.loadChapterContent('c1'))![0]!;
+    expect(stored.translations.map((value) => value.translation)).toEqual(['初稿', '改过的二稿']);
+  });
+
+  it('没有条目通过校验时不写正文，段落与进度是原样', async () => {
+    const result = await submit([{ paragraph_id: 'p0', translated_text: '' }]);
+
+    expect(result.savedCount).toBe(0);
+    expect(result.validation.failed.map((item) => item.code)).toEqual(['MISSING_TRANSLATION']);
+    expect(result.reviewNotes).toEqual([]);
+    expect(result.progress.translated).toBe(0);
+    const stored = (await ChapterContentService.loadChapterContent('c1'))!;
+    expect(stored[0]!.translations).toEqual([]);
+  });
+
+  it('校验用哪些规则由调用方给：打开原文前缀校验后，没带前缀的条目不写入', async () => {
+    const result = await submit(
+      [
+        { paragraph_id: 'p0', translated_text: '第一段' },
+        { paragraph_id: 'p1', translated_text: '第二段', original_text_prefix: '二つ目' },
+      ],
+      { validation: { prefixValidation: true } },
+    );
+
+    expect(result.validation.failed.map((item) => item.code)).toEqual([
+      'MISSING_ORIGINAL_TEXT_PREFIX',
+    ]);
+    expect(result.savedCount).toBe(1);
+    expect(getLanguageTranslation(result.paragraphs[1]!, 'zh-CN')?.translation).toBe('第二段');
+  });
+
+  it('写入之后对写入的条目做机械校验，结果只是提醒', async () => {
+    const result = await submit([{ paragraph_id: 'p0', translated_text: 'これは残った' }]);
+
+    expect(result.savedCount).toBe(1);
+    expect(result.reviewNotes.join('\n')).toContain('p0');
+    expect(result.reviewNotes.join('\n')).toContain('kana');
+  });
+
+  it('一并给了标题译文时写入标题，这一章的正文仍留在书库里', async () => {
+    const result = await submit([{ paragraph_id: 'p0', translated_text: '第一段' }], {
+      titleTranslation: '第1话',
+    });
+
+    expect(result.titleUpdated).toBe(true);
+    const chapter = libraryChapter();
+    expect(typeof chapter.title === 'object' && getNameTranslation(chapter.title, 'zh-CN')).toEqual(
+      expect.objectContaining({ translation: '第1话', aiModelId: 'external:test' }),
+    );
+    expect(getLanguageTranslation(chapter.content![0]!, 'zh-CN')?.translation).toBe('第一段');
+  });
+
+  it('只有标题、没有条目通过校验时仍写标题', async () => {
+    const result = await submit([{ paragraph_id: 'p0', translated_text: '' }], {
+      titleTranslation: '第1话',
+    });
+
+    expect(result.savedCount).toBe(0);
+    expect(result.titleUpdated).toBe(true);
+  });
+
+  it('要求的书籍目标语言与书现在的不一致时拒绝写入', async () => {
+    await expect(
+      submitChapterTranslations(
+        useBooksStore().getBookById(BOOK_ID)!,
+        libraryChapter(),
+        'en-US',
+        [{ paragraph_id: 'p0', translated_text: 'One' }],
+        { validation: {}, mode: 'append', modelId: 'm', expectedBookLanguage: 'en-US' },
+      ),
+    ).rejects.toThrow('BOOK_TARGET_LANGUAGE_CHANGED');
   });
 });
