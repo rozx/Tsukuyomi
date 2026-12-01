@@ -57,6 +57,8 @@ pages/components (UI) → composables (逻辑复用) → stores (Pinia 状态) �
 
 - **依赖方向**（ESLint `no-restricted-imports` 强制）：`agent-mcp` 不得导入 `services/ai`；`services/ai` 不得导入 `agent-mcp`；`agent-base` 不得导入 `agent-mcp`、`services/ai/tools`、`services/ai/tasks`（只可用 `services/ai` 的 `types` 与 `constants`）
 - **新增或修改能力**：先在基底加（或改）函数并写测试，再让两边调用；不要在一边实现后让另一边去导入它，也不要两边各写一份
+- **基底里已有的模块**：`entities`（术语、角色的校验、查找与写入）、`memories`（记忆的列出、搜索与写入）、`translation-submission`（提交译文的校验）、`translation-checks`（提交后的机械校验）、`paragraph-search` / `paragraph-scan`（段落搜索与词频）、`translation-replace`（译文批量替换）、`book-info` / `chapter-progress` / `chapter-search`（书籍信息、章节进度、章节语义搜索）、`special-instructions`、`chunk-briefing` / `chunk-context` / `chunk-memories` / `chunk-formatter`（翻译块）、`tool-descriptions`（工具说明文字）
+- 两边确实需要不同的行为（默认值、上限、匹配方式）做成基底函数的选项，由适配层传入；不要为此再写一份实现
 - **翻译流程**：一块译文给哪些参考由 `chunk-briefing`（`collectChapterOpening` / `collectChunkBriefing`）和 `chunk-memories` 决定；提交后的机械校验是 `translation-checks` 的 `reviewChapterSubmission`
 - **指南基底** `agent-base/guide/`：任务流程（`task-flow`）、翻译规则（`rules`）、阶段清单（`checklists`）、各项参考的说明（`reference-notes`）。站内提示词与外部指南（`agent-mcp/agent-quick-start`、`workflows`）都从这里取；怎么翻译、怎么复核这类要点写进这里对应的 i18n 文字（`aiText.*`、`aiWorkflow.*`），`agentMcp.guide.*` 里只写外部工具的操作步骤
 - 外部指南保存版有 20,000 字节上限（`agent-mcp-quick-start.test.ts`），改共用文字后要看三种语言、两种通道是否仍在上限内
