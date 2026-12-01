@@ -31,6 +31,23 @@ function syncParagraphEditTextarea(paragraphId: string, newText: string): void {
   textarea.dispatchEvent(new Event('input', { bubbles: true }));
 }
 
+/**
+ * 界面的查找方式，作为选项交给基底：按字面子串、不区分大小写，可以查找空白。
+ * 开启「显示层符号规范化」时，用户照着规范化后的写法输入，所以把同一标点的半角 / 全角
+ * 等写法视为相同（英文译文不做规范化，仍严格按字面）。
+ * 查找结果列表、替换与段落卡片上的标出都用这一份，三处不会各算各的。
+ */
+export function readerSearchMatchOptions(
+  book: Pick<Novel, 'normalizeSymbolsOnDisplay' | 'targetLanguage'> | undefined,
+) {
+  return {
+    caseSensitive: false,
+    matchWhitespace: true,
+    equivalentSymbols:
+      (book?.normalizeSymbolsOnDisplay ?? false) && book?.targetLanguage !== 'en-US',
+  };
+}
+
 export function useSearchReplace(
   book: Ref<Novel | undefined>,
   selectedChapter: Ref<Chapter | null>,
@@ -84,17 +101,7 @@ export function useSearchReplace(
     return new Map(editingId && live !== undefined ? [[editingId, live]] : []);
   };
 
-  /**
-   * 界面的查找方式，作为选项交给基底：按字面子串、不区分大小写，可以查找空白。
-   * 开启「显示层符号规范化」时，用户照着规范化后的写法输入，所以把同一标点的半角 / 全角
-   * 等写法视为相同（英文译文不做规范化，仍严格按字面）。
-   */
-  const matchOptions = () => ({
-    caseSensitive: false,
-    matchWhitespace: true,
-    equivalentSymbols:
-      (book.value?.normalizeSymbolsOnDisplay ?? false) && book.value?.targetLanguage !== 'en-US',
-  });
+  const matchOptions = () => readerSearchMatchOptions(book.value);
 
   // Search Matches：基底在已加载的段落里查找；这里只保留命中段落的序号与 ID
   const searchMatches = computed(() => {

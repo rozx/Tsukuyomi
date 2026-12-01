@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Chapter, Novel, Paragraph } from 'src/models/novel';
 import { InvalidSearchPatternError } from 'src/services/agent-base/paragraph-scan';
 import {
+  findKeywordMatchRanges,
   resolveChapterScope,
   searchBookParagraphs,
   searchLoadedParagraphs,
@@ -517,6 +518,112 @@ describe('段落搜索（站内工具与外部工具共用的入口）', () => {
         [0, 'p1'],
         [1, 'p2'],
       ]);
+    });
+  });
+
+  describe('一段文字里命中的位置（界面标出查找结果）', () => {
+    type Keywords = Parameters<typeof findKeywordMatchRanges>[1];
+    const ranges = (text: string, match: Omit<Keywords, 'kind'>) =>
+      findKeywordMatchRanges(text, { kind: 'keywords', ...match }).map(({ start, end }) => [
+        start,
+        end,
+      ]);
+    const pieces = (text: string, match: Omit<Keywords, 'kind'>) =>
+      ranges(text, match).map(([start, end]) => text.slice(start, end));
+
+    it('按字面子串、默认不区分大小写，从前到后给出不重叠的起止位置', () => {
+      expect(ranges('Moon and moon', { keywords: ['moon'] })).toEqual([
+        [0, 4],
+        [9, 13],
+      ]);
+      expect(ranges('Moon and moon', { keywords: ['moon'], caseSensitive: true })).toEqual([
+        [9, 13],
+      ]);
+      expect(ranges('aaaaa', { keywords: ['aa'] })).toEqual([
+        [0, 2],
+        [2, 4],
+      ]);
+      expect(ranges('a.b', { keywords: ['.'] })).toEqual([[1, 2]]);
+      expect(ranges('没有', { keywords: ['月'] })).toEqual([]);
+      expect(ranges('', { keywords: ['月'] })).toEqual([]);
+    });
+
+    it('空白的词默认忽略，要求查找空白时照样标出；空字符串始终忽略', () => {
+      expect(ranges('a b', { keywords: [' ', ''] })).toEqual([]);
+      expect(ranges('a b  c', { keywords: [' ', ''], matchWhitespace: true })).toEqual([
+        [1, 2],
+        [3, 4],
+        [4, 5],
+      ]);
+    });
+
+    it('放宽标点时同一标点的各种写法都标出，长短不一的写法（省略号与连着的句点）也对得上', () => {
+      const loose = { equivalentSymbols: true };
+      expect(pieces('他说，好,吧', { keywords: [','], ...loose })).toEqual(['，', ',']);
+      expect(pieces('他说，好,吧', { keywords: [','] })).toEqual([',']);
+      expect(pieces('等等……好吧.....然后…完。。。', { keywords: ['…'], ...loose })).toEqual([
+        '…',
+        '…',
+        '.....',
+        '…',
+        '。。。',
+      ]);
+      // 两处命中紧挨着、长短又不一样时，各自的边界仍然分得清
+      expect(ranges('…....', { keywords: ['…'], ...loose })).toEqual([
+        [0, 1],
+        [1, 5],
+      ]);
+      expect(ranges('....…x', { keywords: ['…'], ...loose })).toEqual([
+        [0, 4],
+        [4, 5],
+      ]);
+      expect(pieces('啊......嗯……', { keywords: ['……'], ...loose })).toEqual(['......', '……']);
+      expect(pieces('A….a...b', { keywords: ['a…'], ...loose })).toEqual(['A…', 'a...']);
+    });
+
+    it('多个关键词的命中合在一起，重叠的并成一段', () => {
+      expect(ranges('月光石与月光', { keywords: ['月光', '光石'] })).toEqual([
+        [0, 3],
+        [4, 6],
+      ]);
+      expect(ranges('甲乙丙', { keywords: ['丙', '甲'] })).toEqual([
+        [0, 1],
+        [2, 3],
+      ]);
+    });
+
+    it('模糊匹配没有确切的命中片段，不标', () => {
+      expect(ranges('月光石', { keywords: ['月光石'], fuzzy: true })).toEqual([]);
+    });
+
+    it('与列出命中段落的是同一套规则：列出的段落一定标得出，没列出的一定标不出', () => {
+      const texts = ['Moon， moon...', 'ＭＯＯＮ', '月 光', '……', 'none', '。。。'];
+      const matchers: Array<Omit<Keywords, 'kind'>> = [
+        { keywords: ['moon'] },
+        { keywords: ['moon'], caseSensitive: true },
+        { keywords: [','], equivalentSymbols: true },
+        { keywords: ['…'], equivalentSymbols: true },
+        { keywords: ['...'], equivalentSymbols: true },
+        { keywords: [' '], matchWhitespace: true },
+        { keywords: [' '] },
+        { keywords: ['月', 'n'] },
+      ];
+      for (const match of matchers) {
+        const listed = new Set(
+          searchLoadedParagraphs(
+            texts.map((text, index) => paragraph(`t${index}`, '原文', text)),
+            'zh-CN',
+            { match: { kind: 'keywords', ...match }, searchIn: 'translation' },
+          ).map((hit) => hit.index),
+        );
+        texts.forEach((text, index) => {
+          expect([JSON.stringify(match), text, ranges(text, match).length > 0]).toEqual([
+            JSON.stringify(match),
+            text,
+            listed.has(index),
+          ]);
+        });
+      }
     });
   });
 

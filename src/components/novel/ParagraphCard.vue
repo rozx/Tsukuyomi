@@ -14,7 +14,9 @@ import { useContextStore } from 'src/stores/context';
 import { useBooksStore } from 'src/stores/books';
 import { useUiStore } from 'src/stores/ui';
 import { ChapterService } from 'src/services/chapter-service';
-import { parseTextForHighlightingMemoized, escapeRegex } from 'src/utils/text-matcher';
+import { parseTextForHighlightingMemoized } from 'src/utils/text-matcher';
+import { findKeywordMatchRanges } from 'src/services/agent-base/paragraph-search';
+import { readerSearchMatchOptions } from 'src/composables/book-details/useSearchReplace';
 import { formatTranslationForDisplay } from 'src/utils';
 import { ExplainService } from 'src/services/ai/tasks/explain-service';
 import { getLanguageTranslation } from 'src/services/localization/selection';
@@ -156,23 +158,28 @@ const recentTranslationButtonRight = computed(() => {
   return contextMenuButtonRight + buttonSpacing; // 3.5rem
 });
 
-// 处理翻译文本的高亮
+// 处理翻译文本的高亮：命中的位置由基底给出，匹配方式与查找结果列表、替换是同一套
 const translationNodes = computed(() => {
   const text = translationText.value;
-  if (!text || !props.searchQuery || !props.searchQuery.trim()) {
+  if (!text || !props.searchQuery) {
     return [{ type: 'text', content: text }];
   }
 
-  const query = props.searchQuery;
-  const regex = new RegExp(`(${escapeRegex(query)})`, 'gi');
-  const parts = text.split(regex);
-
-  return parts
-    .map((part) => ({
-      type: part.toLowerCase() === query.toLowerCase() ? 'highlight' : 'text',
-      content: part,
-    }))
-    .filter((node) => node.content);
+  const book = props.bookId ? booksStore.getBookById(props.bookId) : undefined;
+  const ranges = findKeywordMatchRanges(text, {
+    kind: 'keywords',
+    keywords: [props.searchQuery],
+    ...readerSearchMatchOptions(book),
+  });
+  const nodes: { type: 'text' | 'highlight'; content: string }[] = [];
+  let cursor = 0;
+  for (const { start, end } of ranges) {
+    if (start > cursor) nodes.push({ type: 'text', content: text.slice(cursor, start) });
+    nodes.push({ type: 'highlight', content: text.slice(start, end) });
+    cursor = end;
+  }
+  if (cursor < text.length) nodes.push({ type: 'text', content: text.slice(cursor) });
+  return nodes;
 });
 
 // Popover refs —— 四个 Popover 已迁移到 ParagraphPopovers 子组件，父级通过 popoversRef

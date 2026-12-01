@@ -11,12 +11,13 @@ import {
   validateSafeRegexPattern,
 } from './paragraph-scan';
 import { matchTextsByRegexWithDeadline } from './regex-worker-matcher';
-import { containsKeyword, type KeywordMatchRule } from './translation-replace';
+import { containsKeyword, replaceKeyword, type KeywordMatchRule } from './translation-replace';
 
 /**
  * 基底 · 段落搜索：站内 Agent 的工具（find_paragraph_by_keywords、search_paragraphs_by_regex）
  * 与外部 Agent（MCP）的工具（search_paragraphs）都走 searchBookParagraphs；界面在打开着的
- * 那一章里查找走 searchLoadedParagraphs（段落已在内存里，结果要随输入即时更新，所以是同步的）。
+ * 那一章里查找走 searchLoadedParagraphs（段落已在内存里，结果要随输入即时更新，所以是同步的），
+ * 在命中的文字里标出位置走 findKeywordMatchRanges。
  *
  * 怎么算命中、怎么算「已有译文」、只有符号的段落算不算，只在这里写一次；
  * 各处只决定各自的选项（匹配方式、搜原文还是译文、范围、上限、用哪种引擎）。
@@ -93,7 +94,7 @@ interface LoadedParagraphSearchRequest extends Omit<
   ParagraphSearchRequest,
   'match' | 'limit' | 'engine'
 > {
-  match: Extract<ParagraphMatcher, { kind: 'keywords' }>;
+  match: KeywordMatcher;
   /** 这些段落的译文以这里给的为准（界面上正在编辑、还没保存的文字），按段落 ID 给出 */
   translationOverrides?: ReadonlyMap<string, string>;
 }
@@ -152,16 +153,31 @@ interface CompiledSearch {
   translationOverrides?: ReadonlyMap<string, string> | undefined;
 }
 
+type KeywordMatcher = Extract<ParagraphMatcher, { kind: 'keywords' }>;
+
+/** 有效的关键词：空字符串始终忽略，只有空白的词在要求查找空白时才留下 */
+function effectiveKeywords(match: KeywordMatcher): string[] {
+  return match.keywords.filter(
+    (keyword) => (match.matchWhitespace ? keyword : keyword.trim()).length > 0,
+  );
+}
+
+/** 子串怎么算出现与译文替换是同一个函数（containsKeyword / replaceKeyword）：查到的就是替换会动的 */
+function substringRule(match: ParagraphMatcher): KeywordMatchRule {
+  return {
+    match: 'substring',
+    caseSensitive: match.caseSensitive === true,
+    equivalentSymbols: match.kind === 'keywords' && match.equivalentSymbols === true,
+  };
+}
+
 function compileSearch(request: CompiledSearch['request'], language: AppLocale): CompiledSearch {
   const translationNeedles = (request.translationKeywords ?? [])
     .filter((keyword) => keyword.trim().length > 0)
     .map((keyword) => keyword.toLowerCase());
   const { match } = request;
   if (match.kind === 'keywords') {
-    const keywords = match.keywords.filter(
-      (keyword) => (match.matchWhitespace ? keyword : keyword.trim()).length > 0,
-    );
-    return { request, language, keywords, translationNeedles };
+    return { request, language, keywords: effectiveKeywords(match), translationNeedles };
   }
   validateSafeRegexPattern(match.pattern);
   const flags = match.caseSensitive ? '' : 'i';
@@ -243,12 +259,7 @@ function matchByKeywords(candidates: readonly Paragraph[], search: CompiledSearc
       ),
     );
   }
-  // 子串怎么算出现与译文替换是同一个函数：查到的就是替换会动的
-  const rule: KeywordMatchRule = {
-    match: 'substring',
-    caseSensitive,
-    equivalentSymbols: match.kind === 'keywords' && match.equivalentSymbols === true,
-  };
+  const rule = substringRule(match);
   return new Set(
     candidates.filter((paragraph) =>
       textsOf(paragraph).some((text) =>
@@ -291,6 +302,80 @@ export function searchLoadedParagraphs(
   return paragraphs.flatMap((paragraph, index) =>
     matched.has(paragraph) ? [{ index, paragraph }] : [],
   );
+}
+
+/** 一段文字里的一处：起止位置（不含 end） */
+export interface TextRange {
+  start: number;
+  end: number;
+}
+
+/** 文字里没有出现的一个字符：替换时用它标出命中的位置 */
+function unusedMarker(text: string): string {
+  // 私用区的字符正文里几乎不会有；真有的话换下一个
+  for (let code = 0xe000; ; code += 1) {
+    const marker = String.fromCharCode(code);
+    if (!text.includes(marker)) return marker;
+  }
+}
+
+/**
+ * 一个关键词在 text 里出现的各处，从前到后、不重叠。位置由 replaceKeyword 反推：把每处命中
+ * 换成一个标记，标记之间剩下的就是没命中的文字——标出的与替换会动的因此是同一批片段。
+ */
+function keywordRanges(text: string, keyword: string, rule: KeywordMatchRule): TextRange[] {
+  const marker = unusedMarker(text);
+  const marked = replaceKeyword(text, keyword, marker, rule);
+  if (marked.count === 0) return [];
+  /** 各处命中之前、之间、之后没被换掉的文字 */
+  const gaps = marked.text.split(marker);
+  const matchedLength = text.length - gaps.reduce((sum, gap) => sum + gap.length, 0);
+  // 命中的文字不会比关键词短（同一标点的各种写法至少一个字符），总长刚好是「处数 × 关键词长度」
+  // 时每处都与关键词等长；放宽标点后长短不一（省略号对连着的句点）时逐处确定结尾
+  const sameLength = matchedLength === marked.count * keyword.length;
+
+  const ranges: TextRange[] = [];
+  let start = gaps[0]!.length;
+  for (let next = 1; next < gaps.length; next += 1) {
+    let end = start + keyword.length;
+    if (!sameLength) {
+      // 这处命中在哪里结束：从那里往后的文字单独做一遍替换，应当正好是整段替换后剩下的部分
+      const rest = gaps.slice(next).join(marker);
+      end = start + 1;
+      while (
+        end < text.length &&
+        !(
+          text.startsWith(gaps[next]!, end) &&
+          replaceKeyword(text.slice(end), keyword, marker, rule).text === rest
+        )
+      ) {
+        end += 1;
+      }
+    }
+    ranges.push({ start, end });
+    start = end + gaps[next]!.length;
+  }
+  return ranges;
+}
+
+/**
+ * 一段文字里命中关键词的各处（起止位置，从前到后；多个关键词的命中合在一起，重叠的并成一段）。
+ * 匹配方式与选项和 searchLoadedParagraphs 是同一套：它在这段文字里查得到，这里就标得出；
+ * 界面用它在查找结果里标出命中的片段。模糊匹配没有确切的命中片段，返回空。
+ */
+export function findKeywordMatchRanges(text: string, match: KeywordMatcher): TextRange[] {
+  if (!text || match.fuzzy) return [];
+  const rule = substringRule(match);
+  const found = effectiveKeywords(match)
+    .flatMap((keyword) => keywordRanges(text, keyword, rule))
+    .sort((a, b) => a.start - b.start || a.end - b.end);
+  const merged: TextRange[] = [];
+  for (const range of found) {
+    const last = merged.at(-1);
+    if (last && range.start < last.end) last.end = Math.max(last.end, range.end);
+    else merged.push(range);
+  }
+  return merged;
 }
 
 /** 线性扫描：多找到一条就能判断「还有更多」，达到上限后不再继续读取章节 */
