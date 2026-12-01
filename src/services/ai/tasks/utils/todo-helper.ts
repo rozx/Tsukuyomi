@@ -4,7 +4,8 @@ import { agentText } from 'src/i18n/translate';
  * 用于在 AI 任务服务中管理待办事项
  */
 
-import { TodoListService, type TodoItem } from 'src/services/todo-list-service';
+import type { TodoItem } from 'src/services/todo-list-service';
+import { listTodos } from 'src/services/agent-base/todos';
 
 /**
  * 获取待办事项的系统提示词片段
@@ -29,11 +30,7 @@ export function getPostToolCallReminder(
     return '';
   }
   // 对于助手聊天，优先使用 sessionId 获取待办事项；否则使用 taskId
-  const todos =
-    currentTodos ||
-    (sessionId
-      ? TodoListService.getTodosBySessionId(sessionId).filter((todo) => todo.status !== 'done')
-      : TodoListService.getTodosByTaskId(taskId).filter((todo) => todo.status !== 'done'));
+  const todos = currentTodos || listTodos({ taskId, sessionId }, 'active');
 
   if (todos.length === 0) {
     return '';
