@@ -49,39 +49,116 @@ describe('中继连接监视：发现中继出现时叫醒页面上的中继组�
     monitor.stop();
   });
 
-  it('页面开着、中继后来才启动：一发现中继就叫醒组件，不用等它自己两分钟后再探测', async () => {
-    const { probe, wake, changes, monitor } = setup();
+  it('页面开着、中继后来才启动：持续叫醒未接上的组件，并在首次发现后短延迟复查一次', async () => {
+    const { probe, wake, changes, check, monitor } = setup();
     monitor.start();
     await vi.advanceTimersByTimeAsync(2500);
     expect(wake).not.toHaveBeenCalled();
 
-    // Agent 客户端启动了中继，本页还没有接上
+    // Agent 客户端启动了中继，本页还没有接上（例如前一次唤醒刚好撞上组件扫端口被忽略）
     probe.status = NOT_LINKED;
     await vi.advanceTimersByTimeAsync(15000);
     expect(wake).toHaveBeenCalledTimes(1);
     expect(changes.at(-1)).toEqual(NOT_LINKED);
 
-    // 接上之后中继一直在：不再重复叫醒
+    // 首次发现 not-linked 后 4 秒补一次快速复查并再次叫醒，避免干等 15 秒
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(check).toHaveBeenCalledTimes(3);
+    expect(wake).toHaveBeenCalledTimes(2);
+
+    // 持续 not-linked（如 --widget-origin 不一致）时不再高频 4 秒复查，回到 15 秒周期继续叫醒
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(check).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(7000);
+    expect(check).toHaveBeenCalledTimes(4);
+    expect(wake).toHaveBeenCalledTimes(3);
+
+    // 接上之后周期检查仍安全发 wake（组件已连着时为空操作；中继快速重启且残留旧记录时可救活）
     probe.status = CONNECTED;
-    await vi.advanceTimersByTimeAsync(45000);
-    expect(wake).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(15000);
     expect(changes.at(-1)).toEqual(CONNECTED);
+    expect(wake).toHaveBeenCalledTimes(4);
     monitor.stop();
   });
 
-  it('中继停掉后重新启动时再叫醒一次；存储里留着上次的接入记录（看上去仍是已接入）也一样', async () => {
-    const { probe, wake, monitor } = setup(CONNECTED);
+  it('中继在两次轮询间隙内快速重启（sessionStorage 残留使状态一直是 connected）时仍持续叫醒', async () => {
+    const { wake, monitor } = setup(CONNECTED);
     monitor.start();
     await vi.advanceTimersByTimeAsync(2500);
-    // 第一次看到中继：组件已经连着时这条通知不起作用
     expect(wake).toHaveBeenCalledTimes(1);
 
-    probe.status = NOT_FOUND;
-    await vi.advanceTimersByTimeAsync(15000);
-    probe.status = CONNECTED;
+    // 即使从未在轮询点观测到 not-found，下次轮询仍发送幂等 wake 以救活已断开的中继组件
     await vi.advanceTimersByTimeAsync(15000);
     expect(wake).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(15000);
+    expect(wake).toHaveBeenCalledTimes(3);
     monitor.stop();
+  });
+
+  it('首次进入 not-linked 安排的短延迟复查在 stop() 后被取消，不再触发', async () => {
+    const { probe, wake, check, monitor } = setup(NOT_LINKED);
+    monitor.start();
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(wake).toHaveBeenCalledTimes(1);
+
+    monitor.stop();
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(wake).toHaveBeenCalledTimes(1);
+    probe.status = CONNECTED;
+  });
+
+  it('页面切回前台（visibilitychange → visible）时立即检查并唤醒，stop() 时解绑监听', async () => {
+    let visibilityState: 'visible' | 'hidden' = 'hidden';
+    const listeners = new Set<() => void>();
+    const visibilitySource = {
+      get visibilityState() {
+        return visibilityState;
+      },
+      addEventListener: vi.fn((type: string, listener: () => void) => {
+        if (type === 'visibilitychange') listeners.add(listener);
+      }),
+      removeEventListener: vi.fn((type: string, listener: () => void) => {
+        if (type === 'visibilitychange') listeners.delete(listener);
+      }),
+    };
+    const emitVisibility = () => {
+      for (const listener of listeners) listener();
+    };
+
+    const probe = { status: NOT_LINKED };
+    const wake = vi.fn();
+    const check = vi.fn(() => Promise.resolve({ ...probe.status }));
+    const monitor = createRelayLinkMonitor({
+      origin: 'https://app.example',
+      storage: { getItem: () => null },
+      wake,
+      check,
+      visibilitySource,
+    });
+
+    monitor.start();
+    expect(visibilitySource.addEventListener).toHaveBeenCalledTimes(1);
+
+    // 仍处于后台时不触发
+    emitVisibility();
+    await Promise.resolve();
+    expect(check).not.toHaveBeenCalled();
+
+    // 切回前台时立即检查并叫醒，无需等待定时器
+    visibilityState = 'visible';
+    emitVisibility();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(check).toHaveBeenCalledTimes(1);
+    expect(wake).toHaveBeenCalledTimes(1);
+
+    // 停止后解绑监听，再切回前台不触发
+    monitor.stop();
+    expect(visibilitySource.removeEventListener).toHaveBeenCalledTimes(1);
+    emitVisibility();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(check).toHaveBeenCalledTimes(1);
   });
 
   it('停止后不再检查，状态清空；停止时还没返回的检查结果作废', async () => {

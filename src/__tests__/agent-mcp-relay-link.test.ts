@@ -200,4 +200,23 @@ describe('本机中继连接状态', () => {
     expect(status).toEqual({ state: 'connected', port: 9345 });
     expect(probeSpy).toHaveBeenCalledWith(9345, '::1');
   });
+
+  it('记录里是 ::1:9333 且已停止，但默认 127.0.0.1:9333 上有新中继时，仍能探测到 not-linked', async () => {
+    const probeSpy = vi.fn((port: number, host?: string) =>
+      Promise.resolve(port === RELAY_DEFAULT_PORT && (host ?? '127.0.0.1') === '127.0.0.1'),
+    );
+    const status = await checkRelayLink({
+      origin: ORIGIN,
+      storage: storageWith({
+        [relayEndpointStorageKey(ORIGIN)]: JSON.stringify({
+          host: '::1',
+          port: RELAY_DEFAULT_PORT,
+        }),
+      }),
+      probe: probeSpy,
+    });
+    expect(status).toEqual({ state: 'not-linked', port: RELAY_DEFAULT_PORT });
+    expect(probeSpy).toHaveBeenNthCalledWith(1, RELAY_DEFAULT_PORT, '::1');
+    expect(probeSpy).toHaveBeenNthCalledWith(2, RELAY_DEFAULT_PORT);
+  });
 });

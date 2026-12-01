@@ -186,4 +186,35 @@ describe('Agent MCP boot/runtime lifecycle', () => {
     await settings.updateAgentMcpSettings({ webMcpEnabled: false });
     await vi.waitFor(() => expect(registered.size).toBe(0));
   });
+
+  it('boot 显式透传 Pinia store 时，停留在首页也能按已保存开关自动注册 WebMCP 工具', async () => {
+    const { createPinia, getActivePinia } = await import('pinia');
+    const activePinia = getActivePinia() ?? createPinia();
+    const settings = useSettingsStore(activePinia);
+    await settings.updateAgentMcpSettings({ webMcpEnabled: true });
+
+    const registered = new Map<string, unknown>();
+    const registerTool = vi.fn((tool: { name: string }, opts?: { signal?: AbortSignal }) => {
+      registered.set(tool.name, tool);
+      opts?.signal?.addEventListener('abort', () => {
+        registered.delete(tool.name);
+      });
+    });
+    (document as unknown as { modelContext?: unknown }).modelContext = { registerTool };
+
+    const { initAgentMcpBoot } = await import('src/boot/agent-mcp');
+    disposeBoot = await initAgentMcpBoot({
+      app: { config: { globalProperties: {} } },
+      router: { push: vi.fn(), currentRoute: { value: { path: '/' } } },
+      store: activePinia,
+    });
+
+    await vi.waitFor(() => {
+      expect(registered.has('list_books')).toBe(true);
+    });
+    expect(useAgentMcpStore(activePinia).webMcpStatus.registered).toBe(true);
+
+    await settings.updateAgentMcpSettings({ webMcpEnabled: false });
+    await vi.waitFor(() => expect(registered.size).toBe(0));
+  });
 });

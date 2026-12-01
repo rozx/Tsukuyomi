@@ -129,7 +129,9 @@ export async function checkRelayLink(deps: {
     return { state: 'connected', port: accepted.port };
   }
   // 没有接入记录，或记录里的中继已经停了：看默认端口上有没有中继
-  if (accepted?.port !== RELAY_DEFAULT_PORT && (await probe(RELAY_DEFAULT_PORT))) {
+  const alreadyProbedDefault =
+    accepted?.port === RELAY_DEFAULT_PORT && accepted.host === '127.0.0.1';
+  if (!alreadyProbedDefault && (await probe(RELAY_DEFAULT_PORT))) {
     return { state: 'not-linked', port: RELAY_DEFAULT_PORT };
   }
   return { state: 'not-found', port: null };

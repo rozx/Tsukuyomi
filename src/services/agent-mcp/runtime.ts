@@ -76,6 +76,7 @@ function createDefaultRelayLinkMonitor(
     // 存储被浏览器禁用时读取会抛错，由探测时的 try 兜住，这里不提前访问
     storage: { getItem: (key) => window.sessionStorage.getItem(key) },
     wake: wakeWebMcpRelayWidget,
+    ...(typeof document !== 'undefined' ? { visibilitySource: document } : {}),
     ...(onChange ? { onChange } : {}),
   });
 }

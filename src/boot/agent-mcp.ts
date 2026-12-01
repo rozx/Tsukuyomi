@@ -1,4 +1,5 @@
 import { watch } from 'vue';
+import type { Pinia } from 'pinia';
 import { defineBoot } from '#q-app';
 import { recordToastInHistory } from 'src/composables/useToastHistory';
 import { translateText } from 'src/i18n/translate';
@@ -24,11 +25,16 @@ interface AgentMcpBootDeps {
         currentRoute?: { value: { path: string } };
       }
     | undefined;
+  store?: Pinia | undefined;
 }
 
-export async function initAgentMcpBoot({ app, router }: AgentMcpBootDeps): Promise<() => void> {
-  const settingsStore = useSettingsStore();
-  const agentMcpStore = useAgentMcpStore();
+export async function initAgentMcpBoot({
+  app,
+  router,
+  store,
+}: AgentMcpBootDeps): Promise<() => void> {
+  const settingsStore = useSettingsStore(store);
+  const agentMcpStore = useAgentMcpStore(store);
 
   if (!settingsStore.isLoaded) {
     await settingsStore.loadSettings();
@@ -84,8 +90,8 @@ export async function initAgentMcpBoot({ app, router }: AgentMcpBootDeps): Promi
   };
 }
 
-export default defineBoot(({ app, router }) => {
-  void initAgentMcpBoot({ app, router })
+export default defineBoot(({ app, router, store }) => {
+  void initAgentMcpBoot({ app, router, store })
     .then((dispose) => {
       if (import.meta.hot) {
         import.meta.hot.dispose(dispose);
