@@ -1,26 +1,48 @@
 import { translateText } from 'src/i18n/translate';
 import type { MessageKey } from 'src/i18n/types';
 import type { AppLocale } from 'src/models/locale';
+import { getPhaseChecklist, type ChecklistPhase } from 'src/services/agent-base/guide/checklists';
 import {
-  getValidTransitionsForTaskType,
-  type TaskStatus,
-  type TaskType,
-} from 'src/services/ai/tasks/utils/task-types';
-import { getPhaseChecklist } from 'src/services/ai/tasks/utils/todo-workflow';
+  CHUNK_REFERENCE_IDS,
+  chunkReferenceNote,
+  type ChunkReferenceId,
+} from 'src/services/agent-base/guide/reference-notes';
+import { taskPhases, type TaskPhase, type TaskType } from 'src/services/agent-base/guide/task-flow';
 
 /**
  * 外部 Agent 各类任务的步骤。快速上手指南与 MCP 工作流模板（Prompt / get_workflow_guide）
  * 都从这里生成，所以两边是同一份文字，Agent 读过其中一份就不需要再读另一份。
  *
- * 翻译、润色、校对的阶段顺序不在这里另写：它取自站内任务的状态机
- * （getValidTransitionsForTaskType），各阶段的清单取自站内任务的待办文字。
+ * 翻译、润色、校对的阶段顺序与各阶段的清单不在这里另写：取自指南基底
+ * （agent-base/guide 的 task-flow 与 checklists），与站内任务是同一份。
  */
 
-type ChecklistPhase = Parameters<typeof getPhaseChecklist>[0];
-/** 一个步骤；带 checklist 时，步骤下面列出站内对应阶段的待办清单 */
-export type WorkflowStep = MessageKey | { key: MessageKey; checklist: ChecklistPhase };
+/**
+ * 一个步骤。带 checklist 时，步骤下面列出站内对应阶段的待办清单；
+ * 带 references 时，列出翻译块里各项参考的字段名与说明。两者的文字都取自指南基底
+ */
+export type WorkflowStep =
+  | MessageKey
+  | { key: MessageKey; checklist: ChecklistPhase }
+  | { key: MessageKey; references: true };
+
+/**
+ * 翻译基底的每一项参考在翻译块（get_translation_chunk）里是哪个字段。
+ * 说明不在这里写：取自指南基底的 reference-notes，与站内提示词里的小节标题是同一句话。
+ * 基底加了一项参考而这里没有登记字段时，类型检查不通过。
+ */
+export const CHUNK_REFERENCE_FIELDS: Record<ChunkReferenceId, string> = {
+  recentTitles: 'recent_chapter_titles',
+  similarTitles: 'similar_chapter_titles',
+  previousTail: 'previous_chapter_tail',
+  styleHints: 'style_hints',
+  ambiguousCharacters: 'ambiguous_match',
+  possibleTerms: 'possible_terms',
+  possibleCharacters: 'possible_characters',
+  repeatedPassages: 'repeated_passages',
+};
 /** 站内任务在结束之前经过的阶段 */
-export type WorkflowPhase = Exclude<TaskStatus, 'end'>;
+export type WorkflowPhase = TaskPhase;
 
 /** 按站内阶段组织的步骤：阶段之前、各阶段、阶段之后 */
 export interface PhasedWorkflowSteps {
@@ -46,18 +68,6 @@ type AgentWorkflow = {
    */
   onDemand?: true;
 } & ({ steps: readonly WorkflowStep[] } | { taskType: TaskType; phased: PhasedWorkflowSteps });
-
-/** 站内任务依次经过的阶段（不含结束），沿状态机每一步的第一个去向走到结束 */
-export function taskPhases(taskType: TaskType): WorkflowPhase[] {
-  const transitions = getValidTransitionsForTaskType(taskType);
-  const phases: WorkflowPhase[] = [];
-  let current: TaskStatus = 'planning';
-  while (current !== 'end' && !phases.includes(current)) {
-    phases.push(current);
-    current = transitions[current][0] ?? 'end';
-  }
-  return phases;
-}
 
 /**
  * 按给定的阶段顺序排出步骤。
@@ -89,7 +99,10 @@ export const AGENT_WORKFLOWS: readonly AgentWorkflow[] = [
     titleKey: 'agentMcp.guide.wfTranslateTitle',
     taskType: 'translation',
     phased: {
-      before: ['agentMcp.guide.wfTranslate1', 'agentMcp.guide.wfTranslate2'],
+      before: [
+        'agentMcp.guide.wfTranslate1',
+        { key: 'agentMcp.guide.wfTranslate2', references: true },
+      ],
       phases: {
         planning: [{ key: 'agentMcp.guide.wfTranslatePlan', checklist: 'planning' }],
         working: ['agentMcp.guide.wfTranslate3', 'agentMcp.guide.wfTranslate4'],
@@ -164,14 +177,18 @@ export function renderWorkflowSteps(id: AgentWorkflowId, locale: AppLocale): str
     'steps' in workflow
       ? workflow.steps
       : arrangeWorkflowSteps(workflow.phased, taskPhases(workflow.taskType));
-  return steps.flatMap((step, index) =>
-    typeof step === 'string'
-      ? [`${index + 1}. ${translateText(locale, step)}`]
-      : [
-          `${index + 1}. ${translateText(locale, step.key)}`,
-          ...getPhaseChecklist(step.checklist, locale, 'external').map((item) => `   - ${item}`),
-        ],
-  );
+  return steps.flatMap((step, index) => {
+    const head = `${index + 1}. ${translateText(locale, typeof step === 'string' ? step : step.key)}`;
+    if (typeof step === 'string') return [head];
+    const items =
+      'checklist' in step
+        ? getPhaseChecklist(step.checklist, locale, 'external')
+        : CHUNK_REFERENCE_IDS.map(
+            (id) =>
+              `\`${CHUNK_REFERENCE_FIELDS[id]}\`${translateText(locale, 'agentMcp.guide.toolSeparator')}${chunkReferenceNote(id, locale)}`,
+          );
+    return [head, ...items.map((item) => `   - ${item}`)];
+  });
 }
 
 /** 所有任务都要遵守的通用规则；指南与工作流模板共用 */

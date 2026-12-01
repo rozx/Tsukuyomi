@@ -4,7 +4,7 @@ import type { AppLocale } from 'src/models/locale';
 import {
   getDataManagementRules,
   getMemoryWorkflowRules,
-} from 'src/services/ai/tasks/prompts/common';
+} from 'src/services/agent-base/guide/rules';
 import { mergeInstructions } from 'src/services/ai/tools/special-instruction-tools';
 import { describeTool, stringToolParameter } from 'src/services/ai/tools/tool-localization';
 import type { Memory } from 'src/models/memory';

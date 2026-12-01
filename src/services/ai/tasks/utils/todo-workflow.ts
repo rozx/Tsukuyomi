@@ -13,6 +13,7 @@ import {
   type TodoParagraphInput,
 } from 'src/services/todo-list-service';
 import { MAX_TRANSLATION_BATCH_SIZE } from 'src/services/ai/constants';
+import { getPhaseChecklist } from 'src/services/agent-base/guide/checklists';
 import type { TaskType, TaskStatus } from './task-types';
 
 /** 预定义待办模板（固定文本） */
@@ -31,43 +32,6 @@ export interface WorkingTodoConfig {
 export interface GateResult {
   allowed: boolean;
   incompleteItems: TodoItem[];
-}
-
-/**
- * planning 完整模板（preparing 阶段的数据维护项已并入最后一条）
- *
- * 相比旧版 planning(7) + preparing(3) = 10 条：
- * - 角色/术语/记忆三条独立"确认"项合并为一条（信息本就在同一个上下文块里）
- * - "确认角色口吻" 与 "确认敬语策略" 高度重叠，合并为一条
- * - preparing 的三条创建/更新项合并为一条数据维护项
- */
-const PLANNING_TEMPLATE = [1, 2, 3, 4, 5].map(
-  (index) => `aiWorkflow.planning.${index}` as MessageKey,
-);
-const BRIEF_PLANNING_TEMPLATE = [1, 2].map((index) => `aiWorkflow.brief.${index}` as MessageKey);
-const REVIEW_TEMPLATE = [1, 2, 3].map((index) => `aiWorkflow.review.${index}` as MessageKey);
-
-const PHASE_TEMPLATES = {
-  planning: PLANNING_TEMPLATE,
-  brief: BRIEF_PLANNING_TEMPLATE,
-  review: REVIEW_TEMPLATE,
-} as const;
-
-/** 清单里提到的提交工具：站内与外部 Agent（MCP）的工具名不同 */
-const SUBMIT_TOOL = { builtin: 'add_translation_batch', external: 'submit_translations' } as const;
-
-/**
- * 某个阶段的待办清单：完整规划、后续分块的简短规划、翻译后的复核。
- * 站内任务的待办与给外部 Agent 的工作流说明取的是这同一份文字，只有提交工具名不同。
- */
-export function getPhaseChecklist(
-  phase: keyof typeof PHASE_TEMPLATES,
-  locale: AppLocale,
-  audience: keyof typeof SUBMIT_TOOL = 'builtin',
-): string[] {
-  return PHASE_TEMPLATES[phase].map((key) =>
-    translateText(locale, key, { submit: SUBMIT_TOOL[audience] }),
-  );
 }
 
 function getTemplates(

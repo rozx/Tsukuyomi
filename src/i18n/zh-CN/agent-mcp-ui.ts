@@ -123,7 +123,7 @@ export default {
       wfTranslate1:
         '调用 get_translation_chunk，传入 chapter_id，mode 设为 "untranslated"。一块最多 60 段（不计标点不超过 8 个字的短行算半段）、约 4000 字原文，整个响应不超过约 9000 字节（可用 max_paragraphs、chunk_size、max_response_bytes 调整）；续取同一章的后续块时加上 compact: true，省略第一块已给过的信息和空列表。下一章的第一块也可用；它不带设定说明，新角色多的新章别用。',
       wfTranslate2:
-        '返回的 paragraphs 是待翻译段落（含 id 与原文）；context_before 是本章前文已有的译文，用来衔接语气；本章还没有译文时改看 previous_chapter_tail，它是上一章末尾的原文与译文，标点习惯和章末固定用语要与它保持一致；style_hints（只在第一块）统计了前文译文的引号、破折号、省略号、对白句末句号、数字与空格的写法，特殊指令没有规定时照多数的写法；recent_chapter_titles 是最近 3 章的标题原文与译名，新章节的标题格式要与它们一致；标题是間章、番外編这类少见的形式时，similar_chapter_titles 另给之前同类标题的译名。matched_terms、matched_characters 是这一块命中的术语和角色（带 ambiguous_match 的只靠共用的姓或别名带出，未必在场）；possible_terms、possible_characters 是原文写法略有出入的近似命中（text_in_source 是原文里的写法），可能是原文的错字或异写，确认是同一个词后再使用。repeated_passages 列出本块里与前文同文的段落（本章前文或之前 30 章里原文完全相同、已有译文）和当时的译法：回忆、首尾呼应的句子沿用它，语境不同时再调整；更早的章节和只是相近的句子不会列出，遇到前后篇、回忆、复述前文的段落时用 search_paragraphs 查前文的译法。memories 是相关记忆，special_instructions 是特殊指令，target_language 是目标语言。上下文挤掉正文时会被收紧，context_trimmed 说明省掉了什么。',
+        '返回的 paragraphs 是待翻译段落；context_before 是本章前文已有的译文，用来衔接语气，本章还没有译文时改给 previous_chapter_tail；matched_terms、matched_characters 是这一块命中的术语和角色，memories 是相关记忆，special_instructions 是特殊指令。style_hints 与标题参考只在第一块给；possible_* 里的 text_in_source 是原文里的写法；repeated_passages 不列更早的章节和只是相近的句子，遇到回忆、复述前文的段落时用 search_paragraphs 查前文的译法。上下文挤掉正文时会被收紧，context_trimmed 说明省掉了什么。其余参考与内置翻译拿到的相同：',
       wfTranslate3:
         '逐段翻译：一个原文段落对应一个译文段落，不合并、不拆分、不省略；术语和角色名使用给出的译法。',
       wfTranslate4:
@@ -133,7 +133,7 @@ export default {
       wfTranslatePlan:
         '提交译文之前先做准备，与内置翻译的规划阶段相同。新术语、新角色和可复用的翻译决定在这一步就建好，不要留到译完之后：',
       wfTranslateReview:
-        '这一块提交之后复核，与内置翻译的复核阶段相同。修正自己刚提交的译文时把 write_mode 设为 "overwrite"，就地改写这份草稿，不多占一个版本。靠 search_paragraphs 查前文才确定的称呼、口吻、标点或固定译法，说明设定里缺了它：复核时补进该角色的 speaking_style，或并入已有记忆（带敬称的称呼记进记忆，不加进角色别名）。提交结果 warnings 里 Paragraph 开头的行是机械校验的提示（符号或引号丢失、原文没有的“”或——、残留假名、译名没用上）：逐条核对，有意为之的可忽略。另外留意错别字，以及给性别不明的角色用了「他」「她」。清单如下：',
+        '这一块提交之后复核，与内置翻译的复核阶段相同。修正自己刚提交的译文时把 write_mode 设为 "overwrite"，就地改写这份草稿，不多占一个版本。机械校验的提示是提交结果 warnings 里 Paragraph 开头的行。清单如下：',
       wfTranslateBrief: '之后的每一块只需简短准备，然后同样翻译、提交、复核：',
       wfPolishTitle: '润色校对',
       wfPolish1:
@@ -163,9 +163,9 @@ export default {
       wfWorld1:
         '开始翻译一本书之前，先用 list_terms 和 list_characters 了解已有的译法。get_app_context 返回 local_embedding_enabled: false 时，记忆只按关键词带出：再用 list_memories 浏览全部摘要，确认标点、称呼等全书约定。',
       wfWorld2:
-        '遇到作品特有的新术语或新角色时，用 upsert_terms、upsert_characters 记录下来，之后全书沿用。无歧义的日常词不建术语；有多种常见译法、需要全书统一的词（职业、魔物类别、设定高频词，如魔道具、アンデッド）要建，按块带出；人名放角色表，不放术语表；建角色前先确认它不是已有角色的别名。更新时只传 id（或名称）和要改的字段，省略的字段保留原值；给角色补别名用 append_aliases，不会覆盖已有的别名。',
+        '遇到作品特有的新术语或新角色时，用 upsert_terms、upsert_characters 记录下来；建不建、放进哪一张表，按翻译规则里的数据管理规则。更新时只传 id（或名称）和要改的字段，省略的字段保留原值；给角色补别名用 append_aliases，不会覆盖已有的别名。',
       wfWorld3:
-        '可复用的翻译决定（称呼、固定译法、文风、固定用语）用 upsert_memory 记下，取翻译块时按相关度自动带出；单独写出原文写法的（如「ヴァシリ殿 → 瓦西里阁下」），原文出现即带出。剧情、背景和世界观不要写进记忆。查找用 search_memories，结果按相关度排序并带分数。',
+        '可复用的翻译决定用 upsert_memory 记下，取翻译块时自动带出；记什么、怎么写，按翻译规则里的记忆管理。查找用 search_memories，结果按相关度排序并带分数。',
       wfWorld4:
         '每章都要遵守的全书规范（标题格式、标点约定、叙事文风）和用户的长期要求，用 update_special_instructions 写成特殊指令（mode 用 append）：特殊指令每次取翻译块都会带上，记忆只按相关度带出，可能取不到。',
       wfWorld5:

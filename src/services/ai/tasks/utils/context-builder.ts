@@ -45,7 +45,7 @@ import {
 import {
   chunkReferenceNote,
   type ChunkReferenceId,
-} from 'src/services/library-query/chunk-reference-notes';
+} from 'src/services/agent-base/guide/reference-notes';
 import type { TranslationStyleHints } from 'src/services/library-query/translation-style';
 import { splitTextForRecallQuery } from 'src/utils/embedding-text-segments';
 import type { RecallEntity } from 'src/services/memory-evidence';

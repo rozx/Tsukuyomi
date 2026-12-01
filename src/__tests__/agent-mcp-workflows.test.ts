@@ -6,12 +6,11 @@ import { buildAgentQuickStartGuide } from 'src/services/agent-mcp/agent-quick-st
 import { createAgentMcpKernel } from 'src/services/agent-mcp/kernel';
 import { getAgentMcpPrompt } from 'src/services/agent-mcp/prompts';
 import { agentMcpContextTools } from 'src/services/agent-mcp/tools/context';
+import { arrangeWorkflowSteps, renderWorkflowSteps } from 'src/services/agent-mcp/workflows';
 import {
-  arrangeWorkflowSteps,
-  renderWorkflowSteps,
+  getValidTransitionsForTaskType,
   taskPhases,
-} from 'src/services/agent-mcp/workflows';
-import { getValidTransitionsForTaskType } from 'src/services/ai/tasks/utils/task-types';
+} from 'src/services/agent-base/guide/task-flow';
 import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';
 

@@ -3,14 +3,14 @@ import type { ExecutionLanguages } from 'src/models/locale';
 import { captureExecutionLanguages } from '../utils/execution-languages';
 import type { TaskType } from '../utils/task-types';
 import { agentText } from 'src/i18n/translate';
-import { aiLanguageName } from './language';
+import { aiLanguageName } from 'src/services/agent-base/guide/language';
+import {
+  buildCoreRuleSections,
+  getDataManagementRules,
+  getMemoryWorkflowRules,
+} from 'src/services/agent-base/guide/rules';
 import { taskPromptLabel } from './runner';
 import {
-  getCoreTaskRules,
-  getSymbolFormatRules,
-  getDataManagementRules,
-  getHonorificRules,
-  getMemoryWorkflowRules,
   getToolUsageInstructions,
   getOutputFormatRules,
   getToolScopeRules,
@@ -48,12 +48,13 @@ export function buildTextTaskSystemPrompt(
       (params.chapterContextSection ?? '') +
       (params.previousChapterSection ?? '') +
       (params.specialInstructionsSection ?? ''),
-    agentText('aiText.source', {
-      targetLanguage: aiLanguageName(targetLanguage),
+    // 规则正文取自指南基底，与给外部 Agent 的指南是同一份
+    ...buildCoreRuleSections({
+      taskTypes: [taskType],
+      targetLanguage,
+      audience: 'builtin',
+      ...(single ? { single: true } : {}),
     }),
-    getCoreTaskRules(taskType, { single }),
-    getSymbolFormatRules(targetLanguage),
-    getHonorificRules(languages),
   ];
   if (single) {
     sections.push(

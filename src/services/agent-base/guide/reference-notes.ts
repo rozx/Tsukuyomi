@@ -1,10 +1,10 @@
 import { agentText, translateText } from 'src/i18n/translate';
 import type { AppLocale } from 'src/models/locale';
-import type { ChapterOpening } from './chunk-briefing';
-import { REPEAT_LOOKBACK_CHAPTERS } from './repeated-passages';
+import type { ChapterOpening } from 'src/services/library-query/chunk-briefing';
+import { REPEAT_LOOKBACK_CHAPTERS } from 'src/services/library-query/repeated-passages';
 
 /**
- * 翻译参考各项「是什么、怎么用」的说明，只写一份：站内翻译把它当作提示词里各小节的标题，
+ * 指南基底 · 翻译参考各项「是什么、怎么用」的说明，只写一份：站内翻译把它当作提示词里各小节的标题，
  * 外部 Agent 的指南用它解释翻译块里对应的字段。改说明时改 i18n 的 aiWorkflow.context，两边一起变。
  */
 

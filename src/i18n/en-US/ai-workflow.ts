@@ -12,27 +12,27 @@ export default {
       '2': 'Add new terminology, characters, or memories introduced here; mark done when there are no additions.',
     },
     review: {
-      '1': 'Check fidelity and consistency of names, pronouns, tone, character voices, and applicable honorifics.',
-      '2': 'Correct affected paragraphs directly with {submit}.',
-      '3': 'Update terminology, characters, and memories for new, missing, or inaccurate information.',
+      '1': 'Check fidelity and consistency of names, pronouns, tone, character voices, and applicable honorifics; watch for typos, quotation marks or dashes the source lacks, and he/she for a character of unknown gender.',
+      '2': 'Correct affected paragraphs directly with {submit}; check each mechanical-check hint in the submit result, ignoring intended ones.',
+      '3': "Update terminology, characters, and memories for new, missing, or inaccurate information; add what you had to confirm by searching earlier text (address, voice, punctuation, fixed rendering) to that character's speaking_style or an existing memory.",
     },
     // 翻译参考各项的说明：站内提示词与外部 Agent 指南共用（library-query/chunk-reference-notes）
     context: {
-      recentTitles: 'Translated titles of recent chapters (match their format in the new title)',
+      recentTitles: 'Translated titles of recent chapters (match their format)',
       similarTitles:
-        'Earlier translated titles of the same kind (given when this chapter title is a form the recent chapters lack, such as an interlude or side story; match their format)',
+        'Earlier titles of the same rare form as this one, e.g. an interlude (match their format)',
       previousTail:
-        'Source and translation of the end of the previous chapter (keep its tone, punctuation habits, and recurring chapter-end phrases)',
+        'End of the previous chapter, source and translation (keep its tone, punctuation, and recurring closing phrases)',
       styleHints:
-        'Punctuation habits of earlier translations (how often each style of quotes, dashes, ellipses, dialogue-final periods, digits, and spaces appears; follow the majority when the special instructions do not say)',
+        'Punctuation counts from earlier translations: quotes, dashes, ellipses, dialogue-final periods, digits, spaces (follow the majority unless special instructions differ)',
       ambiguousCharacters:
-        'Characters who may be present (matched only by a surname or form of address shared with another character; confirm who is meant before using)',
+        'Characters who may be present (matched only by a surname or address shared with others; confirm who is meant)',
       possibleTerms:
-        'Possibly related terms (the source spelling is close to the term name, perhaps a typo or variant; confirm it is the same word before using)',
+        'Possibly related terms (source spelling close to the name, maybe a typo or variant; confirm first)',
       possibleCharacters:
-        'Possibly related characters (the source spelling is close to the character name, perhaps a typo or variant; confirm it is the same person before using)',
+        'Possibly related characters (source spelling close to the name, maybe a typo or variant; confirm first)',
       repeatedPassages:
-        'Paragraphs identical to earlier text, with the translation used then (same source earlier in this chapter or in the previous {chapters} chapters, already translated; reuse it for flashbacks and echoes, adjust when the context differs)',
+        'Paragraphs identical to earlier text (this chapter or the previous {chapters}) and their translation then (reuse for flashbacks and echoes unless the context differs)',
     },
     title: 'Translate chapter title: {title}',
     batch: 'Process paragraph batch {index}/{total} ({count} paragraphs):\n{lines}',

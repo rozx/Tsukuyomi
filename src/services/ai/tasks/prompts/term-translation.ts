@@ -1,6 +1,6 @@
 import type { ExecutionLanguages } from 'src/models/locale';
 import { agentText } from 'src/i18n/translate';
-import { aiLanguageName } from './language';
+import { aiLanguageName } from 'src/services/agent-base/guide/language';
 import { captureExecutionLanguages } from '../utils/execution-languages';
 
 const DEFAULT_LANGUAGES = captureExecutionLanguages('zh-CN');

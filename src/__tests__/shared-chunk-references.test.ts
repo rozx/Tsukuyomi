@@ -10,7 +10,7 @@ import {
 import {
   CHUNK_REFERENCE_IDS,
   chunkReferenceNote,
-} from 'src/services/library-query/chunk-reference-notes';
+} from 'src/services/agent-base/guide/reference-notes';
 import { REPEAT_LOOKBACK_CHAPTERS } from 'src/services/library-query/repeated-passages';
 import { APP_LOCALES } from 'src/models/locale';
 import { useBooksStore } from 'src/stores/books';

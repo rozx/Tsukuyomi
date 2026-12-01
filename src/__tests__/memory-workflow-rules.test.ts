@@ -1,6 +1,6 @@
 import './setup';
 import { describe, expect, test } from 'bun:test';
-import { getMemoryWorkflowRules } from 'src/services/ai/tasks/prompts';
+import { getMemoryWorkflowRules } from 'src/services/agent-base/guide/rules';
 
 describe('getMemoryWorkflowRules', () => {
   test('应提示：记忆需短且优先合并更新（避免重复创建）', () => {

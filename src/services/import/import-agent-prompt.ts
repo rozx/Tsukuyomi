@@ -2,7 +2,8 @@ import { localizeImportFeedback } from './import-error';
 import type { AppLocale } from 'src/models/locale';
 import type { AgentMessageKey } from 'src/i18n/types';
 import { AGENT_LOCALE, agentText, translateText } from 'src/i18n/translate';
-import { aiLanguageName, assistantPersona } from 'src/services/ai/tasks/prompts/language';
+import { assistantPersona } from 'src/services/ai/tasks/prompts/language';
+import { aiLanguageName } from 'src/services/agent-base/guide/language';
 import { ImportRepository } from './import-repository';
 import { getDB } from 'src/utils/indexed-db';
 
