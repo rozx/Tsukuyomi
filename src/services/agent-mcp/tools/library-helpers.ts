@@ -44,7 +44,3 @@ export function createEmptyVolume(title?: string, chapters: Chapter[] = []): Vol
     chapters,
   };
 }
-
-export function countChaptersInVolumes(volumes: readonly Volume[] | undefined): number {
-  return (volumes ?? []).reduce((sum, v) => sum + (v.chapters?.length ?? 0), 0);
-}

@@ -1,3 +1,8 @@
+import { updateChapterTitle } from 'src/services/agent-base/book-info';
+import {
+  countChapterProgress,
+  isTranslatedForLanguage,
+} from 'src/services/agent-base/chapter-progress';
 import { fuzzyMatchIndexes } from 'src/services/agent-base/keyword-match';
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, CharacterSetting, Novel, Paragraph, Terminology } from 'src/models/novel';
@@ -182,49 +187,14 @@ async function persistChapterTitleTranslation(
   externalModelId: string,
   keepChapterLoaded: boolean,
 ): Promise<void> {
-  const booksStore = useBooksStore();
-  await booksStore.editTitle(
+  // 标题的写入在基底（agent-base/book-info），与站内的 update_chapter_title 共用
+  await updateChapterTitle(
     bookId,
+    chapter,
     targetLanguage,
-    {
-      kind: 'chapter',
-      id: chapter.id,
-      expectedOriginal: titleOriginal(chapter.title),
-      translation: titleTranslation,
-      aiModelId: externalModelId,
-    },
-    targetLanguage,
+    { translation: titleTranslation },
+    { aiModelId: externalModelId, expectedBookLanguage: targetLanguage, keepChapterLoaded },
   );
-  if (keepChapterLoaded) {
-    await booksStore.refreshBookFromStorage(bookId, chapter.id);
-  }
-}
-
-function isTranslatedForLanguage(paragraph: Paragraph, language: AppLocale): boolean {
-  const tr = getLanguageTranslation(paragraph, language);
-  return Boolean(tr && tr.translation.trim().length > 0);
-}
-
-function countChapterProgress(paragraphs: readonly Paragraph[], language: AppLocale) {
-  let total = 0;
-  let translated = 0;
-  let firstUntranslatedIndex: number | null = null;
-  for (let i = 0; i < paragraphs.length; i++) {
-    const p = paragraphs[i]!;
-    if (isEmptyParagraph(p.text)) continue;
-    total += 1;
-    if (isTranslatedForLanguage(p, language)) {
-      translated += 1;
-    } else if (firstUntranslatedIndex === null) {
-      firstUntranslatedIndex = i;
-    }
-  }
-  return {
-    total,
-    translated,
-    remainingUntranslated: total - translated,
-    firstUntranslatedIndex,
-  };
 }
 
 function collectCandidateParagraphs(
@@ -1502,20 +1472,20 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
         typeof args.model_label === 'string' ? args.model_label : undefined,
       );
 
-      await persistChapterTitleTranslation(
+      // 标题的写入在基底（agent-base/book-info），与站内的 update_chapter_title 共用
+      const { current } = await updateChapterTitle(
         book.id,
         chapter,
         targetLanguage,
-        titleTranslation,
-        externalModelId,
-        false,
+        { translation: titleTranslation },
+        { aiModelId: externalModelId, expectedBookLanguage: targetLanguage },
       );
 
       return {
         book_id: book.id,
         chapter_id: chapter.id,
-        title_original: titleOriginal(chapter.title),
-        title_translation: titleTranslation,
+        title_original: current.original,
+        title_translation: current.translation,
         model_id: externalModelId,
       };
     },

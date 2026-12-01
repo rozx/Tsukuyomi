@@ -4,26 +4,31 @@ import {
   readMoveChaptersRequest,
   type MoveChaptersFailureCode,
 } from 'src/services/library-structure/move-chapters';
+import {
+  countChaptersInVolumes,
+  formatTitle,
+  normalizeTextList,
+  planBookInfoUpdate,
+  saveBookInfo,
+  type BookInfoField,
+} from 'src/services/agent-base/book-info';
+import {
+  countChaptersProgress,
+  isUnfinishedChapter,
+  type ChapterProgressMap,
+} from 'src/services/agent-base/chapter-progress';
 import { describeTool } from 'src/services/agent-base/tool-descriptions';
 import { withBuiltinGuidance } from './shared-descriptions';
 import { v4 } from 'uuid';
 import type { AppLocale } from 'src/models/locale';
 import { isAppLocale } from 'src/models/locale';
 import type { Chapter, Novel, Volume } from 'src/models/novel';
-import { getNameTranslation } from 'src/services/localization/selection';
 import { titleOriginal } from 'src/services/localization/title-edit';
 import { useBooksStore } from 'src/stores/books';
 import { generateShortId } from 'src/utils/id-generator';
 import { agentMcpError, type AgentMcpToolSpec } from '../types';
+import { parseLimit, parseNonNegativeInt, readTrimmedString, resolveBookFromArgs } from './helpers';
 import {
-  parseLimit,
-  parseNonNegativeInt,
-  readStringList,
-  readTrimmedString,
-  resolveBookFromArgs,
-} from './helpers';
-import {
-  countChaptersInVolumes,
   createEmptyVolume,
   linesToParagraphs,
   readSourceUrl,
@@ -31,12 +36,10 @@ import {
 } from './library-helpers';
 import { importBookFromUrlTool } from './url-import';
 import {
-  countChapterStats,
   formatChapterCreatedAt,
-  isUnfinishedChapter,
+  formatChapterStat,
   summarizeBookProgress,
   summarizeVolumeProgress,
-  type ChapterStats,
 } from './chapter-progress';
 
 interface ChapterInput {
@@ -44,19 +47,6 @@ interface ChapterInput {
   text?: string;
   paragraphs?: string[];
   web_url?: string;
-}
-
-function formatTitle(
-  title: Volume['title'] | Chapter['title'],
-  language: AppLocale,
-): { original: string; translation: string } {
-  if (typeof title === 'string') {
-    return { original: title, translation: '' };
-  }
-  return {
-    original: title.original,
-    translation: getNameTranslation(title, language)?.translation ?? '',
-  };
 }
 
 const INVALID_WEB_URL_MESSAGE = 'web_url must be an http or https URL.';
@@ -133,7 +123,7 @@ function selectListedChapters(
     limit: number;
     includeChapters: boolean;
     /** 从第一个没译完的章节开始时用来判断进度 */
-    fromFirstUnfinished: ChapterStats | null;
+    fromFirstUnfinished: ChapterProgressMap | null;
   },
 ): { ids: Set<string>; truncated: boolean } {
   if (!options.includeChapters) return { ids: new Set(), truncated: false };
@@ -156,7 +146,7 @@ function formatBookVolumes(
   language: AppLocale,
   options: {
     listed: ReadonlySet<string>;
-    stats: ChapterStats | null;
+    stats: ChapterProgressMap | null;
     includeUrls: boolean;
     includeDates: boolean;
     includeChapters: boolean;
@@ -179,12 +169,13 @@ function formatBookVolumes(
               .map((ch) => {
                 const chTitle = formatTitle(ch.title, language);
                 const createdAt = options.includeDates ? formatChapterCreatedAt(ch) : undefined;
+                const progress = stats?.get(ch.id);
                 return {
                   id: ch.id,
                   title_original: chTitle.original,
                   title_translation: chTitle.translation,
                   ...(createdAt ? { created_at: createdAt } : {}),
-                  ...(stats?.get(ch.id) ?? {}),
+                  ...(progress ? formatChapterStat(progress) : {}),
                   ...(options.includeUrls && ch.webUrl ? { web_url: ch.webUrl } : {}),
                 };
               }),
@@ -194,36 +185,13 @@ function formatBookVolumes(
   });
 }
 
-/**
- * 从参数里取出要修改的书籍信息。只包含调用方传入的字段；
- * 空字符串或空数组表示清空该字段。
- */
-function buildBookInfoPatch(args: Record<string, unknown>): {
-  updates: Partial<Novel>;
-  updatedFields: string[];
-} {
-  const updates: Partial<Novel> = {};
-  const updatedFields: string[] = [];
-  if (typeof args.author === 'string') {
-    updates.author = args.author.trim() || undefined;
-    updatedFields.push('author');
-  }
-  if (typeof args.description === 'string') {
-    updates.description = args.description.trim() || undefined;
-    updatedFields.push('description');
-  }
-  if (Array.isArray(args.tags)) {
-    const tags = readStringList(args.tags);
-    updates.tags = tags.length > 0 ? tags : undefined;
-    updatedFields.push('tags');
-  }
-  if (Array.isArray(args.alternate_titles)) {
-    const titles = readStringList(args.alternate_titles);
-    updates.alternateTitles = titles.length > 0 ? titles : undefined;
-    updatedFields.push('alternate_titles');
-  }
-  return { updates, updatedFields };
-}
+/** update_book 响应的 updated_fields 里各字段的名字 */
+const BOOK_INFO_FIELD_NAMES: Record<BookInfoField, string> = {
+  author: 'author',
+  description: 'description',
+  tags: 'tags',
+  alternateTitles: 'alternate_titles',
+};
 
 /**
  * list_books 带进度时默认只列出最近编辑的这么多本：统计要读每一章的正文，书库大时全部统计一遍
@@ -388,7 +356,7 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
       // 从第一个没译完的章节开始列时，定位本身也要用到进度
       const progress =
         includeStats || fromFirstUntranslated
-          ? await countChapterStats(
+          ? await countChaptersProgress(
               volumes.flatMap((vol) => vol.chapters ?? []),
               targetLanguage,
             )
@@ -506,11 +474,7 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
         title,
         author: readTrimmedString(args.author) || undefined,
         description: readTrimmedString(args.description) || undefined,
-        tags: Array.isArray(args.tags)
-          ? args.tags
-              .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
-              .map((t) => t.trim())
-          : undefined,
+        tags: Array.isArray(args.tags) ? normalizeTextList(args.tags) : undefined,
         webUrl: webUrl.url ? [webUrl.url] : undefined,
         targetLanguage,
         volumes,
@@ -677,21 +641,25 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
     execute: async (args, ctx) => {
       const bookRes = resolveBookFromArgs(args, ctx);
       if (!bookRes.ok) return bookRes.error;
-      const { updates, updatedFields } = buildBookInfoPatch(args);
-      if (updatedFields.length === 0) {
+      // 字段的规范化与写入在基底（agent-base/book-info），与站内的 update_book_info 共用
+      const plan = planBookInfoUpdate({
+        author: args.author,
+        description: args.description,
+        tags: args.tags,
+        alternateTitles: args.alternate_titles,
+      });
+      if (plan.fields.length === 0) {
         return agentMcpError(
           'INVALID_ARGS',
           'Provide at least one of author, description, tags, or alternate_titles.',
         );
       }
 
-      const booksStore = useBooksStore();
-      await booksStore.updateBook(bookRes.book.id, updates);
-      const updated = booksStore.getBookById(bookRes.book.id) ?? bookRes.book;
+      const { book: updated } = await saveBookInfo(bookRes.book, plan);
       return {
         book_id: updated.id,
         title: updated.title,
-        updated_fields: updatedFields,
+        updated_fields: plan.fields.map((field) => BOOK_INFO_FIELD_NAMES[field]),
         author: updated.author ?? '',
         description: updated.description ?? '',
         tags: updated.tags ?? [],

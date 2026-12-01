@@ -3,7 +3,10 @@ import type { AppLocale } from 'src/models/locale';
 import type { Chapter, Novel, Paragraph } from 'src/models/novel';
 import type { AgentMcpWriteMode } from 'src/models/settings';
 import { BookService } from 'src/services/book-service';
-import { ChapterEmbeddingService } from 'src/services/chapter-embedding-service';
+import {
+  checkChapterSearchAvailability,
+  queryRelevantChapters,
+} from 'src/services/agent-base/chapter-search';
 import {
   InvalidSearchPatternError,
   countKeywordOccurrences,
@@ -13,14 +16,11 @@ import {
   type ParagraphSearchTarget,
 } from 'src/services/agent-base/paragraph-scan';
 import { listChaptersBefore } from 'src/services/agent-base/chunk-context';
-import { EmbeddingService } from 'src/services/embedding-service';
 import type {
   ChapterTranslationEditGroup,
   ParagraphTranslationEdit,
 } from 'src/services/localization/paragraph-edit';
 import { titleOriginal } from 'src/services/localization/title-edit';
-import { useSettingsStore } from 'src/stores/settings';
-import { isLocalEmbeddingEffectivelyEnabled } from 'src/utils/local-embedding';
 import { buildExternalTranslationModelId } from 'src/utils/translation-model-label';
 import {
   agentMcpError,
@@ -443,26 +443,24 @@ async function executeSearchChapters(args: Record<string, unknown>, ctx: AgentMc
   const query = readTrimmedString(args.query);
   if (!query) return agentMcpError('INVALID_ARGS', 'query must be a non-empty string.');
 
-  if (!isLocalEmbeddingEffectivelyEnabled(useSettingsStore().settings.enableLocalEmbedding)) {
-    return agentMcpError(
-      'EMBEDDING_DISABLED',
-      'Semantic chapter search needs local embedding, which is turned off in Tsukuyomi settings (or unavailable on this device). Ask the user to enable it, or use search_paragraphs with keywords instead.',
-    );
-  }
-  if (!EmbeddingService.isReady()) {
-    return agentMcpError(
-      'EMBEDDING_NOT_READY',
-      'The local embedding model is still loading. Retry shortly, or use search_paragraphs with keywords instead.',
-      { status: EmbeddingService.getStatus() },
-    );
+  // 能不能用、条数上限（默认 5，最多 20）与查询都在基底，与站内的 query_chapter 共用
+  const availability = checkChapterSearchAvailability();
+  if (!availability.available) {
+    return availability.reason === 'not_ready'
+      ? agentMcpError(
+          'EMBEDDING_NOT_READY',
+          'The local embedding model is still loading. Retry shortly, or use search_paragraphs with keywords instead.',
+          { status: availability.status },
+        )
+      : agentMcpError(
+          'EMBEDDING_DISABLED',
+          'Semantic chapter search needs local embedding, which is turned off in Tsukuyomi settings (or unavailable on this device). Ask the user to enable it, or use search_paragraphs with keywords instead.',
+        );
   }
 
-  const chapters = await ChapterEmbeddingService.queryChapters(
-    book.id,
-    query,
-    parseLimit(args.limit, 5, 20),
-    targetLanguage,
-  );
+  const chapters = await queryRelevantChapters(book.id, query, targetLanguage, {
+    limit: args.limit,
+  });
   return { book_id: book.id, query, chapters };
 }
 

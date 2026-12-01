@@ -2,6 +2,7 @@ import { v4 } from 'uuid';
 import type { AppLocale } from 'src/models/locale';
 import { isAppLocale } from 'src/models/locale';
 import type { Novel, Paragraph, Volume } from 'src/models/novel';
+import { countChaptersInVolumes } from 'src/services/agent-base/book-info';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { titleOriginal } from 'src/services/localization/title-edit';
 import { NovelScraperFactory, type NovelScraper } from 'src/services/scraper';
@@ -16,7 +17,7 @@ import {
   readTrimmedString,
   refreshBookKeepingOpenChapter,
 } from './helpers';
-import { countChaptersInVolumes, createEmptyVolume, textToParagraphs } from './library-helpers';
+import { createEmptyVolume, textToParagraphs } from './library-helpers';
 
 const DEFAULT_IMPORT_MAX_CHAPTERS = 20;
 const MAX_IMPORT_CHAPTERS_PER_CALL = 50;

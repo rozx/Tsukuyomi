@@ -2,13 +2,28 @@ import type { MessageKey } from 'src/i18n/types';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import { toolErrorJson, caughtToolErrorJson } from './tool-feedback';
 import type { AppLocale } from 'src/models/locale';
+import {
+  countChaptersInVolumes,
+  formatTitle,
+  planBookInfoUpdate,
+  saveBookInfo,
+  updateChapterTitle,
+  type BookInfoField,
+  type BookInfoPlan,
+  type BookInfoSnapshot,
+} from 'src/services/agent-base/book-info';
+import { countChapterProgress } from 'src/services/agent-base/chapter-progress';
+import {
+  checkChapterSearchAvailability,
+  queryRelevantChapters,
+} from 'src/services/agent-base/chapter-search';
 import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import { describeTool } from 'src/services/agent-base/tool-descriptions';
 import { BookService } from 'src/services/book-service';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { ChapterService } from 'src/services/chapter-service';
 import { useBooksStore } from 'src/stores/books';
-import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';
+import { getLanguageTranslation } from 'src/services/localization/selection';
 import { titleOriginal } from 'src/services/localization/title-edit';
 import { getChapterDisplayTitle } from 'src/utils/novel-utils';
 import { parseToolArgs, type ToolDefinition, type ToolContext } from './types';
@@ -61,39 +76,40 @@ async function ensureChapterContentLoaded(chapter: Chapter): Promise<void> {
 }
 
 /**
- * 计算章节的段落总数和已翻译数
+ * 章节的段落数与翻译进度。paragraphCount 是全部段落数（含空段落），offset / limit 分页按它算；
+ * translatableCount 与 translatedCount 取自基底的进度定义（空段落不计，目标语言下选用的
+ * 译文非空才算已译），与外部 Agent 的工具看到的数字一致。
  */
-function countChapterTranslationStats(
-  chapter: Chapter,
-  language: AppLocale = 'zh-CN',
-): {
+interface ChapterTranslationStats {
   paragraphCount: number;
+  translatableCount: number;
   translatedCount: number;
-} {
-  const content = chapter.content || [];
-  const translatedCount = content.filter((p) =>
-    Boolean(getLanguageTranslation(p, language)),
-  ).length;
-  return { paragraphCount: content.length, translatedCount };
 }
 
-/**
- * 将章节 / 卷信息格式化为工具响应中常用的结构
- */
-function formatChapterTitleFields(
+/** 统计一章已加载的正文；正文没有加载时都是 0 */
+function countChapterTranslationStats(
   chapter: Chapter,
-  language: AppLocale = 'zh-CN',
+  language: AppLocale,
+): ChapterTranslationStats {
+  const content = chapter.content || [];
+  const progress = countChapterProgress(content, language);
+  return {
+    paragraphCount: content.length,
+    translatableCount: progress.total,
+    translatedCount: progress.translated,
+  };
+}
+
+/** 标题在工具响应里的常用写法；原文与译文取自基底的 formatTitle */
+function formatTitleFields(
+  title: Chapter['title'] | Volume['title'],
+  language: AppLocale,
 ): {
   title_original: string;
   title_translation: string;
 } {
-  if (typeof chapter.title === 'string') {
-    return { title_original: chapter.title, title_translation: '' };
-  }
-  return {
-    title_original: chapter.title.original,
-    title_translation: getNameTranslation(chapter.title, language)?.translation ?? '',
-  };
+  const { original, translation } = formatTitle(title, language);
+  return { title_original: original, title_translation: translation };
 }
 
 interface VolumeLike {
@@ -103,17 +119,11 @@ interface VolumeLike {
 
 function formatVolumeResponse(
   volume: VolumeLike | undefined | null,
-  language: AppLocale = 'zh-CN',
+  language: AppLocale,
 ): { id: string; title: string; title_translation: string } | null {
   if (!volume) return null;
-  if (typeof volume.title === 'string') {
-    return { id: volume.id, title: volume.title, title_translation: '' };
-  }
-  return {
-    id: volume.id,
-    title: volume.title.original || '',
-    title_translation: getNameTranslation(volume.title, language)?.translation ?? '',
-  };
+  const { original, translation } = formatTitle(volume.title, language);
+  return { id: volume.id, title: original, title_translation: translation };
 }
 
 /**
@@ -126,49 +136,34 @@ async function fetchChapterRelatedMemories(
   language: AppLocale,
 ): Promise<Array<{ id: string; summary: string }>> {
   if (!includeMemory || !bookId) return [];
-  const titleOriginal = typeof chapter.title === 'string' ? chapter.title : chapter.title.original;
+  const original = titleOriginal(chapter.title);
   return searchRelatedMemoriesHybrid(
     bookId,
     [{ type: 'chapter', id: chapter.id }],
-    titleOriginal ? [titleOriginal] : [],
+    original ? [original] : [],
     5,
     language,
   );
 }
 
-function summarizeChapterForBookInfo(
-  c: Chapter,
-  language: AppLocale = 'zh-CN',
-): {
-  title: string;
-  translation: string;
-} {
-  if (typeof c.title === 'string') {
-    return { title: c.title, translation: '' };
-  }
-  return {
-    title: c.title.original,
-    translation: getNameTranslation(c.title, language)?.translation ?? '',
-  };
-}
-
 function summarizeVolumeForBookInfo(
   v: Volume,
-  language: AppLocale = 'zh-CN',
+  language: AppLocale,
 ): {
   title: string;
   translation: string;
   chapter_count: number;
   chapters: Array<{ title: string; translation: string }> | undefined;
 } {
-  const title = typeof v.title === 'string' ? v.title : v.title.original;
-  const translation =
-    typeof v.title === 'string' ? '' : (getNameTranslation(v.title, language)?.translation ?? '');
+  const { original, translation } = formatTitle(v.title, language);
   return {
-    title,
+    title: original,
     translation,
     chapter_count: v.chapters?.length || 0,
-    chapters: v.chapters?.map((c) => summarizeChapterForBookInfo(c, language)),
+    chapters: v.chapters?.map((c) => {
+      const chapterTitle = formatTitle(c.title, language);
+      return { title: chapterTitle.original, translation: chapterTitle.translation };
+    }),
   };
 }
 
@@ -180,7 +175,7 @@ function buildBookInfoStats(book: Novel): {
 } {
   return {
     total_volumes: book.volumes?.length || 0,
-    total_chapters: book.volumes?.reduce((acc, v) => acc + (v.chapters?.length || 0), 0) || 0,
+    total_chapters: countChaptersInVolumes(book.volumes),
     total_terms: book.terminologies?.length || 0,
     total_characters: book.characterSettings?.length || 0,
   };
@@ -249,69 +244,19 @@ async function maybeFetchBookRelatedMemories(
   return searchRelatedMemoriesHybrid(bookId, [{ type: 'book', id: bookId }], keywords, 5, language);
 }
 
-interface BookInfoSnapshot {
-  description?: string;
-  tags?: string[];
-  author?: string;
-  alternateTitles?: string[];
-}
-
-/**
- * 保存书籍元信息原值，用于撤销
- */
-function snapshotBookInfoForUndo(book: Novel): BookInfoSnapshot {
-  const snapshot: BookInfoSnapshot = {};
-  if (book.description !== undefined) snapshot.description = book.description;
-  if (book.tags !== undefined) snapshot.tags = [...book.tags];
-  if (book.author !== undefined) snapshot.author = book.author;
-  if (book.alternateTitles !== undefined) snapshot.alternateTitles = [...book.alternateTitles];
-  return snapshot;
-}
-
-/**
- * 将 update_book_info 的参数转换为可传入 booksStore.updateBook 的 Partial<Novel>
- */
-function buildBookInfoUpdates(params: {
-  description?: string | undefined;
-  tags?: string[] | undefined;
-  author?: string | undefined;
-  alternate_titles?: string[] | undefined;
-}): Partial<Novel> {
-  const updates: Partial<Novel> = {};
-  if (params.description !== undefined) {
-    updates.description = params.description.trim() || undefined;
-  }
-  if (params.tags !== undefined) {
-    updates.tags = params.tags.length > 0 ? params.tags : undefined;
-  }
-  if (params.author !== undefined) {
-    updates.author = params.author.trim() || undefined;
-  }
-  if (params.alternate_titles !== undefined) {
-    updates.alternateTitles =
-      params.alternate_titles.length > 0 ? params.alternate_titles : undefined;
-  }
-  return updates;
-}
-
 /**
  * 收集用户可读的已更新字段中文标签
  */
-function collectUpdatedFieldLabels(params: {
-  description?: string | undefined;
-  tags?: string[] | undefined;
-  author?: string | undefined;
-  alternate_titles?: string[] | undefined;
-}): string[] {
-  const labels: string[] = [];
-  if (params.description !== undefined)
-    labels.push(translateText(AGENT_LOCALE, 'aiBookFeedback.description'));
-  if (params.tags !== undefined) labels.push(translateText(AGENT_LOCALE, 'aiBookFeedback.tags'));
-  if (params.author !== undefined)
-    labels.push(translateText(AGENT_LOCALE, 'aiBookFeedback.author'));
-  if (params.alternate_titles !== undefined)
-    labels.push(translateText(AGENT_LOCALE, 'aiBookFeedback.aliases'));
-  return labels;
+function collectUpdatedFieldLabels(plan: BookInfoPlan): string[] {
+  const labels: Array<[BookInfoField, MessageKey]> = [
+    ['description', 'aiBookFeedback.description'],
+    ['tags', 'aiBookFeedback.tags'],
+    ['author', 'aiBookFeedback.author'],
+    ['alternateTitles', 'aiBookFeedback.aliases'],
+  ];
+  return labels
+    .filter(([field]) => plan.fields.includes(field))
+    .map(([, key]) => translateText(AGENT_LOCALE, key));
 }
 
 /**
@@ -340,71 +285,26 @@ function describeArrayFieldDiff<T>(
 /**
  * 构建返回体中 updated_fields 的 old/new 对比结构
  */
-function buildBookInfoUpdatedFieldsDiff(params: {
-  description?: string | undefined;
-  tags?: string[] | undefined;
-  author?: string | undefined;
-  alternate_titles?: string[] | undefined;
-  previousData: BookInfoSnapshot;
-  updates: Partial<Novel>;
-}): Record<string, unknown> {
-  const { description, tags, author, alternate_titles, previousData, updates } = params;
+function buildBookInfoUpdatedFieldsDiff(
+  plan: BookInfoPlan,
+  previous: BookInfoSnapshot,
+): Record<string, unknown> {
+  const { updates } = plan;
+  const has = (field: BookInfoField) => plan.fields.includes(field);
   return {
-    ...(description !== undefined
-      ? {
-          description: describeStringFieldDiff(previousData.description, updates.description),
-        }
+    ...(has('description')
+      ? { description: describeStringFieldDiff(previous.description, updates.description) }
       : {}),
-    ...(tags !== undefined
-      ? { tags: describeArrayFieldDiff(previousData.tags, updates.tags) }
-      : {}),
-    ...(author !== undefined
-      ? { author: describeStringFieldDiff(previousData.author, updates.author) }
-      : {}),
-    ...(alternate_titles !== undefined
+    ...(has('tags') ? { tags: describeArrayFieldDiff(previous.tags, updates.tags) } : {}),
+    ...(has('author') ? { author: describeStringFieldDiff(previous.author, updates.author) } : {}),
+    ...(has('alternateTitles')
       ? {
           alternate_titles: describeArrayFieldDiff(
-            previousData.alternateTitles,
+            previous.alternateTitles,
             updates.alternateTitles,
           ),
         }
       : {}),
-  };
-}
-
-/** 章节标题 / 卷标题的展示用类型（兼容旧字符串格式与新对象格式） */
-type DisplayableTitle = Chapter['title'];
-
-/**
- * 从标题中取原文（旧字符串格式直接返回，新格式取 original）
- */
-function extractTitleOriginal(title: DisplayableTitle): string {
-  return typeof title === 'string' ? title : title.original || '';
-}
-
-/**
- * 从标题中取译文（旧字符串格式无译文，新格式取 translation.translation）
- */
-function extractTitleTranslation(title: DisplayableTitle, language: AppLocale = 'zh-CN'): string {
-  return typeof title === 'string' ? '' : (getNameTranslation(title, language)?.translation ?? '');
-}
-
-/**
- * 将单个章节映射为 list_chapters / list_chapters_by_volume 使用的简化结构
- */
-function buildChapterListItem(
-  chapter: Chapter,
-  language: AppLocale = 'zh-CN',
-): {
-  id: string;
-  title_original: string;
-  title_translation: string;
-} | null {
-  if (!chapter) return null;
-  return {
-    id: chapter.id,
-    title_original: extractTitleOriginal(chapter.title),
-    title_translation: extractTitleTranslation(chapter.title, language),
   };
 }
 
@@ -413,34 +313,13 @@ function buildChapterListItem(
  */
 function flattenBookChaptersForList(
   book: Novel,
-  language: AppLocale = 'zh-CN',
+  language: AppLocale,
 ): Array<{ id: string; title_original: string; title_translation: string }> {
-  const result: Array<{ id: string; title_original: string; title_translation: string }> = [];
-  if (!book.volumes) return result;
-  for (const volume of book.volumes) {
-    if (!volume || !volume.chapters) continue;
-    for (const chapter of volume.chapters) {
-      const item = buildChapterListItem(chapter, language);
-      if (item) result.push(item);
-    }
-  }
-  return result;
-}
-
-/**
- * 根据 chapter_id 在书籍卷章结构中定位章节及所属卷
- */
-function locateChapterInBook(
-  book: Novel,
-  chapterId: string,
-): { chapter: Chapter; volume: VolumeLike } | null {
-  if (!book.volumes) return null;
-  for (const vol of book.volumes) {
-    if (!vol.chapters) continue;
-    const found = vol.chapters.find((ch) => ch.id === chapterId);
-    if (found) return { chapter: found, volume: vol };
-  }
-  return null;
+  return (book.volumes ?? []).flatMap((volume) =>
+    (volume?.chapters ?? [])
+      .filter(Boolean)
+      .map((chapter) => ({ id: chapter.id, ...formatTitleFields(chapter.title, language) })),
+  );
 }
 
 /**
@@ -634,7 +513,7 @@ async function handleAdjacentChapterTool(
       );
     }
 
-    const { paragraphCount, translatedCount } = countChapterTranslationStats(chapter, language);
+    const stats = countChapterTranslationStats(chapter, language);
     const relatedMemories = await fetchChapterRelatedMemories(
       bookId,
       chapter,
@@ -649,8 +528,7 @@ async function handleAdjacentChapterTool(
           volume,
           page,
           limit,
-          paragraphCount,
-          translatedCount,
+          stats,
           relatedMemories,
           includeMemory: include_memory,
         },
@@ -672,23 +550,20 @@ function buildAdjacentChapterResponse(
     volume: VolumeLike | null | undefined;
     page: ReturnType<typeof paginateChapterParagraphs> | undefined;
     limit: number;
-    paragraphCount: number;
-    translatedCount: number;
+    stats: ChapterTranslationStats;
     relatedMemories: Array<{ id: string; summary: string }>;
     includeMemory: boolean;
   },
   language: AppLocale = 'zh-CN',
 ): Record<string, unknown> {
-  const titleFields = formatChapterTitleFields(params.chapter, language);
   return {
     success: true,
     chapter: {
       id: params.chapter.id,
       title: getChapterDisplayTitle(params.chapter, undefined, language),
-      ...titleFields,
+      ...formatTitleFields(params.chapter.title, language),
       content: params.page?.chapterContent ?? '',
-      paragraphCount: params.paragraphCount,
-      translatedCount: params.translatedCount,
+      ...params.stats,
       ...(params.page
         ? {
             pagination: {
@@ -723,13 +598,11 @@ function summarizeVolumeForChapterList(
 } {
   const chapters = (volume.chapters || []).map((chapter) => ({
     id: chapter.id,
-    title_original: extractTitleOriginal(chapter.title),
-    title_translation: extractTitleTranslation(chapter.title, language),
+    ...formatTitleFields(chapter.title, language),
   }));
   return {
     id: volume.id,
-    title_original: extractTitleOriginal(volume.title),
-    title_translation: extractTitleTranslation(volume.title, language),
+    ...formatTitleFields(volume.title, language),
     chapters,
     chapterCount: chapters.length,
   };
@@ -798,10 +671,8 @@ function buildGetChapterInfoResponse(
   params: {
     chapter: Chapter;
     chapterTitle: string;
-    titleFields: ReturnType<typeof formatChapterTitleFields>;
     page: ReturnType<typeof paginateChapterParagraphs>;
-    paragraphCount: number;
-    translatedCount: number;
+    stats: ChapterTranslationStats;
     limit: number;
     volume: VolumeLike | null | undefined;
     relatedMemories: Array<{ id: string; summary: string }>;
@@ -809,27 +680,16 @@ function buildGetChapterInfoResponse(
   },
   language: AppLocale = 'zh-CN',
 ): Record<string, unknown> {
-  const {
-    chapter,
-    chapterTitle,
-    titleFields,
-    page,
-    paragraphCount,
-    translatedCount,
-    limit,
-    volume,
-    relatedMemories,
-    includeMemory,
-  } = params;
+  const { chapter, chapterTitle, page, stats, limit, volume, relatedMemories, includeMemory } =
+    params;
   return {
     success: true,
     chapter: {
       id: chapter.id,
       title: chapterTitle,
-      ...titleFields,
+      ...formatTitleFields(chapter.title, language),
       content: page.chapterContent,
-      paragraphCount,
-      translatedCount,
+      ...stats,
       paragraphs: page.paragraphs,
       pagination: {
         offset: page.effectiveOffset,
@@ -845,40 +705,18 @@ function buildGetChapterInfoResponse(
 }
 
 /**
- * 判断 update_book_info 是否至少提供了一个要更新的字段
- */
-function hasAnyBookInfoUpdate(params: {
-  description?: string | undefined;
-  tags?: string[] | undefined;
-  author?: string | undefined;
-  alternate_titles?: string[] | undefined;
-}): boolean {
-  return (
-    params.description !== undefined ||
-    params.tags !== undefined ||
-    params.author !== undefined ||
-    params.alternate_titles !== undefined
-  );
-}
-
-/**
  * 构造 update_book_info 操作回调的 data（仅包含实际提供的字段）
  */
-function buildUpdateBookInfoActionData(
-  description: string | undefined,
-  tags: string[] | undefined,
-  author: string | undefined,
-  alternate_titles: string[] | undefined,
-  updates: Partial<Novel>,
-  bookId: string | undefined,
-) {
+function buildUpdateBookInfoActionData(plan: BookInfoPlan, bookId: string | undefined) {
+  const { updates } = plan;
+  const has = (field: BookInfoField) => plan.fields.includes(field);
   return {
     book_id: bookId,
     tool_name: 'update_book_info',
-    ...(description !== undefined ? { description: updates.description } : {}),
-    ...(tags !== undefined ? { tags: updates.tags } : {}),
-    ...(author !== undefined ? { author: updates.author } : {}),
-    ...(alternate_titles !== undefined ? { alternate_titles: updates.alternateTitles } : {}),
+    ...(has('description') ? { description: updates.description } : {}),
+    ...(has('tags') ? { tags: updates.tags } : {}),
+    ...(has('author') ? { author: updates.author } : {}),
+    ...(has('alternateTitles') ? { alternate_titles: updates.alternateTitles } : {}),
   };
 }
 
@@ -1093,35 +931,34 @@ export const bookTools: ToolDefinition[] = [
       if (!bookId) {
         return toolErrorJson('BOOK_ID_REQUIRED', 'aiEntityFeedback.bookRequired');
       }
-      const { query, limit = 5 } = parsedArgs;
+      const { query } = parsedArgs;
       if (!query || typeof query !== 'string' || !query.trim()) {
         return toolErrorJson('QUERY_REQUIRED', 'aiBookFeedback.queryRequired');
       }
 
       try {
-        const { useSettingsStore } = await import('src/stores/settings');
-        const { isLocalEmbeddingEffectivelyEnabled } = await import('src/utils/local-embedding');
-        const { isMobileDevice } = await import('src/utils/platform');
-        const stored = useSettingsStore().settings.enableLocalEmbedding;
-        if (!isLocalEmbeddingEffectivelyEnabled(stored)) {
-          return JSON.stringify({
-            success: false,
-            error_code: 'EMBEDDING_DISABLED',
-            error: isMobileDevice()
-              ? translateText(AGENT_LOCALE, 'aiBookFeedback.mobileDisabled')
-              : translateText(AGENT_LOCALE, 'aiBookFeedback.userDisabled'),
-            feature_disabled: true,
-            reason: isMobileDevice() ? 'mobile_device' : 'user_disabled',
-          });
-        }
-
-        const { EmbeddingService } = await import('src/services/embedding-service');
-        if (!EmbeddingService.isReady()) {
+        // 能不能用、条数上限（默认 5，最多 20）与查询都在基底，与外部 Agent 的 search_chapters 共用
+        const availability = checkChapterSearchAvailability();
+        if (!availability.available && availability.reason === 'not_ready') {
           return JSON.stringify({
             success: false,
             error_code: 'EMBEDDING_NOT_READY',
             error: translateText(AGENT_LOCALE, 'aiBookFeedback.embeddingNotReady'),
-            service_status: EmbeddingService.getStatus(),
+            service_status: availability.status,
+          });
+        }
+        if (!availability.available) {
+          return JSON.stringify({
+            success: false,
+            error_code: 'EMBEDDING_DISABLED',
+            error: translateText(
+              AGENT_LOCALE,
+              availability.reason === 'mobile_device'
+                ? 'aiBookFeedback.mobileDisabled'
+                : 'aiBookFeedback.userDisabled',
+            ),
+            feature_disabled: true,
+            reason: availability.reason,
           });
         }
 
@@ -1137,8 +974,9 @@ export const bookTools: ToolDefinition[] = [
           });
         }
 
-        const { ChapterEmbeddingService } = await import('src/services/chapter-embedding-service');
-        const matches = await ChapterEmbeddingService.queryChapters(bookId, query, limit, language);
+        const matches = await queryRelevantChapters(bookId, query, language, {
+          limit: parsedArgs.limit,
+        });
 
         return JSON.stringify({
           success: true,
@@ -1191,7 +1029,7 @@ export const bookTools: ToolDefinition[] = [
 
       try {
         // 查找章节及其所属卷
-        const located = locateChapterInBook(book, chapter_id);
+        const located = ChapterService.findChapterById(book, chapter_id);
         if (!located) {
           return toolErrorJson('CHAPTER_NOT_FOUND', 'aiEntityFeedback.chapterMissing', {
             id: chapter_id,
@@ -1216,10 +1054,16 @@ export const bookTools: ToolDefinition[] = [
             },
           });
         }
-        const { paragraphCount, translatedCount } = countChapterTranslationStats(chapter, language);
+        const stats = countChapterTranslationStats(chapter, language);
 
         // 分页：根据 offset/limit 切片段落，避免一次性返回整章把 context 塞满
-        const page = paginateChapterParagraphs(chapter, offset, limit, paragraphCount, language);
+        const page = paginateChapterParagraphs(
+          chapter,
+          offset,
+          limit,
+          stats.paragraphCount,
+          language,
+        );
 
         // 搜索相关记忆（使用章节标题作为关键词）
         const relatedMemories = await fetchChapterRelatedMemories(
@@ -1229,16 +1073,13 @@ export const bookTools: ToolDefinition[] = [
           language,
         );
 
-        const titleFields = formatChapterTitleFields(chapter, language);
         return JSON.stringify(
           buildGetChapterInfoResponse(
             {
               chapter,
               chapterTitle,
-              titleFields,
               page,
-              paragraphCount,
-              translatedCount,
+              stats,
               limit,
               volume,
               relatedMemories,
@@ -1321,30 +1162,18 @@ export const bookTools: ToolDefinition[] = [
         const { chapter: existingChapter } = chapterInfo;
         const displayBook = { ...book, targetLanguage: language };
         const oldTitle = getChapterDisplayTitle(existingChapter, displayBook);
-        const oldOriginal = titleOriginal(existingChapter.title);
-        const oldTranslation =
-          typeof existingChapter.title === 'string'
-            ? ''
-            : (getNameTranslation(existingChapter.title, language)?.translation ?? '');
-        await booksStore.editTitle(bookId, language, {
-          kind: 'chapter',
-          id: chapter_id,
-          expectedOriginal: oldOriginal,
-          ...(title_original !== undefined ? { original: title_original.trim() } : {}),
-          ...(title_translation !== undefined ? { translation: title_translation.trim() } : {}),
-          ...(aiModelId ? { aiModelId } : {}),
-        });
-
-        // 获取更新后的章节信息
-        const updatedBook = booksStore.getBookById(bookId);
-        const updatedChapterInfo = updatedBook
-          ? ChapterService.findChapterById(updatedBook, chapter_id)
-          : null;
-        const newTitle = updatedChapterInfo
-          ? getChapterDisplayTitle(updatedChapterInfo.chapter, displayBook)
-          : oldTitle;
-
-        const updatedTitle = updatedChapterInfo?.chapter.title ?? existingChapter.title;
+        // 标题的写入在基底（agent-base/book-info），与外部 Agent 的同名工具共用
+        const { previous, current, chapter } = await updateChapterTitle(
+          bookId,
+          existingChapter,
+          language,
+          {
+            ...(title_original !== undefined ? { original: title_original } : {}),
+            ...(title_translation !== undefined ? { translation: title_translation } : {}),
+          },
+          aiModelId ? { aiModelId } : {},
+        );
+        const newTitle = getChapterDisplayTitle(chapter, displayBook);
 
         // 报告操作
         if (onAction) {
@@ -1359,8 +1188,8 @@ export const bookTools: ToolDefinition[] = [
               tool_name: 'update_chapter_title',
             },
             previousData: {
-              title_original: oldOriginal,
-              title_translation: oldTranslation,
+              title_original: previous.original,
+              title_translation: previous.translation,
             },
           });
         }
@@ -1371,14 +1200,10 @@ export const bookTools: ToolDefinition[] = [
           chapter_id,
           old_title: oldTitle,
           new_title: newTitle,
-          old_title_original: oldOriginal,
-          new_title_original:
-            typeof updatedTitle === 'string' ? updatedTitle : updatedTitle.original,
-          old_title_translation: oldTranslation,
-          new_title_translation:
-            typeof updatedTitle === 'string'
-              ? ''
-              : (getNameTranslation(updatedTitle, language)?.translation ?? ''),
+          old_title_original: previous.original,
+          new_title_original: current.original,
+          old_title_translation: previous.translation,
+          new_title_translation: current.translation,
         });
       } catch (error) {
         return caughtToolErrorJson(
@@ -1484,67 +1309,44 @@ export const bookTools: ToolDefinition[] = [
         alternate_titles?: string[];
       }>(args, context);
 
-      const { description, tags, author, alternate_titles } = parsedArgs;
+      // 字段的规范化与写入在基底（agent-base/book-info），与外部 Agent 的 update_book 共用
+      const plan = planBookInfoUpdate({
+        description: parsedArgs.description,
+        tags: parsedArgs.tags,
+        author: parsedArgs.author,
+        alternateTitles: parsedArgs.alternate_titles,
+      });
 
       // 检查是否至少提供了一个要更新的字段
-      if (!hasAnyBookInfoUpdate({ description, tags, author, alternate_titles })) {
+      if (plan.fields.length === 0) {
         return toolErrorJson('BOOK_FIELDS_REQUIRED', 'aiBookFeedback.fieldsRequired');
       }
 
       const resolved = await resolveBookByIdOrError(bookId);
       if (resolved.kind === 'error') return resolved.json;
-      const { book, bookId: resolvedBookId } = resolved;
+      const { book } = resolved;
 
       try {
-        const previousData = snapshotBookInfoForUndo(book);
-        const updates = buildBookInfoUpdates({ description, tags, author, alternate_titles });
-
-        // 更新书籍
-        const booksStore = useBooksStore();
-        await booksStore.updateBook(resolvedBookId, updates);
-
-        // 获取更新后的书籍信息
-        const updatedBook = await BookService.getBookById(resolvedBookId);
+        const { previous, book: updatedBook } = await saveBookInfo(book, plan);
 
         // 报告操作
         if (onAction) {
           onAction({
             type: 'update',
             entity: 'book',
-            data: buildUpdateBookInfoActionData(
-              description,
-              tags,
-              author,
-              alternate_titles,
-              updates,
-              bookId,
-            ),
-            previousData,
+            data: buildUpdateBookInfoActionData(plan, bookId),
+            previousData: previous,
           });
         }
-
-        const updatedFields = collectUpdatedFieldLabels({
-          description,
-          tags,
-          author,
-          alternate_titles,
-        });
 
         return JSON.stringify({
           success: true,
           message: translateText(AGENT_LOCALE, 'aiBookFeedback.bookUpdated', {
-            fields: updatedFields.join('、'),
+            fields: collectUpdatedFieldLabels(plan).join('、'),
           }),
           book_id: bookId,
-          book_title: updatedBook?.title || book.title,
-          updated_fields: buildBookInfoUpdatedFieldsDiff({
-            description,
-            tags,
-            author,
-            alternate_titles,
-            previousData,
-            updates,
-          }),
+          book_title: updatedBook.title || book.title,
+          updated_fields: buildBookInfoUpdatedFieldsDiff(plan, previous),
         });
       } catch (error) {
         return caughtToolErrorJson(error, 'BOOK_UPDATE_FAILED', 'aiBookFeedback.bookUpdateFailed');
