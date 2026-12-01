@@ -105,6 +105,47 @@ export default defineConfigWithVueTs(
       ],
     },
   },
+  // 服务层不依赖 Pinia：能读写 store 的服务只有基底 services/agent-base（各项操作在这里汇合）。
+  // 下面 ignores 里是这条规则加入之前就已存在的例外，不要再往里加；新代码需要 store 时把操作放进基底。
+  {
+    files: ['src/services/**/*.ts'],
+    ignores: [
+      'src/services/agent-base/**',
+      'src/services/**/*.test.ts',
+      'src/services/terminology-service.ts',
+      'src/services/character-setting-service.ts',
+      'src/services/memory-service.ts',
+      'src/services/global-config-cache.ts',
+      'src/services/sync-data-service.ts',
+      'src/services/proxy-service.ts',
+      'src/services/agent-mcp/kernel.ts',
+      'src/services/agent-mcp/runtime.ts',
+      'src/services/import/import-agent-service.ts',
+    ],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              regex: '^src/stores/',
+              allowTypeImports: true,
+              message:
+                '服务层不直接使用 Pinia store：需要读写 store 的操作放进 src/services/agent-base。',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: 'ImportExpression[source.value=/^src.stores./]',
+          message:
+            '服务层不直接使用 Pinia store：需要读写 store 的操作放进 src/services/agent-base。',
+        },
+      ],
+    },
+  },
   // 工具标准：工具适配层（站内工具、外部 Agent 工具）的读写与业务判断都经由基底 services/agent-base，
   // 不直接使用数据服务与 store。只有类型、各自通道内部的模块、以及按语言取译文这类纯模型读取
   // （services/localization）可以直接导入。

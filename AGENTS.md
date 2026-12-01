@@ -110,7 +110,7 @@ abstract fetchNovel(url: string): Promise<Novel>;
 
 src/
 ├── models/        # 数据结构定义 (纯 TypeScript，无依赖)
-├── services/      # 业务逻辑 (不依赖 Vue/Pinia)
+├── services/      # 业务逻辑 (不依赖 Vue；Pinia store 只有 agent-base 可以读写，ESLint 强制)
 │   ├── ai/        # AI 子系统
 │   │   ├── core/        # 基础 AI 服务
 │   │   ├── providers/   # AI 提供商 (OpenAI/Gemini)

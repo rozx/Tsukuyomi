@@ -43,7 +43,7 @@ bunx vitest run -t "测试描述"  # 按测试名过滤
 pages/components (UI) → composables (逻辑复用) → stores (Pinia 状态) → services (业务逻辑) → IndexedDB/API
 ```
 
-- **services/** — 纯业务逻辑，不依赖 Vue/Pinia。核心: `book-service`, `chapter-service`, `chapter-content-service`, `memory-service`, `memory-scoring`, `memory-evidence`, `embedding-service`, `embedding-queue`, `terminology-service`, `sync-data-service`
+- **services/** — 业务逻辑，不依赖 Vue。Pinia store 只有基底 `services/agent-base` 可以读写（各项操作在这里汇合，写入后由它刷新书库）；其余服务不导入 `src/stores/**`（ESLint 强制，存量例外列在 `eslint.config.js` 里，不要再加）。核心: `book-service`, `chapter-service`, `chapter-content-service`, `memory-service`, `memory-scoring`, `memory-evidence`, `embedding-service`, `embedding-queue`, `terminology-service`, `sync-data-service`
 - **stores/** — Pinia 状态管理 (12 个): `books`, `book-details`, `ai-models`, `ai-processing`, `settings`, `chat-sessions`, `ui`, `context` 等
 - **composables/** — Vue Composition API 封装，包含 `book-details/`, `chat/` 等
 - **services/ai/** — AI 子系统: `core/` 基础服务, `providers/` (OpenAI/Gemini), `tasks/` (translate/polish/proofread/explain/assistant), `tools/` (30+ AI 工具定义)
