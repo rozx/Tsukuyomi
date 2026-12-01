@@ -17,7 +17,8 @@ import { computed, ref } from 'vue';
 import Menu from 'primevue/menu';
 import type { MenuItem } from 'primevue/menuitem';
 import type { Chapter, Novel, Paragraph } from 'src/models/novel';
-import { getChapterDisplayTitle, getChapterTranslationStats } from 'src/utils';
+import { getChapterDisplayTitle } from 'src/utils';
+import { countChapterProgress } from 'src/services/agent-base/chapter-progress';
 
 const { t, locale } = useI18n();
 
@@ -73,10 +74,7 @@ const anchoredToOverflow = (event?: Event): Event =>
 const translateMenuRef = ref<{ toggle: (event: Event) => void } | null>(null);
 
 const stats = computed(() =>
-  getChapterTranslationStats(
-    props.selectedChapterParagraphs,
-    props.book?.targetLanguage ?? 'zh-CN',
-  ),
+  countChapterProgress(props.selectedChapterParagraphs, props.book?.targetLanguage ?? 'zh-CN'),
 );
 
 const translatedCharLabel = computed(() => {

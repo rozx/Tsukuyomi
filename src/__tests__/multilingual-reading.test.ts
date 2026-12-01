@@ -5,9 +5,9 @@ import { getSelectedParagraphTranslationText } from '../utils/translation-utils'
 import {
   getChapterDisplayTitle,
   getVolumeDisplayTitle,
-  getChapterTranslationStats,
   hasParagraphTranslation,
 } from '../utils/novel-utils';
+import { countChapterProgress } from '../services/agent-base/chapter-progress';
 
 const makeBook = (targetLanguage: NonNullable<Novel['targetLanguage']>): Novel => ({
   id: 'b',
@@ -38,13 +38,13 @@ describe('按书籍语言阅读', () => {
       ...paragraph,
       selectedTranslations: { 'zh-CN': paragraph.selectedTranslations!['zh-CN']! },
     };
-    expect(getChapterTranslationStats([paragraph, noEnglish], 'en-US')).toEqual({
+    expect(countChapterProgress([paragraph, noEnglish], 'en-US')).toMatchObject({
       total: 2,
       translated: 1,
     });
     expect(hasParagraphTranslation(noEnglish, 'en-US')).toBe(false);
     expect(hasParagraphTranslation(paragraph, 'en-US')).toBe(true);
-    expect(getChapterTranslationStats([{ ...paragraph, text: ' ' }], 'en-US')).toEqual({
+    expect(countChapterProgress([{ ...paragraph, text: ' ' }], 'en-US')).toMatchObject({
       total: 0,
       translated: 0,
     });

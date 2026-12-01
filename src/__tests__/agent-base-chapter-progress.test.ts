@@ -13,7 +13,6 @@ import {
   summarizeBookProgress,
   summarizeChaptersProgress,
 } from 'src/services/agent-base/chapter-progress';
-import { getChapterTranslationStats } from 'src/utils';
 
 /**
  * 章节翻译进度只有这一个定义：空段落不计，目标语言下当前选用的译文非空才算已译。
@@ -274,13 +273,13 @@ describe('基底 · 界面上的翻译进度（目录、书库、阅读页）', 
     });
   });
 
-  it('与界面原先的统计口径一致：换成基底的定义后数字不变', () => {
+  it('「已译」的口径：空段落不计，目标语言下选用的译文非空才算', () => {
     const paragraphs: Paragraph[] = [
       paragraph('a', '原文', '译文'),
       paragraph('b', '原文'),
-      // 选用的译文只有空白：两边都不算已译
+      // 选用的译文只有空白：不算已译
       paragraph('c', '原文', '   '),
-      // 空段落带着译文：两边都不计
+      // 空段落带着译文：不计
       paragraph('d', '  ', '译文'),
       paragraph('e', ''),
       // 选用的是另一种语言的版本
@@ -298,12 +297,9 @@ describe('基底 · 界面上的翻译进度（目录、书库、阅读页）', 
         translations: [{ id: 'x', translation: '译文', aiModelId: 'm', language: 'zh-CN' }],
       },
     ];
-    for (const language of ['zh-CN', 'zh-TW', 'en-US'] as const) {
-      const base = countChapterProgress(paragraphs, language);
-      expect({ total: base.total, translated: base.translated }).toEqual(
-        getChapterTranslationStats(paragraphs, language),
-      );
-    }
     expect(countChapterProgress(paragraphs, 'zh-CN')).toMatchObject({ total: 5, translated: 1 });
+    // 旧式的选用（只有 selectedTranslationId）只对应简中，其他语言下都没有选用
+    expect(countChapterProgress(paragraphs, 'en-US')).toMatchObject({ total: 5, translated: 0 });
+    expect(countChapterProgress(paragraphs, 'zh-TW')).toMatchObject({ total: 5, translated: 0 });
   });
 });
