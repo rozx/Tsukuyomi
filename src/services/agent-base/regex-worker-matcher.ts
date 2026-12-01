@@ -38,7 +38,7 @@ export interface RegexDeadlineOptions {
   requireWorker?: boolean;
 }
 
-export class RegexMatchTimeoutError extends Error {
+class RegexMatchTimeoutError extends Error {
   constructor(timeoutMs: number) {
     super(`regular expression timed out after ${timeoutMs}ms`);
     this.name = 'RegexMatchTimeoutError';
