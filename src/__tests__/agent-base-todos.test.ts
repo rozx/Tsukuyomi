@@ -1,14 +1,18 @@
 import './setup';
 import { beforeEach, describe, expect, it } from 'vitest';
 import {
+  afterAdvance,
   createTodos,
   deleteTodo,
   listIncompleteTodos,
   listTodos,
   markTodosDone,
   markTodosWorking,
+  todoOperations,
   updateTodo,
   updateTodos,
+  type TodoEntry,
+  type TodoStorage,
 } from 'src/services/agent-base/todos';
 import { TodoListService } from 'src/services/todo-list-service';
 import { LocalizedError } from 'src/utils/localized-error';
@@ -168,14 +172,14 @@ describe('基底 · 待办（站内待办工具的逻辑）', () => {
       expect(result.advanced).toMatchObject({ id: third.id, status: 'working' });
     });
 
-    it('标记进行中：不做推进；已完成的待办由服务拒绝', () => {
+    it('标记进行中：不做推进；已完成的待办不能再标记为进行中', () => {
       const first = TodoListService.createTodo('一', 'task-1');
       const second = TodoListService.createTodo('二', 'task-1');
       TodoListService.markTodoAsDone(second.id);
       const result = markTodosWorking([first.id, second.id], scope);
       expect(result.changes.map((change) => change.updated.status)).toEqual(['working']);
       expect(result.failures).toHaveLength(1);
-      expect(result.failures[0]).toMatchObject({ reason: 'REJECTED', id: second.id });
+      expect(result.failures[0]).toMatchObject({ reason: 'ALREADY_DONE', id: second.id });
       expect(result.advanced).toBeNull();
     });
 
@@ -220,5 +224,184 @@ describe('基底 · 待办（站内待办工具的逻辑）', () => {
       TodoListService.markTodoAsDone(a.id);
       expect(listIncompleteTodos('task-1').map((todo) => todo.id)).toEqual([b.id]);
     });
+  });
+});
+
+describe('基底 · 待办规则（存储由各 Agent 提供）', () => {
+  interface Entry extends TodoEntry {
+    revision: number;
+  }
+
+  /** 放在内存里的待办：只存取，不做任何校验 */
+  function memoryStorage(initial: Array<Pick<Entry, 'id' | 'status'>> = []) {
+    let entries: Entry[] = initial.map((entry) => ({ ...entry, text: entry.id, revision: 0 }));
+    let nextId = 1;
+    const storage: TodoStorage<Entry> = {
+      list: () => entries,
+      add: (text) => {
+        const entry: Entry = { id: `n${nextId++}`, text, status: 'pending', revision: 0 };
+        entries = [...entries, entry];
+        return entry;
+      },
+      patch: (id, fields) => {
+        const current = entries.find((entry) => entry.id === id)!;
+        const patched = { ...current, ...fields, revision: current.revision + 1 };
+        entries = entries.map((entry) => (entry.id === id ? patched : entry));
+        return patched;
+      },
+      remove: (id) => {
+        entries = entries.filter((entry) => entry.id !== id);
+      },
+    };
+    return { storage, statuses: () => entries.map((entry) => `${entry.id}:${entry.status}`) };
+  }
+
+  it('新建：去掉首尾空白，空白内容记为 CONTENT_REQUIRED，建成后推进第一条待办', () => {
+    const { storage, statuses } = memoryStorage();
+    const result = todoOperations(storage).create([' 一 ', '  ', '二']);
+    expect(result.created.map((todo) => [todo.id, todo.text, todo.status])).toEqual([
+      ['n1', '一', 'pending'],
+      ['n2', '二', 'pending'],
+    ]);
+    expect(result.failures).toEqual([{ reason: 'CONTENT_REQUIRED', text: '  ' }]);
+    expect(result.advanced).toMatchObject({ id: 'n1', status: 'working' });
+    expect(statuses()).toEqual(['n1:working', 'n2:pending']);
+  });
+
+  it('新建：已有进行中的待办时不推进；存储写不进去时带回原错误', () => {
+    const { storage } = memoryStorage([{ id: 'a', status: 'working' }]);
+    expect(todoOperations(storage).create(['一']).advanced).toBeNull();
+
+    const error = new Error('写不进去');
+    const failing: TodoStorage<Entry> = {
+      ...storage,
+      add: () => {
+        throw error;
+      },
+    };
+    expect(todoOperations(failing).create(['一'])).toEqual({
+      created: [],
+      failures: [{ reason: 'REJECTED', text: '一', error }],
+      advanced: null,
+    });
+  });
+
+  it('更新：内容去掉首尾空白；改成空白记为 CONTENT_REQUIRED，不写入', () => {
+    const { storage, statuses } = memoryStorage([{ id: 'a', status: 'working' }]);
+    const todos = todoOperations(storage);
+    expect(todos.update('a', { text: '  改好 ' })).toMatchObject({
+      ok: true,
+      previous: { id: 'a', text: 'a', revision: 0 },
+      updated: { id: 'a', text: '改好', revision: 1 },
+      advanced: null,
+    });
+    expect(todos.update('a', { text: '   ' })).toEqual({
+      ok: false,
+      failure: { reason: 'CONTENT_REQUIRED', id: 'a', text: '   ' },
+    });
+    expect(todos.updateAll([{ id: 'a', text: '' }]).failures).toEqual([
+      { reason: 'CONTENT_REQUIRED', id: 'a', text: '' },
+    ]);
+    expect(storage.list()[0]).toMatchObject({ text: '改好', revision: 1 });
+    expect(statuses()).toEqual(['a:working']);
+  });
+
+  it('批量更新：缺 ID、状态非法、找不到的逐条记失败；有成功的才推进', () => {
+    const { storage, statuses } = memoryStorage([
+      { id: 'a', status: 'working' },
+      { id: 'b', status: 'pending' },
+    ]);
+    const result = todoOperations(storage).updateAll([
+      { id: '' },
+      { id: 'a', status: 'bogus' as never },
+      { id: 'missing' },
+      { id: 'a', status: 'done' },
+    ]);
+    expect(result.failures).toEqual([
+      { reason: 'ID_REQUIRED' },
+      { reason: 'INVALID_STATUS', id: 'a', status: 'bogus' },
+      { reason: 'NOT_FOUND', id: 'missing' },
+    ]);
+    expect(result.changes).toHaveLength(1);
+    expect(result.advanced).toMatchObject({ id: 'b', status: 'working' });
+    expect(statuses()).toEqual(['a:done', 'b:working']);
+  });
+
+  it('标记完成：完成后没有进行中的待办时，按先后把第一条待办推进为进行中', () => {
+    const { storage, statuses } = memoryStorage([
+      { id: 'a', status: 'pending' },
+      { id: 'b', status: 'working' },
+      { id: 'c', status: 'pending' },
+    ]);
+    const result = todoOperations(storage).markDone(['b', 'missing']);
+    expect(result.changes.map((change) => [change.previous.status, change.updated.status])).toEqual(
+      [['working', 'done']],
+    );
+    expect(result.failures).toEqual([{ reason: 'NOT_FOUND', id: 'missing' }]);
+    expect(result.advanced).toMatchObject({ id: 'a', status: 'working' });
+    expect(statuses()).toEqual(['a:working', 'b:done', 'c:pending']);
+  });
+
+  it('标记进行中：不推进；已完成的待办默认不能再标记为进行中', () => {
+    const { storage, statuses } = memoryStorage([
+      { id: 'a', status: 'pending' },
+      { id: 'b', status: 'done' },
+    ]);
+    const result = todoOperations(storage).markWorking(['a', 'b']);
+    expect(result.changes.map((change) => change.updated.id)).toEqual(['a']);
+    expect(result.failures).toEqual([{ reason: 'ALREADY_DONE', id: 'b' }]);
+    expect(result.advanced).toBeNull();
+    expect(statuses()).toEqual(['a:working', 'b:done']);
+  });
+
+  it('标记进行中：规则允许时，已完成的待办可以重新打开', () => {
+    const { storage, statuses } = memoryStorage([{ id: 'b', status: 'done' }]);
+    const result = todoOperations(storage, { reopenDone: true }).markWorking(['b']);
+    expect(result.failures).toEqual([]);
+    expect(result.changes[0]).toMatchObject({
+      previous: { status: 'done' },
+      updated: { status: 'working' },
+    });
+    expect(statuses()).toEqual(['b:working']);
+  });
+
+  it('删除：带回被删的待办并推进下一条；找不到时不动', () => {
+    const { storage, statuses } = memoryStorage([
+      { id: 'a', status: 'working' },
+      { id: 'b', status: 'pending' },
+    ]);
+    const todos = todoOperations(storage);
+    expect(todos.remove('missing')).toEqual({
+      ok: false,
+      failure: { reason: 'NOT_FOUND', id: 'missing' },
+    });
+    expect(todos.remove('a')).toMatchObject({
+      ok: true,
+      deleted: { id: 'a' },
+      advanced: { id: 'b', status: 'working' },
+    });
+    expect(statuses()).toEqual(['b:working']);
+  });
+
+  it('列出：按新建先后，可只看未完成或已完成', () => {
+    const { storage } = memoryStorage([
+      { id: 'a', status: 'done' },
+      { id: 'b', status: 'working' },
+      { id: 'c', status: 'pending' },
+    ]);
+    const todos = todoOperations(storage);
+    const ids = (filter: 'all' | 'active' | 'completed') =>
+      todos.list(filter).map((todo) => todo.id);
+    expect(ids('all')).toEqual(['a', 'b', 'c']);
+    expect(ids('active')).toEqual(['b', 'c']);
+    expect(ids('completed')).toEqual(['a']);
+  });
+
+  it('afterAdvance：报告推进之后的状态，被推进的那条换成推进后的待办', () => {
+    const first: TodoEntry = { id: 'a', text: '一', status: 'pending' };
+    const second: TodoEntry = { id: 'b', text: '二', status: 'pending' };
+    const advanced: TodoEntry = { ...first, status: 'working' };
+    expect(afterAdvance([first, second], advanced)).toEqual([advanced, second]);
+    expect(afterAdvance([first, second], null)).toEqual([first, second]);
   });
 });

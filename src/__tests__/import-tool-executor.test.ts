@@ -223,6 +223,32 @@ describe('导入专属工具执行器', () => {
     expect(globalCreate).not.toHaveBeenCalled();
   });
 
+  it('待办工具有一条不合规时整次调用失败，导入任务上的待办不变', async () => {
+    const { task, invoke } = await fixture();
+    const created = await invoke('create_todo', { items: ['检查目录', '提取正文'] });
+    const [first, second] = created.result.todos as { id: string }[];
+    const saved = (await ImportRepository.getTask(task.id))!.todos;
+
+    const failed = [
+      await invoke('create_todo', { items: ['预览', '  '] }),
+      await invoke('update_todos', {
+        items: [
+          { id: first!.id, text: '改过的内容' },
+          { id: 'missing', status: 'done' },
+        ],
+      }),
+      await invoke('mark_todo_done', { ids: [first!.id, 'missing'] }),
+      await invoke('update_todos', { id: second!.id, status: 'archived' }),
+    ];
+    expect(failed.map(({ result }) => (result.error as { code: string }).code)).toEqual([
+      'INVALID_ARGUMENTS',
+      'TODO_NOT_FOUND',
+      'TODO_NOT_FOUND',
+      'INVALID_ARGUMENTS',
+    ]);
+    expect((await ImportRepository.getTask(task.id))!.todos).toEqual(saved);
+  });
+
   it('目录工具与批量追加的完成回执和来源同事务保存，追加不读取文件正文', async () => {
     const { task, invoke } = await fixture();
     const directory = await ImportSourceService.registerDirectory(task.id, [

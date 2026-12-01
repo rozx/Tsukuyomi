@@ -474,6 +474,57 @@ describe('TodoListTools', () => {
     });
   });
 
+  describe('基底把关的规则写成原有的说明', () => {
+    const tool = (name: string) => todoListTools.find((t) => t.definition.function.name === name)!;
+    const failure = async (run: () => unknown) => {
+      try {
+        await run();
+      } catch (error) {
+        return error as Error & { code?: string };
+      }
+      throw new Error('应当抛出错误');
+    };
+
+    test('mark_todo_working：已完成的待办不能再标记为进行中，其余照常', async () => {
+      const done = TodoListService.createTodo('已完成', taskId);
+      const pending = TodoListService.createTodo('待处理', taskId);
+      TodoListService.markTodoAsDone(done.id);
+
+      const parsed = JSON.parse(
+        (await tool('mark_todo_working').handler(
+          { ids: [done.id, pending.id] },
+          context,
+        )) as string,
+      );
+      expect(parsed.count).toBe(1);
+      expect(parsed.errors).toEqual([`${done.id}: 该待办已完成，无法重新标记为进行中`]);
+      expect(TodoListService.getTodoById(done.id)?.status).toBe('done');
+
+      const error = await failure(() =>
+        tool('mark_todo_working').handler({ id: done.id }, context),
+      );
+      expect(error.code).toBe('TODO_TRANSITION_FAILED');
+      expect(error.message).toContain(`${done.id}: 该待办已完成，无法重新标记为进行中`);
+    });
+
+    test('update_todos：内容改成空白时报内容不能为空，不写入', async () => {
+      const todo = TodoListService.createTodo('原内容', taskId);
+
+      const single = await failure(() =>
+        tool('update_todos').handler({ id: todo.id, text: '   ' }, context),
+      );
+      expect(single.code).toBe('TODO_CONTENT_REQUIRED');
+      expect(single.message).toBe('待办事项内容不能为空');
+
+      const batch = await failure(() =>
+        tool('update_todos').handler({ items: [{ id: todo.id, text: '' }] }, context),
+      );
+      expect(batch.code).toBe('TODO_BATCH_UPDATE_FAILED');
+      expect(batch.message).toContain(`更新待办事项 "${todo.id}" 失败: 待办事项内容不能为空`);
+      expect(TodoListService.getTodoById(todo.id)?.text).toBe('原内容');
+    });
+  });
+
   describe('delete_todo', () => {
     test('应该能够删除待办事项', async () => {
       const todo = TodoListService.createTodo('Test todo', taskId);

@@ -5,6 +5,7 @@ import { LocalizedError, localizedErrorMessage } from 'src/utils/localized-error
 import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import {
   TODO_STATUSES,
+  afterAdvance,
   createTodos,
   deleteTodo,
   listTodos,
@@ -20,8 +21,8 @@ import type { TodoItem, TodoStatus } from 'src/services/todo-list-service';
 import type { ToolDefinition } from './types';
 
 /**
- * 待办工具。归属校验、写入与自动推进都在基底（agent-base/todos）；这里只解析参数、
- * 上报操作（供界面与撤销）并把结果写成工具 JSON 与说明。
+ * 待办工具。归属校验、内容与状态的规则、写入与自动推进都在基底（agent-base/todos）；
+ * 这里只解析参数、上报操作（供界面与撤销）并把结果写成工具 JSON 与说明。
  */
 
 type CreateTodoAction = {
@@ -118,6 +119,8 @@ function todoFailureError(failure: TodoFailure): unknown {
         status: failure.status,
         valid: TODO_STATUSES.join(', '),
       });
+    case 'ALREADY_DONE':
+      return new LocalizedError('TODO_ALREADY_DONE', 'aiTodoFeedback.alreadyDone', {});
   }
 }
 
@@ -190,11 +193,6 @@ function buildSingleTodoResponse(
   });
 }
 
-/** 报告里用推进之后的状态：被推进的那条换成推进后的待办 */
-function reportedTodos(todos: TodoItem[], promoted: TodoItem | null): TodoItem[] {
-  return promoted ? todos.map((todo) => (todo.id === promoted.id ? promoted : todo)) : todos;
-}
-
 function createBatchTodos(
   items: string[],
   taskId: string,
@@ -224,7 +222,7 @@ function createBatchTodos(
       count: created.length,
       failed: failedCountNote(errors),
     }),
-    reportedTodos(created, advanced),
+    afterAdvance(created, advanced),
     errors,
     advanced,
   );
@@ -242,7 +240,7 @@ function createSingleTodo(
   if (!todo) throw todoFailureError(failures[0]!);
   dispatchTodoCreated(todo, onAction);
   dispatchTodoAdvanced(advanced, onAction);
-  const reported = reportedTodos([todo], advanced)[0]!;
+  const reported = afterAdvance([todo], advanced)[0]!;
   return buildSingleTodoResponse(
     'aiTodoFeedback.created',
     { id: reported.id, text: reported.text, status: reported.status },
@@ -349,7 +347,7 @@ function updateBatchTodos(
       count: result.changes.length,
       failed: failedCountNote(errors),
     }),
-    reportedTodos(
+    afterAdvance(
       result.changes.map((change) => change.updated),
       result.advanced,
     ),
@@ -369,7 +367,7 @@ function updateOneTodo(
   if (!result.ok) throw todoFailureError(result.failure);
   dispatchTodoUpdated(result.previous, result.updated, onAction);
   dispatchTodoAdvanced(result.advanced, onAction);
-  const reported = reportedTodos([result.updated], result.advanced)[0]!;
+  const reported = afterAdvance([result.updated], result.advanced)[0]!;
   return buildSingleTodoResponse(
     'aiTodoFeedback.updated',
     { id: reported.id, text: reported.text, status: reported.status },
