@@ -10,12 +10,14 @@ import {
   restoreBookDetails,
   saveBookDetails,
   saveBookInfo,
+  saveBookTranslationSettings,
   saveChapterDetails,
   setBookStarred,
   undoTitleEdit,
   updateChapterTitle,
   updateVolumeTitle,
 } from 'src/services/agent-base/book-info';
+import { MIN_TASK_CHUNK_SIZE } from 'src/services/agent-base/chunk-formatter';
 import { getNameTranslation } from 'src/services/localization/selection';
 import { useBooksStore } from 'src/stores/books';
 
@@ -554,5 +556,65 @@ describe('基底 · 界面的卷标题与章节表单（标题、来源网址、
       { expectedOriginal: '第2話', aiModelId: 'model-x' },
     );
     expect(formatTitle(storedChapter(BOOK_ID, 'c2').title, 'zh-CN').translation).toBe('第二话');
+  });
+});
+
+describe('基底 · 书籍级的翻译设置（界面的翻译设置面板）', () => {
+  const BOOK_ID = 'book-info-settings';
+  const libraryBook = () => useBooksStore().getBookById(BOOK_ID)!;
+
+  beforeEach(async () => {
+    await useBooksStore().loadBooks();
+    await useBooksStore().addBook(
+      testBook({ id: BOOK_ID, skipAskUser: false, polishInstructions: '旧润色指令' }),
+    );
+  });
+
+  it('只写给出的项，没有给的项保持原样', async () => {
+    const result = await saveBookTranslationSettings(BOOK_ID, {
+      skipAskUser: true,
+      taskModelOverrides: { translation: 'model-a', proofreading: null },
+    });
+    expect(result).toEqual({ ok: true, changed: true });
+    expect(libraryBook()).toMatchObject({
+      skipAskUser: true,
+      taskModelOverrides: { translation: 'model-a', proofreading: null },
+      polishInstructions: '旧润色指令',
+      targetLanguage: 'zh-CN',
+    });
+    expect(libraryBook().preserveIndents).toBeUndefined();
+  });
+
+  it('块大小越界时收敛到允许的范围；目标语言不是支持的语言时不写入', async () => {
+    await saveBookTranslationSettings(BOOK_ID, { translationChunkSize: 1 });
+    expect(libraryBook().translationChunkSize).toBe(MIN_TASK_CHUNK_SIZE);
+    expect(
+      await saveBookTranslationSettings(BOOK_ID, { targetLanguage: 'fr', skipAskUser: true }),
+    ).toEqual({ ok: false, reason: 'INVALID_LOCALE' });
+    expect(libraryBook().skipAskUser).toBe(false);
+    expect(await saveBookTranslationSettings(BOOK_ID, { targetLanguage: 'en-US' })).toEqual({
+      ok: true,
+      changed: true,
+    });
+    expect(libraryBook().targetLanguage).toBe('en-US');
+  });
+
+  it('书籍级指令整体替换：去掉首尾空白，空的清除；没有给的任务不动', async () => {
+    await saveBookTranslationSettings(BOOK_ID, {
+      instructions: { translation: ' 保留敬语 ', polish: '' },
+    });
+    expect(libraryBook().translationInstructions).toBe('保留敬语');
+    expect(libraryBook().polishInstructions).toBeUndefined();
+    expect(libraryBook().proofreadingInstructions).toBeUndefined();
+  });
+
+  it('什么都没给时不写入；书不在书库里时报出原因', async () => {
+    const before = libraryBook().lastEdited;
+    expect(await saveBookTranslationSettings(BOOK_ID, {})).toEqual({ ok: true, changed: false });
+    expect(libraryBook().lastEdited).toEqual(before);
+    expect(await saveBookTranslationSettings('missing-book', { skipAskUser: true })).toEqual({
+      ok: false,
+      reason: 'BOOK_NOT_FOUND',
+    });
   });
 });

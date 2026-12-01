@@ -1,10 +1,11 @@
 import { cloneDeep } from 'lodash';
-import type { AppLocale } from 'src/models/locale';
+import { isAppLocale, type AppLocale } from 'src/models/locale';
 import type { Chapter, CoverImage, Novel, Volume } from 'src/models/novel';
 import { normalizeNameTranslations } from 'src/services/localization/normalize';
 import { getNameTranslation } from 'src/services/localization/selection';
 import { titleOriginal, type TitleEdit } from 'src/services/localization/title-edit';
 import { useBooksStore } from 'src/stores/books';
+import { resolveTaskChunkSize } from './chunk-formatter';
 import {
   INSTRUCTION_TASKS,
   planInstructionsUpdate,
@@ -349,7 +350,8 @@ async function writeTitleEdit(
   expectedBookLanguage: AppLocale | undefined,
 ): Promise<void> {
   const booksStore = useBooksStore();
-  if (expectedBookLanguage) await booksStore.editTitle(bookId, language, edit, expectedBookLanguage);
+  if (expectedBookLanguage)
+    await booksStore.editTitle(bookId, language, edit, expectedBookLanguage);
   else await booksStore.editTitle(bookId, language, edit);
 }
 
@@ -395,11 +397,34 @@ export async function updateVolumeTitle(
   return { ok: true, undo };
 }
 
-const CHAPTER_INSTRUCTION_FIELDS = {
+/** 各类任务的指令存在书或章节的哪个字段上 */
+const INSTRUCTION_FIELDS = {
   translation: 'translationInstructions',
   polish: 'polishInstructions',
   proofreading: 'proofreadingInstructions',
-} as const satisfies Record<InstructionTask, keyof Chapter>;
+} as const satisfies Record<InstructionTask, keyof Chapter & keyof Novel>;
+
+type InstructionFieldValues = Partial<
+  Record<(typeof INSTRUCTION_FIELDS)[InstructionTask], string | undefined>
+>;
+
+/**
+ * 表单给出的指令（整体替换）要写成的字段值：按 special-instructions 的规则去掉首尾空白，
+ * 空的写成 undefined（清除）。没有给的任务不出现。
+ */
+function planInstructionFields(
+  holder: InstructionFieldValues,
+  instructions: Partial<Record<InstructionTask, string>> | undefined,
+): InstructionFieldValues {
+  const fields: InstructionFieldValues = {};
+  const plan = planInstructionsUpdate(holder, instructions ?? {}, 'replace');
+  if (!plan.ok) return fields;
+  for (const task of INSTRUCTION_TASKS) {
+    const value = plan.next[task];
+    if (value !== undefined) fields[INSTRUCTION_FIELDS[task]] = value || undefined;
+  }
+  return fields;
+}
 
 /** 章节表单给出的修改；没有给的项不动 */
 export interface ChapterDetailsChange extends ChapterTitleChange {
@@ -444,15 +469,10 @@ export async function saveChapterDetails(
     updates.webUrl = webUrl || undefined;
     previous.webUrl = chapter.webUrl;
   }
-  const instructions = planInstructionsUpdate(chapter, change.instructions ?? {}, 'replace');
-  if (instructions.ok) {
-    for (const task of INSTRUCTION_TASKS) {
-      const value = instructions.next[task];
-      if (value === undefined) continue;
-      const field = CHAPTER_INSTRUCTION_FIELDS[task];
-      updates[field] = value || undefined;
-      previous[field] = chapter[field];
-    }
+  const instructionFields = planInstructionFields(chapter, change.instructions);
+  for (const field of Object.keys(instructionFields) as Array<keyof InstructionFieldValues>) {
+    updates[field] = instructionFields[field];
+    previous[field] = chapter[field];
   }
 
   const volumes = useBooksStore().getBookById(bookId)?.volumes ?? [];
@@ -479,4 +499,67 @@ export async function saveChapterDetails(
   });
   await writeTitleEdit(bookId, language, edit, options.expectedBookLanguage);
   return { ok: true, moved, undo };
+}
+
+/** 书籍级的翻译设置（翻译设置面板维护，作用于全书）；没有给的项不动 */
+export interface BookTranslationSettingsInput {
+  targetLanguage?: unknown;
+  preserveIndents?: boolean | undefined;
+  normalizeSymbolsOnDisplay?: boolean | undefined;
+  normalizeTitleOnDisplay?: boolean | undefined;
+  translationChunkSize?: number | undefined;
+  skipAskUser?: boolean | undefined;
+  enableOriginalTextValidation?: boolean | undefined;
+  taskModelOverrides?: Novel['taskModelOverrides'];
+  /** 书籍级的特殊指令（整体替换）；空字符串清除 */
+  instructions?: Partial<Record<InstructionTask, string>> | undefined;
+}
+
+const BOOK_SETTING_FLAGS = [
+  'preserveIndents',
+  'normalizeSymbolsOnDisplay',
+  'normalizeTitleOnDisplay',
+  'skipAskUser',
+  'enableOriginalTextValidation',
+] as const;
+
+export type BookTranslationSettingsResult =
+  | { ok: false; reason: 'BOOK_NOT_FOUND' | 'INVALID_LOCALE' }
+  | {
+      ok: true;
+      /** 有没有写入（什么都没给时不写入） */
+      changed: boolean;
+    };
+
+/**
+ * 保存书籍级的翻译设置：只写给出的项，免得只改一项时把别的设置重置成默认值。
+ * 目标语言必须是支持的语言；每块字数收敛到允许的范围；书籍级指令按 special-instructions
+ * 的替换规则。
+ */
+export async function saveBookTranslationSettings(
+  bookId: string,
+  input: BookTranslationSettingsInput,
+): Promise<BookTranslationSettingsResult> {
+  const booksStore = useBooksStore();
+  const book = booksStore.getBookById(bookId);
+  if (!book) return { ok: false, reason: 'BOOK_NOT_FOUND' };
+
+  const updates: Partial<Novel> = {};
+  if (input.targetLanguage !== undefined) {
+    if (!isAppLocale(input.targetLanguage)) return { ok: false, reason: 'INVALID_LOCALE' };
+    updates.targetLanguage = input.targetLanguage;
+  }
+  for (const flag of BOOK_SETTING_FLAGS) {
+    const value = input[flag];
+    if (value !== undefined) updates[flag] = value;
+  }
+  if (input.translationChunkSize !== undefined) {
+    updates.translationChunkSize = resolveTaskChunkSize(input.translationChunkSize);
+  }
+  if (input.taskModelOverrides !== undefined) updates.taskModelOverrides = input.taskModelOverrides;
+  Object.assign(updates, planInstructionFields(book, input.instructions));
+
+  if (Object.keys(updates).length === 0) return { ok: true, changed: false };
+  await booksStore.updateBook(bookId, updates);
+  return { ok: true, changed: true };
 }

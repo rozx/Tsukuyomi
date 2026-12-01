@@ -13,7 +13,12 @@ import type {
 } from 'src/stores/chapter-tasks';
 import { TranslationService, PolishService, ProofreadingService } from 'src/services/ai';
 import { createAIProcessingStoreAdapter } from 'src/services/ai/tasks/utils/task-types';
-import { isEmptyParagraph, hasParagraphTranslation } from 'src/utils';
+import { findChapterInBook, refreshBookWithChapter } from 'src/services/agent-base/book-access';
+import { updateChapterTitle } from 'src/services/agent-base/book-info';
+import {
+  countChapterProgress,
+  isTranslatedForLanguage,
+} from 'src/services/agent-base/chapter-progress';
 import type { Chapter, Novel, Paragraph, ScoreBreakdown } from 'src/models/novel';
 import type { AIModel } from 'src/services/ai/types/ai-model';
 import type { ActionInfo } from 'src/services/ai/tools/types';
@@ -97,7 +102,7 @@ export function useChapterTranslation(
       ctx.sourceParagraphs,
       results,
     );
-    const current = await booksStore.refreshBookFromStorage(ctx.bookId, ctx.chapterId);
+    const current = await refreshBookWithChapter(ctx.bookId, ctx.chapterId);
     if (current?.volumes) updateSelectedChapterWithContent(current.volumes);
   };
 
@@ -121,7 +126,7 @@ export function useChapterTranslation(
             await execute(languages, ...args);
           },
           async () => {
-            const fresh = await booksStore.refreshBookFromStorage(bookId, chapterId);
+            const fresh = await refreshBookWithChapter(bookId, chapterId);
             if (!fresh)
               throw new CodedLocalizedError('BOOK_CHANGED', 'bookUi.chapterTask.bookDeleted');
             if (book.value?.id !== bookId || selectedChapter.value?.id !== chapterId) return;
@@ -161,18 +166,18 @@ export function useChapterTranslation(
     languages: ExecutionLanguages,
     expectedOriginal: string,
   ): Promise<void> => {
-    await booksStore.editTitle(targetBookId, languages.targetLanguage, {
-      kind: 'chapter',
-      id: targetChapterId,
-      expectedOriginal,
-      translation,
-      aiModelId,
-    });
-    const latest = booksStore
-      .getBookById(targetBookId)
-      ?.volumes?.flatMap((volume) => volume.chapters ?? [])
-      .find((chapter) => chapter.id === targetChapterId);
-    if (latest && selectedChapterWithContent.value?.id === targetChapterId) {
+    const targetBook = booksStore.getBookById(targetBookId);
+    const chapter = targetBook ? findChapterInBook(targetBook, targetChapterId) : null;
+    if (!chapter) throw new Error('CHAPTER_MISSING');
+    // 与 Agent 的 update_chapter_title 是同一个操作；标题原文在翻译期间被改过时拒绝写入
+    const { chapter: latest } = await updateChapterTitle(
+      targetBookId,
+      chapter,
+      languages.targetLanguage,
+      { translation },
+      { aiModelId, expectedOriginal },
+    );
+    if (selectedChapterWithContent.value?.id === targetChapterId) {
       selectedChapterWithContent.value = {
         ...selectedChapterWithContent.value,
         title: latest.title,
@@ -324,7 +329,7 @@ export function useChapterTranslation(
 
     if (
       options.requireTranslation &&
-      !hasParagraphTranslation(paragraph, options.languages.targetLanguage)
+      !isTranslatedForLanguage(paragraph, options.languages.targetLanguage)
     ) {
       toast.add({
         severity: 'error',
@@ -706,18 +711,16 @@ export function useChapterTranslation(
       return { hasNone: true, hasPartial: false, hasAll: false };
     }
 
-    // 过滤掉空段落，只统计有内容的段落
-    const nonEmptyParagraphs = paragraphs.filter((p) => !isEmptyParagraph(p.text));
+    // 空段落不计，目标语言下选用的译文非空才算已译（基底的进度定义）
+    const { total: totalCount, translated: translatedCount } = countChapterProgress(
+      paragraphs,
+      targetLanguage.value,
+    );
 
-    if (nonEmptyParagraphs.length === 0) {
+    if (totalCount === 0) {
       // 如果所有段落都是空的，视为无翻译状态
       return { hasNone: true, hasPartial: false, hasAll: false };
     }
-
-    const translatedCount = nonEmptyParagraphs.filter((paragraph) =>
-      hasParagraphTranslation(paragraph, targetLanguage.value),
-    ).length;
-    const totalCount = nonEmptyParagraphs.length;
 
     if (translatedCount === 0) {
       return { hasNone: true, hasPartial: false, hasAll: false };

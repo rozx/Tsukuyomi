@@ -1,7 +1,10 @@
 import { reactive, ref, watch, type Ref } from 'vue';
 import type { Novel, Paragraph } from 'src/models/novel';
-import { ChapterContentService } from 'src/services/chapter-content-service';
-import { getChapterTranslationStats } from 'src/utils';
+import type { AppLocale } from 'src/models/locale';
+import {
+  countChapterProgress,
+  countStoredChaptersProgress,
+} from 'src/services/agent-base/chapter-progress';
 import { useTaskQueueStore } from 'src/stores/task-queue';
 
 type Loader = (chapterIds: string[]) => Promise<Map<string, Paragraph[] | undefined>>;
@@ -10,7 +13,7 @@ type Loader = (chapterIds: string[]) => Promise<Map<string, Paragraph[] | undefi
  * 多选模式下章节的翻译完成度（按书籍目标语言）。
  *
  * 章节元数据没有翻译统计：优先使用书籍详情页打开时已算好的整书进度，缺失的章节按需读取正文计算。
- * 任务队列写入某章后该章强制重算。
+ * 任务队列写入某章后该章强制重算。「已译」用基底的定义（chapter-progress）。
  */
 export function createChapterCompletionStats(
   book: Ref<Novel | undefined>,
@@ -20,8 +23,14 @@ export function createChapterCompletionStats(
     seed?: () => Map<string, { translated: number; total: number }> | undefined;
   } = {},
 ) {
-  const load: Loader =
-    options.load ?? ((ids) => ChapterContentService.loadChapterContentsBatch(ids));
+  /** 各章的进度：默认由基底从存储读正文统计；测试可以换成自己的正文来源 */
+  const count = async (chapterIds: string[], language: AppLocale) => {
+    if (!options.load) return countStoredChaptersProgress(chapterIds, language);
+    const contents = await options.load(chapterIds);
+    return new Map(
+      chapterIds.map((id) => [id, countChapterProgress(contents.get(id) ?? [], language)]),
+    );
+  };
   const stats = reactive(new Map<string, { translated: number; total: number }>());
   const loading = ref(false);
 
@@ -39,10 +48,10 @@ export function createChapterCompletionStats(
     if (chapterIds.length === 0) return;
     loading.value = true;
     try {
-      const language = book.value?.targetLanguage ?? 'zh-CN';
-      const contents = await load(chapterIds);
+      const progress = await count(chapterIds, book.value?.targetLanguage ?? 'zh-CN');
       for (const id of chapterIds) {
-        stats.set(id, getChapterTranslationStats(contents.get(id) ?? [], language));
+        const { translated = 0, total = 0 } = progress.get(id) ?? {};
+        stats.set(id, { translated, total });
       }
     } finally {
       loading.value = false;

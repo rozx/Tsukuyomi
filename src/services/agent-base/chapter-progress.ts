@@ -1,14 +1,15 @@
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, Novel, Paragraph, Volume } from 'src/models/novel';
+import { ChapterContentService } from 'src/services/chapter-content-service';
 import { getLanguageTranslation } from 'src/services/localization/selection';
 import { isEmptyParagraph } from 'src/utils/text-utils';
 import { scanChapters } from './paragraph-scan';
 
 /**
  * 基底 · 章节翻译进度。「已译」只有这一个定义：空段落不计；目标语言下当前选用的译文
- * 非空才算已译。站内工具（get_chapter_info、get_previous_chapter / get_next_chapter）
- * 与外部 Agent（MCP）的工具（get_book、list_books、取块、提交、检查更新）都用它，
- * 同一章在哪个工具里看到的数字都一样。
+ * 非空才算已译。站内工具（get_chapter_info、get_previous_chapter / get_next_chapter）、
+ * 外部 Agent（MCP）的工具（get_book、list_books、取块、提交、检查更新）与界面
+ * （目录、书库、阅读页的完成度）都用它，同一章在哪里看到的数字都一样。
  */
 
 /** 段落在目标语言下是否已译（当前选用的译文非空） */
@@ -57,6 +58,23 @@ export async function countChaptersProgress(
   const progress: ChapterProgressMap = new Map();
   for await (const { chapter, paragraphs } of scanChapters(chapters)) {
     progress.set(chapter.id, countChapterProgress(paragraphs, language));
+  }
+  return progress;
+}
+
+/**
+ * 按章节 ID 从存储读正文来统计进度：不用内存里的正文（后台任务刚写入时它可能还没刷新）。
+ * 存储里没有正文的章节按空章节算。界面的目录与书库用它。
+ */
+export async function countStoredChaptersProgress(
+  chapterIds: readonly string[],
+  language: AppLocale,
+): Promise<ChapterProgressMap> {
+  const progress: ChapterProgressMap = new Map();
+  if (chapterIds.length === 0) return progress;
+  const contents = await ChapterContentService.loadChapterContentsBatch([...chapterIds]);
+  for (const id of chapterIds) {
+    progress.set(id, countChapterProgress(contents.get(id) ?? [], language));
   }
   return progress;
 }
@@ -143,5 +161,35 @@ export async function collectBookProgress(
     progress,
     summary: summarizeChaptersProgress(refs, progress),
     latest: options.latestCount > 0 ? withText.slice(-options.latestCount) : [],
+  };
+}
+
+export interface BookProgressSummary {
+  /** 全书要翻译的段落数 */
+  total: number;
+  /** 全书已译的段落数 */
+  translated: number;
+  /** 按卷章顺序第一个没译完的章节；全部译完或没有正文时为 null */
+  firstUnfinishedChapterId: string | null;
+}
+
+/** 整本书按段落算的进度，以及从哪一章接着译（界面的完成度与「继续」用） */
+export function summarizeBookProgress(
+  volumes: readonly Volume[],
+  progress: ChapterProgressMap,
+): BookProgressSummary {
+  const refs = listChapterRefs(volumes);
+  let total = 0;
+  let translated = 0;
+  for (const ref of refs) {
+    const chapterProgress = progress.get(ref.chapter.id);
+    total += chapterProgress?.total ?? 0;
+    translated += chapterProgress?.translated ?? 0;
+  }
+  return {
+    total,
+    translated,
+    firstUnfinishedChapterId:
+      summarizeChaptersProgress(refs, progress).firstUnfinished?.chapter.id ?? null,
   };
 }

@@ -6,11 +6,14 @@ import {
   collectBookProgress,
   countChapterProgress,
   countChaptersProgress,
+  countStoredChaptersProgress,
   isTranslatedForLanguage,
   isUnfinishedChapter,
   listChapterRefs,
+  summarizeBookProgress,
   summarizeChaptersProgress,
 } from 'src/services/agent-base/chapter-progress';
+import { getChapterTranslationStats } from 'src/utils';
 
 /**
  * 章节翻译进度只有这一个定义：空段落不计，目标语言下当前选用的译文非空才算已译。
@@ -219,5 +222,88 @@ describe('基底 · 章节翻译进度（站内与外部 Agent 的工具共用�
     });
     expect(noVolumes.latest).toEqual([]);
     expect(noVolumes.summary.firstUnfinished).toBeNull();
+  });
+});
+
+describe('基底 · 界面上的翻译进度（目录、书库、阅读页）', () => {
+  it('按章节 ID 从存储读正文统计：不用内存里的正文，存储里没有正文的章节按空章节算', async () => {
+    const load = vi.spyOn(ChapterContentService, 'loadChapterContentsBatch').mockResolvedValue(
+      new Map<string, Paragraph[] | undefined>([
+        ['c1', [paragraph('a', '一', '译'), paragraph('b', '二'), paragraph('e', '  ')]],
+        ['c2', undefined],
+      ]),
+    );
+    const progress = await countStoredChaptersProgress(['c1', 'c2'], 'zh-CN');
+    expect(load).toHaveBeenCalledWith(['c1', 'c2']);
+    expect(progress.get('c1')).toMatchObject({ total: 2, translated: 1 });
+    expect(progress.get('c2')).toMatchObject({ total: 0, translated: 0 });
+    // 没有章节时不读存储
+    load.mockClear();
+    expect((await countStoredChaptersProgress([], 'zh-CN')).size).toBe(0);
+    expect(load).not.toHaveBeenCalled();
+  });
+
+  it('整本书的汇总：段落总数与已译数，以及首个没译完的章节（没有正文的章节不算）', () => {
+    const volumes = [
+      volume('v1', [chapter('empty', []), chapter('done', []), chapter('partial', [])]),
+      volume('v2', [chapter('todo', [])]),
+    ];
+    const progress = new Map([
+      ['empty', countChapterProgress([], 'zh-CN')],
+      ['done', countChapterProgress([paragraph('a', '一', '译')], 'zh-CN')],
+      [
+        'partial',
+        countChapterProgress([paragraph('b', '二', '译'), paragraph('c', '三')], 'zh-CN'),
+      ],
+      ['todo', countChapterProgress([paragraph('d', '四')], 'zh-CN')],
+    ]);
+    expect(summarizeBookProgress(volumes, progress)).toEqual({
+      total: 4,
+      translated: 2,
+      firstUnfinishedChapterId: 'partial',
+    });
+    // 全部译完、或书里没有章节时没有「首个没译完的章节」
+    expect(
+      summarizeBookProgress([volume('v1', [chapter('done', [])])], progress)
+        .firstUnfinishedChapterId,
+    ).toBeNull();
+    expect(summarizeBookProgress([], new Map())).toEqual({
+      total: 0,
+      translated: 0,
+      firstUnfinishedChapterId: null,
+    });
+  });
+
+  it('与界面原先的统计口径一致：换成基底的定义后数字不变', () => {
+    const paragraphs: Paragraph[] = [
+      paragraph('a', '原文', '译文'),
+      paragraph('b', '原文'),
+      // 选用的译文只有空白：两边都不算已译
+      paragraph('c', '原文', '   '),
+      // 空段落带着译文：两边都不计
+      paragraph('d', '  ', '译文'),
+      paragraph('e', ''),
+      // 选用的是另一种语言的版本
+      {
+        id: 'f',
+        text: '原文',
+        selectedTranslationId: 'en',
+        translations: [{ id: 'en', translation: 'English', aiModelId: 'm', language: 'en-US' }],
+      },
+      // 有版本但没有选用
+      {
+        id: 'g',
+        text: '原文',
+        selectedTranslationId: '',
+        translations: [{ id: 'x', translation: '译文', aiModelId: 'm', language: 'zh-CN' }],
+      },
+    ];
+    for (const language of ['zh-CN', 'zh-TW', 'en-US'] as const) {
+      const base = countChapterProgress(paragraphs, language);
+      expect({ total: base.total, translated: base.translated }).toEqual(
+        getChapterTranslationStats(paragraphs, language),
+      );
+    }
+    expect(countChapterProgress(paragraphs, 'zh-CN')).toMatchObject({ total: 5, translated: 1 });
   });
 });

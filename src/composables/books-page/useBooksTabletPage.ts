@@ -16,11 +16,11 @@ import { useBooksStore } from 'src/stores/books';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { injectBooksPage } from 'src/composables/books-page/useBooksPage';
 import { useChapterManagement } from 'src/composables/book-details/useChapterManagement';
-import { ChapterContentService } from 'src/services/chapter-content-service';
+import { countStoredChaptersProgress } from 'src/services/agent-base/chapter-progress';
 import { moveBookChapters } from 'src/services/agent-base/chapters';
 import { moveIssueKey } from 'src/composables/book-details/useChapterDragDrop';
 import { isPortrait } from 'src/utils/device-orientation';
-import { getVolumeDisplayTitle, getChapterTranslationStats } from 'src/utils/novel-utils';
+import { getVolumeDisplayTitle } from 'src/utils/novel-utils';
 import {
   getChapterStatus,
   chapterStatusIcon,
@@ -34,8 +34,7 @@ import {
   buildChapterActionMenuItems,
 } from 'src/components/novel/volumes-list-utils';
 import type Menu from 'primevue/menu';
-import type { AppLocale } from 'src/models/locale';
-import type { Chapter, Novel, Paragraph, Volume } from 'src/models/novel';
+import type { Chapter, Novel, Volume } from 'src/models/novel';
 
 export type BooksTabletPageContext = ReturnType<typeof createBooksTabletPageContext>;
 
@@ -47,19 +46,6 @@ function collectChapterIds(book: Novel): string[] {
     for (const ch of vol.chapters ?? []) ids.push(ch.id);
   }
   return ids;
-}
-
-function buildChapterProgressMap(
-  chapterIds: string[],
-  contents: Map<string, Paragraph[] | undefined>,
-  targetLanguage: AppLocale,
-): ChapterProgressMap {
-  const map: ChapterProgressMap = new Map();
-  for (const id of chapterIds) {
-    const paras = contents.get(id) ?? [];
-    map.set(id, getChapterTranslationStats(paras, targetLanguage));
-  }
-  return map;
 }
 
 function createBooksTabletPageContext() {
@@ -148,13 +134,10 @@ function createBooksTabletPageContext() {
     }
     isLoadingProgress.value = true;
     try {
-      const contents = await ChapterContentService.loadChapterContentsBatch(chapterIds);
+      // 「已译」用基底的定义，与书籍详情页、Agent 工具看到的数字一致
+      const progress = await countStoredChaptersProgress(chapterIds, progressLanguage.value);
       if (token !== progressLoadToken) return; // 切书后丢弃旧结果
-      progressByChapter.value = buildChapterProgressMap(
-        chapterIds,
-        contents,
-        progressLanguage.value,
-      );
+      progressByChapter.value = progress;
     } catch (err) {
       // 章节内容批量加载失败：记录并提示，同时清空进度避免显示陈旧状态。
       // 否则异常会穿透到 watch 的 void loadProgressFor(...) 形成未处理 Promise，用户也看不到错误。
