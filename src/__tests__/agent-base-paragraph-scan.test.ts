@@ -120,6 +120,7 @@ describe('段落扫描（站内工具与外部工具共用）', () => {
     const [stone, alice, none] = await countKeywordOccurrences(chapters, 'zh-CN', {
       keywords: ['月光石', 'アリス', '不存在'],
       searchIn: 'original',
+      caseSensitive: false,
     });
     expect(stone).toMatchObject({ keyword: '月光石', totalCount: 4, paragraphCount: 3 });
     // 带有原始抓取文本的章节只按段落统计一次
@@ -135,12 +136,14 @@ describe('段落扫描（站内工具与外部工具共用）', () => {
     const [translated] = await countKeywordOccurrences(chapters, 'zh-CN', {
       keywords: ['月光石'],
       searchIn: 'translation',
+      caseSensitive: false,
     });
     expect(translated?.totalCount).toBe(4);
 
     const [insensitive] = await countKeywordOccurrences(chapters, 'zh-CN', {
       keywords: ['moon'],
       searchIn: 'original',
+      caseSensitive: false,
     });
     expect(insensitive?.totalCount).toBe(1);
     const [sensitive] = await countKeywordOccurrences(chapters, 'zh-CN', {
@@ -154,8 +157,26 @@ describe('段落扫描（站内工具与外部工具共用）', () => {
       keywords: ['月光岩を拾った'],
       searchIn: 'original',
       fuzzy: true,
+      caseSensitive: false,
     });
     expect(fuzzy).toMatchObject({ totalCount: 1, paragraphCount: 1 });
+  });
+
+  it('词频：大小写选项只管精确统计；模糊统计本来就容许写法出入，始终不区分大小写', async () => {
+    const count = async (options: { fuzzy: boolean; caseSensitive: boolean }) =>
+      (
+        await countKeywordOccurrences(chapters, 'zh-CN', {
+          keywords: ['MOON'],
+          searchIn: 'original',
+          ...options,
+        })
+      )[0]?.totalCount;
+
+    expect(await count({ fuzzy: false, caseSensitive: true })).toBe(0);
+    expect(await count({ fuzzy: false, caseSensitive: false })).toBe(1);
+    // 站内工具精确统计区分大小写，开启模糊后同一个词仍能数到
+    expect(await count({ fuzzy: true, caseSensitive: true })).toBe(1);
+    expect(await count({ fuzzy: true, caseSensitive: false })).toBe(1);
   });
 
   it.each([

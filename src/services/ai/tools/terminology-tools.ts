@@ -465,14 +465,14 @@ export const terminologyTools: ToolDefinition[] = [
       }
 
       // 统计与外部 Agent 的工具共用 agent-base/paragraph-scan：一次扫描统计全部关键词，
-      // 只统计段落原文。精确统计区分大小写（沿用既有行为）。
+      // 只统计段落原文。这个工具的精确统计区分大小写；模糊统计在基底里始终不区分。
       const book = resolveBookSync(bookId);
       const chapters = (book.volumes ?? []).flatMap((volume) => volume.chapters ?? []);
       const tallies = await countKeywordOccurrences(chapters, language, {
         keywords: validKeywords,
         searchIn: 'original',
         fuzzy,
-        caseSensitive: !fuzzy,
+        caseSensitive: true,
       });
       const occurrences = tallies.map((tally) => ({
         keyword: tally.keyword,

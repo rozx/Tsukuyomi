@@ -460,18 +460,28 @@ function countSubstring(text: string, needle: string): number {
 function countPerParagraph(
   sources: readonly string[],
   keyword: string,
-  options: { fuzzy?: boolean; caseSensitive?: boolean },
+  options: { fuzzy?: boolean; caseSensitive: boolean },
 ): number[] {
   if (options.fuzzy) {
-    return fuzzyMatchIndexes(sources, (source) => [source], keyword, {
-      caseSensitive: options.caseSensitive === true,
-    }).map(() => 1);
+    return fuzzyMatchIndexes(sources, (source) => [source], keyword).map(() => 1);
   }
   const normalize = (text: string): string => (options.caseSensitive ? text : text.toLowerCase());
   const needle = normalize(keyword);
   return sources
     .map((source) => (source ? countSubstring(normalize(source), needle) : 0))
     .filter((count) => count > 0);
+}
+
+interface KeywordOccurrenceOptions {
+  keywords: readonly string[];
+  searchIn: 'original' | 'translation';
+  /** 写法略有出入也计入；此时每个命中段落计 1 次 */
+  fuzzy?: boolean;
+  /**
+   * 精确统计是否区分大小写，由调用方明确给出（站内工具区分，外部工具不区分）。
+   * 模糊统计本来就容许写法出入，始终不区分大小写。
+   */
+  caseSensitive: boolean;
 }
 
 /**
@@ -481,12 +491,7 @@ function countPerParagraph(
 export async function countKeywordOccurrences(
   chapters: readonly Chapter[],
   language: AppLocale,
-  options: {
-    keywords: readonly string[];
-    searchIn: 'original' | 'translation';
-    fuzzy?: boolean;
-    caseSensitive?: boolean;
-  },
+  options: KeywordOccurrenceOptions,
 ): Promise<KeywordOccurrences[]> {
   const tallies: KeywordOccurrences[] = options.keywords.map((keyword) => ({
     keyword,

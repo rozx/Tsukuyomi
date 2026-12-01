@@ -210,11 +210,12 @@ async function executeCountOccurrences(
   const searchIn = args.search_in === 'translation' ? 'translation' : 'original';
   const fuzzy = args.fuzzy === true;
 
-  // 统计本身与站内工具共用 agent-base/paragraph-scan
+  // 统计本身与站内工具共用 agent-base/paragraph-scan；这个工具不区分大小写
   const tallies = await countKeywordOccurrences(chapters, targetLanguage, {
     keywords,
     searchIn,
     fuzzy,
+    caseSensitive: false,
   });
 
   return {
