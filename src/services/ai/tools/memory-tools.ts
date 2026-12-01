@@ -8,6 +8,7 @@ import {
   searchMemories,
   type MemorySaveResult,
 } from 'src/services/agent-base/memories';
+import { catalogTool } from 'src/services/agent-base/tool-catalog';
 import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import type { AppLocale } from 'src/models/locale';
@@ -128,31 +129,11 @@ function memoryHandler(
 
 export const memoryTools: ToolDefinition[] = [
   {
-    definition: toolDefinition('list_memories', {
-      type: 'object',
-      properties: {
-        offset: {
-          type: 'number',
-          description: describeTool('list_memories.parameters.properties.offset'),
-          minimum: 0,
-        },
-        limit: {
-          type: 'number',
-          description: describeTool('list_memories.parameters.properties.limit'),
-          minimum: 1,
-          maximum: 100,
-        },
-        sort_by: {
-          type: 'string',
-          enum: ['createdAt', 'lastAccessedAt'],
-          description: describeTool('list_memories.parameters.properties.sort_by'),
-        },
-        include_content: {
-          type: 'boolean',
-          description: describeTool('list_memories.parameters.properties.include_content'),
-        },
+    definition: catalogTool('list_memories', {
+      params: {
+        offset: { range: { minimum: 0 } },
+        limit: { range: { minimum: 1, maximum: 100 }, limits: { default: 20, suggested: 50 } },
       },
-      required: [],
     }),
     handler: createListMemoriesHandler('list_memories'),
   },
@@ -208,16 +189,7 @@ export const memoryTools: ToolDefinition[] = [
     },
   },
   {
-    definition: toolDefinition('search_memories', {
-      type: 'object',
-      properties: {
-        query: {
-          type: 'string',
-          description: describeTool('search_memories.parameters.properties.query'),
-        },
-      },
-      required: ['query'],
-    }),
+    definition: catalogTool('search_memories'),
     handler: memoryHandler(async (args, { bookId, onAction, language }) => {
       try {
         // 只返回足够相关的记忆（与翻译时注入记忆同一条准入线），必须给查询
@@ -265,20 +237,7 @@ export const memoryTools: ToolDefinition[] = [
     }),
   },
   {
-    definition: toolDefinition('create_memory', {
-      type: 'object',
-      properties: {
-        content: {
-          type: 'string',
-          description: describeTool('create_memory.parameters.properties.content'),
-        },
-        summary: {
-          type: 'string',
-          description: describeTool('create_memory.parameters.properties.summary'),
-        },
-      },
-      required: ['content', 'summary'],
-    }),
+    definition: catalogTool('create_memory'),
     handler: memoryHandler(async (args, { bookId, onAction }) => {
       try {
         const result = await saveMemory(
@@ -320,24 +279,7 @@ export const memoryTools: ToolDefinition[] = [
     }),
   },
   {
-    definition: toolDefinition('update_memory', {
-      type: 'object',
-      properties: {
-        memory_id: {
-          type: 'string',
-          description: describeTool('update_memory.parameters.properties.memory_id'),
-        },
-        content: {
-          type: 'string',
-          description: describeTool('update_memory.parameters.properties.content'),
-        },
-        summary: {
-          type: 'string',
-          description: describeTool('update_memory.parameters.properties.summary'),
-        },
-      },
-      required: ['memory_id', 'content', 'summary'],
-    }),
+    definition: catalogTool('update_memory'),
     handler: memoryHandler(async (args, { bookId, onAction, memory_id }) => {
       try {
         // 先校验内容与摘要，再按 ID 找到原记忆；previous 用于在 action 中显示
@@ -382,16 +324,7 @@ export const memoryTools: ToolDefinition[] = [
     }),
   },
   {
-    definition: toolDefinition('delete_memory', {
-      type: 'object',
-      properties: {
-        memory_id: {
-          type: 'string',
-          description: describeTool('delete_memory.parameters.properties.memory_id'),
-        },
-      },
-      required: ['memory_id'],
-    }),
+    definition: catalogTool('delete_memory'),
     handler: memoryHandler(async (args, { bookId, onAction, memory_id }) => {
       try {
         if (!memory_id) return memoryIssueJson('ID_REQUIRED', memory_id);

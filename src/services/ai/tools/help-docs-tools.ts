@@ -1,9 +1,6 @@
 import { validToolQuery, toolErrorJson, caughtToolErrorJson } from './tool-feedback';
-import {
-  describeTool,
-  stringToolParameter,
-  toolDefinition,
-} from 'src/services/agent-base/tool-descriptions';
+import { catalogTool } from 'src/services/agent-base/tool-catalog';
+import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import type { ToolDefinition, ToolContext } from './types';
 import type { AppLocale } from 'src/models/locale';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
@@ -30,17 +27,7 @@ function helpHandler(
 
 export const helpDocsTools: ToolDefinition[] = [
   {
-    definition: toolDefinition('search_help_docs', {
-      type: 'object',
-      properties: {
-        query: stringToolParameter('search_help_docs.parameters.properties.query'),
-        fuzzy: {
-          type: 'boolean',
-          description: describeTool('search_help_docs.parameters.properties.fuzzy'),
-        },
-      },
-      required: ['query'],
-    }),
+    definition: catalogTool('search_help_docs'),
     handler: helpHandler(async (args, { onAction }, locale) => {
       const { query } = args;
       // 只有空白的查询没有可搜的词，共用搜索会把它当作「不过滤」而返回全部文档
@@ -79,16 +66,7 @@ export const helpDocsTools: ToolDefinition[] = [
     }),
   },
   {
-    definition: toolDefinition('get_help_doc', {
-      type: 'object',
-      properties: {
-        doc_id: {
-          type: 'string',
-          description: describeTool('get_help_doc.parameters.properties.doc_id'),
-        },
-      },
-      required: ['doc_id'],
-    }),
+    definition: catalogTool('get_help_doc'),
     handler: helpHandler(async ({ doc_id }, { onAction }, locale) => {
       if (typeof doc_id !== 'string' || !doc_id)
         return toolErrorJson('HELP_DOC_ID_REQUIRED', 'helpFeedback.docIdRequired');

@@ -1,7 +1,7 @@
 import { checkBatchSize, checkSubmissionPhase } from 'src/services/agent-base/task-state';
 import { reviewChapterSubmission } from 'src/services/agent-base/translation-checks';
 import { agentErrorMessage, localizedErrorCode } from 'src/utils/localized-error';
-import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
+import { catalogTool } from 'src/services/agent-base/tool-catalog';
 import {
   loadSubmissionParagraphs,
   type SubmissionParagraphs,
@@ -964,40 +964,15 @@ export function createTranslationTools(options?: CreateTranslationToolsOptions):
 
   return [
     {
-      definition: toolDefinition('add_translation_batch', {
-        type: 'object',
-        properties: {
+      definition: catalogTool('add_translation_batch', {
+        params: {
           paragraphs: {
-            type: 'array',
-            description: describeTool('add_translation_batch.parameters.properties.paragraphs'),
             items: {
-              type: 'object',
-              properties: {
-                paragraph_id: {
-                  type: 'string',
-                  description: describeTool(
-                    'add_translation_batch.parameters.properties.paragraphs.items.properties.paragraph_id',
-                  ),
-                },
-                original_text_prefix: {
-                  type: 'string',
-                  description: describeTool(
-                    'add_translation_batch.parameters.properties.paragraphs.items.properties.original_text_prefix' +
-                      (validate ? '.enabled' : '.disabled'),
-                  ),
-                },
-                translated_text: {
-                  type: 'string',
-                  description: describeTool(
-                    'add_translation_batch.parameters.properties.paragraphs.items.properties.translated_text',
-                  ),
-                },
-              },
               required: itemRequired,
+              params: { original_text_prefix: { variant: validate ? 'enabled' : 'disabled' } },
             },
           },
         },
-        required: ['paragraphs'],
       }),
       handler: async (args, context: ToolContext) => handleAddTranslationBatch(args, context),
     },

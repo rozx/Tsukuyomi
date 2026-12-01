@@ -11,6 +11,19 @@ export default {
     audience__external__chapterReadTool: 'get_chapter_paragraphs',
     audience__external__instructionScope:
       '只影响全书时不传 chapter_id，只影响某章时传入 chapter_id',
+    // 条数的默认值与上限：数值由各通道在取用参数时给出，填进说明里的 limits 占位符
+    limits__default: '默认 {value}',
+    limits__defaultAll: '默认返回所有',
+    limits__max: '最多 {value}',
+    limits__suggested: '建议不超过 {value}',
+    // 多个工具共用的参数（工具目录的 shared）
+    shared__parameters__properties__book_id: '目标书籍 ID（当前有打开的书时可省略）',
+    shared__parameters__properties__chapter_id: '目标章节 ID',
+    shared__parameters__properties__target_language: '译文的目标语言（默认 zh-CN）',
+    shared__parameters__properties__offset:
+      '跳过的条目数（用于翻页）；继续读取时传入上一次返回的 next_offset',
+    shared__parameters__properties__fuzzy:
+      '是否模糊匹配（默认 false，即精确包含）。为 true 时写法略有出入也算命中：关键词每 4 个字大约容许 1 处不同，适合记不清确切写法或原文可能有错字、异写时使用；不足 4 个字的关键词仍需完全一致。',
     create_term:
       '创建术语记录。用于作品特定、上下文相关或需要特殊处理的术语，以及有多种常见译法、需要全书统一的设定高频词（职业、魔物类别、道具类别等）；无歧义、已有固定词典译法的日常词不建。原名与目标译名相同时，仅在作品中有特殊上下文含义需要说明时创建。每个术语只保留一个目标译名。',
     create_term__parameters__properties__name: '术语名称（原文）',
@@ -37,7 +50,7 @@ export default {
       '章节 ID（可选）。如果提供，只返回在该章节中出现的术语。如果不提供且 all_chapters 为 false，则返回所有术语。',
     list_terms__parameters__properties__all_chapters:
       '是否列出所有章节的术语（默认 false）。如果为 true，忽略 chapter_id 参数，返回所有术语。',
-    list_terms__parameters__properties__limit: '返回的术语数量限制（可选，默认返回所有）',
+    list_terms__parameters__properties__limit: '返回的术语数量限制（可选，{limits}）',
     search_terms_by_keywords:
       '根据多个关键词搜索术语。可以搜索术语名称、翻译或说明。支持多个关键词，返回包含任一关键词的术语（OR 逻辑）。支持可选参数 translation_only 只返回有翻译的术语。[警告] **重要**：查询术语信息时，必须**先**使用此工具或 get_term 查询术语数据库，**只有在数据库中没有找到时**才可以使用 search_memories 搜索记忆。',
     search_terms_by_keywords__parameters__properties__keywords:
@@ -117,7 +130,7 @@ export default {
       '章节 ID（可选）。如果提供，只返回在该章节中出现的角色。如果不提供且 all_chapters 为 false，则返回所有角色。',
     list_characters__parameters__properties__all_chapters:
       '是否列出所有章节的角色（默认 false）。如果为 true，忽略 chapter_id 参数，返回所有角色。',
-    list_characters__parameters__properties__limit: '返回的角色数量限制（可选，默认返回所有）',
+    list_characters__parameters__properties__limit: '返回的角色数量限制（可选，{limits}）',
     get_paragraph_position:
       '获取段落在章节中的位置信息，包括段落在章节中的索引、章节中段落的总数，以及可选的前后段落。用于了解当前段落在章节中的位置，方便进行上下文分析。',
     get_paragraph_position__parameters__properties__paragraph_id: '段落 ID',
@@ -153,7 +166,7 @@ export default {
     find_paragraph_by_keywords__parameters__properties__chapter_id:
       '可选的章节 ID，如果提供则仅在该章节内搜索（不搜索其他章节）',
     find_paragraph_by_keywords__parameters__properties__max_paragraphs:
-      '可选的最大返回段落数量（默认 1）',
+      '可选的最大返回段落数量（{limits}）',
     find_paragraph_by_keywords__parameters__properties__only_with_translation:
       '是否只返回有翻译的段落（默认 false）。当设置为 true 时，只返回已翻译的段落，用于查看之前如何翻译某个关键词，确保翻译一致性。',
     find_paragraph_by_keywords__parameters__properties__include_memory:
@@ -165,7 +178,7 @@ export default {
     search_paragraphs_by_regex__parameters__properties__chapter_id:
       '可选的章节 ID，如果提供则仅在该章节内搜索（不搜索其他章节）',
     search_paragraphs_by_regex__parameters__properties__max_paragraphs:
-      '可选的最大返回段落数量（默认 1）',
+      '可选的最大返回段落数量（{limits}）',
     search_paragraphs_by_regex__parameters__properties__only_with_translation:
       '是否只返回有翻译的段落（默认 false）。当设置为 true 时，只返回已翻译的段落。',
     search_paragraphs_by_regex__parameters__properties__search_in_translation:
@@ -211,7 +224,7 @@ export default {
     batch_replace_translations__parameters__properties__replace_all_translations:
       '兼容字段；始终只替换执行目标语言的选用版本，不扩大至全部历史。',
     batch_replace_translations__parameters__properties__max_replacements:
-      '可选的最大替换数量（默认 100）。用于限制一次操作替换的段落数量，避免意外替换过多内容。',
+      '可选的最大替换数量（{limits}）。用于限制一次操作替换的段落数量，避免意外替换过多内容。',
     search_web:
       '搜索网络以获取最新信息或回答一般性问题。当用户询问需要最新信息、实时数据或超出 AI 模型训练数据范围的问题时，可以使用此工具。[警告] 重要：当工具返回 results 数组时，必须仔细阅读每个结果的 title 和 snippet，从中提取关键信息来回答用户的问题。如果返回了 answer 字段，直接使用该答案。只有在搜索失败（success: false）时才使用 AI 的内置知识库。',
     search_web__parameters__properties__query: '搜索查询关键词或问题',
@@ -235,12 +248,12 @@ export default {
     query_chapter__parameters__properties__query:
       '任意语言的自然语言查询。优先原始标题/系列词、人物加具体动作细节或事件锚点，避免抽象读后感或仅人名无动作。已维护的名称可跨语言归一，原文标题词通常是更强锚点。',
     query_chapter__parameters__properties__limit:
-      '默认 5。Top1 未必最佳 — 把它当候选定位器,默认看 Top3-5;抽象 / 不确定时调到 8-10,再用 get_chapter_info 二次确认',
+      '{limits}。Top1 未必最佳 — 把它当候选定位器,默认看 Top3-5;抽象 / 不确定时调到 8-10,再用 {chapterReadTool} 二次确认',
     get_chapter_info:
       '获取章节的详细信息，包括标题、段落列表（默认分页）、翻译进度等。章节可能很长，返回内容会按 limit/offset 分页；先用小 limit 确认方向，需要更多段落再通过 offset 继续读取，避免一次性拉整章把上下文塞满。默认每页 30 段，最多 200 段。',
     get_chapter_info__parameters__properties__chapter_id: '章节 ID',
     get_chapter_info__parameters__properties__limit:
-      '返回的段落数量上限（默认 30，最大 200）。章节可能有上百段，默认只取前 30 段避免 context 爆炸。',
+      '返回的段落数量上限（默认 {limitDefault}，最大 {limitMax}）。章节可能有上百段，默认只取前 {limitDefault} 段避免 context 爆炸。',
     get_chapter_info__parameters__properties__offset:
       '起始段落索引（0-based，默认 0）。配合 limit 翻页读取。',
     get_chapter_info__parameters__properties__include_memory:
@@ -309,13 +322,13 @@ export default {
     update_special_instructions__parameters__properties__task:
       '任务类型：translation（翻译）、polish（润色）或 proofreading（校对）',
     update_special_instructions__parameters__properties__mode:
-      '写入方式：append（默认，作为新的一行追加到现有指令末尾）或 replace（整体替换，空字符串表示清除）',
+      '写入方式：append（作为新的一行追加到现有指令末尾）或 replace（整体替换，空字符串表示清除）；默认 {defaultMode}',
     update_special_instructions__parameters__properties__instructions:
       '指令内容：简洁、可执行的规则，例如「原文的「」保留为「」，不要改成“”」',
     list_memories:
       '列出指定书籍的 Memory 列表（用于管理/调试）。支持分页与排序，默认仅返回轻量字段（id/summary/createdAt/lastAccessedAt）。如需完整内容，请设置 include_content=true。',
     list_memories__parameters__properties__offset: '分页偏移量（从 0 开始）',
-    list_memories__parameters__properties__limit: '返回数量（默认 20，建议不超过 50）',
+    list_memories__parameters__properties__limit: '返回数量（{limits}）',
     list_memories__parameters__properties__sort_by:
       '排序方式：createdAt 按创建时间（最新在前），lastAccessedAt 按最后访问时间（默认）',
     list_memories__parameters__properties__include_content:

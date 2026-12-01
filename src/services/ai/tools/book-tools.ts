@@ -36,6 +36,7 @@ import {
   checkChapterSearchAvailability,
   queryRelevantChapters,
 } from 'src/services/agent-base/chapter-search';
+import { catalogTool } from 'src/services/agent-base/tool-catalog';
 import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import { describeTool } from 'src/services/agent-base/tool-descriptions';
 import { getLanguageTranslation } from 'src/services/localization/selection';
@@ -824,20 +825,7 @@ export const bookTools: ToolDefinition[] = [
     },
   },
   {
-    definition: toolDefinition('query_chapter', {
-      type: 'object',
-      properties: {
-        query: {
-          type: 'string',
-          description: describeTool('query_chapter.parameters.properties.query'),
-        },
-        limit: {
-          type: 'number',
-          description: describeTool('query_chapter.parameters.properties.limit'),
-        },
-      },
-      required: ['query'],
-    }),
+    definition: catalogTool('query_chapter', { params: { limit: { limits: { default: 5 } } } }),
     handler: async (args, context) => {
       const { bookId, onAction, language, parsedArgs } = bookToolInput<{
         query: string;
@@ -903,27 +891,8 @@ export const bookTools: ToolDefinition[] = [
     },
   },
   {
-    definition: toolDefinition('get_chapter_info', {
-      type: 'object',
-      properties: {
-        chapter_id: {
-          type: 'string',
-          description: describeTool('get_chapter_info.parameters.properties.chapter_id'),
-        },
-        limit: {
-          type: 'number',
-          description: describeTool('get_chapter_info.parameters.properties.limit'),
-        },
-        offset: {
-          type: 'number',
-          description: describeTool('get_chapter_info.parameters.properties.offset'),
-        },
-        include_memory: {
-          type: 'boolean',
-          description: describeTool('get_chapter_info.parameters.properties.include_memory'),
-        },
-      },
-      required: ['chapter_id'],
+    definition: catalogTool('get_chapter_info', {
+      params: { limit: { values: { limitDefault: 30, limitMax: 200 } } },
     }),
     handler: async (args, context) => {
       const { bookId, onAction, language, parsedArgs } = bookToolInput<{
@@ -1011,24 +980,7 @@ export const bookTools: ToolDefinition[] = [
     errorMessage: 'aiBookFeedback.nextFailed',
   }),
   {
-    definition: toolDefinition('update_chapter_title', {
-      type: 'object',
-      properties: {
-        chapter_id: {
-          type: 'string',
-          description: describeTool('update_chapter_title.parameters.properties.chapter_id'),
-        },
-        title_original: {
-          type: 'string',
-          description: describeTool('update_chapter_title.parameters.properties.title_original'),
-        },
-        title_translation: {
-          type: 'string',
-          description: describeTool('update_chapter_title.parameters.properties.title_translation'),
-        },
-      },
-      required: ['chapter_id'],
-    }),
+    definition: catalogTool('update_chapter_title'),
     handler: async (args, { bookId, onAction, languages, aiModelId }) => {
       const language = languages?.targetLanguage ?? 'zh-CN';
       const parsedArgs = parseToolArgs<{
@@ -1119,13 +1071,7 @@ export const bookTools: ToolDefinition[] = [
   },
   {
     // 移动逻辑在基底（agent-base/chapters），参数定义与读法和外部 Agent 的同名工具共用
-    definition: toolDefinition('move_chapters', {
-      type: 'object',
-      properties: moveChaptersParameters((name) =>
-        describeTool(`move_chapters.parameters.properties.${name}`),
-      ),
-      required: ['chapter_ids'],
-    }),
+    definition: catalogTool('move_chapters'),
     handler: async (args, { bookId, onAction, languages }) => {
       if (!bookId) return toolErrorJson('BOOK_ID_REQUIRED', 'aiEntityFeedback.bookRequired');
       try {
@@ -1176,34 +1122,7 @@ export const bookTools: ToolDefinition[] = [
     },
   },
   {
-    definition: toolDefinition('update_book_info', {
-      type: 'object',
-      properties: {
-        description: {
-          type: 'string',
-          description: describeTool('update_book_info.parameters.properties.description'),
-        },
-        tags: {
-          type: 'array',
-          items: {
-            type: 'string',
-          },
-          description: describeTool('update_book_info.parameters.properties.tags'),
-        },
-        author: {
-          type: 'string',
-          description: describeTool('update_book_info.parameters.properties.author'),
-        },
-        alternate_titles: {
-          type: 'array',
-          items: {
-            type: 'string',
-          },
-          description: describeTool('update_book_info.parameters.properties.alternate_titles'),
-        },
-      },
-      required: [],
-    }),
+    definition: catalogTool('update_book_info'),
     handler: async (args, context: ToolContext) => {
       const { bookId, onAction, parsedArgs } = bookToolInput<{
         description?: string;

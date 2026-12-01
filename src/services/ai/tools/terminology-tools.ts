@@ -7,6 +7,7 @@ import {
   writeEntity,
 } from 'src/services/agent-base/entities';
 import { countKeywordOccurrences } from 'src/services/agent-base/paragraph-scan';
+import { catalogTool } from 'src/services/agent-base/tool-catalog';
 import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import type { AppLocale } from 'src/models/locale';
@@ -40,24 +41,7 @@ function serializeTerm(term: Terminology, language: AppLocale) {
 
 export const terminologyTools: ToolDefinition[] = [
   {
-    definition: toolDefinition('create_term', {
-      type: 'object',
-      properties: {
-        name: {
-          type: 'string',
-          description: describeTool('create_term.parameters.properties.name'),
-        },
-        translation: {
-          type: 'string',
-          description: describeTool('create_term.parameters.properties.translation'),
-        },
-        description: {
-          type: 'string',
-          description: describeTool('create_term.parameters.properties.description'),
-        },
-      },
-      required: ['name', 'translation'],
-    }),
+    definition: catalogTool('create_term'),
     handler: async (args, context) => {
       const { bookId, onAction, language } = bookToolContext(context);
       const result = await writeEntity(
@@ -176,24 +160,7 @@ export const terminologyTools: ToolDefinition[] = [
     },
   },
   {
-    definition: toolDefinition('update_term', {
-      type: 'object',
-      properties: {
-        term_id: {
-          type: 'string',
-          description: describeTool('update_term.parameters.properties.term_id'),
-        },
-        translation: {
-          type: 'string',
-          description: describeTool('update_term.parameters.properties.translation'),
-        },
-        description: {
-          type: 'string',
-          description: describeTool('update_term.parameters.properties.description'),
-        },
-      },
-      required: ['term_id'],
-    }),
+    definition: catalogTool('update_term'),
     handler: async (args, context) => {
       const { bookId, onAction, language } = bookToolContext(context);
       const termId = args.term_id as string | undefined;
@@ -226,16 +193,7 @@ export const terminologyTools: ToolDefinition[] = [
     },
   },
   {
-    definition: toolDefinition('delete_term', {
-      type: 'object',
-      properties: {
-        term_id: {
-          type: 'string',
-          description: describeTool('delete_term.parameters.properties.term_id'),
-        },
-      },
-      required: ['term_id'],
-    }),
+    definition: catalogTool('delete_term'),
     handler: async (args, context) => {
       const { bookId, onAction } = bookToolContext(context);
       const termId = args.term_id as string | undefined;
@@ -259,24 +217,7 @@ export const terminologyTools: ToolDefinition[] = [
     },
   },
   {
-    definition: toolDefinition('list_terms', {
-      type: 'object',
-      properties: {
-        chapter_id: {
-          type: 'string',
-          description: describeTool('list_terms.parameters.properties.chapter_id'),
-        },
-        all_chapters: {
-          type: 'boolean',
-          description: describeTool('list_terms.parameters.properties.all_chapters'),
-        },
-        limit: {
-          type: 'number',
-          description: describeTool('list_terms.parameters.properties.limit'),
-        },
-      },
-      required: [],
-    }),
+    definition: catalogTool('list_terms', { params: { limit: { limits: { default: 'all' } } } }),
     handler: async (args, context) => {
       const { bookId, onAction, language } = bookToolContext(context);
       const {
@@ -323,35 +264,7 @@ export const terminologyTools: ToolDefinition[] = [
     },
   },
   {
-    definition: toolDefinition('search_terms_by_keywords', {
-      type: 'object',
-      properties: {
-        keywords: {
-          type: 'array',
-          items: {
-            type: 'string',
-          },
-          description: describeTool('search_terms_by_keywords.parameters.properties.keywords'),
-        },
-        translation_only: {
-          type: 'boolean',
-          description: describeTool(
-            'search_terms_by_keywords.parameters.properties.translation_only',
-          ),
-        },
-        include_memory: {
-          type: 'boolean',
-          description: describeTool(
-            'search_terms_by_keywords.parameters.properties.include_memory',
-          ),
-        },
-        fuzzy: {
-          type: 'boolean',
-          description: describeTool('search_terms_by_keywords.parameters.properties.fuzzy'),
-        },
-      },
-      required: ['keywords'],
-    }),
+    definition: catalogTool('search_terms_by_keywords'),
     handler: async (args, context) => {
       const { bookId, onAction, language } = bookToolContext(context);
       const {
@@ -398,23 +311,7 @@ export const terminologyTools: ToolDefinition[] = [
     },
   },
   {
-    definition: toolDefinition('get_occurrences_by_keywords', {
-      type: 'object',
-      properties: {
-        keywords: {
-          type: 'array',
-          items: {
-            type: 'string',
-          },
-          description: describeTool('get_occurrences_by_keywords.parameters.properties.keywords'),
-        },
-        fuzzy: {
-          type: 'boolean',
-          description: describeTool('get_occurrences_by_keywords.parameters.properties.fuzzy'),
-        },
-      },
-      required: ['keywords'],
-    }),
+    definition: catalogTool('get_occurrences_by_keywords'),
     handler: async (args, context) => {
       const { bookId, onAction, language } = bookToolContext(context);
       const { keywords, fuzzy = false } = args as {

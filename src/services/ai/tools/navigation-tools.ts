@@ -1,7 +1,6 @@
 import { toolErrorJson, caughtToolErrorJson, checkedToolBookContext } from './tool-feedback';
-import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
+import { catalogTool } from 'src/services/agent-base/tool-catalog';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
-import { describeTool } from 'src/services/agent-base/tool-descriptions';
 import { loadStoredBook } from 'src/services/agent-base/book-access';
 import { resolveNavigationTarget } from 'src/services/agent-base/navigation';
 import { getChapterDisplayTitle } from 'src/utils/novel-utils';
@@ -9,16 +8,7 @@ import type { ToolDefinition, ToolContext } from './types';
 
 export const navigationTools: ToolDefinition[] = [
   {
-    definition: toolDefinition('navigate_to_chapter', {
-      type: 'object',
-      properties: {
-        chapter_id: {
-          type: 'string',
-          description: describeTool('navigate_to_chapter.parameters.properties.chapter_id'),
-        },
-      },
-      required: ['chapter_id'],
-    }),
+    definition: catalogTool('navigate_to_chapter'),
     handler: async (args, context: ToolContext) => {
       const checked = checkedToolBookContext(context);
       if ('error' in checked) return checked.error;
@@ -77,16 +67,7 @@ export const navigationTools: ToolDefinition[] = [
     },
   },
   {
-    definition: toolDefinition('navigate_to_paragraph', {
-      type: 'object',
-      properties: {
-        paragraph_id: {
-          type: 'string',
-          description: describeTool('navigate_to_paragraph.parameters.properties.paragraph_id'),
-        },
-      },
-      required: ['paragraph_id'],
-    }),
+    definition: catalogTool('navigate_to_paragraph'),
     handler: async (args, context: ToolContext) => {
       const checked = checkedToolBookContext(context);
       if ('error' in checked) return checked.error;

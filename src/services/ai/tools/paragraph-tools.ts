@@ -19,6 +19,7 @@ import { agentText } from 'src/i18n/translate';
 import type { AgentMessageKey } from 'src/i18n/types';
 import { AgentError, LocalizedError } from 'src/utils/localized-error';
 import { toolErrorJson } from './tool-feedback';
+import { catalogTool } from 'src/services/agent-base/tool-catalog';
 import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import { describeTool } from 'src/services/agent-base/tool-descriptions';
 import type { AppLocale } from 'src/models/locale';
@@ -716,49 +717,8 @@ export const paragraphTools: ToolDefinition[] = [
     handler: buildDirectionalParagraphsHandler('get_next_paragraphs', 'next'),
   },
   {
-    definition: toolDefinition('find_paragraph_by_keywords', {
-      type: 'object',
-      properties: {
-        keywords: {
-          type: 'array',
-          items: {
-            type: 'string',
-          },
-          description: describeTool('find_paragraph_by_keywords.parameters.properties.keywords'),
-        },
-        translation_keywords: {
-          type: 'array',
-          items: {
-            type: 'string',
-          },
-          description: describeTool(
-            'find_paragraph_by_keywords.parameters.properties.translation_keywords',
-          ),
-        },
-        chapter_id: {
-          type: 'string',
-          description: describeTool('find_paragraph_by_keywords.parameters.properties.chapter_id'),
-        },
-        max_paragraphs: {
-          type: 'number',
-          description: describeTool(
-            'find_paragraph_by_keywords.parameters.properties.max_paragraphs',
-          ),
-        },
-        only_with_translation: {
-          type: 'boolean',
-          description: describeTool(
-            'find_paragraph_by_keywords.parameters.properties.only_with_translation',
-          ),
-        },
-        include_memory: {
-          type: 'boolean',
-          description: describeTool(
-            'find_paragraph_by_keywords.parameters.properties.include_memory',
-          ),
-        },
-      },
-      required: [],
+    definition: catalogTool('find_paragraph_by_keywords', {
+      params: { max_paragraphs: { limits: { default: 1 } } },
     }),
     handler: async (args, { bookId, onAction, languages }) => {
       const language = languages?.targetLanguage ?? 'zh-CN';
@@ -850,39 +810,8 @@ export const paragraphTools: ToolDefinition[] = [
     },
   },
   {
-    definition: toolDefinition('search_paragraphs_by_regex', {
-      type: 'object',
-      properties: {
-        regex_pattern: {
-          type: 'string',
-          description: describeTool(
-            'search_paragraphs_by_regex.parameters.properties.regex_pattern',
-          ),
-        },
-        chapter_id: {
-          type: 'string',
-          description: describeTool('search_paragraphs_by_regex.parameters.properties.chapter_id'),
-        },
-        max_paragraphs: {
-          type: 'number',
-          description: describeTool(
-            'search_paragraphs_by_regex.parameters.properties.max_paragraphs',
-          ),
-        },
-        only_with_translation: {
-          type: 'boolean',
-          description: describeTool(
-            'search_paragraphs_by_regex.parameters.properties.only_with_translation',
-          ),
-        },
-        search_in_translation: {
-          type: 'boolean',
-          description: describeTool(
-            'search_paragraphs_by_regex.parameters.properties.search_in_translation',
-          ),
-        },
-      },
-      required: ['regex_pattern'],
+    definition: catalogTool('search_paragraphs_by_regex', {
+      params: { max_paragraphs: { limits: { default: 1 } } },
     }),
     handler: async (args, { bookId, onAction, languages }) => {
       const language = languages?.targetLanguage ?? 'zh-CN';
@@ -1270,49 +1199,8 @@ export const paragraphTools: ToolDefinition[] = [
     },
   },
   {
-    definition: toolDefinition('batch_replace_translations', {
-      type: 'object',
-      properties: {
-        keywords: {
-          type: 'array',
-          items: {
-            type: 'string',
-          },
-          description: describeTool('batch_replace_translations.parameters.properties.keywords'),
-        },
-        original_keywords: {
-          type: 'array',
-          items: {
-            type: 'string',
-          },
-          description: describeTool(
-            'batch_replace_translations.parameters.properties.original_keywords',
-          ),
-        },
-        replacement_text: {
-          type: 'string',
-          description: describeTool(
-            'batch_replace_translations.parameters.properties.replacement_text',
-          ),
-        },
-        chapter_id: {
-          type: 'string',
-          description: describeTool('batch_replace_translations.parameters.properties.chapter_id'),
-        },
-        replace_all_translations: {
-          type: 'boolean',
-          description: describeTool(
-            'batch_replace_translations.parameters.properties.replace_all_translations',
-          ),
-        },
-        max_replacements: {
-          type: 'number',
-          description: describeTool(
-            'batch_replace_translations.parameters.properties.max_replacements',
-          ),
-        },
-      },
-      required: ['replacement_text'],
+    definition: catalogTool('batch_replace_translations', {
+      params: { max_replacements: { limits: { default: 100 } } },
     }),
     handler: async (args, { bookId, onAction, languages }) => {
       const language = languages?.targetLanguage ?? 'zh-CN';

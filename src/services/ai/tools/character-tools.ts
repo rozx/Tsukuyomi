@@ -6,12 +6,8 @@ import {
   writeEntity,
   type EntityPatchInput,
 } from 'src/services/agent-base/entities';
-import {
-  describeTool,
-  singleIdToolParameters,
-  stringToolParameter,
-  toolDefinition,
-} from 'src/services/agent-base/tool-descriptions';
+import { catalogTool } from 'src/services/agent-base/tool-catalog';
+import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import { LocalizedError } from 'src/utils/localized-error';
 import { requireValidKeywords, resolveBookSync } from './chapter-scope-helpers';
@@ -44,61 +40,7 @@ function characterInput(args: Record<string, unknown>): EntityPatchInput {
 
 export const characterTools: ToolDefinition[] = [
   {
-    definition: toolDefinition('create_character', {
-      type: 'object',
-      properties: {
-        name: {
-          type: 'string',
-          description: describeTool('create_character.parameters.properties.name'),
-        },
-        translation: {
-          type: 'string',
-          description: describeTool('create_character.parameters.properties.translation'),
-        },
-        sex: {
-          type: 'string',
-          enum: ['male', 'female', 'other'],
-          description: describeTool('create_character.parameters.properties.sex'),
-        },
-        description: {
-          type: 'string',
-          description: describeTool('create_character.parameters.properties.description'),
-        },
-        speaking_style: {
-          type: 'string',
-          description: describeTool('create_character.parameters.properties.speaking_style'),
-        },
-        aliases: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              id: {
-                type: 'string',
-                description: describeTool(
-                  'create_character.parameters.properties.aliases.items.properties.id',
-                ),
-              },
-              name: {
-                type: 'string',
-                description: describeTool(
-                  'create_character.parameters.properties.aliases.items.properties.name',
-                ),
-              },
-              translation: {
-                type: 'string',
-                description: describeTool(
-                  'create_character.parameters.properties.aliases.items.properties.translation',
-                ),
-              },
-            },
-            required: ['name', 'translation'],
-          },
-          description: describeTool('create_character.parameters.properties.aliases'),
-        },
-      },
-      required: ['name', 'translation'],
-    }),
+    definition: catalogTool('create_character'),
     handler: async (args, context: ToolContext) => {
       const { bookId, onAction, language } = bookToolContext(context);
       const result = await writeEntity(
@@ -216,62 +158,7 @@ export const characterTools: ToolDefinition[] = [
     },
   },
   {
-    definition: toolDefinition('update_character', {
-      type: 'object',
-      properties: {
-        character_id: stringToolParameter('update_character.parameters.properties.character_id'),
-        name: {
-          type: 'string',
-          description: describeTool('update_character.parameters.properties.name'),
-        },
-        translation: {
-          type: 'string',
-          description: describeTool('update_character.parameters.properties.translation'),
-        },
-        sex: {
-          type: 'string',
-          enum: ['male', 'female', 'other'],
-          description: describeTool('update_character.parameters.properties.sex'),
-        },
-        description: {
-          type: 'string',
-          description: describeTool('update_character.parameters.properties.description'),
-        },
-        speaking_style: {
-          type: 'string',
-          description: describeTool('update_character.parameters.properties.speaking_style'),
-        },
-        aliases: {
-          type: 'array',
-          items: {
-            type: 'object',
-            properties: {
-              id: {
-                type: 'string',
-                description: describeTool(
-                  'update_character.parameters.properties.aliases.items.properties.id',
-                ),
-              },
-              name: {
-                type: 'string',
-                description: describeTool(
-                  'update_character.parameters.properties.aliases.items.properties.name',
-                ),
-              },
-              translation: {
-                type: 'string',
-                description: describeTool(
-                  'update_character.parameters.properties.aliases.items.properties.translation',
-                ),
-              },
-            },
-            required: ['name', 'translation'],
-          },
-          description: describeTool('update_character.parameters.properties.aliases'),
-        },
-      },
-      required: ['character_id'],
-    }),
+    definition: catalogTool('update_character'),
     handler: async (args, context: ToolContext) => {
       const { bookId, onAction, language, character_id } = characterEditContext(args, context);
 
@@ -302,10 +189,7 @@ export const characterTools: ToolDefinition[] = [
     },
   },
   {
-    definition: toolDefinition(
-      'delete_character',
-      singleIdToolParameters('delete_character', 'character_id'),
-    ),
+    definition: catalogTool('delete_character'),
     handler: async (args, context: ToolContext) => {
       const { bookId, onAction, character_id } = characterEditContext(args, context);
 
@@ -327,35 +211,7 @@ export const characterTools: ToolDefinition[] = [
     },
   },
   {
-    definition: toolDefinition('search_characters_by_keywords', {
-      type: 'object',
-      properties: {
-        keywords: {
-          type: 'array',
-          items: {
-            type: 'string',
-          },
-          description: describeTool('search_characters_by_keywords.parameters.properties.keywords'),
-        },
-        translation_only: {
-          type: 'boolean',
-          description: describeTool(
-            'search_characters_by_keywords.parameters.properties.translation_only',
-          ),
-        },
-        include_memory: {
-          type: 'boolean',
-          description: describeTool(
-            'search_characters_by_keywords.parameters.properties.include_memory',
-          ),
-        },
-        fuzzy: {
-          type: 'boolean',
-          description: describeTool('search_characters_by_keywords.parameters.properties.fuzzy'),
-        },
-      },
-      required: ['keywords'],
-    }),
+    definition: catalogTool('search_characters_by_keywords'),
     handler: async (args, context: ToolContext) => {
       const { bookId, onAction, language } = bookToolContext(context);
       const parsedArgs = parseToolArgs<{
@@ -404,23 +260,8 @@ export const characterTools: ToolDefinition[] = [
     },
   },
   {
-    definition: toolDefinition('list_characters', {
-      type: 'object',
-      properties: {
-        chapter_id: {
-          type: 'string',
-          description: describeTool('list_characters.parameters.properties.chapter_id'),
-        },
-        all_chapters: {
-          type: 'boolean',
-          description: describeTool('list_characters.parameters.properties.all_chapters'),
-        },
-        limit: {
-          type: 'number',
-          description: describeTool('list_characters.parameters.properties.limit'),
-        },
-      },
-      required: [],
+    definition: catalogTool('list_characters', {
+      params: { limit: { limits: { default: 'all' } } },
     }),
     handler: async (args, context: ToolContext) => {
       const { bookId, onAction, language } = bookToolContext(context);

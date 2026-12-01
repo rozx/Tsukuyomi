@@ -3,7 +3,7 @@ import type { Chapter, Novel } from 'src/models/novel';
 import { findChapterById } from 'src/utils/novel-utils';
 import { loadStoredBook } from 'src/services/agent-base/book-access';
 import { caughtToolErrorJson, toolErrorJson } from './tool-feedback';
-import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
+import { catalogTool } from 'src/services/agent-base/tool-catalog';
 import {
   INSTRUCTION_TASKS,
   planInstructionsUpdate,
@@ -85,16 +85,7 @@ function validateUpdateArgs(args: UpdateArgs):
 
 export const specialInstructionTools: ToolDefinition[] = [
   {
-    definition: toolDefinition('get_special_instructions', {
-      type: 'object',
-      properties: {
-        chapter_id: {
-          type: 'string',
-          description: describeTool('get_special_instructions.parameters.properties.chapter_id'),
-        },
-      },
-      required: [],
-    }),
+    definition: catalogTool('get_special_instructions'),
     handler: async (args, { bookId, onAction }) => {
       const { chapter_id } = parseToolArgs<{ chapter_id?: string }>(args);
       const loaded = await loadBook(bookId);
@@ -127,36 +118,8 @@ export const specialInstructionTools: ToolDefinition[] = [
     },
   },
   {
-    definition: toolDefinition('update_special_instructions', {
-      type: 'object',
-      properties: {
-        scope: {
-          type: 'string',
-          enum: ['book', 'chapter'],
-          description: describeTool('update_special_instructions.parameters.properties.scope'),
-        },
-        chapter_id: {
-          type: 'string',
-          description: describeTool('update_special_instructions.parameters.properties.chapter_id'),
-        },
-        task: {
-          type: 'string',
-          enum: [...INSTRUCTION_TASKS],
-          description: describeTool('update_special_instructions.parameters.properties.task'),
-        },
-        mode: {
-          type: 'string',
-          enum: ['append', 'replace'],
-          description: describeTool('update_special_instructions.parameters.properties.mode'),
-        },
-        instructions: {
-          type: 'string',
-          description: describeTool(
-            'update_special_instructions.parameters.properties.instructions',
-          ),
-        },
-      },
-      required: ['scope', 'task', 'instructions'],
+    definition: catalogTool('update_special_instructions', {
+      params: { mode: { values: { defaultMode: 'append' } } },
     }),
     handler: async (args, { bookId, onAction }) => {
       const params = validateUpdateArgs(parseToolArgs<UpdateArgs>(args));
