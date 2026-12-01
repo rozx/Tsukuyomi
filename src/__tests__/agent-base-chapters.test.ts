@@ -12,6 +12,7 @@ import {
   removeChapterFromBook,
   removeVolumeFromBook,
   replaceChapterOriginalText,
+  selectChapterParagraphs,
 } from 'src/services/agent-base/chapters';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { BookService } from 'src/services/book-service';
@@ -221,6 +222,96 @@ describe('基底 · 章节的读取', () => {
   });
 });
 
+describe('基底 · 按条件取一章里的段落', () => {
+  const content = [
+    paragraph('p0', 'Alice は窓を開けた。', '爱丽丝推开了窗。'),
+    paragraph('p1', ''),
+    paragraph('p2', '月光石が輝く。'),
+    paragraph('p3', '  '),
+    paragraph('p4', '鐘の音。', 'The Bell 响了。'),
+    paragraph('p5', 'alice は笑った。'),
+  ];
+  const picked = (filter: Parameters<typeof selectChapterParagraphs>[2]) => {
+    const selection = selectChapterParagraphs(content, 'zh-CN', filter);
+    return { ...selection, entries: selection.entries.map((entry) => entry.index) };
+  };
+
+  it('从起点起按阅读顺序取 limit 段，带上各自在整章里的下标与下一次的起点', () => {
+    const selection = selectChapterParagraphs(content, 'zh-CN', { startIndex: 1, limit: 2 });
+    expect(selection.entries).toEqual([
+      { index: 1, paragraph: content[1] },
+      { index: 2, paragraph: content[2] },
+    ]);
+    expect(selection.hasMore).toBe(true);
+    expect(selection.nextStartIndex).toBe(3);
+  });
+
+  it('取完时没有更多，也没有下一次的起点；起点超出章末时为空', () => {
+    expect(picked({ startIndex: 4, limit: 10 })).toEqual({
+      entries: [4, 5],
+      hasMore: false,
+      nextStartIndex: null,
+    });
+    expect(picked({ startIndex: 99, limit: 10 })).toEqual({
+      entries: [],
+      hasMore: false,
+      nextStartIndex: null,
+    });
+  });
+
+  it('skipEmpty：空段落不占名额，下一次的起点是最后一段之后', () => {
+    expect(picked({ startIndex: 0, limit: 2, skipEmpty: true })).toEqual({
+      entries: [0, 2],
+      hasMore: true,
+      nextStartIndex: 3,
+    });
+  });
+
+  it('关键词：原文或目标语言下选用的译文里出现即算，不区分大小写', () => {
+    expect(picked({ startIndex: 0, limit: 10, keyword: 'ALICE' }).entries).toEqual([0, 5]);
+    expect(picked({ startIndex: 0, limit: 10, keyword: 'bell' }).entries).toEqual([4]);
+    expect(picked({ startIndex: 0, limit: 10, keyword: '爱丽丝' }).entries).toEqual([0]);
+    expect(picked({ startIndex: 0, limit: 10, keyword: '不存在' }).entries).toEqual([]);
+  });
+
+  it('关键词只看目标语言的译文', () => {
+    const selection = selectChapterParagraphs(content, 'en-US', {
+      startIndex: 0,
+      limit: 10,
+      keyword: '爱丽丝',
+    });
+    expect(selection.entries).toEqual([]);
+  });
+
+  it('关键词与起点、数量一起用：起点之前的命中不算', () => {
+    expect(picked({ startIndex: 1, limit: 1, keyword: 'alice' })).toEqual({
+      entries: [5],
+      hasMore: false,
+      nextStartIndex: null,
+    });
+  });
+
+  it('fuzzy：写法略有出入也算命中，仍按阅读顺序', () => {
+    expect(
+      picked({ startIndex: 0, limit: 10, keyword: '月光右が輝く', fuzzy: true }).entries,
+    ).toEqual([2]);
+    expect(picked({ startIndex: 0, limit: 10, keyword: '月光右が輝く' }).entries).toEqual([]);
+  });
+
+  it('fromEnd：取符合条件的最后 limit 段，仍按阅读顺序；不看起点，也不给下一次的起点', () => {
+    expect(picked({ startIndex: 4, limit: 2, fromEnd: true, skipEmpty: true })).toEqual({
+      entries: [4, 5],
+      hasMore: true,
+      nextStartIndex: null,
+    });
+    expect(picked({ startIndex: 0, limit: 10, fromEnd: true }).hasMore).toBe(false);
+  });
+
+  it('空关键词不筛选', () => {
+    expect(picked({ startIndex: 0, limit: 10, keyword: '' }).entries).toEqual([0, 1, 2, 3, 4, 5]);
+  });
+});
+
 describe('基底 · 移动章节', () => {
   const BOOK_ID = 'book-chapters-move';
   const layout = () =>
@@ -414,7 +505,9 @@ describe('基底 · 改写一章的原文（界面的原文编辑）', () => {
     const saved = await ChapterContentService.loadChapterContent('a');
     expect(saved?.map((item) => item.text)).toEqual(['第一段', '插入的一行', '第二段']);
     // 带回的卷章结构里这一章带着新正文（界面据此更新正在看的章节）
-    const updated = result.volumes.flatMap((item) => item.chapters ?? []).find((ch) => ch.id === 'a');
+    const updated = result.volumes
+      .flatMap((item) => item.chapters ?? [])
+      .find((ch) => ch.id === 'a');
     expect(updated?.content?.length).toBe(3);
   });
 

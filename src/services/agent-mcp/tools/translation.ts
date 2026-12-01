@@ -1,7 +1,7 @@
 import { buildTranslationEdit } from 'src/services/agent-base/translation-edit';
 import { updateChapterTitle } from 'src/services/agent-base/book-info';
 import { countChapterProgress } from 'src/services/agent-base/chapter-progress';
-import { fuzzyMatchIndexes } from 'src/services/agent-base/keyword-match';
+import { selectChapterParagraphs } from 'src/services/agent-base/chapters';
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, CharacterSetting, Novel, Paragraph, Terminology } from 'src/models/novel';
 import type { AgentMcpWriteMode } from 'src/models/settings';
@@ -52,7 +52,6 @@ import {
 import type { RepeatedPassage } from 'src/services/agent-base/repeated-passages';
 import { reviewChapterSubmission } from 'src/services/agent-base/translation-checks';
 import type { TranslationStyleHints } from 'src/services/agent-base/translation-style';
-import { isEmptyParagraph } from 'src/utils/text-utils';
 import { buildExternalTranslationModelId } from 'src/utils/translation-model-label';
 import {
   agentMcpError,
@@ -1038,55 +1037,27 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
       if (!resolved.ok) return resolved.error;
       const { book, chapter, targetLanguage } = resolved;
 
-      const limit = parseLimit(args.limit, 50, 200);
-      const keyword = readTrimmedString(args.keyword).toLowerCase();
       const includeHistory = args.include_history === true;
-      const skipEmpty = args.skip_empty === true;
-      const fromEnd = args.from_end === true;
-      const startIndex = fromEnd ? 0 : parseNonNegativeInt(args.start_index, 0);
-
       const allParagraphs = await loadChapterParagraphs(chapter);
-      // 模糊过滤一次算出命中的段落；精确过滤逐段判断
-      const fuzzyHits =
-        keyword && args.fuzzy === true
-          ? new Set(
-              fuzzyMatchIndexes(
-                allParagraphs,
-                (p) => [p.text, getLanguageTranslation(p, targetLanguage)?.translation ?? ''],
-                keyword,
-              ),
-            )
-          : null;
-      // 先找出范围内符合条件的段落序号，再按方向截取
-      const candidates: number[] = [];
-      for (let i = startIndex; i < allParagraphs.length; i++) {
-        const p = allParagraphs[i]!;
-        if (skipEmpty && isEmptyParagraph(p.text)) continue;
-        if (fuzzyHits) {
-          if (!fuzzyHits.has(i)) continue;
-        } else if (keyword) {
-          const translation = getLanguageTranslation(p, targetLanguage)?.translation ?? '';
-          if (
-            !p.text.toLowerCase().includes(keyword) &&
-            !translation.toLowerCase().includes(keyword)
-          )
-            continue;
-        }
-        candidates.push(i);
-      }
-      const selected = fromEnd ? candidates.slice(-limit) : candidates.slice(0, limit);
-      const hasMore = candidates.length > selected.length;
+      // 哪些段落符合条件、取哪一页、下一次从哪里读在基底（agent-base/chapters）
+      const selection = selectChapterParagraphs(allParagraphs, targetLanguage, {
+        startIndex: parseNonNegativeInt(args.start_index, 0),
+        limit: parseLimit(args.limit, 50, 200),
+        keyword: readTrimmedString(args.keyword),
+        fuzzy: args.fuzzy === true,
+        skipEmpty: args.skip_empty === true,
+        fromEnd: args.from_end === true,
+      });
 
       return {
         book_id: book.id,
         chapter_id: chapter.id,
         target_language: targetLanguage,
         total_paragraphs: allParagraphs.length,
-        paragraphs: selected.map((i) => {
-          const p = allParagraphs[i]!;
+        paragraphs: selection.entries.map(({ index, paragraph: p }) => {
           const current = getLanguageTranslation(p, targetLanguage);
           return {
-            index: i,
+            index,
             id: p.id,
             text: p.text,
             selected_translation: current
@@ -1108,9 +1079,9 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
               : {}),
           };
         }),
-        has_more: hasMore,
+        has_more: selection.hasMore,
         // 向后读时给出下一次的起点；从末尾读时更早的内容用 start_index 自行指定
-        next_start_index: hasMore && !fromEnd ? selected[selected.length - 1]! + 1 : null,
+        next_start_index: selection.nextStartIndex,
       };
     },
   },
