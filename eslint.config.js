@@ -105,6 +105,67 @@ export default defineConfigWithVueTs(
       ],
     },
   },
+  // 工具标准：工具适配层（站内工具、外部 Agent 工具）的读写与业务判断都经由基底 services/agent-base，
+  // 不直接使用数据服务与 store。只有类型、各自通道内部的模块、以及按语言取译文这类纯模型读取
+  // （services/localization）可以直接导入。
+  {
+    files: ['src/services/ai/tools/**/*.ts'],
+    ignores: ['src/services/ai/tools/**/*.test.ts'],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              regex: '^src/stores/|^src/services/(?!agent-base/|ai/|localization/)|^\\.\\./\\.\\./',
+              allowTypeImports: true,
+              message:
+                '站内工具不直接使用数据服务与 store：把这段逻辑放进 src/services/agent-base，工具只做参数解析与结果呈现。',
+            },
+          ],
+        },
+      ],
+      // 动态 import() 同样受限
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            'ImportExpression[source.value=/^src.stores.|^src.services.(?!agent-base.|ai.|localization.)/]',
+          message:
+            '工具适配层不直接使用数据服务与 store（动态 import 也一样）：经由 src/services/agent-base。',
+        },
+      ],
+    },
+  },
+  {
+    files: ['src/services/agent-mcp/tools/**/*.ts'],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              regex:
+                '^src/stores/|^src/services/(?!agent-base/|agent-mcp/|localization/)|^\\.\\./\\.\\./',
+              allowTypeImports: true,
+              message:
+                '外部 Agent 的工具不直接使用数据服务与 store：把这段逻辑放进 src/services/agent-base，工具只做参数解析与结果呈现。',
+            },
+          ],
+        },
+      ],
+      // 动态 import() 同样受限
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            'ImportExpression[source.value=/^src.stores.|^src.services.(?!agent-base.|agent-mcp.|localization.)/]',
+          message:
+            '工具适配层不直接使用数据服务与 store（动态 import 也一样）：经由 src/services/agent-base。',
+        },
+      ],
+    },
+  },
   {
     files: ['src/services/agent-base/**/*.ts'],
     rules: {

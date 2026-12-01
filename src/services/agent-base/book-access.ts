@@ -1,4 +1,5 @@
 import type { Chapter, Novel, Paragraph } from 'src/models/novel';
+import { BookService } from 'src/services/book-service';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { useBooksStore } from 'src/stores/books';
 import { useContextStore } from 'src/stores/context';
@@ -7,6 +8,16 @@ import { useContextStore } from 'src/stores/context';
  * 基底 · 读书里的章节与正文、写入之后刷新书库。站内工具与外部 Agent（MCP）的工具
  * 都用这几个函数，不各写一份。
  */
+
+/** 从存储读取一本书（已提交的状态）；不存在时为 undefined */
+export function loadStoredBook(bookId: string, loadContent = false): Promise<Novel | undefined> {
+  return BookService.getBookById(bookId, loadContent);
+}
+
+/** 书库（界面正在用的那份）里的这本书；不存在时为 undefined */
+export function getLibraryBook(bookId: string): Novel | undefined {
+  return useBooksStore().getBookById(bookId);
+}
 
 /** 按章节 ID 在书的各卷里找章节；找不到时为 null */
 export function findChapterInBook(book: Pick<Novel, 'volumes'>, chapterId: string): Chapter | null {
