@@ -5,34 +5,24 @@ import { toolErrorJson } from './tool-feedback';
 import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import { describeTool } from 'src/services/agent-base/tool-descriptions';
 import type { AppLocale } from 'src/models/locale';
-import type {
-  ParagraphTranslationEdit,
-  ChapterTranslationEditGroup,
-} from 'src/services/localization/paragraph-edit';
+import type { ParagraphTranslationEdit } from 'src/services/localization/paragraph-edit';
 import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';
 import { BookService } from 'src/services/book-service';
-import {
-  ChapterService,
-  bulkLoadMissingChapters,
-  ensureSingleChapterContentLoaded,
-  type ParagraphSearchResult,
-} from 'src/services/chapter-service';
+import { ChapterService, type ParagraphSearchResult } from 'src/services/chapter-service';
 import { useBooksStore } from 'src/stores/books';
 import { useAIModelsStore } from 'src/stores/ai-models';
 import { getChapterDisplayTitle } from 'src/utils/novel-utils';
-import {
-  isEmptyParagraph,
-  CJK_CHAR_CLASS,
-  hasCJK,
-  isCJK,
-  isEmptyOrSymbolOnly,
-} from 'src/utils/text-utils';
+import { isEmptyParagraph, isEmptyOrSymbolOnly } from 'src/utils/text-utils';
 import { UniqueIdGenerator } from 'src/utils/id-generator';
 import {
   resolveChapterScope,
   searchBookParagraphs,
   type ParagraphSearchHit,
 } from 'src/services/agent-base/paragraph-search';
+import {
+  applyTranslationReplacements,
+  planTranslationReplacements,
+} from 'src/services/agent-base/translation-replace';
 import type { Translation, Chapter, Novel, Volume, Paragraph } from 'src/models/novel';
 import type {
   ToolDefinition,
@@ -635,226 +625,6 @@ function buildDirectionalParagraphsHandler(
 
     return paragraphSearchResponse(validResults, language, include_memory, relatedMemories);
   };
-}
-
-/**
- * 转义正则特殊字符，生成可直接拼进 RegExp 的字面量片段。
- * 被 replaceWholeKeyword / containsWholeKeyword 共用。
- */
-function escapeRegex(keyword: string): string {
-  return keyword.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
-/**
- * 依据关键词 / 文本是否含 CJK、关键词是否是纯英文单词，归一化为三种匹配策略。
- * 被 replaceWholeKeyword / containsWholeKeyword 共用，以消除两处重复的分支判定。
- */
-type WholeKeywordStrategy = 'english' | 'cjk' | 'latin';
-
-function pickWholeKeywordStrategy(_text: string, keyword: string): WholeKeywordStrategy {
-  const keywordHasCJK = hasCJK(keyword);
-  const isEnglishWord = /^[a-zA-Z]+$/.test(keyword);
-  if (isEnglishWord && !keywordHasCJK) {
-    return 'english';
-  }
-  if (keywordHasCJK) {
-    return 'cjk';
-  }
-  return 'latin';
-}
-
-/**
- * `english` 策略下的完整词边界正则：前后允许文本边界、非字母数字、或 CJK 字符。
- * `flags` 控制全局 / 大小写等；replace 用 'giu'，test 用 'iu'。
- */
-function buildEnglishBoundaryPattern(escapedKeyword: string, flags: string): RegExp {
-  return buildLatinBoundaryPattern(escapedKeyword, flags);
-}
-
-/**
- * `cjk` 策略下的「前后非 CJK / 文本边界」正则。CJK 子串在 CJK 字符中间的匹配由 fallback 处理。
- */
-function buildCJKBoundaryPattern(escapedKeyword: string, flags: string): RegExp {
-  return new RegExp(`(^|[^${CJK_CHAR_CLASS}])${escapedKeyword}([^${CJK_CHAR_CLASS}]|$)`, flags);
-}
-
-/**
- * `latin` 策略下的 Unicode 字母 / 数字边界正则（主要覆盖英文以外的纯拉丁语系文本）。
- */
-function buildLatinBoundaryPattern(escapedKeyword: string, flags: string): RegExp {
-  return new RegExp(
-    `(^|[^\\p{L}\\p{N}\\p{M}]|[${CJK_CHAR_CLASS}])${escapedKeyword}([^\\p{L}\\p{N}\\p{M}]|[${CJK_CHAR_CLASS}]|$)`,
-    flags,
-  );
-}
-
-/**
- * 判断关键词在 CJK 上下文里某一次命中的前后字符是否属于「可匹配」组合。
- * 抽出后，手动扫描循环不再承担条件展开的认知负担。
- */
-function isCJKContextBoundaryMatch(text: string, index: number, keywordLength: number): boolean {
-  const beforeChar: string = index > 0 ? (text[index - 1] ?? '') : '';
-  const afterChar: string =
-    index + keywordLength < text.length ? (text[index + keywordLength] ?? '') : '';
-
-  const beforeIsBoundary = index === 0 || !isCJK(beforeChar);
-  const afterIsBoundary = index + keywordLength === text.length || !isCJK(afterChar);
-  const beforeIsCJK = index > 0 && isCJK(beforeChar);
-  const afterIsCJK = index + keywordLength < text.length && isCJK(afterChar);
-
-  return (
-    (beforeIsBoundary && afterIsBoundary) ||
-    (beforeIsCJK && afterIsCJK) ||
-    (beforeIsBoundary && afterIsCJK) ||
-    (beforeIsCJK && afterIsBoundary)
-  );
-}
-
-/**
- * CJK fallback：手动扫描 `text` 中所有 `keyword` 出现位置，命中「可匹配」组合时写替换。
- * 只在正则方案未命中时调用，保持原有行为（replaceWholeKeyword 用）。
- */
-function manualReplaceCJK(text: string, keyword: string, replacement: string): string {
-  let searchIndex = 0;
-  const parts: string[] = [];
-  let lastIndex = 0;
-
-  while (true) {
-    const index = text.indexOf(keyword, searchIndex);
-    if (index === -1) break;
-
-    if (isCJKContextBoundaryMatch(text, index, keyword.length)) {
-      if (index > lastIndex) {
-        parts.push(text.substring(lastIndex, index));
-      }
-      parts.push(replacement);
-      lastIndex = index + keyword.length;
-    }
-    searchIndex = index + 1;
-  }
-
-  if (parts.length === 0) {
-    return text;
-  }
-  if (lastIndex < text.length) {
-    parts.push(text.substring(lastIndex));
-  }
-  return parts.join('');
-}
-
-/**
- * CJK fallback（containsWholeKeyword 用）：扫描命中组合只要任一匹配即返回 true。
- */
-function manualContainsCJK(text: string, keyword: string): boolean {
-  let searchIndex = 0;
-  while (true) {
-    const index = text.indexOf(keyword, searchIndex);
-    if (index === -1) return false;
-    if (isCJKContextBoundaryMatch(text, index, keyword.length)) {
-      return true;
-    }
-    searchIndex = index + 1;
-  }
-}
-
-/**
- * replace 回调：把命中位置的前后边界字符原样保留，关键词本身替换为 replacement。
- */
-function replaceKeepingBoundaries(
-  replacement: string,
-): (match: string, before: string, after: string) => string {
-  return (_match, before, after) => (before || '') + replacement + (after || '');
-}
-
-/**
- * 在文本中替换完整的关键词（作为独立词，不是其他词的一部分）
- * @param text 要替换的文本
- * @param keyword 要替换的关键词
- * @param replacement 替换文本
- * @returns 替换后的文本
- */
-export function replaceWholeKeyword(text: string, keyword: string, replacement: string): string {
-  if (!text || !keyword) {
-    return text;
-  }
-
-  const escapedKeyword = escapeRegex(keyword);
-  const strategy = pickWholeKeywordStrategy(text, keyword);
-
-  if (strategy === 'english') {
-    return text.replace(
-      buildEnglishBoundaryPattern(escapedKeyword, 'giu'),
-      replaceKeepingBoundaries(replacement),
-    );
-  }
-
-  if (strategy === 'latin') {
-    return text.replace(
-      buildLatinBoundaryPattern(escapedKeyword, 'giu'),
-      replaceKeepingBoundaries(replacement),
-    );
-  }
-
-  // strategy === 'cjk'
-  const regexResult = text.replace(
-    buildCJKBoundaryPattern(escapedKeyword, 'giu'),
-    replaceKeepingBoundaries(replacement),
-  );
-  if (regexResult !== text) {
-    return regexResult;
-  }
-  return manualReplaceCJK(text, keyword, replacement);
-}
-
-/**
- * 尝试构造 CJK 场景下的后顾 / 前瞻正则（若运行时不支持则返回 null）。
- * 独立出来只为给 containsWholeKeyword 降低一层 try/catch 带来的认知复杂度。
- */
-function tryBuildCJKLookaroundPattern(escapedKeyword: string): RegExp | null {
-  try {
-    const pattern = new RegExp(
-      `(?<=[${CJK_CHAR_CLASS}]|^)${escapedKeyword}(?=[${CJK_CHAR_CLASS}]|$)`,
-      'iu',
-    );
-    // 触发一次以在不支持 lookbehind 的运行时抛错。
-    pattern.test('test');
-    return pattern;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * 检查文本中是否包含完整的关键词（作为独立词，不是其他词的一部分）
- * @param text 要搜索的文本
- * @param keyword 关键词
- * @returns 如果文本中包含完整的关键词，返回 true
- */
-export function containsWholeKeyword(text: string, keyword: string): boolean {
-  if (!text || !keyword) {
-    return false;
-  }
-
-  const escapedKeyword = escapeRegex(keyword);
-  const strategy = pickWholeKeywordStrategy(text, keyword);
-
-  if (strategy === 'english') {
-    return buildEnglishBoundaryPattern(escapedKeyword, 'iu').test(text);
-  }
-
-  if (strategy === 'latin') {
-    return buildLatinBoundaryPattern(escapedKeyword, 'iu').test(text);
-  }
-
-  // strategy === 'cjk'
-  if (buildCJKBoundaryPattern(escapedKeyword, 'iu').test(text)) {
-    return true;
-  }
-  const lookaround = tryBuildCJKLookaroundPattern(escapedKeyword);
-  if (lookaround && lookaround.test(text)) {
-    return true;
-  }
-  return manualContainsCJK(text, keyword);
 }
 
 /**
@@ -1845,108 +1615,57 @@ export const paragraphTools: ToolDefinition[] = [
           original_keywords: validOriginalKeywords.length > 0 ? validOriginalKeywords : undefined,
         });
 
-      // 如果提供了 chapter_id，定位目标章节；若找不到则提前返回
-      const target = locateTargetChapter(book, chapter_id);
-      if (chapter_id && !target) {
+      // 如果提供了 chapter_id，只处理该章节；找不到时提前返回
+      const scope = resolveChapterScope(book, chapter_id ? { chapterId: chapter_id } : {});
+      if (!scope.ok) {
         return emptyReplaceResponse(agentText('aiParagraphFeedback.chapterNotFound'));
       }
-      const targetVolumeIndex = target?.volumeIndex ?? null;
-      const targetChapterIndex = target?.chapterIndex ?? null;
-
       if (!book.volumes) {
         return emptyReplaceResponse(agentText('aiParagraphFeedback.noVolumes'));
       }
 
-      // 第一遍：批量加载需要的章节内容
-      await preloadReplaceRange(book, chapter_id, targetVolumeIndex, targetChapterIndex);
-
-      // 收集所有匹配的段落
-      const allResults: Map<string, ParagraphSearchResult> = new Map();
-
-      const runLinearSearch = async (): Promise<string | null> => {
-        if (!book.volumes) {
-          return emptyReplaceResponse(agentText('aiParagraphFeedback.noVolumes'));
-        }
-        await collectLinearReplaceMatches({
-          language,
-          book,
-          chapter_id,
-          targetVolumeIndex,
-          targetChapterIndex,
-          validKeywords,
-          validOriginalKeywords,
-          maxReplacements: max_replacements,
-          allResults,
-        });
-        return null;
-      };
-
-      // 第二遍：优先使用全文索引定位段落
-      const indexSucceeded = await collectIndexReplaceMatches({
-        language,
-        bookId: resolvedBookId,
-        book,
-        chapter_id,
-        validKeywords,
-        validOriginalKeywords,
-        maxReplacements: max_replacements,
-        allResults,
+      // 找出要改的段落与写入都在基底（与外部 Agent 的工具共用），这里只决定选项：
+      // 整词匹配、不区分大小写；给了译文关键词就替换它，只给原文关键词时在译文里找同样的写法；
+      // 原文关键词同时作为「只动哪些段落」的条件。
+      const replacement = replacement_text.trim();
+      const plan = await planTranslationReplacements(scope.chapters, language, {
+        find: validKeywords.length > 0 ? validKeywords : validOriginalKeywords,
+        replaceWith: replacement,
+        match: 'wholeWord',
+        caseSensitive: false,
+        ...(validOriginalKeywords.length > 0
+          ? { originalFilter: { keywords: validOriginalKeywords, match: 'wholeWord' } }
+          : {}),
+        max: normalizeMaxReplacements(max_replacements),
       });
-
-      if (!indexSucceeded || allResults.size < max_replacements) {
-        const fallbackResult = await runLinearSearch();
-        if (fallbackResult) {
-          return fallbackResult;
-        }
-      }
-
-      // 转换为数组并限制数量
-      const results = Array.from(allResults.values()).slice(0, max_replacements);
-
-      if (results.length === 0) {
+      const planned = plan.ok ? plan.planned : [];
+      if (planned.length === 0) {
         return emptyReplaceResponse(agentText('aiParagraphFeedback.noMatches'));
       }
 
-      // 执行替换操作
-      const replacedParagraphs = applyKeywordReplacements({
-        language,
-        results,
-        validKeywords,
-        validOriginalKeywords,
-        replacementText: replacement_text,
+      // 就地修改当前选用的版本；写入时校验段落选用的仍是这个版本
+      await applyTranslationReplacements(resolvedBookId, language, planned, {
+        mode: 'overwrite',
+        guardSelection: true,
       });
-
-      const groups = new Map<string, ChapterTranslationEditGroup>();
-      for (const record of replacedParagraphs) {
-        const group = groups.get(record.chapter_id) ?? { chapterId: record.chapter_id, edits: [] };
-        groups.set(record.chapter_id, {
-          chapterId: group.chapterId,
-          edits: [
-            ...group.edits,
-            {
-              type: 'update',
-              paragraphId: record.paragraph_id,
-              originalText: record.original_text,
-              translationId: record.updated_translation.id,
-              text: record.updated_translation.translation,
-              expectedSelectedTranslationId: record.old_selected_translation_id,
-            },
-          ],
-        });
-      }
-      await BookService.editParagraphTranslationGroups(resolvedBookId, language, [
-        ...groups.values(),
-      ]);
       await booksStore.refreshBookFromStorage(resolvedBookId);
 
+      const replacedParagraphs: ReplacedParagraphRecord[] = planned.map((item) => ({
+        paragraph_id: item.paragraph.id,
+        chapter_id: item.chapterId,
+        original_text: item.paragraph.text,
+        old_selected_translation_id: item.selected.id,
+        old_translations: [{ ...item.selected }],
+      }));
+
       // 报告批量替换操作（单个汇总 action，而不是每个替换一个）
-      if (onAction && replacedParagraphs.length > 0) {
+      if (onAction) {
         emitReplaceAction({
           onAction,
           replacedParagraphs,
           validKeywords,
           validOriginalKeywords,
-          replacementText: replacement_text,
+          replacementText: replacement,
           replaceAllTranslations: replace_all_translations,
         });
       }
@@ -1959,7 +1678,7 @@ export const paragraphTools: ToolDefinition[] = [
         replaced_count: replacedParagraphs.length,
         keywords: validKeywords.length > 0 ? validKeywords : undefined,
         original_keywords: validOriginalKeywords.length > 0 ? validOriginalKeywords : undefined,
-        replacement_text: replacement_text.trim(),
+        replacement_text: replacement,
         replace_all_translations,
         replaced_paragraphs: replacedParagraphs.map((p) => ({
           paragraph_id: p.paragraph_id,
@@ -2004,37 +1723,6 @@ function normalizeFindKeywords(
 }
 
 /**
- * 在 replace_range 指定的卷范围内迭代，统一处理卷级前置校验（有效卷、chapter_id 过滤、
- * 提前退出条件）。调用方通过 `onVolume` 接收已就绪的 { volume, vIndex, startC, endC }。
- */
-async function iterateReplaceRangeVolumes(params: {
-  book: Novel;
-  chapter_id: string | undefined;
-  targetVolumeIndex: number | null;
-  targetChapterIndex: number | null;
-  shouldStop: () => boolean;
-  onVolume: (ctx: {
-    volume: Volume;
-    vIndex: number;
-    startC: number;
-    endC: number;
-  }) => Promise<void>;
-}): Promise<void> {
-  const { book, chapter_id, targetVolumeIndex, targetChapterIndex, shouldStop, onVolume } = params;
-  if (!book.volumes) return;
-  const range = resolveReplaceRange(book, chapter_id, targetVolumeIndex, targetChapterIndex);
-  for (let vIndex = range.startVolumeIndex; vIndex <= range.endVolumeIndex; vIndex++) {
-    if (shouldStop()) break;
-    const volume = book.volumes[vIndex];
-    if (!volume || !volume.chapters) continue;
-    if (chapter_id && targetVolumeIndex !== null && vIndex !== targetVolumeIndex) continue;
-    const startC = range.startChapterIndex ?? 0;
-    const endC = range.endChapterIndex ?? volume.chapters.length - 1;
-    await onVolume({ volume, vIndex, startC, endC });
-  }
-}
-
-/**
  * find_paragraph_by_keywords 的相关记忆查询
  */
 async function lookupRelatedMemoriesForFind(params: {
@@ -2075,345 +1763,19 @@ function normalizeReplaceKeywords(
   return { validKeywords, validOriginalKeywords };
 }
 
-/**
- * 定位指定 chapter_id 在 book.volumes 中的 (vIndex, cIndex)
- */
-function locateTargetChapter(
-  book: Novel,
-  chapterId: string | undefined,
-): { volumeIndex: number; chapterIndex: number } | null {
-  if (!chapterId || !book.volumes) return null;
-  for (let vIndex = 0; vIndex < book.volumes.length; vIndex++) {
-    const volume = book.volumes[vIndex];
-    const chapters = volume?.chapters;
-    if (!chapters) continue;
-    const cIndex = chapters.findIndex((c) => c.id === chapterId);
-    if (cIndex !== -1) return { volumeIndex: vIndex, chapterIndex: cIndex };
-  }
-  return null;
+/** 替换数量上限：取整，不是有效数字时按默认的 100 段 */
+function normalizeMaxReplacements(value: unknown): number {
+  const count = Number(value);
+  return Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 100;
 }
 
-/**
- * 计算替换时需要遍历的卷 / 章节索引范围
- */
-function resolveReplaceRange(
-  book: Novel,
-  chapterId: string | undefined,
-  targetVolumeIndex: number | null,
-  targetChapterIndex: number | null,
-): {
-  startVolumeIndex: number;
-  endVolumeIndex: number;
-  startChapterIndex: number | null;
-  endChapterIndex: number | null;
-} {
-  const hasTarget = !!chapterId && targetVolumeIndex !== null;
-  const volumes = book.volumes ?? [];
-  return {
-    startVolumeIndex: hasTarget ? targetVolumeIndex! : 0,
-    endVolumeIndex: hasTarget ? targetVolumeIndex! : volumes.length - 1,
-    startChapterIndex: hasTarget && targetChapterIndex !== null ? targetChapterIndex : null,
-    endChapterIndex: hasTarget && targetChapterIndex !== null ? targetChapterIndex : null,
-  };
-}
-
-/**
- * 预加载替换范围内所有未加载的章节内容
- */
-async function preloadReplaceRange(
-  book: Novel,
-  chapterId: string | undefined,
-  targetVolumeIndex: number | null,
-  targetChapterIndex: number | null,
-): Promise<void> {
-  if (!book.volumes) return;
-  const range = resolveReplaceRange(book, chapterId, targetVolumeIndex, targetChapterIndex);
-  const chaptersToLoad: { chapter: Chapter; vIndex: number; cIndex: number }[] = [];
-
-  for (let vIndex = range.startVolumeIndex; vIndex <= range.endVolumeIndex; vIndex++) {
-    const volume = book.volumes[vIndex];
-    if (!volume || !volume.chapters) continue;
-    if (chapterId && targetVolumeIndex !== null && vIndex !== targetVolumeIndex) continue;
-
-    const startC = range.startChapterIndex ?? 0;
-    const endC = range.endChapterIndex ?? volume.chapters.length - 1;
-    for (let cIndex = startC; cIndex <= endC; cIndex++) {
-      const chapter = volume.chapters[cIndex];
-      if (!chapter) continue;
-      if (chapter.content === undefined) {
-        chaptersToLoad.push({ chapter, vIndex, cIndex });
-      }
-    }
-  }
-
-  await bulkLoadMissingChapters(chaptersToLoad);
-}
-
-/**
- * 检查段落是否同时满足原文 / 翻译两侧的关键词过滤条件
- * 返回 null 表示不匹配（需要跳过）
- */
-function evaluateKeywordMatch(
-  paragraph: Paragraph,
-  validKeywords: string[],
-  validOriginalKeywords: string[],
-  language: AppLocale,
-): boolean | null {
-  const matchesOriginal =
-    validOriginalKeywords.length === 0 ||
-    validOriginalKeywords.some((kw) => containsWholeKeyword(paragraph.text || '', kw));
-
-  const selected = getLanguageTranslation(paragraph, language);
-  if (!selected) return null;
-  const matchesTranslation =
-    !validKeywords.length ||
-    validKeywords.some((keyword) => containsWholeKeyword(selected.translation, keyword));
-  return matchesOriginal && matchesTranslation;
-}
-
-function collectReplaceCandidate(
-  result: ParagraphSearchResult,
-  params: {
-    language: AppLocale;
-    validKeywords: string[];
-    validOriginalKeywords: string[];
-    allResults: Map<string, ParagraphSearchResult>;
-  },
-): void {
-  const paragraph = result.paragraph;
-  if (isEmptyParagraph(paragraph.text) || params.allResults.has(paragraph.id)) return;
-  if (
-    evaluateKeywordMatch(
-      paragraph,
-      params.validKeywords,
-      params.validOriginalKeywords,
-      params.language,
-    )
-  ) {
-    params.allResults.set(paragraph.id, result);
-  }
-}
-
-/**
- * 使用全文索引服务收集匹配段落；索引失败或无可用关键词时返回 false
- */
-async function collectIndexReplaceMatches(params: {
-  language: AppLocale;
-  bookId: string;
-  book: Novel;
-  chapter_id: string | undefined;
-  validKeywords: string[];
-  validOriginalKeywords: string[];
-  maxReplacements: number;
-  allResults: Map<string, ParagraphSearchResult>;
-}): Promise<boolean> {
-  const {
-    language,
-    bookId,
-    book,
-    chapter_id,
-    validKeywords,
-    validOriginalKeywords,
-    maxReplacements,
-    allResults,
-  } = params;
-  try {
-    const { FullTextIndexService } = await import('src/services/full-text-index-service');
-    const searchKeywords = [...validOriginalKeywords, ...validKeywords];
-    if (searchKeywords.length === 0) return true;
-
-    const indexResults = await FullTextIndexService.search(bookId, searchKeywords, {
-      ...(chapter_id ? { chapterId: chapter_id } : {}),
-      maxResults: maxReplacements * 2,
-      onlyWithTranslation: validKeywords.length > 0,
-      searchInOriginal: validOriginalKeywords.length > 0,
-      searchInTranslations: validKeywords.length > 0,
-      novel: book,
-      language,
-      translationKeywords: validOriginalKeywords.length ? validKeywords : [],
-    });
-
-    // 过滤结果：检查是否同时满足两个条件（如果提供了两种关键词）
-    // 注意：FullTextIndexService.search 已支持传入 novel 引用，这里拿到的 paragraph/chapter
-    // 候选只用于准备命令，实际写入重读存储并校验原文与选用。
-    for (const result of indexResults) {
-      if (allResults.size >= maxReplacements) break;
-      collectReplaceCandidate(result, params);
-    }
-    return true;
-  } catch (error) {
-    console.warn('Full-text index search failed, falling back to linear search:', error);
-    return false;
-  }
-}
-
-/**
- * 对范围内的所有章节执行线性扫描，补充/替代索引匹配结果
- */
-async function collectLinearReplaceMatches(params: {
-  language: AppLocale;
-  book: Novel;
-  chapter_id: string | undefined;
-  targetVolumeIndex: number | null;
-  targetChapterIndex: number | null;
-  validKeywords: string[];
-  validOriginalKeywords: string[];
-  maxReplacements: number;
-  allResults: Map<string, ParagraphSearchResult>;
-}): Promise<void> {
-  const {
-    language,
-    book,
-    chapter_id,
-    targetVolumeIndex,
-    targetChapterIndex,
-    validKeywords,
-    validOriginalKeywords,
-    maxReplacements,
-    allResults,
-  } = params;
-  await iterateReplaceRangeVolumes({
-    book,
-    chapter_id,
-    targetVolumeIndex,
-    targetChapterIndex,
-    shouldStop: () => allResults.size >= maxReplacements,
-    onVolume: async ({ volume, vIndex, startC, endC }) => {
-      const chapters = volume.chapters;
-      if (!chapters) return;
-      for (let cIndex = startC; cIndex <= endC; cIndex++) {
-        if (allResults.size >= maxReplacements) break;
-        const chapter = chapters[cIndex];
-        if (!chapter) continue;
-        await ensureSingleChapterContentLoaded(chapter);
-        if (!chapter.content) continue;
-        scanChapterForReplaceMatches({
-          language,
-          chapter,
-          cIndex,
-          volume,
-          vIndex,
-          validKeywords,
-          validOriginalKeywords,
-          maxReplacements,
-          allResults,
-        });
-      }
-    },
-  });
-}
-
-/**
- * 扫描单个章节，将匹配的段落写入 allResults
- */
-function scanChapterForReplaceMatches(params: {
-  language: AppLocale;
-  chapter: Chapter;
-  cIndex: number;
-  volume: Volume;
-  vIndex: number;
-  validKeywords: string[];
-  validOriginalKeywords: string[];
-  maxReplacements: number;
-  allResults: Map<string, ParagraphSearchResult>;
-}): void {
-  const { chapter, cIndex, volume, vIndex, maxReplacements, allResults } = params;
-  const content = chapter.content;
-  if (!content) return;
-  for (let pIndex = 0; pIndex < content.length; pIndex++) {
-    if (allResults.size >= maxReplacements) return;
-    const paragraph = content[pIndex];
-    if (!paragraph) continue;
-    collectReplaceCandidate(
-      {
-        paragraph,
-        paragraphIndex: pIndex,
-        chapter,
-        chapterIndex: cIndex,
-        volume,
-        volumeIndex: vIndex,
-      },
-      params,
-    );
-  }
-}
-
+/** 一段替换的记录：响应与撤销（previousData）都从它取 */
 interface ReplacedParagraphRecord {
   original_text: string;
-  updated_translation: Translation;
   paragraph_id: string;
   chapter_id: string;
   old_selected_translation_id: string;
   old_translations: Translation[];
-  new_translation: string;
-}
-
-/**
- * 在候选翻译中找到第一个包含给定关键词集的关键词
- */
-function findMatchedKeyword(translations: Translation[], keywords: string[]): string | null {
-  for (const translation of translations) {
-    for (const keyword of keywords) {
-      if (containsWholeKeyword(translation.translation || '', keyword)) {
-        return keyword;
-      }
-    }
-  }
-  return null;
-}
-
-/**
- * 对单个段落执行关键词替换，返回该段落的替换记录（若无任何替换则返回 null）
- */
-function replaceParagraphTranslations(
-  result: ParagraphSearchResult,
-  params: {
-    language: AppLocale;
-    validKeywords: string[];
-    validOriginalKeywords: string[];
-    replacementText: string;
-  },
-): ReplacedParagraphRecord | null {
-  const selected = getLanguageTranslation(result.paragraph, params.language);
-  if (!selected) return null;
-  const keyword =
-    findMatchedKeyword([selected], params.validKeywords) ??
-    findMatchedKeyword([selected], params.validOriginalKeywords);
-  if (!keyword) return null;
-  const text = replaceWholeKeyword(selected.translation, keyword, params.replacementText.trim());
-  if (text === selected.translation) return null;
-  return {
-    paragraph_id: result.paragraph.id,
-    chapter_id: result.chapter.id,
-    original_text: result.paragraph.text,
-    old_selected_translation_id: selected.id,
-    old_translations: [{ ...selected }],
-    updated_translation: { ...selected, translation: text },
-    new_translation: params.replacementText.trim(),
-  };
-}
-
-/**
- * 对所有候选段落执行替换并收集结果
- */
-function applyKeywordReplacements(params: {
-  language: AppLocale;
-  results: ParagraphSearchResult[];
-  validKeywords: string[];
-  validOriginalKeywords: string[];
-  replacementText: string;
-}): ReplacedParagraphRecord[] {
-  const replaced: ReplacedParagraphRecord[] = [];
-  for (const result of params.results) {
-    const record = replaceParagraphTranslations(result, {
-      language: params.language,
-      validKeywords: params.validKeywords,
-      validOriginalKeywords: params.validOriginalKeywords,
-      replacementText: params.replacementText,
-    });
-    if (record) replaced.push(record);
-  }
-  return replaced;
 }
 
 /**

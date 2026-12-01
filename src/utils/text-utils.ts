@@ -249,16 +249,6 @@ export function hasCJK(text: string): boolean {
 }
 
 /**
- * 检查字符是否为 CJK 字符
- * @param char 要检查的字符
- * @returns 如果是 CJK 字符，返回 true
- */
-export function isCJK(char: string): boolean {
-  if (!char || char.length === 0) return false;
-  return hasCJK(char);
-}
-
-/**
  * 重组 Chunk 文本
  * 逻辑：遍历段落 ID，优先使用新翻译，如果新翻译不存在则回退到原始翻译
  * @param paragraphIds 当前 chunk 的段落 ID 列表

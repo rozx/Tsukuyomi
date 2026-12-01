@@ -1,8 +1,7 @@
 import { withBuiltinGuidance } from './shared-descriptions';
 import type { AppLocale } from 'src/models/locale';
-import type { Chapter, Novel, Paragraph } from 'src/models/novel';
+import type { Chapter, Novel } from 'src/models/novel';
 import type { AgentMcpWriteMode } from 'src/models/settings';
-import { BookService } from 'src/services/book-service';
 import {
   checkChapterSearchAvailability,
   queryRelevantChapters,
@@ -10,8 +9,6 @@ import {
 import {
   InvalidSearchPatternError,
   countKeywordOccurrences,
-  scanChapters,
-  selectedTranslationText,
 } from 'src/services/agent-base/paragraph-scan';
 import {
   resolveChapterScope,
@@ -19,10 +16,11 @@ import {
   type ParagraphSearchOutcome,
   type ParagraphSearchTarget,
 } from 'src/services/agent-base/paragraph-search';
-import type {
-  ChapterTranslationEditGroup,
-  ParagraphTranslationEdit,
-} from 'src/services/localization/paragraph-edit';
+import {
+  applyTranslationReplacements,
+  planTranslationReplacements,
+  type ReplacementCursor,
+} from 'src/services/agent-base/translation-replace';
 import { titleOriginal } from 'src/services/localization/title-edit';
 import { buildExternalTranslationModelId } from 'src/utils/translation-model-label';
 import {
@@ -40,7 +38,6 @@ import {
   refreshBookKeepingOpenChapter,
   resolveBookFromArgs,
 } from './helpers';
-import { buildEditForParagraph } from './translation';
 
 const MAX_KEYWORDS = 20;
 const MAX_CHAPTERS_PER_KEYWORD = 20;
@@ -97,10 +94,6 @@ function resolveScanScope(
 
 function parseSearchTarget(value: unknown, fallback: ParagraphSearchTarget): ParagraphSearchTarget {
   return value === 'original' || value === 'translation' || value === 'both' ? value : fallback;
-}
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 async function executeSearchParagraphs(
@@ -216,119 +209,11 @@ async function executeCountOccurrences(
   };
 }
 
-interface PlannedReplacement {
-  chapterId: string;
-  paragraph: Paragraph;
-  before: string;
-  after: string;
-  count: number;
-}
-
-/** 续传位置：下一次从哪一章的哪一段开始 */
-interface ReplaceStart {
-  chapterId: string;
-  paragraphId: string;
-}
-
-/** 续传位置写成「章节 ID:段落 ID」；格式不对或章节不在范围内时返回 null */
-function parseReplaceCursor(cursor: string, scope: ScanScope): ReplaceStart | null {
+/** 续传位置写成「章节 ID:段落 ID」；格式不对时返回 null */
+function parseReplaceCursor(cursor: string): ReplacementCursor | null {
   const separator = cursor.lastIndexOf(':');
   if (separator <= 0 || separator === cursor.length - 1) return null;
-  const chapterId = cursor.slice(0, separator);
-  if (!scope.chapters.some((chapter) => chapter.id === chapterId)) return null;
-  return { chapterId, paragraphId: cursor.slice(separator + 1) };
-}
-
-/**
- * 扫描范围内需要替换的段落，最多收集 maxParagraphs 条。
- * 还有剩余时给出 nextCursor，下一次从那一段继续：替换内容里包含查找内容时
- * （如「王」→「王子」），从头再扫会把已经替换过的段落再替换一遍。
- */
-async function planReplacements(
-  scope: ScanScope,
-  options: {
-    find: string;
-    replaceWith: string;
-    caseSensitive: boolean;
-    originalContains: string;
-    maxParagraphs: number;
-    startAt: ReplaceStart | undefined;
-  },
-): Promise<
-  | { ok: true; planned: PlannedReplacement[]; nextCursor: string | null; skippedEmpty: number }
-  | { ok: false }
-> {
-  const pattern = new RegExp(escapeRegExp(options.find), options.caseSensitive ? 'g' : 'gi');
-  const originalNeedle = options.originalContains.toLowerCase();
-  const planned: PlannedReplacement[] = [];
-  let skippedEmpty = 0;
-  const { startAt } = options;
-  const chapters = startAt
-    ? scope.chapters.slice(scope.chapters.findIndex((chapter) => chapter.id === startAt.chapterId))
-    : scope.chapters;
-  /** 还没走到续传位置时，要找的那一段 */
-  let resumeAt = startAt?.paragraphId;
-
-  for await (const { chapter, paragraphs } of scanChapters(chapters)) {
-    let remaining = paragraphs;
-    if (resumeAt !== undefined) {
-      const index = paragraphs.findIndex((paragraph) => paragraph.id === resumeAt);
-      // 续传位置的段落已经不在这一章里（章节被改动过）：让调用方重新预览，而不是猜一个位置
-      if (index < 0) return { ok: false };
-      remaining = paragraphs.slice(index);
-      resumeAt = undefined;
-    }
-    for (const paragraph of remaining) {
-      const before = selectedTranslationText(paragraph, scope.targetLanguage);
-      if (!before) continue;
-      if (originalNeedle && !paragraph.text.toLowerCase().includes(originalNeedle)) continue;
-      const count = before.match(pattern)?.length ?? 0;
-      if (count === 0) continue;
-      // 用函数形式替换，避免替换内容里的 $ 被当作占位符
-      const after = before.replace(pattern, () => options.replaceWith);
-      if (!after.trim()) {
-        skippedEmpty += 1;
-        continue;
-      }
-      if (planned.length >= options.maxParagraphs) {
-        return { ok: true, planned, nextCursor: `${chapter.id}:${paragraph.id}`, skippedEmpty };
-      }
-      planned.push({ chapterId: chapter.id, paragraph, before, after, count });
-    }
-  }
-  return { ok: true, planned, nextCursor: null, skippedEmpty };
-}
-
-async function persistReplacements(
-  scope: ScanScope,
-  planned: readonly PlannedReplacement[],
-  writeMode: AgentMcpWriteMode,
-  externalModelId: string,
-): Promise<void> {
-  const editsByChapter = new Map<string, ParagraphTranslationEdit[]>();
-  for (const item of planned) {
-    const edits = editsByChapter.get(item.chapterId) ?? [];
-    edits.push(
-      buildEditForParagraph(
-        item.paragraph,
-        item.after,
-        writeMode,
-        scope.targetLanguage,
-        externalModelId,
-      ),
-    );
-    editsByChapter.set(item.chapterId, edits);
-  }
-  const groups: ChapterTranslationEditGroup[] = [...editsByChapter.entries()].map(
-    ([chapterId, edits]) => ({ chapterId, edits }),
-  );
-  await BookService.editParagraphTranslationGroups(
-    scope.book.id,
-    scope.targetLanguage,
-    groups,
-    scope.targetLanguage,
-  );
-  await refreshBookKeepingOpenChapter(scope.book.id);
+  return { chapterId: cursor.slice(0, separator), paragraphId: cursor.slice(separator + 1) };
 }
 
 async function executeReplaceInTranslations(
@@ -357,27 +242,43 @@ async function executeReplaceInTranslations(
       'INVALID_CURSOR',
       'cursor does not point to a paragraph in the searched chapters. Pass the next_cursor of the previous call unchanged and keep the same chapter_id; if the chapter was edited since, start over with dry_run=true.',
     );
-  const cursor = readTrimmedString(args.cursor);
-  const startAt = cursor ? parseReplaceCursor(cursor, scope) : undefined;
-  if (startAt === null) return invalidCursor();
+  const cursorText = readTrimmedString(args.cursor);
+  const cursor = cursorText ? parseReplaceCursor(cursorText) : undefined;
+  if (cursor === null) return invalidCursor();
+  const originalContains = readTrimmedString(args.original_contains);
 
-  const plan = await planReplacements(scope, {
-    find,
+  // 找出要改的段落与写入都在基底（与站内工具共用）；这个工具按字面子串匹配、默认区分大小写
+  const plan = await planTranslationReplacements(scope.chapters, scope.targetLanguage, {
+    find: [find],
     replaceWith,
+    match: 'substring',
     caseSensitive: args.case_sensitive !== false,
-    originalContains: readTrimmedString(args.original_contains),
-    maxParagraphs: parseLimit(args.max_paragraphs, 200, 1000),
-    startAt,
+    ...(originalContains
+      ? { originalFilter: { keywords: [originalContains], match: 'substring' } }
+      : {}),
+    max: parseLimit(args.max_paragraphs, 200, 1000),
+    ...(cursor ? { cursor } : {}),
   });
   if (!plan.ok) return invalidCursor();
-  const { planned, nextCursor, skippedEmpty } = plan;
+  const { planned, skippedEmpty } = plan;
+  const nextCursor = plan.nextCursor
+    ? `${plan.nextCursor.chapterId}:${plan.nextCursor.paragraphId}`
+    : null;
 
   if (!dryRun && planned.length > 0) {
-    const externalModelId = buildExternalTranslationModelId(
-      ctx.channel,
-      typeof args.model_label === 'string' ? args.model_label : undefined,
-    );
-    await persistReplacements(scope, planned, writeMode, externalModelId);
+    await applyTranslationReplacements(scope.book.id, scope.targetLanguage, planned, {
+      ...(writeMode === 'overwrite'
+        ? { mode: 'overwrite' }
+        : {
+            mode: 'append',
+            modelId: buildExternalTranslationModelId(
+              ctx.channel,
+              typeof args.model_label === 'string' ? args.model_label : undefined,
+            ),
+          }),
+      expectedBookLanguage: scope.targetLanguage,
+    });
+    await refreshBookKeepingOpenChapter(scope.book.id);
   }
 
   const perChapter = new Map<string, number>();

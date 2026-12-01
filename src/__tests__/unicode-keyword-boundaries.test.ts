@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import './setup';
-import { containsWholeKeyword, replaceWholeKeyword } from '../services/ai/tools/paragraph-tools';
+import { containsKeyword, replaceKeyword } from '../services/agent-base/translation-replace';
+
+const WHOLE_WORD = { match: 'wholeWord', caseSensitive: false } as const;
+const containsWholeKeyword = (text: string, keyword: string): boolean =>
+  containsKeyword(text, keyword, WHOLE_WORD);
+const replaceWholeKeyword = (text: string, keyword: string, replacement: string): string =>
+  replaceKeyword(text, keyword, replacement, WHOLE_WORD).text;
+
 describe('Unicode 关键词边界', () => {
   for (const [text, keyword] of [
     ['café', 'caf'],

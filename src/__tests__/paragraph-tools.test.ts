@@ -2,7 +2,6 @@ import { BookService } from '../services/book-service';
 import { getDB } from '../utils/indexed-db';
 import './setup'; // 导入测试环境设置（IndexedDB polyfill等）
 import { describe, test, expect, beforeEach, afterEach, spyOn, mock } from 'bun:test';
-import { containsWholeKeyword, replaceWholeKeyword } from '../services/ai/tools/paragraph-tools';
 import { paragraphTools } from '../services/ai/tools/paragraph-tools';
 import { ChapterContentService } from '../services/chapter-content-service';
 import * as BooksStore from '../stores/books';
@@ -74,157 +73,6 @@ function createTestVolume(id?: string, chapters?: Chapter[]): Volume {
     chapters: chapters || [],
   };
 }
-
-describe('containsWholeKeyword', () => {
-  describe('英文文本匹配', () => {
-    test('应该匹配完整的单词', () => {
-      expect(containsWholeKeyword('This is a test.', 'test')).toBe(true);
-      expect(containsWholeKeyword('test is here', 'test')).toBe(true);
-      expect(containsWholeKeyword('the test', 'test')).toBe(true);
-    });
-
-    test('不应该匹配单词的一部分', () => {
-      expect(containsWholeKeyword('This is testing.', 'test')).toBe(false);
-      expect(containsWholeKeyword('I am tested.', 'test')).toBe(false);
-      expect(containsWholeKeyword('contest winner', 'test')).toBe(false);
-      expect(containsWholeKeyword('attestation', 'test')).toBe(false);
-    });
-
-    test('应该区分大小写（不区分，因为使用了 i 标志）', () => {
-      expect(containsWholeKeyword('This is a Test.', 'test')).toBe(true);
-      expect(containsWholeKeyword('This is a TEST.', 'test')).toBe(true);
-      expect(containsWholeKeyword('This is a test.', 'TEST')).toBe(true);
-    });
-
-    test('应该匹配单词边界', () => {
-      expect(containsWholeKeyword('test.', 'test')).toBe(true);
-      expect(containsWholeKeyword('(test)', 'test')).toBe(true);
-      expect(containsWholeKeyword('test,', 'test')).toBe(true);
-      expect(containsWholeKeyword('test!', 'test')).toBe(true);
-      expect(containsWholeKeyword('test?', 'test')).toBe(true);
-    });
-
-    test('应该处理多个关键词出现', () => {
-      expect(containsWholeKeyword('test and test again', 'test')).toBe(true);
-      expect(containsWholeKeyword('testing and testing', 'test')).toBe(false);
-    });
-  });
-
-  describe('中文文本匹配', () => {
-    test('应该匹配完整的中文词', () => {
-      expect(containsWholeKeyword('这是一个测试。', '测试')).toBe(true);
-      expect(containsWholeKeyword('测试文本', '测试')).toBe(true);
-      expect(containsWholeKeyword('进行测试', '测试')).toBe(true);
-    });
-
-    test('不应该匹配词的一部分', () => {
-      // 注意：对于 CJK 文本，由于没有明确的单词边界，
-      // "测试文" 在 "测试文本" 中会被匹配，因为它是精确的子字符串
-      // 这是 CJK 文本匹配的预期行为
-      // 如果要避免这种情况，需要在关键词选择时更加精确
-      expect(containsWholeKeyword('这是测试文本', '测试文')).toBe(true); // CJK 匹配精确子字符串
-      expect(containsWholeKeyword('测试文本', '测试文')).toBe(true); // CJK 匹配精确子字符串
-    });
-
-    test('应该匹配中文词边界', () => {
-      expect(containsWholeKeyword('测试。', '测试')).toBe(true);
-      expect(containsWholeKeyword('（测试）', '测试')).toBe(true);
-      expect(containsWholeKeyword('测试，', '测试')).toBe(true);
-      expect(containsWholeKeyword('测试！', '测试')).toBe(true);
-    });
-  });
-
-  describe('日文文本匹配', () => {
-    test('应该匹配完整的日文词', () => {
-      expect(containsWholeKeyword('これはテストです。', 'テスト')).toBe(true);
-      expect(containsWholeKeyword('テストを行います', 'テスト')).toBe(true);
-    });
-
-    test('应该匹配日文词边界', () => {
-      expect(containsWholeKeyword('テスト。', 'テスト')).toBe(true);
-      expect(containsWholeKeyword('（テスト）', 'テスト')).toBe(true);
-    });
-  });
-
-  describe('混合语言文本匹配', () => {
-    test('应该匹配混合文本中的关键词', () => {
-      expect(containsWholeKeyword('这是test文本', 'test')).toBe(true);
-      expect(containsWholeKeyword('test中文', 'test')).toBe(true);
-      expect(containsWholeKeyword('测试test', 'test')).toBe(true);
-    });
-
-    test('不应该匹配混合文本中词的一部分', () => {
-      expect(containsWholeKeyword('这是testing文本', 'test')).toBe(false);
-      expect(containsWholeKeyword('tested中文', 'test')).toBe(false);
-    });
-  });
-
-  describe('边界情况', () => {
-    test('应该处理空字符串', () => {
-      expect(containsWholeKeyword('', 'test')).toBe(false);
-      expect(containsWholeKeyword('test', '')).toBe(false);
-      expect(containsWholeKeyword('', '')).toBe(false);
-    });
-
-    test('应该处理 null 或 undefined（通过类型检查）', () => {
-      expect(containsWholeKeyword('test', 'test')).toBe(true);
-    });
-
-    test('应该匹配文本开头的关键词', () => {
-      expect(containsWholeKeyword('test is here', 'test')).toBe(true);
-      expect(containsWholeKeyword('测试文本', '测试')).toBe(true);
-    });
-
-    test('应该匹配文本结尾的关键词', () => {
-      expect(containsWholeKeyword('this is test', 'test')).toBe(true);
-      expect(containsWholeKeyword('这是测试', '测试')).toBe(true);
-    });
-
-    test('应该处理只包含关键词的文本', () => {
-      expect(containsWholeKeyword('test', 'test')).toBe(true);
-      expect(containsWholeKeyword('测试', '测试')).toBe(true);
-    });
-  });
-
-  describe('特殊字符处理', () => {
-    test('应该正确转义正则表达式特殊字符', () => {
-      expect(containsWholeKeyword('test.test', 'test.test')).toBe(true);
-      expect(containsWholeKeyword('test*test', 'test*test')).toBe(true);
-      expect(containsWholeKeyword('test+test', 'test+test')).toBe(true);
-      expect(containsWholeKeyword('test?test', 'test?test')).toBe(true);
-      expect(containsWholeKeyword('test^test', 'test^test')).toBe(true);
-      expect(containsWholeKeyword('test$test', 'test$test')).toBe(true);
-      expect(containsWholeKeyword('test(test)', 'test(test)')).toBe(true);
-      expect(containsWholeKeyword('test[test]', 'test[test]')).toBe(true);
-      expect(containsWholeKeyword('test{test}', 'test{test}')).toBe(true);
-      expect(containsWholeKeyword('test|test', 'test|test')).toBe(true);
-    });
-
-    test('不应该将特殊字符作为正则表达式处理', () => {
-      // 如果包含特殊字符的关键词出现在文本中，应该作为字面量匹配
-      expect(containsWholeKeyword('price is $100', '$100')).toBe(true);
-      expect(containsWholeKeyword('test (note)', '(note)')).toBe(true);
-    });
-  });
-
-  describe('数字处理', () => {
-    test('应该匹配完整的数字', () => {
-      expect(containsWholeKeyword('number 123', '123')).toBe(true);
-      expect(containsWholeKeyword('123 is here', '123')).toBe(true);
-    });
-
-    test('不应该匹配数字的一部分', () => {
-      expect(containsWholeKeyword('number 1234', '123')).toBe(false);
-      expect(containsWholeKeyword('number 12345', '123')).toBe(false);
-    });
-
-    test('应该匹配数字边界', () => {
-      expect(containsWholeKeyword('123.', '123')).toBe(true);
-      expect(containsWholeKeyword('(123)', '123')).toBe(true);
-      expect(containsWholeKeyword('123,', '123')).toBe(true);
-    });
-  });
-});
 
 // 创建 mockUpdateBook
 const mockUpdateBook = mock((_bookId: string, _updates: Partial<Novel>) => Promise.resolve());
@@ -415,7 +263,7 @@ describe('batch_replace_translations', () => {
     );
   });
 
-  test('当使用全文索引时，应传入 novel 引用并正确替换保存（避免对象引用不一致）', async () => {
+  test('替换写入正文存储，不就地修改书库里的段落对象，也不整书覆盖', async () => {
     // 创建测试数据（store 内的真实对象）
     const para1 = createTestParagraph('para1', '原文1', [
       { id: 'trans1', translation: '这是测试翻译', aiModelId: 'model1' },
@@ -436,24 +284,6 @@ describe('batch_replace_translations', () => {
     mockLoadChapterContentsBatch.mockImplementation((_chapterIds: string[]) => {
       return Promise.resolve(new Map<string, Paragraph[]>());
     });
-
-    // Mock FullTextIndexService.search：断言调用方传入 novel 引用，并返回 store 引用的对象
-    const { FullTextIndexService } = await import('src/services/full-text-index-service');
-    spyOn(FullTextIndexService, 'search').mockImplementation(
-      (_bookId: string, _keywords: string[], options: any) => {
-        expect(options?.novel).toBe(novel);
-        return Promise.resolve([
-          {
-            paragraph: para1,
-            paragraphIndex: 0,
-            chapter,
-            chapterIndex: 0,
-            volume,
-            volumeIndex: 0,
-          } as any,
-        ]);
-      },
-    );
 
     // 找到 batch_replace_translations 工具
     const tool = paragraphTools.find(
@@ -480,7 +310,7 @@ describe('batch_replace_translations', () => {
     expect(resultObj.success).toBe(true);
     expect(resultObj.replaced_count).toBe(1);
 
-    // 关键断言：候选对象只用于准备编辑，实际结果落入正文存储
+    // 关键断言：书库里的段落对象只用于找出要改什么，实际结果落入正文存储
     expect((await savedParagraph('chapter1', para1.id)).translations[0]?.translation).toBe(
       '这是新翻译翻译',
     );
@@ -488,7 +318,7 @@ describe('batch_replace_translations', () => {
       '这是普通翻译',
     );
 
-    // 旧候选快照不被就地修改或用于整书覆盖。
+    // 书库里的旧对象不被就地修改，也不用于整书覆盖。
     expect(para1.translations[0]?.translation).toBe('这是测试翻译');
     expect(mockUpdateBook).not.toHaveBeenCalled();
   });
@@ -795,6 +625,63 @@ describe('batch_replace_translations', () => {
     const resultObj = JSON.parse(result);
     expect(resultObj.success).toBe(true);
     expect(resultObj.replaced_count).toBe(5); // 应该只替换 5 个
+  });
+
+  describe('与外部工具共用基底的替换规则', () => {
+    async function replaceIn(paragraphs: Paragraph[], args: Record<string, unknown>) {
+      const novel = createTestNovel([
+        createTestVolume('volume1', [createTestChapter('chapter1', paragraphs)]),
+      ]);
+      mockBooksStore.books = [novel];
+      await BookService.saveBook(novel);
+      const tool = paragraphTools.find(
+        (t) => t.definition.function?.name === 'batch_replace_translations',
+      )!;
+      return JSON.parse(await tool.handler(args, { bookId: novel.id })) as {
+        replaced_count: number;
+        replaced_paragraphs?: Array<{ paragraph_id: string }>;
+      };
+    }
+    const translated = (id: string, text: string, translation: string) =>
+      createTestParagraph(id, text, [{ id: `t-${id}`, translation, aiModelId: 'model1' }]);
+    const savedText = async (id: string) =>
+      (await savedParagraph('chapter1', id)).translations[0]?.translation;
+
+    test('中日文关键词在一段里出现多次时全部替换，不论前后是标点还是别的字', async () => {
+      const result = await replaceIn([translated('para1', '原文', '大姐。大姐来了，是大姐')], {
+        keywords: ['大姐'],
+        replacement_text: '姐姐',
+      });
+      expect(result.replaced_count).toBe(1);
+      expect(await savedText('para1')).toBe('姐姐。姐姐来了，是姐姐');
+    });
+
+    test('max_replacements 按实际替换的段落计：原文命中但译文里没有该词的段落不占名额', async () => {
+      const result = await replaceIn(
+        [
+          translated('para1', 'アリスが来た', '她来了'),
+          translated('para2', 'アリスが笑った', '她笑了'),
+          translated('para3', 'アリスです', '我是アリス'),
+        ],
+        { original_keywords: ['アリス'], replacement_text: '爱丽丝', max_replacements: 1 },
+      );
+      expect(result.replaced_paragraphs).toEqual([
+        expect.objectContaining({ paragraph_id: 'para3' }),
+      ]);
+      expect(await savedText('para3')).toBe('我是爱丽丝');
+    });
+
+    test('替换后译文会变成空白的段落跳过不改', async () => {
+      const result = await replaceIn(
+        [translated('para1', '原文1', '测试'), translated('para2', '原文2', '测试完成')],
+        { keywords: ['测试'], replacement_text: ' ' },
+      );
+      expect(result.replaced_paragraphs).toEqual([
+        expect.objectContaining({ paragraph_id: 'para2' }),
+      ]);
+      expect(await savedText('para1')).toBe('测试');
+      expect(await savedText('para2')).toBe('完成');
+    });
   });
 
   test('应该处理没有匹配段落的情况', async () => {

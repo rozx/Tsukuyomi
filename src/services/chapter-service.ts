@@ -426,32 +426,14 @@ function countTrailingLineBreaks(text: string | null | undefined): number {
 
 /**
  * 确保单个章节内容已加载：未加载时从 IndexedDB 读取并回填 content / contentLoaded。
- * 导出供 paragraph-tools 等共用，避免多处重复抄写单章懒加载样板。
  */
-export async function ensureSingleChapterContentLoaded(
+async function ensureSingleChapterContentLoaded(
   chapter: Chapter | null | undefined,
 ): Promise<void> {
   if (!chapter || chapter.content !== undefined) return;
   const content = await ChapterContentService.loadChapterContent(chapter.id);
   chapter.content = content || [];
   chapter.contentLoaded = true;
-}
-
-/**
- * 批量加载一组待加载章节的内容，回填到 chapter.content / contentLoaded。
- * 导出供 paragraph-tools 等共用，避免多处重复抄写批量加载样板。
- */
-export async function bulkLoadMissingChapters(
-  chaptersToLoad: { chapter: Chapter; vIndex: number; cIndex: number }[],
-): Promise<void> {
-  if (chaptersToLoad.length === 0) return;
-  const chapterIds = chaptersToLoad.map((item) => item.chapter.id);
-  const contentsMap = await ChapterContentService.loadChapterContentsBatch(chapterIds);
-  for (const { chapter } of chaptersToLoad) {
-    const content = contentsMap.get(chapter.id);
-    chapter.content = content || [];
-    chapter.contentLoaded = true;
-  }
 }
 
 /**
