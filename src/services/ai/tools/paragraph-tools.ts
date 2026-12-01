@@ -1,4 +1,19 @@
-import { refreshBookKeepingOpenChapter } from 'src/services/agent-base/book-access';
+import { getLibraryBook, refreshBookKeepingOpenChapter } from 'src/services/agent-base/book-access';
+import {
+  locateParagraph,
+  locateParagraphHits,
+  measureParagraphPosition,
+  readParagraphNeighbours,
+  type ParagraphLocation,
+} from 'src/services/agent-base/paragraphs';
+import {
+  addTranslationVersion,
+  listTranslationVersions,
+  removeTranslationVersion,
+  selectTranslationVersion,
+  updateTranslationVersion,
+  type TranslationVersionFailure,
+} from 'src/services/agent-base/translation-versions';
 import { parseLimit } from 'src/services/agent-base/tool-args';
 import { agentText } from 'src/i18n/translate';
 import type { AgentMessageKey } from 'src/i18n/types';
@@ -7,25 +22,17 @@ import { toolErrorJson } from './tool-feedback';
 import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import { describeTool } from 'src/services/agent-base/tool-descriptions';
 import type { AppLocale } from 'src/models/locale';
-import type { ParagraphTranslationEdit } from 'src/services/localization/paragraph-edit';
 import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';
-import { BookService } from 'src/services/book-service';
-import { ChapterService, type ParagraphSearchResult } from 'src/services/chapter-service';
-import { useBooksStore } from 'src/stores/books';
-import { useAIModelsStore } from 'src/stores/ai-models';
 import { getChapterDisplayTitle } from 'src/utils/novel-utils';
-import { isEmptyParagraph, isEmptyOrSymbolOnly } from 'src/utils/text-utils';
-import { UniqueIdGenerator } from 'src/utils/id-generator';
 import {
   resolveChapterScope,
   searchBookParagraphs,
-  type ParagraphSearchHit,
 } from 'src/services/agent-base/paragraph-search';
 import {
   applyTranslationReplacements,
   planTranslationReplacements,
 } from 'src/services/agent-base/translation-replace';
-import type { Translation, Chapter, Novel, Volume, Paragraph } from 'src/models/novel';
+import type { Translation, Chapter, Novel, Paragraph } from 'src/models/novel';
 import type { ToolDefinition, ToolHandler, ActionInfo, ToolContext } from './types';
 import { searchRelatedMemoriesHybrid } from './memory-helper';
 
@@ -76,54 +83,37 @@ function toDisplayParagraphIndex(paragraphIndex: number): number {
   return paragraphIndex + 1;
 }
 
-/**
- * 工具处理器前置校验：bookId 非空 + 从 store 取书。
- * 用于 paragraph-tools 里近十个处理器共用的入口样板，失败时抛出错误。
- */
-function resolveBookOrThrow(bookId: string | null | undefined): Novel {
-  return resolveBookAndStoreOrThrow(bookId).book;
-}
-
-/**
- * 工具处理器前置校验，同时返回 booksStore 用于后续 updateBook。
- */
-function resolveBookAndStoreOrThrow(bookId: string | null | undefined): {
-  book: Novel;
-  booksStore: ReturnType<typeof useBooksStore>;
-} {
+/** bookId 非空，否则抛错 */
+function requireBookId(bookId: string | null | undefined): string {
   if (!bookId) {
     throw new LocalizedError('BOOK_ID_REQUIRED', 'aiEntityFeedback.bookRequired', {});
   }
-  const booksStore = useBooksStore();
-  const book = booksStore.getBookById(bookId);
-  if (!book) {
-    throw new LocalizedError('BOOK_NOT_FOUND', 'aiEntityFeedback.bookMissing', { id: bookId });
-  }
-  return { book, booksStore };
+  return bookId;
+}
+
+function bookMissingError(bookId: string): LocalizedError {
+  return new LocalizedError('BOOK_NOT_FOUND', 'aiEntityFeedback.bookMissing', { id: bookId });
 }
 
 /**
- * 异步定位段落位置，若找不到返回 JSON 错误字符串供调用方直接返回。
- * 用于「定位段落失败 → 统一错误响应」模式。
+ * 工具处理器前置校验：bookId 非空 + 书在书库里（基底的 getLibraryBook）。
+ * 用于 paragraph-tools 里多个处理器共用的入口样板，失败时抛出错误。
  */
-async function findParagraphLocationOrErrorJson(
-  book: Novel,
-  paragraphId: string,
-): Promise<{ kind: 'error'; json: string } | { kind: 'ok'; location: ParagraphLocation }> {
-  const location = await ChapterService.findParagraphLocationAsync(book, paragraphId);
-  if (!location) {
-    return {
-      kind: 'error',
-      json: toolErrorJson('PARAGRAPH_NOT_FOUND', 'aiParagraphFeedback.paragraphMissing', {
-        id: paragraphId,
-      }),
-    };
-  }
-  return { kind: 'ok', location };
+function requireLibraryBook(bookId: string | null | undefined): Novel {
+  const id = requireBookId(bookId);
+  const book = getLibraryBook(id);
+  if (!book) throw bookMissingError(id);
+  return book;
+}
+
+function paragraphMissingJson(paragraphId: string): string {
+  return toolErrorJson('PARAGRAPH_NOT_FOUND', 'aiParagraphFeedback.paragraphMissing', {
+    id: paragraphId,
+  });
 }
 
 /**
- * 一次性完成 "检查 paragraph_id + 取 book + 定位段落" 的前置样板。
+ * 一次性完成 "检查 paragraph_id + 取 book + 定位段落" 的前置样板；定位在基底的 locateParagraph。
  * 多个只读工具（get_paragraph_info / get_paragraph_position 等）共用。
  */
 async function resolveBookAndParagraphOrError(
@@ -135,10 +125,11 @@ async function resolveBookAndParagraphOrError(
   if (!paragraphId) {
     throw new AgentError('PARAGRAPH_ID_REQUIRED', 'aiParagraphFeedback.paragraphRequired', {});
   }
-  const book = resolveBookOrThrow(bookId);
-  const locationResult = await findParagraphLocationOrErrorJson(book, paragraphId);
-  if (locationResult.kind === 'error') return { kind: 'error', json: locationResult.json };
-  return { kind: 'ok', book, location: locationResult.location };
+  const id = requireBookId(bookId);
+  const found = await locateParagraph(id, paragraphId);
+  if (found.ok) return { kind: 'ok', book: found.book, location: found.location };
+  if (found.code === 'BOOK_NOT_FOUND') throw bookMissingError(id);
+  return { kind: 'error', json: paragraphMissingJson(paragraphId) };
 }
 
 /**
@@ -176,11 +167,6 @@ function buildParagraphIdSchema(
   return { type: 'object', properties, required };
 }
 
-/** findParagraphLocationAsync 的返回类型别名，便于 helper 复用 */
-type ParagraphLocation = NonNullable<
-  Awaited<ReturnType<typeof ChapterService.findParagraphLocationAsync>>
->;
-
 /**
  * 从段落翻译数组中挑当前选中的翻译文本；缺失时回退到第一条、再回退到空串。
  */
@@ -196,7 +182,7 @@ function resolveSelectedTranslationText(
  * 用于 get_paragraph_position 的 previous_paragraphs / next_paragraphs 等场景。
  */
 function buildMinimalParagraphPayload(
-  result: ParagraphSearchResult,
+  result: ParagraphLocation,
   language: AppLocale = 'zh-CN',
 ): {
   id: string;
@@ -213,12 +199,12 @@ function buildMinimalParagraphPayload(
 }
 
 /**
- * 把 ParagraphSearchResult 映射为工具响应中统一的 paragraph 负载。
+ * 把段落位置映射为工具响应中统一的 paragraph 负载。
  * 用于 get_previous_paragraphs / get_next_paragraphs / find_paragraph_by_keywords /
  * search_paragraphs_by_regex 四处的 `paragraphs: validResults.map(...)` 样板。
  */
 function buildParagraphPayload(
-  result: ParagraphSearchResult,
+  result: ParagraphLocation,
   language: AppLocale = 'zh-CN',
 ): {
   id: string;
@@ -281,7 +267,8 @@ async function loadRelatedMemoriesFromFirstParagraph(
 }
 
 /**
- * 将段落的 translations 映射为工具响应里统一的结构（含 aiModelName / isSelected）。
+ * 将段落在目标语言下的各个版本（基底的 listTranslationVersions）映射为工具响应里统一的结构
+ * （含 aiModelName / isSelected）。
  */
 function buildTranslationListPayload(
   paragraph: Paragraph,
@@ -293,139 +280,15 @@ function buildTranslationListPayload(
   aiModelName: string;
   isSelected: boolean;
 }> {
-  const aiModelsStore = useAIModelsStore();
-  return (
-    paragraph.translations
-      ?.filter((value) => (value.language ?? 'zh-CN') === language)
-      .map((t) => ({
-        id: t.id,
-        translation: t.translation,
-        aiModelId: t.aiModelId,
-        aiModelName:
-          aiModelsStore.getModelById(t.aiModelId)?.name ||
-          agentText('aiParagraphFeedback.unknownModel'),
-        isSelected: t.id === getLanguageTranslation(paragraph, language)?.id,
-      })) || []
+  return listTranslationVersions(paragraph, language).map(
+    ({ translation, modelName, isSelected }) => ({
+      id: translation.id,
+      translation: translation.translation,
+      aiModelId: translation.aiModelId,
+      aiModelName: modelName ?? agentText('aiParagraphFeedback.unknownModel'),
+      isSelected,
+    }),
   );
-}
-
-/**
- * 查找段落的 translationIndex，失败时返回 error JSON。
- * 供 update_translation / remove_translation 共用。
- */
-function findTranslationIndexOrError(
-  paragraph: ParagraphLocation['paragraph'],
-  translationId: string,
-  language: AppLocale,
-): { kind: 'error'; json: string } | { kind: 'ok'; index: number; translation: Translation } {
-  if (!paragraph.translations || paragraph.translations.length === 0) {
-    return {
-      kind: 'error',
-      json: toolErrorJson('TRANSLATION_HISTORY_EMPTY', 'aiParagraphFeedback.historyEmpty'),
-    };
-  }
-  const index = paragraph.translations.findIndex((t) => t.id === translationId);
-  if (index === -1) {
-    return {
-      kind: 'error',
-      json: toolErrorJson('TRANSLATION_NOT_FOUND', 'aiParagraphFeedback.translationMissing', {
-        id: translationId,
-      }),
-    };
-  }
-  const translation = paragraph.translations[index];
-  if (!translation) {
-    return {
-      kind: 'error',
-      json: toolErrorJson('TRANSLATION_NOT_FOUND', 'aiParagraphFeedback.translationUnavailable'),
-    };
-  }
-  if (language && (translation.language ?? 'zh-CN') !== language)
-    throw new AgentError(
-      'TRANSLATION_LANGUAGE_MISMATCH',
-      'aiParagraphFeedback.languageMismatch',
-      {},
-    );
-  return { kind: 'ok', index, translation };
-}
-
-/**
- * add_translation / update_translation 共用的前置：
- * 取书 + 定位段落 + 空段落拦截。成功时返回 book / booksStore / paragraph。
- */
-async function resolveParagraphForWriteOrError(
-  bookId: string | null | undefined,
-  paragraphId: string,
-  emptyParagraphError: AgentMessageKey,
-): Promise<
-  | { kind: 'error'; json: string }
-  | {
-      kind: 'ok';
-      bookId: string;
-      book: Novel;
-      booksStore: ReturnType<typeof useBooksStore>;
-      chapterId: string;
-      paragraph: ParagraphLocation['paragraph'];
-    }
-> {
-  const { book, booksStore } = resolveBookAndStoreOrThrow(bookId);
-  const locationResult = await findParagraphLocationOrErrorJson(book, paragraphId);
-  if (locationResult.kind === 'error') return { kind: 'error', json: locationResult.json };
-  const { paragraph } = locationResult.location;
-  if (isEmptyParagraph(paragraph.text)) {
-    return {
-      kind: 'error',
-      json: toolErrorJson('PARAGRAPH_EMPTY', emptyParagraphError),
-    };
-  }
-  return {
-    kind: 'ok',
-    bookId: bookId as string,
-    book,
-    booksStore,
-    paragraph,
-    chapterId: locationResult.location.chapter.id,
-  };
-}
-
-/**
- * select_translation / remove_translation 共用的前置校验：
- * 校验输入、加载书和段落、验证 translations 非空，并返回已定位的 translation。
- * 返回 'error' 时调用方直接把 json 作为响应。
- */
-async function resolveParagraphTranslationForUpdate(
-  bookId: string | null | undefined,
-  paragraphId: string,
-  translationId: string,
-): Promise<
-  | { kind: 'error'; json: string }
-  | {
-      kind: 'ok';
-      bookId: string;
-      book: Novel;
-      booksStore: ReturnType<typeof useBooksStore>;
-      chapterId: string;
-      paragraph: ParagraphLocation['paragraph'];
-    }
-> {
-  if (!paragraphId || !translationId) {
-    throw new AgentError(
-      'TRANSLATION_IDS_REQUIRED',
-      'aiParagraphFeedback.translationIdsRequired',
-      {},
-    );
-  }
-  const { book, booksStore } = resolveBookAndStoreOrThrow(bookId);
-  const locationResult = await findParagraphLocationOrErrorJson(book, paragraphId);
-  if (locationResult.kind === 'error') return { kind: 'error', json: locationResult.json };
-  return {
-    kind: 'ok',
-    bookId: bookId as string,
-    book,
-    booksStore,
-    paragraph: locationResult.location.paragraph,
-    chapterId: locationResult.location.chapter.id,
-  };
 }
 
 /**
@@ -484,50 +347,67 @@ function paragraphReadHandler(
 }
 
 /**
- * select_translation / remove_translation 等 `{ paragraph_id, translation_id }` 工具的
- * 统一前置：解构参数、走 resolveParagraphTranslationForUpdate、再把常用字段摊开返回。
- * 返回 { kind: 'error', json } 时调用方直接 return json。
+ * 译文版本工具（add / update / select / remove_translation）的失败反馈：基底只给原因代码，
+ * 这里写成各自的错误响应。书不在书库里、版本属于另一种语言时抛错，其余返回错误 JSON。
+ * emptyParagraphError 是空段落时的说明（只有追加与改写会遇到）。
  */
-async function resolveTranslationIdToolArgs(
+function translationVersionFailureJson(
+  failure: TranslationVersionFailure,
+  ids: { bookId: string; paragraphId: string; translationId?: string },
+  emptyParagraphError: AgentMessageKey = 'aiParagraphFeedback.emptyUpdate',
+): string {
+  switch (failure.code) {
+    case 'BOOK_NOT_FOUND':
+      throw bookMissingError(ids.bookId);
+    case 'PARAGRAPH_NOT_FOUND':
+      return paragraphMissingJson(ids.paragraphId);
+    case 'PARAGRAPH_EMPTY':
+      return toolErrorJson('PARAGRAPH_EMPTY', emptyParagraphError);
+    case 'TRANSLATION_HISTORY_EMPTY':
+      return toolErrorJson('TRANSLATION_HISTORY_EMPTY', 'aiParagraphFeedback.historyEmpty');
+    case 'TRANSLATION_NOT_FOUND':
+      return toolErrorJson('TRANSLATION_NOT_FOUND', 'aiParagraphFeedback.translationMissing', {
+        id: ids.translationId ?? '',
+      });
+    case 'TRANSLATION_LANGUAGE_MISMATCH':
+      throw new AgentError(
+        'TRANSLATION_LANGUAGE_MISMATCH',
+        'aiParagraphFeedback.languageMismatch',
+        {},
+      );
+    case 'AI_MODEL_REQUIRED':
+      return toolErrorJson('AI_MODEL_REQUIRED', 'aiParagraphFeedback.modelRequired');
+    default:
+      return toolErrorJson('AI_MODEL_NOT_FOUND', 'aiParagraphFeedback.modelMissing', {
+        id: failure.id ?? '',
+      });
+  }
+}
+
+/**
+ * select_translation / remove_translation 等 `{ paragraph_id, translation_id }` 工具的
+ * 统一前置：解构参数、两个 ID 都要有、bookId 非空。
+ */
+function readTranslationIdToolArgs(
   args: unknown,
   bookId: string | null | undefined,
-): Promise<
-  | { kind: 'error'; json: string }
-  | {
-      kind: 'ok';
-      paragraph_id: string;
-      translation_id: string;
-      book: Novel;
-      booksStore: ReturnType<typeof useBooksStore>;
-      paragraph: ParagraphLocation['paragraph'];
-      resolvedBookId: string;
-      chapterId: string;
-    }
-> {
+): { paragraph_id: string; translation_id: string; resolvedBookId: string } {
   const { paragraph_id, translation_id } = args as {
     paragraph_id: string;
     translation_id: string;
   };
-  const resolved = await resolveParagraphTranslationForUpdate(bookId, paragraph_id, translation_id);
-  if (resolved.kind === 'error') return { kind: 'error', json: resolved.json };
-  return {
-    kind: 'ok',
-    paragraph_id,
-    translation_id,
-    book: resolved.book,
-    booksStore: resolved.booksStore,
-    paragraph: resolved.paragraph,
-    resolvedBookId: resolved.bookId,
-    chapterId: resolved.chapterId,
-  };
+  if (!paragraph_id || !translation_id) {
+    throw new AgentError(
+      'TRANSLATION_IDS_REQUIRED',
+      'aiParagraphFeedback.translationIdsRequired',
+      {},
+    );
+  }
+  return { paragraph_id, translation_id, resolvedBookId: requireBookId(bookId) };
 }
 
-/**
- * get_previous_paragraphs / get_next_paragraphs 的共享 handler 工厂。
- * 两者除「段落获取方向」和 tool_name 外完全一致。
- */
 function paragraphSearchResponse(
-  results: ParagraphSearchResult[],
+  results: ParagraphLocation[],
   language: AppLocale,
   includeMemory: boolean,
   relatedMemories: Array<{ id: string; summary: string }>,
@@ -560,35 +440,14 @@ function normalizeMaxParagraphs(value: unknown): number {
   return Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 1;
 }
 
-/** 给基底的搜索命中补上卷章位置，供统一的段落负载使用 */
-function toParagraphSearchResults(
-  book: Novel,
-  hits: readonly ParagraphSearchHit[],
-): ParagraphSearchResult[] {
-  const locations = new Map<
-    string,
-    { volume: Volume; volumeIndex: number; chapterIndex: number }
-  >();
-  (book.volumes ?? []).forEach((volume, volumeIndex) =>
-    (volume.chapters ?? []).forEach((chapter, chapterIndex) =>
-      locations.set(chapter.id, { volume, volumeIndex, chapterIndex }),
-    ),
-  );
-  return hits.flatMap((hit) => {
-    const location = locations.get(hit.chapter.id);
-    return location
-      ? [{ paragraph: hit.paragraph, paragraphIndex: hit.index, chapter: hit.chapter, ...location }]
-      : [];
-  });
-}
-
+/**
+ * get_previous_paragraphs / get_next_paragraphs 的共享 handler 工厂。
+ * 两者除「段落获取方向」和 tool_name 外完全一致；取前后段落在基底的 readParagraphNeighbours
+ * （空段落或仅包含符号的段落不算）。
+ */
 function buildDirectionalParagraphsHandler(
   toolName: 'get_previous_paragraphs' | 'get_next_paragraphs',
-  fetchResults: (
-    book: Novel,
-    paragraphId: string,
-    count: number,
-  ) => Promise<ParagraphSearchResult[]>,
+  direction: 'previous' | 'next',
 ): ToolHandler {
   return async (args, { bookId, onAction, languages }) => {
     const language = languages?.targetLanguage ?? 'zh-CN';
@@ -605,12 +464,11 @@ function buildDirectionalParagraphsHandler(
       throw new AgentError('PARAGRAPH_ID_REQUIRED', 'aiParagraphFeedback.paragraphRequired', {});
     }
 
-    const book = resolveBookOrThrow(bookId);
+    const book = requireLibraryBook(bookId);
 
     emitParagraphReadAction(onAction, toolName, { paragraph_id });
 
-    const results = await fetchResults(book, paragraph_id, count);
-    const validResults = results.filter((result) => !isEmptyOrSymbolOnly(result.paragraph.text));
+    const validResults = await readParagraphNeighbours(book, paragraph_id, direction, count);
 
     const relatedMemories = await loadRelatedMemoriesFromFirstParagraph(
       bookId,
@@ -621,45 +479,6 @@ function buildDirectionalParagraphsHandler(
 
     return paragraphSearchResponse(validResults, language, include_memory, relatedMemories);
   };
-}
-
-/**
- * add_translation 的模型 ID 解析：优先用显式参数，其次沿用已有翻译模型，最后回退默认模型
- * （兜底默认模型尊重本书 taskModelOverrides 覆盖）
- */
-function resolveModelIdForAddTranslation(
-  paragraph: ParagraphLocation['paragraph'],
-  aiModelId: string | undefined,
-  aiModelsStore: ReturnType<typeof useAIModelsStore>,
-  book: Novel,
-): { kind: 'ok'; modelId: string } | { kind: 'error'; json: string } {
-  if (aiModelId) return { kind: 'ok', modelId: aiModelId };
-  const existingModelId = paragraph.translations?.[0]?.aiModelId;
-  if (existingModelId) return { kind: 'ok', modelId: existingModelId };
-  const defaultModel = aiModelsStore.getModelForTask('translation', book);
-  if (!defaultModel) {
-    return {
-      kind: 'error',
-      json: toolErrorJson('AI_MODEL_REQUIRED', 'aiParagraphFeedback.modelRequired'),
-    };
-  }
-  return { kind: 'ok', modelId: defaultModel.id };
-}
-
-/**
- * add_translation 添加后设置 selectedTranslationId：set_as_selected 时直接选中新翻译，
- * 否则若原本无选中且存在翻译则自动选中第一条；若原选中翻译已被 5 条上限逐出
- * （selectedTranslationId 悬空），则改选新添加的翻译，避免选中 ID 指向不存在的翻译。
- */
-async function persistParagraphEdit(
-  bookId: string,
-  chapterId: string,
-  language: AppLocale,
-  edit: ParagraphTranslationEdit,
-): Promise<ParagraphLocation['paragraph']> {
-  const saved = await BookService.editParagraphTranslations(bookId, chapterId, language, [edit]);
-  await refreshBookKeepingOpenChapter(bookId);
-  return saved.content.find((paragraph) => paragraph.id === edit.paragraphId)!;
 }
 
 export const paragraphTools: ToolDefinition[] = [
@@ -692,7 +511,7 @@ export const paragraphTools: ToolDefinition[] = [
       },
       required: ['paragraph_id'],
     }),
-    handler: async (args, { bookId, onAction, chunkBoundaries: _chunkBoundaries, languages }) => {
+    handler: async (args, { bookId, onAction, languages }) => {
       const language = languages?.targetLanguage ?? 'zh-CN';
       const {
         paragraph_id,
@@ -708,22 +527,10 @@ export const paragraphTools: ToolDefinition[] = [
         next_count?: number;
       };
 
-      // 检查段落是否在块边界内 (Removed restriction to allow context view)
-      // if (!isParagraphInChunk(paragraph_id, chunkBoundaries)) {
-      //   return getOutOfBoundsError(chunkBoundaries);
-      // }
-
       const resolved = await resolveBookAndParagraphOrError(bookId, paragraph_id);
       if (resolved.kind === 'error') return resolved.json;
       const book = resolved.book;
-      const {
-        paragraph,
-        chapter,
-        paragraphIndex,
-        chapterIndex: _chapterIndex,
-        volume: _volume,
-        volumeIndex: _volumeIndex,
-      } = resolved.location;
+      const { paragraph, chapter } = resolved.location;
 
       // 报告读取操作
       if (onAction) {
@@ -738,10 +545,8 @@ export const paragraphTools: ToolDefinition[] = [
         });
       }
 
-      // 计算章节中段落的总数
-      const totalParagraphs = chapter.content?.length || 0;
-
-      const displayParagraphIndex = toDisplayParagraphIndex(paragraphIndex);
+      // 段落在章节里是第几段、章节的段落总数与进度（基底的 measureParagraphPosition）
+      const position = measureParagraphPosition(resolved.location);
 
       // 构建响应
       const response: {
@@ -769,44 +574,28 @@ export const paragraphTools: ToolDefinition[] = [
         paragraph_id: paragraph.id,
         chapter_id: chapter.id,
         chapter_title: getChapterDisplayTitle(chapter, undefined, language),
-        paragraph_index: displayParagraphIndex,
-        total_paragraphs: totalParagraphs,
-        progress_percentage:
-          totalParagraphs > 0 ? Math.round((displayParagraphIndex / totalParagraphs) * 100) : 0,
+        paragraph_index: position.number,
+        total_paragraphs: position.total,
+        progress_percentage: position.progressPercentage,
       };
 
-      // 可选：获取前 x 个段落（受块边界限制）
+      // 可选：获取前 x 个段落（空段落或仅包含符号的段落不算；不受块边界限制）
       if (include_previous) {
-        const previousResults = await ChapterService.getPreviousParagraphsAsync(
+        const previousResults = await readParagraphNeighbours(
           book,
           paragraph_id,
+          'previous',
           previous_count,
         );
-        // 过滤掉空段落或仅包含符号的段落
-        const validPreviousResults = previousResults.filter(
-          (result) => !isEmptyOrSymbolOnly(result.paragraph.text),
-        );
-        // 移除块边界过滤
-        // validPreviousResults = filterResultsByChunkBoundary(validPreviousResults, chunkBoundaries);
-        response.previous_paragraphs = validPreviousResults.map((result) =>
+        response.previous_paragraphs = previousResults.map((result) =>
           buildMinimalParagraphPayload(result, language),
         );
       }
 
-      // 可选：获取后 x 个段落（受块边界限制）
+      // 可选：获取后 x 个段落（空段落或仅包含符号的段落不算；不受块边界限制）
       if (include_next) {
-        const nextResults = await ChapterService.getNextParagraphsAsync(
-          book,
-          paragraph_id,
-          next_count,
-        );
-        // 过滤掉空段落或仅包含符号的段落
-        const validNextResults = nextResults.filter(
-          (result) => !isEmptyOrSymbolOnly(result.paragraph.text),
-        );
-        // 移除块边界过滤
-        // validNextResults = filterResultsByChunkBoundary(validNextResults, chunkBoundaries);
-        response.next_paragraphs = validNextResults.map((result) =>
+        const nextResults = await readParagraphNeighbours(book, paragraph_id, 'next', next_count);
+        response.next_paragraphs = nextResults.map((result) =>
           buildMinimalParagraphPayload(result, language),
         );
       }
@@ -903,11 +692,7 @@ export const paragraphTools: ToolDefinition[] = [
       },
       required: ['paragraph_id'],
     }),
-    handler: buildDirectionalParagraphsHandler(
-      'get_previous_paragraphs',
-      (book, paragraphId, count) =>
-        ChapterService.getPreviousParagraphsAsync(book, paragraphId, count),
-    ),
+    handler: buildDirectionalParagraphsHandler('get_previous_paragraphs', 'previous'),
   },
   {
     definition: toolDefinition('get_next_paragraphs', {
@@ -928,9 +713,7 @@ export const paragraphTools: ToolDefinition[] = [
       },
       required: ['paragraph_id'],
     }),
-    handler: buildDirectionalParagraphsHandler('get_next_paragraphs', (book, paragraphId, count) =>
-      ChapterService.getNextParagraphsAsync(book, paragraphId, count),
-    ),
+    handler: buildDirectionalParagraphsHandler('get_next_paragraphs', 'next'),
   },
   {
     definition: toolDefinition('find_paragraph_by_keywords', {
@@ -1001,7 +784,7 @@ export const paragraphTools: ToolDefinition[] = [
         translation_keywords,
       );
 
-      const book = resolveBookOrThrow(bookId);
+      const book = requireLibraryBook(bookId);
 
       // 报告读取操作
       if (onAction) {
@@ -1052,7 +835,7 @@ export const paragraphTools: ToolDefinition[] = [
               engine: { kind: 'scan' },
             },
       );
-      const validResults = toParagraphSearchResults(book, outcome.hits);
+      const validResults = locateParagraphHits(book, outcome.hits);
 
       // 搜索相关记忆（使用提供的 keywords 或 translation_keywords）
       const relatedMemories = await lookupRelatedMemoriesForFind({
@@ -1124,12 +907,12 @@ export const paragraphTools: ToolDefinition[] = [
         throw new AgentError('PARAGRAPH_REGEX_REQUIRED', 'aiParagraphFeedback.regexRequired', {});
       }
 
-      const book = resolveBookOrThrow(bookId);
+      const book = requireLibraryBook(bookId);
       const trimmedPattern = regex_pattern.trim();
 
       // 搜索本身与外部 Agent 的工具共用基底的 searchBookParagraphs：正则的安全校验、
       // 在隔离 Worker 里带超时执行都在基底。这个工具区分大小写，只有符号的段落不算。
-      let results: ParagraphSearchResult[];
+      let results: ParagraphLocation[];
       try {
         const outcome = await searchBookParagraphs(
           resolveSearchChapters(book, chapter_id),
@@ -1143,7 +926,7 @@ export const paragraphTools: ToolDefinition[] = [
             engine: { kind: 'scan' },
           },
         );
-        results = toParagraphSearchResults(book, outcome.hits);
+        results = locateParagraphHits(book, outcome.hits);
       } catch (error) {
         // 正则写错、可能卡死、执行超时或 Worker 不可用：返回结构化错误而不是空结果
         return toolErrorJson('PARAGRAPH_REGEX_INVALID', 'aiParagraphFeedback.regexInvalid', {
@@ -1248,29 +1031,22 @@ export const paragraphTools: ToolDefinition[] = [
         );
       }
 
-      const resolved = await resolveParagraphForWriteOrError(
-        bookId,
-        paragraph_id,
-        'aiParagraphFeedback.emptyUpdate',
-      );
-      if (resolved.kind === 'error') return resolved.json;
-      const { paragraph, chapterId, bookId: resolvedBookId } = resolved;
-
-      // 查找要更新的翻译
-      const tRes = findTranslationIndexOrError(paragraph, translation_id, language);
-      if (tRes.kind === 'error') return tRes.json;
-      const translationToUpdate = tRes.translation;
-
-      // 保存原始翻译用于撤销
-      const originalTranslation = { ...translationToUpdate };
-
-      await persistParagraphEdit(resolvedBookId, chapterId, language, {
-        type: 'update',
+      // 定位段落、校验版本与写入都在基底（agent-base/translation-versions）
+      const resolvedBookId = requireBookId(bookId);
+      const result = await updateTranslationVersion(resolvedBookId, language, {
         paragraphId: paragraph_id,
-        originalText: paragraph.text,
         translationId: translation_id,
         text: new_translation,
       });
+      if (!result.ok) {
+        return translationVersionFailureJson(
+          result,
+          { bookId: resolvedBookId, paragraphId: paragraph_id, translationId: translation_id },
+          'aiParagraphFeedback.emptyUpdate',
+        );
+      }
+      // 改之前的版本用于撤销
+      const originalTranslation = result.previous;
 
       // 报告操作
       if (onAction) {
@@ -1279,8 +1055,8 @@ export const paragraphTools: ToolDefinition[] = [
           entity: 'translation',
           data: {
             paragraph_id,
-            chapter_id: chapterId,
-            original_text: paragraph.text,
+            chapter_id: result.chapterId,
+            original_text: result.originalText,
             translation_id,
             old_translation: originalTranslation.translation,
             new_translation: new_translation,
@@ -1309,24 +1085,23 @@ export const paragraphTools: ToolDefinition[] = [
     // fallow-ignore-next-line code-duplication
     handler: async (args, { bookId, onAction, languages }) => {
       const language = languages?.targetLanguage ?? 'zh-CN';
-      const resolvedArgs = await resolveTranslationIdToolArgs(args, bookId);
-      if (resolvedArgs.kind === 'error') return resolvedArgs.json;
-      const { paragraph_id, translation_id, chapterId, paragraph, resolvedBookId } = resolvedArgs;
+      const { paragraph_id, translation_id, resolvedBookId } = readTranslationIdToolArgs(
+        args,
+        bookId,
+      );
 
-      // 验证翻译ID是否存在（校验通过后才上报 action，无效 ID 不产生任何操作记录）
-      const tRes = findTranslationIndexOrError(paragraph, translation_id, language);
-      if (tRes.kind === 'error') return tRes.json;
-      const translation = tRes.translation;
-
-      // 保存原始选中的翻译ID
-      const originalSelectedId = getLanguageTranslation(paragraph, language)?.id ?? '';
-
-      await persistParagraphEdit(resolvedBookId, chapterId, language, {
-        type: 'select',
+      // 校验版本与改选都在基底；校验通过后才上报 action，无效 ID 不产生任何操作记录
+      const result = await selectTranslationVersion(resolvedBookId, language, {
         paragraphId: paragraph_id,
-        originalText: paragraph.text,
         translationId: translation_id,
       });
+      if (!result.ok) {
+        return translationVersionFailureJson(result, {
+          bookId: resolvedBookId,
+          paragraphId: paragraph_id,
+          translationId: translation_id,
+        });
+      }
 
       // 报告更新操作（选择翻译会写入 DB，属于更新而非读取），携带原选中 ID 便于回溯
       if (onAction) {
@@ -1338,7 +1113,7 @@ export const paragraphTools: ToolDefinition[] = [
             translation_id,
             tool_name: 'select_translation',
           },
-          previousData: { selectedTranslationId: originalSelectedId },
+          previousData: { selectedTranslationId: result.previousSelectedId ?? '' },
         });
       }
 
@@ -1347,8 +1122,8 @@ export const paragraphTools: ToolDefinition[] = [
         message: agentText('aiParagraphFeedback.selected'),
         paragraph_id,
         translation_id,
-        previous_selected_id: originalSelectedId || null,
-        selected_translation: translation.translation,
+        previous_selected_id: result.previousSelectedId,
+        selected_translation: result.translation.translation,
       });
     },
   },
@@ -1396,51 +1171,22 @@ export const paragraphTools: ToolDefinition[] = [
         );
       }
 
-      const resolved = await resolveParagraphForWriteOrError(
-        bookId,
-        paragraph_id,
-        'aiParagraphFeedback.emptyAdd',
-      );
-      if (resolved.kind === 'error') return resolved.json;
-      const { book, paragraph, chapterId, bookId: resolvedBookId } = resolved;
-      const aiModelsStore = useAIModelsStore();
-
-      // 确定使用的 AI 模型 ID
-      const modelRes = resolveModelIdForAddTranslation(paragraph, ai_model_id, aiModelsStore, book);
-      if (modelRes.kind === 'error') return modelRes.json;
-      const modelId = modelRes.modelId;
-
-      // 验证模型是否存在
-      const model = aiModelsStore.getModelById(modelId);
-      if (!model) {
-        return toolErrorJson('AI_MODEL_NOT_FOUND', 'aiParagraphFeedback.modelMissing', {
-          id: modelId,
-        });
-      }
-
-      // 创建新的翻译对象（原样保存，不进行任何处理）
-      // 缩进过滤会在显示和导出时应用
-      const existingTranslations = paragraph.translations || [];
-      const existingTranslationIds = existingTranslations.map((t) => t.id);
-      const idGenerator = new UniqueIdGenerator(existingTranslationIds);
-      const newTranslation: Translation = {
-        id: idGenerator.generate(),
-        translation: translation,
-        aiModelId: modelId,
-        language,
-      };
-
-      const saved = await persistParagraphEdit(resolvedBookId, chapterId, language, {
-        type: 'append',
+      // 定位段落、决定记在哪个模型名下与写入都在基底：给了 ai_model_id 就用它，否则沿用
+      // 段落已有版本的模型，再否则用翻译任务的模型。译文原样保存，缩进过滤在显示和导出时应用
+      const resolvedBookId = requireBookId(bookId);
+      const result = await addTranslationVersion(resolvedBookId, language, {
         paragraphId: paragraph_id,
-        originalText: paragraph.text,
-        translation: newTranslation,
-        selectNew: set_as_selected,
+        text: translation,
+        modelId: ai_model_id,
+        select: set_as_selected,
       });
-      const selected = getLanguageTranslation(saved, language);
-      const savedTranslation = saved.translations.find(
-        (value) => value.language === language && value.translation === newTranslation.translation,
-      )!;
+      if (!result.ok) {
+        return translationVersionFailureJson(
+          result,
+          { bookId: resolvedBookId, paragraphId: paragraph_id },
+          'aiParagraphFeedback.emptyAdd',
+        );
+      }
 
       // 报告操作
       if (onAction) {
@@ -1449,9 +1195,9 @@ export const paragraphTools: ToolDefinition[] = [
           entity: 'translation',
           data: {
             paragraph_id,
-            translation_id: savedTranslation.id,
+            translation_id: result.translation.id,
             old_translation: '',
-            new_translation: newTranslation.translation,
+            new_translation: translation,
           },
         });
       }
@@ -1460,13 +1206,12 @@ export const paragraphTools: ToolDefinition[] = [
         success: true,
         message: agentText('aiParagraphFeedback.added'),
         paragraph_id,
-        translation_id: savedTranslation.id,
-        translation: newTranslation.translation,
-        ai_model_id: modelId,
-        ai_model_name: model.name,
-        is_selected: selected?.id === savedTranslation.id,
-        total_translations: saved.translations.filter((value) => value.language === language)
-          .length,
+        translation_id: result.translation.id,
+        translation,
+        ai_model_id: result.model.id,
+        ai_model_name: result.model.name,
+        is_selected: result.isSelected,
+        total_translations: result.total,
       });
     },
   },
@@ -1480,22 +1225,23 @@ export const paragraphTools: ToolDefinition[] = [
     // fallow-ignore-next-line code-duplication
     handler: async (args, { bookId, onAction, languages }) => {
       const language = languages?.targetLanguage ?? 'zh-CN';
-      const resolvedArgs = await resolveTranslationIdToolArgs(args, bookId);
-      if (resolvedArgs.kind === 'error') return resolvedArgs.json;
-      const { paragraph_id, translation_id, chapterId, paragraph, resolvedBookId } = resolvedArgs;
+      const { paragraph_id, translation_id, resolvedBookId } = readTranslationIdToolArgs(
+        args,
+        bookId,
+      );
 
-      // 验证翻译是否存在
-      const tRes = findTranslationIndexOrError(paragraph, translation_id, language);
-      if (tRes.kind === 'error') return tRes.json;
-      const translationToDelete = tRes.translation;
-
-      const wasSelected = getLanguageTranslation(paragraph, language)?.id === translation_id;
-      const saved = await persistParagraphEdit(resolvedBookId, chapterId, language, {
-        type: 'remove',
+      // 校验版本与删除都在基底
+      const result = await removeTranslationVersion(resolvedBookId, language, {
         paragraphId: paragraph_id,
-        originalText: paragraph.text,
         translationId: translation_id,
       });
+      if (!result.ok) {
+        return translationVersionFailureJson(result, {
+          bookId: resolvedBookId,
+          paragraphId: paragraph_id,
+          translationId: translation_id,
+        });
+      }
 
       // 报告操作
       if (onAction) {
@@ -1505,7 +1251,7 @@ export const paragraphTools: ToolDefinition[] = [
           data: {
             paragraph_id,
             translation_id,
-            old_translation: translationToDelete.translation,
+            old_translation: result.removed.translation,
             new_translation: '',
           },
         });
@@ -1516,11 +1262,10 @@ export const paragraphTools: ToolDefinition[] = [
         message: agentText('aiParagraphFeedback.removed'),
         paragraph_id,
         translation_id,
-        deleted_translation: translationToDelete.translation,
-        was_selected: wasSelected,
-        new_selected_id: getLanguageTranslation(saved, language)?.id ?? null,
-        remaining_translations: saved.translations.filter((value) => value.language === language)
-          .length,
+        deleted_translation: result.removed.translation,
+        was_selected: result.wasSelected,
+        new_selected_id: result.newSelectedId,
+        remaining_translations: result.remaining,
       });
     },
   },
@@ -1596,7 +1341,7 @@ export const paragraphTools: ToolDefinition[] = [
         original_keywords,
       );
 
-      const { book, booksStore } = resolveBookAndStoreOrThrow(bookId);
+      const book = requireLibraryBook(bookId);
       const replace_all_translations = false;
       const resolvedBookId = bookId as string;
 
