@@ -4,11 +4,13 @@ import { translateText } from 'src/i18n/translate';
 import { useSettingsStore } from 'src/stores/settings';
 import { ref, type Ref } from 'vue';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
-import { useBooksStore } from 'src/stores/books';
 import { getLanguageTranslation } from 'src/services/localization/selection';
-import type { ParagraphTranslationEdit } from 'src/services/localization/paragraph-edit';
-import type { AppLocale } from 'src/models/locale';
-import type { Chapter, Novel, Volume } from 'src/models/novel';
+import {
+  selectTranslationVersion,
+  updateTranslationVersion,
+  type TranslationVersionFailure,
+} from 'src/services/agent-base/translation-versions';
+import type { Chapter, Novel, Paragraph, Volume } from 'src/models/novel';
 
 export function useParagraphTranslation(
   book: Ref<Novel | undefined>,
@@ -19,29 +21,33 @@ export function useParagraphTranslation(
   const settings = useSettingsStore();
   const text = (key: MessageKey, values: Record<string, string | number> = {}) =>
     translateText(settings.uiLocale, key, values);
-  const booksStore = useBooksStore();
   const currentlyEditingParagraphId = ref<string | null>(null);
 
-  /** 在最新数据库正文上修改指定语言，不回存已打开的整章快照。 */
-  const persistEdits = async (
+  /**
+   * 经由基底修改译文版本（与 Agent 的 update_translation / select_translation 是同一个操作）：
+   * 在最新数据库正文上修改指定语言，不回存已打开的整章快照；成功后换上写入之后的正文。
+   */
+  const persistEdit = async (
+    bookId: string,
     chapter: Chapter,
-    language: AppLocale,
-    edits: ParagraphTranslationEdit[],
+    write: () => Promise<{ ok: true; paragraphs: Paragraph[] } | TranslationVersionFailure>,
   ) => {
-    const bookId = book.value?.id;
-    if (!bookId) return;
     try {
-      const content = await booksStore.editParagraphTranslations(
-        bookId,
-        chapter.id,
-        language,
-        edits,
-        language,
-      );
+      const saved = await write();
+      if (!saved.ok) {
+        // 段落或版本已经不在（别处改过）：没有写入
+        toast.add({
+          severity: 'error',
+          summary: text('translationUi.saveFailed'),
+          detail: text('translationUi.cannotSaveTranslation'),
+          life: 3000,
+        });
+        return false;
+      }
       if (book.value?.id === bookId && selectedChapterWithContent.value?.id === chapter.id) {
         selectedChapterWithContent.value = {
           ...selectedChapterWithContent.value,
-          content,
+          content: saved.paragraphs,
           lastEdited: new Date(),
         };
       }
@@ -98,44 +104,50 @@ export function useParagraphTranslation(
     const chapter = selectedChapterWithContent.value;
     const language = book.value?.targetLanguage ?? 'zh-CN';
     const paragraph = chapter?.content?.find((value) => value.id === paragraphId);
-    return book.value && chapter && paragraph ? { chapter, language, paragraph } : undefined;
+    if (!book.value || !chapter || !paragraph) return undefined;
+    return {
+      bookId: book.value.id,
+      chapter,
+      language,
+      paragraph,
+      // 用户看到的是这一章的这段原文、书的目标语言是这个：写入时不是这样就拒绝
+      guard: {
+        chapterId: chapter.id,
+        expectedOriginalText: paragraph.text,
+        expectedBookLanguage: language,
+      },
+    };
   };
 
   // 更新当前目标语言选用的版本。
   const updateParagraphTranslation = async (paragraphId: string, newTranslation: string) => {
     const context = resolveParagraphContext(paragraphId);
     if (!context) return false;
-    const { chapter, language, paragraph } = context;
+    const { bookId, chapter, language, paragraph, guard } = context;
     const selected = getLanguageTranslation(paragraph, language);
     if (!selected) return false;
     saveState?.(text('translationUi.updateParagraph'));
-    const saved = await persistEdits(chapter, language, [
-      {
-        type: 'update',
-        paragraphId,
-        originalText: paragraph.text,
-        translationId: selected.id,
-        text: newTranslation,
-      },
-    ]);
+    const saved = await persistEdit(bookId, chapter, () =>
+      updateTranslationVersion(
+        bookId,
+        language,
+        { paragraphId, translationId: selected.id, text: newTranslation },
+        guard,
+      ),
+    );
     if (saved) currentlyEditingParagraphId.value = null;
-    return saved === true;
+    return saved;
   };
 
   const selectParagraphTranslation = async (paragraphId: string, translationId: string) => {
     const context = resolveParagraphContext(paragraphId);
     if (!context) return;
-    const { chapter, language, paragraph } = context;
+    const { bookId, chapter, language, guard } = context;
     saveState?.(text('translationUi.selectParagraph'));
     if (
-      await persistEdits(chapter, language, [
-        {
-          type: 'select',
-          paragraphId,
-          originalText: paragraph.text,
-          translationId,
-        },
-      ])
+      await persistEdit(bookId, chapter, () =>
+        selectTranslationVersion(bookId, language, { paragraphId, translationId }, guard),
+      )
     )
       toast.add({
         severity: 'success',

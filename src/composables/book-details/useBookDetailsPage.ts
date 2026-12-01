@@ -1,7 +1,7 @@
 import { useMemoryReferences } from './useMemoryReferences';
 import { resolveTranslationModelLabel } from 'src/utils/translation-model-label';
 import { getLanguageTranslation } from 'src/services/localization/selection';
-import { BookService } from 'src/services/book-service';
+import { restoreChapterTranslations } from 'src/services/agent-base/translation-versions';
 import {
   computed,
   ref,
@@ -376,8 +376,11 @@ function createBookDetailsPageContext() {
     async (updatedBook, scope, operationId) => {
       if (!updatedBook) return;
       if (scope) {
-        await BookService.restoreTranslationHistory(updatedBook, scope.chapterId, scope.language);
-        const current = await booksStore.refreshBookFromStorage(updatedBook.id, scope.chapterId);
+        const current = await restoreChapterTranslations(
+          updatedBook,
+          scope.chapterId,
+          scope.language,
+        );
         if (current)
           await syncSelectedChapterAfterUndoRedo(
             current,

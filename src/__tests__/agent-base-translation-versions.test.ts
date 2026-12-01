@@ -1,4 +1,5 @@
 import './setup';
+import { cloneDeep } from 'lodash';
 import { createPinia, setActivePinia } from 'pinia';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { AIModel } from 'src/services/ai/types/ai-model';
@@ -7,6 +8,7 @@ import {
   addTranslationVersion,
   listTranslationVersions,
   removeTranslationVersion,
+  restoreChapterTranslations,
   restoreTranslationVersions,
   selectTranslationVersion,
   updateTranslationVersion,
@@ -443,6 +445,106 @@ describe('基底 · 段落的译文版本', () => {
           { ...row, paragraphId: 'nope', chapterId: 'c2' },
         ]),
       ).rejects.toThrow('PARAGRAPH_NOT_FOUND');
+    });
+  });
+
+  describe('界面上的编辑（已经知道段落在哪一章、看到的原文是什么）', () => {
+    beforeEach(() => setUp());
+
+    it('带回写入之后这一章的全部段落', async () => {
+      const result = await updateTranslationVersion(
+        BOOK_ID,
+        'zh-CN',
+        { paragraphId: 'p1', translationId: 't1', text: '月亮真美。' },
+        {
+          chapterId: 'c1',
+          expectedOriginalText: '月が綺麗ですね。',
+          expectedBookLanguage: 'zh-CN',
+        },
+      );
+      if (!result.ok) throw new Error(result.code);
+      expect(result.paragraphs.map((item) => item.id)).toEqual(['p1', 'p2', 'p3']);
+      expect(texts(result.paragraphs[0]!)).toEqual(['月亮真美。', '今晚月色真美。']);
+
+      const selected = await selectTranslationVersion(
+        BOOK_ID,
+        'zh-CN',
+        { paragraphId: 'p1', translationId: 't2' },
+        { chapterId: 'c1' },
+      );
+      if (!selected.ok) throw new Error(selected.code);
+      expect(getLanguageTranslation(selected.paragraphs[0]!, 'zh-CN')?.id).toBe('t2');
+    });
+
+    it('给了章节时只在这一章里找段落：章节不在书里、段落不在这一章都算找不到段落', async () => {
+      const edit = { paragraphId: 'p1', translationId: 't1', text: '新' };
+      expect(await updateTranslationVersion(BOOK_ID, 'zh-CN', edit, { chapterId: 'c2' })).toEqual({
+        ok: false,
+        code: 'PARAGRAPH_NOT_FOUND',
+      });
+      expect(await updateTranslationVersion(BOOK_ID, 'zh-CN', edit, { chapterId: 'nope' })).toEqual(
+        {
+          ok: false,
+          code: 'PARAGRAPH_NOT_FOUND',
+        },
+      );
+      expect(texts(await stored('p1'))).toEqual(['月色真美。', '今晚月色真美。']);
+    });
+
+    it('看到的原文与段落现在的原文不同、书的目标语言已经改掉时拒绝写入', async () => {
+      const edit = { paragraphId: 'p1', translationId: 't1', text: '新' };
+      await expect(
+        updateTranslationVersion(BOOK_ID, 'zh-CN', edit, {
+          chapterId: 'c1',
+          expectedOriginalText: '改之前看到的原文',
+        }),
+      ).rejects.toThrow('PARAGRAPH_SOURCE_CHANGED');
+      await expect(
+        selectTranslationVersion(
+          BOOK_ID,
+          'zh-CN',
+          { paragraphId: 'p1', translationId: 't2' },
+          { chapterId: 'c1', expectedBookLanguage: 'en-US' },
+        ),
+      ).rejects.toThrow('BOOK_TARGET_LANGUAGE_CHANGED');
+      expect(texts(await stored('p1'))).toEqual(['月色真美。', '今晚月色真美。']);
+      expect(getLanguageTranslation(await stored('p1'), 'zh-CN')?.id).toBe('t1');
+    });
+  });
+
+  describe('把一章的译文恢复成快照里的样子（界面的撤销 / 重做）', () => {
+    beforeEach(() => setUp());
+
+    it('目标语言的版本与选用恢复原样，其他语言不动；带回刷新后的书', async () => {
+      const snapshot = cloneDeep(useBooksStore().getBookById(BOOK_ID)!);
+      await updateTranslationVersion(BOOK_ID, 'zh-CN', {
+        paragraphId: 'p1',
+        translationId: 't1',
+        text: '改过的译文',
+      });
+      await selectTranslationVersion(BOOK_ID, 'zh-CN', { paragraphId: 'p1', translationId: 't2' });
+      await updateTranslationVersion(BOOK_ID, 'en-US', {
+        paragraphId: 'p1',
+        translationId: 't3',
+        text: 'Edited English.',
+      });
+
+      const current = await restoreChapterTranslations(snapshot, 'c1', 'zh-CN');
+      expect(current?.id).toBe(BOOK_ID);
+      expect(texts(await stored('p1'))).toEqual(['月色真美。', '今晚月色真美。']);
+      expect(getLanguageTranslation(await stored('p1'), 'zh-CN')?.id).toBe('t1');
+      expect(texts(await stored('p1'), 'en-US')).toEqual(['Edited English.']);
+      // 这一章的正文留在书库里，界面可以直接换上
+      const chapterInLibrary = current?.volumes?.[0]?.chapters?.find((item) => item.id === 'c1');
+      expect(chapterInLibrary?.content?.length).toBe(3);
+    });
+
+    it('快照里没有这一章的正文时报错，不写入', async () => {
+      const snapshot = cloneDeep(useBooksStore().getBookById(BOOK_ID)!);
+      snapshot.volumes![0]!.chapters![0]!.content = undefined;
+      await expect(restoreChapterTranslations(snapshot, 'c1', 'zh-CN')).rejects.toThrow(
+        'UNDO_CHAPTER_CONTENT_MISSING',
+      );
     });
   });
 });

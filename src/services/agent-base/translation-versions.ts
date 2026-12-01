@@ -11,14 +11,21 @@ import { getLanguageTranslation } from 'src/services/localization/selection';
 import { useAIModelsStore } from 'src/stores/ai-models';
 import { UniqueIdGenerator } from 'src/utils/id-generator';
 import { isEmptyParagraph } from 'src/utils/text-utils';
-import { loadStoredBook, refreshBookKeepingOpenChapter } from './book-access';
+import { useBooksStore } from 'src/stores/books';
+import {
+  findChapterInBook,
+  getLibraryBook,
+  loadChapterParagraphs,
+  loadStoredBook,
+  refreshBookKeepingOpenChapter,
+} from './book-access';
 import { locateParagraph } from './paragraphs';
 
 /**
  * 基底 · 段落的译文版本：列出一个段落在目标语言下的各个版本，追加、改写、选用、删除其中一个，
  * 以及撤销时把版本恢复原样。站内工具（get_paragraph_info、get_translation_history、
- * add_translation、update_translation、select_translation、remove_translation）与聊天里的
- * 撤销经由这里；这里只给数据与原因代码，说明文字由工具自己写。
+ * add_translation、update_translation、select_translation、remove_translation）、聊天里的
+ * 撤销与界面上的译文编辑、选用和撤销经由这里；这里只给数据与原因代码，说明文字由调用方自己写。
  */
 
 /** 段落在目标语言下的各个版本，按保存的先后；旧数据里没有标语言的版本算简体中文 */
@@ -74,11 +81,37 @@ const fail = (code: TranslationVersionFailureCode, id?: string): TranslationVers
   ...(id !== undefined ? { id } : {}),
 });
 
+/** 写入时的核对条件；界面已经知道段落在哪一章、用户看到的是什么时给出 */
+export interface TranslationVersionWriteOptions {
+  /** 段落所在的章节：给了就只在这一章里找，不必在整本书里找 */
+  chapterId?: string | undefined;
+  /** 用户看到的段落原文：写入时段落的原文已经不是它就拒绝（抛出 PARAGRAPH_SOURCE_CHANGED） */
+  expectedOriginalText?: string | undefined;
+  /** 给出时，书的目标语言已经不是它就拒绝写入（抛出 BOOK_TARGET_LANGUAGE_CHANGED） */
+  expectedBookLanguage?: AppLocale | undefined;
+}
+
 interface WriteTarget {
   ok: true;
   book: Novel;
   paragraph: Paragraph;
   chapterId: string;
+  options: TranslationVersionWriteOptions;
+}
+
+/** 在指定的章节里找段落；章节正文不在内存里时从存储读取 */
+async function locateInChapter(
+  bookId: string,
+  chapterId: string,
+  paragraphId: string,
+): Promise<{ ok: true; book: Novel; paragraph: Paragraph } | TranslationVersionFailure> {
+  const book = getLibraryBook(bookId);
+  if (!book) return fail('BOOK_NOT_FOUND');
+  const chapter = findChapterInBook(book, chapterId);
+  const paragraph = chapter
+    ? (await loadChapterParagraphs(chapter)).find((item) => item.id === paragraphId)
+    : undefined;
+  return paragraph ? { ok: true, book, paragraph } : fail('PARAGRAPH_NOT_FOUND');
 }
 
 /** 写入前找到段落；rejectEmpty 时空段落算失败 */
@@ -86,12 +119,21 @@ async function locateForWrite(
   bookId: string,
   paragraphId: string,
   rejectEmpty: boolean,
+  options: TranslationVersionWriteOptions,
 ): Promise<WriteTarget | TranslationVersionFailure> {
-  const found = await locateParagraph(bookId, paragraphId);
-  if (!found.ok) return fail(found.code);
-  const { paragraph, chapter } = found.location;
-  if (rejectEmpty && isEmptyParagraph(paragraph.text)) return fail('PARAGRAPH_EMPTY');
-  return { ok: true, book: found.book, paragraph, chapterId: chapter.id };
+  let target: { book: Novel; paragraph: Paragraph; chapterId: string };
+  if (options.chapterId) {
+    const found = await locateInChapter(bookId, options.chapterId, paragraphId);
+    if (!found.ok) return found;
+    target = { book: found.book, paragraph: found.paragraph, chapterId: options.chapterId };
+  } else {
+    const found = await locateParagraph(bookId, paragraphId);
+    if (!found.ok) return fail(found.code);
+    const { paragraph, chapter } = found.location;
+    target = { book: found.book, paragraph, chapterId: chapter.id };
+  }
+  if (rejectEmpty && isEmptyParagraph(target.paragraph.text)) return fail('PARAGRAPH_EMPTY');
+  return { ok: true, ...target, options };
 }
 
 /** 按 ID 找段落的一个版本；必须属于目标语言 */
@@ -122,8 +164,9 @@ async function locateVersionForWrite(
   language: AppLocale,
   target: { paragraphId: string; translationId: string },
   rejectEmpty: boolean,
+  options: TranslationVersionWriteOptions,
 ): Promise<VersionTarget | TranslationVersionFailure> {
-  const located = await locateForWrite(bookId, target.paragraphId, rejectEmpty);
+  const located = await locateForWrite(bookId, target.paragraphId, rejectEmpty, options);
   if (!located.ok) return located;
   const version = findVersion(located.paragraph, target.translationId, language);
   if (!version.ok) return version;
@@ -134,16 +177,44 @@ async function locateVersionForWrite(
   };
 }
 
-/** 保存一条对段落译文的修改并刷新书库，返回保存后的段落 */
+/** 对一个段落的一项修改（不含段落 ID 与原文，由 saveEdit 按写入目标补上） */
+type VersionEdit =
+  | { type: 'update'; translationId: string; text: string }
+  | { type: 'select'; translationId: string }
+  | { type: 'append'; translation: Translation; selectNew: boolean }
+  | { type: 'remove'; translationId: string };
+
+interface SavedEdit {
+  /** 保存后的段落 */
+  paragraph: Paragraph;
+  /** 保存后这一章的全部段落 */
+  paragraphs: Paragraph[];
+}
+
+/** 保存一条对段落译文的修改并刷新书库 */
 async function saveEdit(
   bookId: string,
-  chapterId: string,
   language: AppLocale,
-  edit: ParagraphTranslationEdit,
-): Promise<Paragraph> {
-  const saved = await BookService.editParagraphTranslations(bookId, chapterId, language, [edit]);
+  target: WriteTarget,
+  change: VersionEdit,
+): Promise<SavedEdit> {
+  const edit: ParagraphTranslationEdit = {
+    ...change,
+    paragraphId: target.paragraph.id,
+    originalText: target.options.expectedOriginalText ?? target.paragraph.text,
+  };
+  const saved = await BookService.editParagraphTranslations(
+    bookId,
+    target.chapterId,
+    language,
+    [edit],
+    target.options.expectedBookLanguage,
+  );
   await refreshBookKeepingOpenChapter(bookId);
-  return saved.content.find((paragraph) => paragraph.id === edit.paragraphId)!;
+  return {
+    paragraph: saved.content.find((paragraph) => paragraph.id === edit.paragraphId)!,
+    paragraphs: saved.content,
+  };
 }
 
 interface VersionWriteResult {
@@ -152,6 +223,8 @@ interface VersionWriteResult {
   chapterId: string;
   /** 段落的原文 */
   originalText: string;
+  /** 写入之后这一章的全部段落 */
+  paragraphs: Paragraph[];
 }
 
 export interface TranslationVersionUpdate extends VersionWriteResult {
@@ -164,18 +237,23 @@ export async function updateTranslationVersion(
   bookId: string,
   language: AppLocale,
   change: { paragraphId: string; translationId: string; text: string },
+  options: TranslationVersionWriteOptions = {},
 ): Promise<TranslationVersionUpdate | TranslationVersionFailure> {
-  const target = await locateVersionForWrite(bookId, language, change, true);
+  const target = await locateVersionForWrite(bookId, language, change, true, options);
   if (!target.ok) return target;
   const previous = { ...target.translation };
-  await saveEdit(bookId, target.chapterId, language, {
+  const { paragraphs } = await saveEdit(bookId, language, target, {
     type: 'update',
-    paragraphId: change.paragraphId,
-    originalText: target.paragraph.text,
     translationId: change.translationId,
     text: change.text,
   });
-  return { ok: true, chapterId: target.chapterId, originalText: target.paragraph.text, previous };
+  return {
+    ok: true,
+    chapterId: target.chapterId,
+    originalText: target.paragraph.text,
+    paragraphs,
+    previous,
+  };
 }
 
 export interface TranslationVersionSelection extends VersionWriteResult {
@@ -190,19 +268,19 @@ export async function selectTranslationVersion(
   bookId: string,
   language: AppLocale,
   target: { paragraphId: string; translationId: string },
+  options: TranslationVersionWriteOptions = {},
 ): Promise<TranslationVersionSelection | TranslationVersionFailure> {
-  const located = await locateVersionForWrite(bookId, language, target, false);
+  const located = await locateVersionForWrite(bookId, language, target, false, options);
   if (!located.ok) return located;
-  await saveEdit(bookId, located.chapterId, language, {
+  const { paragraphs } = await saveEdit(bookId, language, located, {
     type: 'select',
-    paragraphId: target.paragraphId,
-    originalText: located.paragraph.text,
     translationId: target.translationId,
   });
   return {
     ok: true,
     chapterId: located.chapterId,
     originalText: located.paragraph.text,
+    paragraphs,
     previousSelectedId: located.selectedId,
     translation: located.translation,
   };
@@ -229,7 +307,7 @@ export async function addTranslationVersion(
   language: AppLocale,
   addition: { paragraphId: string; text: string; modelId?: string | undefined; select: boolean },
 ): Promise<TranslationVersionAddition | TranslationVersionFailure> {
-  const target = await locateForWrite(bookId, addition.paragraphId, true);
+  const target = await locateForWrite(bookId, addition.paragraphId, true, {});
   if (!target.ok) return target;
   const { paragraph, chapterId } = target;
   const aiModelsStore = useAIModelsStore();
@@ -243,10 +321,8 @@ export async function addTranslationVersion(
   if (!model) return fail('AI_MODEL_NOT_FOUND', modelId);
 
   const idGenerator = new UniqueIdGenerator((paragraph.translations ?? []).map((t) => t.id));
-  const saved = await saveEdit(bookId, chapterId, language, {
+  const { paragraph: saved, paragraphs } = await saveEdit(bookId, language, target, {
     type: 'append',
-    paragraphId: addition.paragraphId,
-    originalText: paragraph.text,
     translation: {
       id: idGenerator.generate(),
       translation: addition.text,
@@ -263,6 +339,7 @@ export async function addTranslationVersion(
     ok: true,
     chapterId,
     originalText: paragraph.text,
+    paragraphs,
     translation,
     model: { id: modelId, name: model.name },
     isSelected: getLanguageTranslation(saved, language)?.id === translation.id,
@@ -287,18 +364,17 @@ export async function removeTranslationVersion(
   language: AppLocale,
   target: { paragraphId: string; translationId: string },
 ): Promise<TranslationVersionRemoval | TranslationVersionFailure> {
-  const located = await locateVersionForWrite(bookId, language, target, false);
+  const located = await locateVersionForWrite(bookId, language, target, false, {});
   if (!located.ok) return located;
-  const saved = await saveEdit(bookId, located.chapterId, language, {
+  const { paragraph: saved, paragraphs } = await saveEdit(bookId, language, located, {
     type: 'remove',
-    paragraphId: target.paragraphId,
-    originalText: located.paragraph.text,
     translationId: target.translationId,
   });
   return {
     ok: true,
     chapterId: located.chapterId,
     originalText: located.paragraph.text,
+    paragraphs,
     removed: located.translation,
     wasSelected: located.selectedId === target.translationId,
     newSelectedId: getLanguageTranslation(saved, language)?.id ?? null,
@@ -362,4 +438,18 @@ export async function restoreTranslationVersions(
     });
   }
   await BookService.editParagraphTranslationGroups(bookId, language, [...groups.values()]);
+}
+
+/**
+ * 把一章在目标语言下的译文（各段的版本与选用）恢复成快照里的样子，其他语言不动；
+ * 界面的撤销 / 重做用它。写入后刷新书库并让这一章的正文留在书库里，带回刷新后的书。
+ * 快照里没有这一章的正文时抛出 UNDO_CHAPTER_CONTENT_MISSING。
+ */
+export async function restoreChapterTranslations(
+  snapshot: Novel,
+  chapterId: string,
+  language: AppLocale,
+): Promise<Novel | undefined> {
+  await BookService.restoreTranslationHistory(snapshot, chapterId, language);
+  return useBooksStore().refreshBookFromStorage(snapshot.id, chapterId);
 }
