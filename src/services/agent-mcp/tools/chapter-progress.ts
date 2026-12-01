@@ -1,9 +1,8 @@
-import type { AppLocale } from 'src/models/locale';
-import type { Chapter, Novel, Volume } from 'src/models/novel';
+import type { Chapter, Volume } from 'src/models/novel';
 import {
-  collectBookProgress,
   listChapterRefs,
   summarizeChaptersProgress,
+  type BookProgress,
   type ChapterProgress,
   type ChapterProgressMap,
   type ChaptersProgressSummary,
@@ -38,8 +37,8 @@ export function summarizeVolumeProgress(volume: Volume, progress: ChapterProgres
   };
 }
 
-/** 本地最新几章（有正文的）各译了多少 */
-const LATEST_CHAPTER_COUNT = 2;
+/** 整本书的进度里带上本地最新几章（有正文的）各译了多少 */
+export const LATEST_CHAPTER_COUNT = 2;
 
 /**
  * 章节加入书库的时间（ISO 8601）：从站点导入的章节是站点上的发布日期，没有时是导入的时间。
@@ -55,10 +54,7 @@ export function formatChapterCreatedAt(chapter: Chapter): string | undefined {
  * 手动导入后还没译的章节不会因为站点上没有新章节而被漏掉。
  * trailing_unfinished_count 直接回答「末尾新增了几章还没译」，不用再对着最新两章去推断。
  */
-export async function summarizeBookProgress(book: Novel, language: AppLocale) {
-  const { progress, summary, latest } = await collectBookProgress(book, language, {
-    latestCount: LATEST_CHAPTER_COUNT,
-  });
+export function formatBookProgress({ progress, summary, latest }: BookProgress) {
   const first = summary.firstUnfinished;
   return {
     ...formatChapterCounts(summary),

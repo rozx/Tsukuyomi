@@ -1,28 +1,22 @@
-import type { BookSyncChangeset, SyncFailure } from 'src/models/book-sync';
-import type { AppLocale } from 'src/models/locale';
-import type { Novel } from 'src/models/novel';
-import { BookSyncService } from 'src/services/book-sync/book-sync-service';
+import type { SyncFailure } from 'src/models/book-sync';
+import {
+  applyBookUpdates,
+  checkBookUpdates,
+  type BookUpdateFailure,
+} from 'src/services/agent-base/book-updates';
 import { agentMcpError, type AgentMcpToolError, type AgentMcpToolSpec } from '../types';
-import { useBooksStore } from 'src/stores/books';
-import { summarizeBookProgress } from './chapter-progress';
+import { formatBookProgress, LATEST_CHAPTER_COUNT } from './chapter-progress';
 import { describeChapters, resolveBookFromArgs } from './helpers';
-import { refreshBookKeepingOpenChapter } from 'src/services/agent-base/book-access';
 
-type BookSyncSession = Awaited<ReturnType<typeof BookSyncService.openSession>>;
+/**
+ * check_book_updates / apply_book_updates：到来源站点检查与导入更新都在基底
+ *（agent-base/book-updates），这里只解析参数、把结果与失败原因写成响应。
+ */
 
 const MISSING_SOURCE_HINT =
   'This book has no usable update source (no supported source URL or saved update recipe). Ask the user to set it up from the book update panel in the app, or add new chapters manually with add_chapters.';
 const INVALID_SOURCE_HINT =
   'The saved update source can no longer be replayed. Ask the user to repair it from the book update panel in the app, or add new chapters manually with add_chapters.';
-
-function errorCodeOf(error: unknown): string | undefined {
-  const code = (error as { code?: unknown } | null)?.code;
-  return typeof code === 'string' && code ? code : undefined;
-}
-
-function errorMessageOf(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 function summarizeFailures(failures: readonly SyncFailure[]) {
   return failures.map((failure) => ({
@@ -32,67 +26,24 @@ function summarizeFailures(failures: readonly SyncFailure[]) {
   }));
 }
 
-/** 打开会话并完成检查；来源缺失或失效时返回结构化错误而不是抛出 */
-async function openAndCheck(
-  bookId: string,
-  deep: boolean,
-): Promise<
-  | { ok: true; session: BookSyncSession; changes: BookSyncChangeset }
-  | { ok: false; error: AgentMcpToolError }
-> {
-  let session: BookSyncSession;
-  try {
-    session = await BookSyncService.openSession({ target: { bookId } });
-  } catch (error) {
-    const code = errorCodeOf(error);
-    return {
-      ok: false,
-      error:
-        code === 'RECIPE_MISSING'
-          ? agentMcpError('UPDATE_SOURCE_MISSING', MISSING_SOURCE_HINT, { book_id: bookId })
-          : agentMcpError(code ?? 'BOOK_UPDATE_FAILED', errorMessageOf(error), {
-              book_id: bookId,
-            }),
-    };
-  }
-
-  try {
-    const changes = deep ? await session.deepCheck() : await session.quickCheck();
-    if (changes.status === 'invalid') {
-      const failure = changes.failed[0];
-      return {
-        ok: false,
-        error: agentMcpError(
-          'UPDATE_SOURCE_INVALID',
-          `${failure?.message ? `${failure.message} ` : ''}${INVALID_SOURCE_HINT}`,
-          { book_id: bookId, ...(failure ? { reason_code: failure.code } : {}) },
-        ),
-      };
+/** 来源缺失、失效或途中出错时的错误 */
+function bookUpdateError(failure: BookUpdateFailure, bookId: string): AgentMcpToolError {
+  switch (failure.reason) {
+    case 'SOURCE_MISSING':
+      return agentMcpError('UPDATE_SOURCE_MISSING', MISSING_SOURCE_HINT, { book_id: bookId });
+    case 'SOURCE_INVALID': {
+      const reason = failure.failure;
+      return agentMcpError(
+        'UPDATE_SOURCE_INVALID',
+        `${reason?.message ? `${reason.message} ` : ''}${INVALID_SOURCE_HINT}`,
+        { book_id: bookId, ...(reason ? { reason_code: reason.code } : {}) },
+      );
     }
-    return { ok: true, session, changes };
-  } catch (error) {
-    return {
-      ok: false,
-      error: agentMcpError(errorCodeOf(error) ?? 'BOOK_UPDATE_FAILED', errorMessageOf(error), {
+    case 'FAILED':
+      return agentMcpError(failure.code ?? 'BOOK_UPDATE_FAILED', failure.message, {
         book_id: bookId,
-      }),
-    };
+      });
   }
-}
-
-/**
- * 查不了来源站点（没有更新来源、来源失效、站点连不上）时，本地的翻译进度仍然有用：
- * 附在错误详情里，Agent 不会因为这本书没有更新来源就看不到还有没译的章节。
- */
-async function withLocalProgress(
-  error: AgentMcpToolError,
-  book: Novel,
-  language: AppLocale,
-): Promise<AgentMcpToolError> {
-  return {
-    ...error,
-    details: { ...error.details, local_progress: await summarizeBookProgress(book, language) },
-  };
 }
 
 function readUrls(value: unknown): string[] | undefined {
@@ -130,24 +81,27 @@ export const agentMcpBookUpdateTools: AgentMcpToolSpec[] = [
       const bookId = resolved.book.id;
       const deep = args.deep === true;
 
-      const checked = await openAndCheck(bookId, deep);
+      const checked = await checkBookUpdates(resolved.book, resolved.targetLanguage, {
+        deep,
+        latestCount: LATEST_CHAPTER_COUNT,
+      });
+      const localProgress = formatBookProgress(checked.localProgress);
       if (!checked.ok) {
-        return withLocalProgress(checked.error, resolved.book, resolved.targetLanguage);
+        // 查不了来源站点（没有更新来源、来源失效、站点连不上）时，本地的翻译进度仍然有用：
+        // 附在错误详情里，Agent 不会因为这本书没有更新来源就看不到还有没译的章节
+        const error = bookUpdateError(checked, bookId);
+        return { ...error, details: { ...error.details, local_progress: localProgress } };
       }
-      const { changes } = checked;
-      // 用户可能刚手动导入过新章节：站点上没有新章节时，本地仍可能有没译的章节
-      const localProgress = await summarizeBookProgress(
-        useBooksStore().getBookById(bookId) ?? resolved.book,
-        resolved.targetLanguage,
-      );
 
       return {
         book_id: bookId,
         check: deep ? 'deep' : 'quick',
-        has_updates:
-          changes.new.length > 0 || changes.updated.length > 0 || changes.dateNewer.length > 0,
-        new_chapters: changes.new.map((chapter) => ({ url: chapter.url, title: chapter.title })),
-        updated_chapters: changes.updated.map((chapter) => ({
+        has_updates: checked.hasUpdates,
+        new_chapters: checked.newChapters.map((chapter) => ({
+          url: chapter.url,
+          title: chapter.title,
+        })),
+        updated_chapters: checked.updatedChapters.map((chapter) => ({
           chapter_id: chapter.chapterId,
           url: chapter.url,
           title: chapter.title,
@@ -157,9 +111,9 @@ export const agentMcpBookUpdateTools: AgentMcpToolSpec[] = [
           cleared_translation_versions: chapter.clearedVersions,
         })),
         // 站点日期较新但正文尚未比对的已导入章节；deep 检查后归零
-        pending_compare_count: changes.dateNewer.length,
-        skipped_count: changes.skipped.length,
-        failed: summarizeFailures(changes.failed),
+        pending_compare_count: checked.pendingCompareCount,
+        skipped_count: checked.skippedCount,
+        failed: summarizeFailures(checked.failed),
         local_progress: localProgress,
       };
     },
@@ -197,73 +151,33 @@ export const agentMcpBookUpdateTools: AgentMcpToolSpec[] = [
       const resolved = resolveBookFromArgs(args, ctx);
       if (!resolved.ok) return resolved.error;
       const bookId = resolved.book.id;
-      const includeUpdated = args.include_updated === true;
 
-      const checked = await openAndCheck(bookId, includeUpdated);
-      if (!checked.ok) return checked.error;
-      const { session, changes } = checked;
-
-      const available = [
-        ...changes.new.map((chapter) => chapter.url),
-        ...(includeUpdated ? changes.updated.map((chapter) => chapter.url) : []),
-      ];
-      const requested = readUrls(args.urls);
-      let urls = available;
-      if (requested !== undefined) {
-        const allowed = new Set(available);
-        const unknown = requested.filter((url) => !allowed.has(url));
-        if (requested.length === 0 || unknown.length > 0) {
-          return agentMcpError(
-            'INVALID_ARGS',
-            'urls must be a non-empty list of chapter URLs reported by check_book_updates (set include_updated to true to apply changed chapters).',
-            { book_id: bookId, unknown_urls: unknown },
-          );
-        }
-        urls = available.filter((url) => requested.includes(url));
+      const result = await applyBookUpdates(bookId, {
+        includeUpdated: args.include_updated === true,
+        urls: readUrls(args.urls),
+      });
+      if (!result.ok) {
+        if (result.reason !== 'UNKNOWN_URLS') return bookUpdateError(result, bookId);
+        return agentMcpError(
+          'INVALID_ARGS',
+          'urls must be a non-empty list of chapter URLs reported by check_book_updates (set include_updated to true to apply changed chapters).',
+          { book_id: bookId, unknown_urls: result.unknownUrls },
+        );
       }
 
-      // 按日期看已变化、但正文没有比对的已导入章节数，提示 Agent 还有内容没跟上。
-      // 比对正文时抓取失败或额度用尽的章节也留在这里，所以 include_updated 时不能直接当作 0
-      const skippedUpdatedCount = changes.dateNewer.length;
-      // 检查阶段没能比对的章节：不带回去的话，Agent 会把没检查完当成已经更新
-      const checkFailures = summarizeFailures(changes.failed);
-
-      if (urls.length === 0) {
-        return {
-          book_id: bookId,
-          status: checkFailures.length > 0 ? 'partial' : 'up_to_date',
-          applied_count: 0,
-          applied_urls: [],
-          applied_chapters: [],
-          skipped_updated_count: skippedUpdatedCount,
-          failed: checkFailures,
-        };
-      }
-
-      try {
-        const result = await session.apply({ urls });
+      const { book } = result;
+      return {
+        book_id: bookId,
+        status: result.status,
+        applied_count: result.appliedUrls.length,
+        applied_urls: result.appliedUrls,
         // 直接带回导入章节的 ID：长篇的整本目录很大，不应该为了拿新章节的 ID 再读一遍
-        const applied = new Set(result.appliedUrls);
-        const fresh = applied.size > 0 ? await refreshBookKeepingOpenChapter(bookId) : undefined;
-        return {
-          book_id: bookId,
-          status:
-            result.status === 'success' && checkFailures.length > 0 ? 'partial' : result.status,
-          applied_count: result.appliedUrls.length,
-          applied_urls: result.appliedUrls,
-          applied_chapters: fresh
-            ? describeChapters(fresh, (chapter) =>
-                Boolean(chapter.webUrl && applied.has(chapter.webUrl)),
-              )
-            : [],
-          skipped_updated_count: skippedUpdatedCount,
-          failed: [...checkFailures, ...summarizeFailures(result.failed)],
-        };
-      } catch (error) {
-        return agentMcpError(errorCodeOf(error) ?? 'BOOK_UPDATE_FAILED', errorMessageOf(error), {
-          book_id: bookId,
-        });
-      }
+        applied_chapters: book
+          ? describeChapters(book, (chapter) => result.appliedChapterIds.has(chapter.id))
+          : [],
+        skipped_updated_count: result.skippedUpdatedCount,
+        failed: summarizeFailures(result.failed),
+      };
     },
   },
 ];
