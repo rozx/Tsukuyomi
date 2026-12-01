@@ -13,9 +13,15 @@ import {
   collectChunkCandidates,
   describeChunkContinuation,
   takeChunkWithinLimits,
-  totalQuotaWeight,
   type ChunkMode,
 } from 'src/services/agent-base/chunk-selection';
+import {
+  clipDescription,
+  fitChunkToByteBudget,
+  resolveEntityDescriptionLimit,
+  type ChunkContextSize,
+  type ChunkContextTightening,
+} from 'src/services/agent-base/chunk-budget';
 import { resolveSpecialInstructionsForTask } from 'src/services/agent-base/special-instructions';
 import {
   buildChapterSemanticQuery,
@@ -90,33 +96,13 @@ const DEFAULT_CHUNK_CHARACTER_LIMIT = 4000;
  * 整个响应（JSON 的 UTF-8 字节数）默认的预算。Antigravity 等客户端把超过 10 KiB 的工具结果
  * 存成文件，Agent 要多一轮读取；中日文每字 3 字节，正文之外还有角色、术语、记忆和上一章末尾，
  * 只按段数或原文字数都控制不住。先放上下文，剩下的空间再装段落：第一块自然少几段，
- * compact 的续块与短段落多的章节能多装。
+ * compact 的续块与短段落多的章节能多装。怎么按这个预算裁短段落、收紧上下文在基底
+ * （agent-base/chunk-budget）：并入章末零头时可超出 5%（默认 9450 字节），只剩几段零头时
+ * 放宽到 12%（默认 10080 字节），都仍低于 10 KiB。
  */
 const DEFAULT_RESPONSE_BYTE_BUDGET = 9000;
 const MIN_RESPONSE_BYTE_BUDGET = 2000;
 const MAX_RESPONSE_BYTE_BUDGET = 1_000_000;
-/** 并入章末尾巴时允许超出字节预算的比例（默认 9450 字节，仍低于 10 KiB） */
-const TAIL_BYTE_RATIO = 1.05;
-/**
- * 这一块之后只会剩下几段零头时（不超过 TINY_TAIL_PARAGRAPHS 段，按段数配额折算），
- * 允许超出字节预算的比例放宽到这个值：默认 10080 字节，仍低于 10 KiB。
- * 倒数第二块贴近预算时，5% 的余量装不下三五句话，Agent 就要为它们多跑一轮取块与提交。
- */
-const TINY_TAIL_BYTE_RATIO = 1.12;
-const TINY_TAIL_PARAGRAPHS = 8;
-/**
- * 上下文（段落之外的全部内容）挤得这一块装不下本来能装的段落时，上下文最多占字节预算的这个比例。
- * 上下文先放、段落后放：上一章末尾是几段长段落、记忆又带出七八条时，上下文自己就能占满预算，
- * 首块只剩三五段正文（实测 9000 字节的预算只装了 5 段）。超出时按体积从大到小收紧
- * 上一章末尾、记忆、前文衔接与设定说明，并在 context_trimmed 里说明省掉了什么。
- */
-const CONTEXT_BYTE_RATIO = 0.55;
-/** 收紧上下文时记忆至少留这么多条（排在前面的最相关） */
-const MIN_KEPT_MEMORIES = 2;
-/** 收紧上下文时说明的合计额度最少降到这么多字 */
-const MIN_TIGHTENED_DESCRIPTION_BUDGET = 150;
-/** 收紧上下文最多走这么多步：每步去掉一段衔接、一条记忆，或把说明的额度减半 */
-const MAX_TIGHTEN_STEPS = 24;
 /** 翻译块里带上最近多少章的标题：对齐标题格式三条就够，站内翻译不受响应大小限制仍带 5 条 */
 const CHUNK_RECENT_TITLE_COUNT = 3;
 
@@ -162,39 +148,21 @@ const CHUNK_DESCRIPTION_BUDGET = 600;
 /** 条目再多，每条说明也至少保留这么多字 */
 const MIN_CHUNK_DESCRIPTION_LIMIT = 40;
 
-/**
- * 每条说明的截短长度：短说明照常带全，剩下的预算由长说明平分，
- * 结果限制在 MIN_CHUNK_DESCRIPTION_LIMIT..CHUNK_DESCRIPTION_LIMIT 之间。
- */
-function resolveDescriptionLimit(descriptions: readonly string[], budget: number): number {
-  const lengths = descriptions.map((d) => Array.from(d).length).sort((a, b) => a - b);
-  let remaining = budget;
-  for (let i = 0; i < lengths.length; i++) {
-    const share = remaining / (lengths.length - i);
-    const length = lengths[i]!;
-    if (length > share) {
-      return Math.max(
-        MIN_CHUNK_DESCRIPTION_LIMIT,
-        Math.min(CHUNK_DESCRIPTION_LIMIT, Math.floor(share)),
-      );
-    }
-    remaining -= length;
-  }
-  return CHUNK_DESCRIPTION_LIMIT;
-}
+/** 说明的额度：每条的上下限是固定的，合计的额度在收紧上下文时会变小（基底的 chunk-budget） */
+const descriptionLimits = (budget: number) => ({
+  budget,
+  max: CHUNK_DESCRIPTION_LIMIT,
+  min: MIN_CHUNK_DESCRIPTION_LIMIT,
+});
 
 /** 说明过长时只留开头并标明；全文可用 list_terms / list_characters 读取 */
-function clipDescription<T extends { description: string }>(
+function clipSummaryDescription<T extends { description: string }>(
   summary: T,
   limit: number,
 ): T & { description_truncated?: true } {
-  const chars = Array.from(summary.description);
-  if (chars.length <= limit) return summary;
-  return {
-    ...summary,
-    description: `${chars.slice(0, limit).join('')}…`,
-    description_truncated: true,
-  };
+  const clipped = clipDescription(summary.description, limit);
+  if (!clipped.truncated) return summary;
+  return { ...summary, description: `${clipped.text}…`, description_truncated: true };
 }
 
 /** 说明的截短长度；null 表示不带说明（compact，或 include_descriptions: false） */
@@ -205,7 +173,7 @@ function formatChunkTerm(term: Terminology, language: AppLocale, limit: Descript
   const full = formatTermSummary(term, language);
   return limit === null
     ? { id: full.id, name: full.name, translation: full.translation }
-    : clipDescription(full, limit);
+    : clipSummaryDescription(full, limit);
 }
 
 /**
@@ -218,7 +186,7 @@ function formatChunkCharacter(
   limit: DescriptionLimit,
 ) {
   const full = formatCharacterSummary(char, language);
-  if (limit !== null) return clipDescription(full, limit);
+  if (limit !== null) return clipSummaryDescription(full, limit);
   const { description: _description, ...rest } = full;
   return rest;
 }
@@ -380,18 +348,6 @@ interface ChunkContext {
   repeatedPassages: RepeatedPassage[];
 }
 
-/** 上下文收紧了多少（见 CONTEXT_BYTE_RATIO）；都为初始值时表示没有收紧 */
-interface ContextTightening {
-  /** 上一章末尾去掉了前面几段 */
-  tailDropped: number;
-  /** 本章前文的衔接去掉了前面几段 */
-  contextBeforeDropped: number;
-  /** 记忆去掉了排在后面的几条 */
-  memoriesDropped: number;
-  /** 说明合计最多带多少字 */
-  descriptionBudget: number;
-}
-
 interface ChunkState {
   book: Novel;
   language: AppLocale;
@@ -401,7 +357,6 @@ interface ChunkState {
   progress: ReturnType<typeof countChapterProgress>;
   basePayload: Record<string, unknown>;
   context: ChunkContext;
-  tightening: ContextTightening;
   /** 一段原文命中的术语与角色；裁短、收紧上下文时同一段文字会反复组装，匹配只做一次 */
   entitiesOf: (chunkText: string) => ChunkEntities;
 }
@@ -456,8 +411,7 @@ const formatTitleRef = (title: ChapterTitleRef) => ({
 });
 
 /** 收紧上下文时省掉了什么；没有收紧时返回 null */
-function describeTightening(state: ChunkState) {
-  const { tightening } = state;
+function describeTightening(tightening: Readonly<ChunkContextTightening>) {
   const trimmed = {
     ...(tightening.tailDropped > 0
       ? { previous_chapter_tail_omitted: tightening.tailDropped }
@@ -474,17 +428,13 @@ function describeTightening(state: ChunkState) {
 }
 
 /** 本块命中的术语与角色，以及说明的截短长度 */
-function formatChunkEntities(state: ChunkState, chunkText: string) {
+function formatChunkEntities(state: ChunkState, chunkText: string, descriptionBudget: number) {
   const { language } = state;
-  const { terms, characters, nearTerms, nearCharacters, sharedNameOnly } =
-    state.entitiesOf(chunkText);
-  // 说明的额度只分给确定命中的条目；只靠共用的姓或别名带出来的角色在场与否并不确定，不带说明
-  const certain = characters.filter((char) => !sharedNameOnly.has(char.id));
+  const entities = state.entitiesOf(chunkText);
+  const { terms, characters, nearTerms, nearCharacters, sharedNameOnly } = entities;
+  // 每条说明带多长由基底按额度分配；只靠共用的姓或别名带出来的角色不带说明，也不占额度
   const limit: DescriptionLimit = state.options.includeDescriptions
-    ? resolveDescriptionLimit(
-        [...terms, ...certain].map((entity) => entity.description ?? ''),
-        state.tightening.descriptionBudget,
-      )
+    ? resolveEntityDescriptionLimit(entities, descriptionLimits(descriptionBudget))
     : null;
   return {
     matched_terms: terms.map((term) => formatChunkTerm(term, language, limit)),
@@ -508,10 +458,14 @@ function formatChunkEntities(state: ChunkState, chunkText: string) {
   };
 }
 
-/** 按选定的段落组装响应；compact 时去掉续块里重复和为空的字段 */
-function assembleChunk(state: ChunkState, selected: readonly Paragraph[]): Record<string, unknown> {
-  const { options, progress, context, tightening } = state;
-  const trimmed = describeTightening(state);
+/** 按选定的段落与上下文收紧的程度组装响应；compact 时去掉续块里重复和为空的字段 */
+function assembleChunk(
+  state: ChunkState,
+  selected: readonly Paragraph[],
+  tightening: Readonly<ChunkContextTightening>,
+): Record<string, unknown> {
+  const { options, progress, context } = state;
+  const trimmed = describeTightening(tightening);
   // 之后还有没有下一块、从哪里续取，由基底按取法决定
   const continuation = describeChunkContinuation(state.allParagraphs, selected, state.language, {
     mode: options.mode,
@@ -527,7 +481,11 @@ function assembleChunk(state: ChunkState, selected: readonly Paragraph[]): Recor
     context_before: context.contextBefore.slice(tightening.contextBeforeDropped),
     previous_chapter_tail: formatPreviousTail(context.previousTail, tightening.tailDropped),
     ...(context.styleHints ? { style_hints: context.styleHints } : {}),
-    ...formatChunkEntities(state, selected.map((p) => p.text).join('\n')),
+    ...formatChunkEntities(
+      state,
+      selected.map((p) => p.text).join('\n'),
+      tightening.descriptionBudget,
+    ),
     repeated_passages: context.repeatedPassages
       .filter((passage) => selectedIds.has(passage.paragraphId))
       .map((passage) => ({
@@ -544,59 +502,6 @@ function assembleChunk(state: ChunkState, selected: readonly Paragraph[]): Recor
   return options.compact ? compactChunkPayload(payload) : payload;
 }
 
-/** 裁短后再试着多装段落时，最多重新组装这么多次：每次都要重新匹配术语与角色 */
-const MAX_REFIT_PROBES = 4;
-
-/**
- * 响应超出字节预算时裁短这一块。先按裁短前的体积保守地装一遍（fitParagraphsToBudget），
- * 这一遍一定放得下；但段落之外的体积是按整块命中的术语、角色算的，后文才出场的角色
- * 会白白占掉首块的预算（实测只用到预算的三分之一）。所以再在「已经放得下的段数」与
- * 「整块」之间折半试探，按实际带出的设定找到放得下的最多段数。
- */
-function fitChunkToBudget(
-  state: ChunkState,
-  fullPayload: Record<string, unknown>,
-  quota: readonly Paragraph[],
-  /** 整块（quota）本身是否已知放不下 */
-  quotaOverflows: boolean,
-): Record<string, unknown> {
-  const { byteBudget } = state.options;
-  let fits = fitParagraphsToBudget(state, fullPayload, quota).length;
-  let best = assembleChunk(state, quota.slice(0, fits));
-  let ceiling = quotaOverflows ? quota.length - 1 : quota.length;
-  for (let probe = 0; probe < MAX_REFIT_PROBES && fits < ceiling; probe++) {
-    const count = Math.ceil((fits + ceiling) / 2);
-    const payload = assembleChunk(state, quota.slice(0, count));
-    if (jsonByteLength(payload) <= byteBudget) {
-      fits = count;
-      best = payload;
-    } else {
-      ceiling = count - 1;
-    }
-  }
-  return best;
-}
-
-/**
- * 段落之外的部分放不下时，从这一块的开头起按字节装段落，直到装满预算（至少一段）。
- * 段落之外的体积按裁短前算：裁短后命中的术语、角色只会更少，实际只会更小。
- */
-function fitParagraphsToBudget(
-  state: ChunkState,
-  fullPayload: Record<string, unknown>,
-  paragraphs: readonly Paragraph[],
-): Paragraph[] {
-  let used = jsonByteLength(fullPayload) - jsonByteLength(fullPayload.paragraphs) + 2;
-  const kept: Paragraph[] = [];
-  for (const paragraph of paragraphs) {
-    const size = jsonByteLength(formatChunkParagraph(paragraph, state)) + (kept.length > 0 ? 1 : 0);
-    if (kept.length > 0 && used + size > state.options.byteBudget) break;
-    used += size;
-    kept.push(paragraph);
-  }
-  return kept;
-}
-
 const utf8Length = (text: string) => utf8.encode(text).length;
 
 /** 一组术语或角色条目里说明的字节数 */
@@ -609,65 +514,19 @@ function descriptionBytes(entries: unknown): number {
   );
 }
 
-/** 上下文里可以收紧的部分：现在占多少字节，以及收紧一步的做法（已经到底时为 null） */
-function tighteningSteps(state: ChunkState, payload: Record<string, unknown>) {
-  const { tightening, context, options } = state;
+/** 响应里可以收紧的各部分现在占多少字节（基底收紧上下文时按它挑体积最大的一部分） */
+function measureChunkContext(payload: Record<string, unknown>): ChunkContextSize {
   const tail = (payload.previous_chapter_tail as { paragraphs?: unknown[] } | null | undefined)
     ?.paragraphs;
-  const contextBefore = Array.isArray(payload.context_before) ? payload.context_before : [];
-  const memories = Array.isArray(payload.memories) ? payload.memories : [];
-  return [
-    {
-      bytes: tail ? jsonByteLength(tail) : 0,
-      apply: tail && tail.length > 1 ? () => (tightening.tailDropped += 1) : null,
-    },
-    {
-      bytes: jsonByteLength(contextBefore),
-      apply: contextBefore.length > 1 ? () => (tightening.contextBeforeDropped += 1) : null,
-    },
-    {
-      bytes: jsonByteLength(memories),
-      apply:
-        context.memories.length - tightening.memoriesDropped > MIN_KEPT_MEMORIES
-          ? () => (tightening.memoriesDropped += 1)
-          : null,
-    },
-    {
-      bytes: descriptionBytes(payload.matched_terms) + descriptionBytes(payload.matched_characters),
-      apply:
-        options.includeDescriptions &&
-        tightening.descriptionBudget > MIN_TIGHTENED_DESCRIPTION_BUDGET
-          ? () =>
-              (tightening.descriptionBudget = Math.max(
-                MIN_TIGHTENED_DESCRIPTION_BUDGET,
-                Math.floor(tightening.descriptionBudget / 2),
-              ))
-          : null,
-    },
-  ];
-}
-
-/**
- * 这一块被字节预算裁短、而上下文占了预算的一大半时，收紧上下文（见 CONTEXT_BYTE_RATIO）。
- * 每一步收紧当前体积最大、还能再收的那一部分：上一章末尾与本章前文去掉离得最远的一段（至少留一段），
- * 记忆去掉排在最后的一条（至少留 MIN_KEPT_MEMORIES 条），说明的额度减半。
- * 特殊指令、命中条目的译法与说话风格、标点统计、标题参考不动。
- * @returns 是否收紧了什么；收紧之后调用方应当重新装段落
- */
-function tightenContext(state: ChunkState, selected: readonly Paragraph[]): boolean {
-  const cap = Math.floor(state.options.byteBudget * CONTEXT_BYTE_RATIO);
-  let tightened = false;
-  for (let step = 0; step < MAX_TIGHTEN_STEPS; step++) {
-    const payload = assembleChunk(state, selected);
-    if (jsonByteLength(payload) - jsonByteLength(payload.paragraphs) <= cap) break;
-    const next = tighteningSteps(state, payload)
-      .filter((part) => part.apply !== null && part.bytes > 0)
-      .sort((a, b) => b.bytes - a.bytes)[0];
-    if (!next?.apply) break;
-    next.apply();
-    tightened = true;
-  }
-  return tightened;
+  return {
+    previousTail: tail ? jsonByteLength(tail) : 0,
+    contextBefore: jsonByteLength(
+      Array.isArray(payload.context_before) ? payload.context_before : [],
+    ),
+    memories: jsonByteLength(Array.isArray(payload.memories) ? payload.memories : []),
+    descriptions:
+      descriptionBytes(payload.matched_terms) + descriptionBytes(payload.matched_characters),
+  };
 }
 
 /**
@@ -721,41 +580,6 @@ function formatTitleReferences(opening: ChapterOpening) {
       : {}),
   };
 }
-
-/**
- * 按整个响应的字节预算从候选里选出这一块：并入章末尾巴时可略微超出，超出更多就不并入并裁短
- * （只剩几段零头时除外）。
- * @param quota 按段数配额与字符预算取出的一块
- * @param upper quota 加上可以并入的章末尾巴
- * @param reachesEnd upper 是否已经到了本次候选的末尾
- */
-function selectWithinByteBudget(
-  state: ChunkState,
-  quota: readonly Paragraph[],
-  upper: readonly Paragraph[],
-  reachesEnd: boolean,
-): Record<string, unknown> {
-  const { byteBudget } = state.options;
-  const full = assembleChunk(state, upper);
-  const limit = upper.length > quota.length ? Math.floor(byteBudget * TAIL_BYTE_RATIO) : byteBudget;
-  const fullBytes = jsonByteLength(full);
-  if (fullBytes <= limit) return full;
-  const fitted = fitChunkToBudget(state, full, quota, upper.length === quota.length);
-  // 裁短后这一章只剩几段零头：宁可略微超出预算一次给完
-  const leftover = upper.slice(paragraphCount(fitted));
-  if (
-    reachesEnd &&
-    leftover.length > 0 &&
-    totalQuotaWeight(leftover) <= TINY_TAIL_PARAGRAPHS &&
-    fullBytes <= Math.floor(byteBudget * TINY_TAIL_BYTE_RATIO)
-  ) {
-    return full;
-  }
-  return fitted;
-}
-
-const paragraphCount = (payload: Record<string, unknown>): number =>
-  Array.isArray(payload.paragraphs) ? payload.paragraphs.length : 0;
 
 async function buildTranslationChunk(args: Record<string, unknown>, ctx: AgentMcpExecutionContext) {
   const resolved = resolveBookAndChapterFromArgs(args, ctx);
@@ -858,24 +682,31 @@ async function buildTranslationChunk(args: Record<string, unknown>, ctx: AgentMc
       upperText,
       briefing,
     ),
-    tightening: {
-      tailDropped: 0,
-      contextBeforeDropped: 0,
-      memoriesDropped: 0,
-      descriptionBudget: CHUNK_DESCRIPTION_BUDGET,
-    },
     entitiesOf: memoizeChunkEntities(book, [upperText, briefing.entities]),
   };
 
-  // 再按整个响应的字节预算收口
-  const reachesEnd = upper.length === candidates.length;
-  const chunk = selectWithinByteBudget(state, quota, upper, reachesEnd);
-  // 被字节预算裁短、上下文又占了预算的一大半：收紧上下文后重新装段落
-  const fitted = paragraphCount(chunk);
-  if (fitted < upper.length && tightenContext(state, upper.slice(0, fitted))) {
-    return selectWithinByteBudget(state, quota, upper, reachesEnd);
-  }
-  return chunk;
+  // 再按整个响应的字节预算收口：裁短段落、收紧上下文的做法在基底（agent-base/chunk-budget），
+  // 这里只给预算的数字、组装响应并量出 JSON 的字节数
+  return fitChunkToByteBudget({
+    quota,
+    upper,
+    reachesEnd: upper.length === candidates.length,
+    byteBudget: options.byteBudget,
+    context: {
+      previousTail: state.context.previousTail?.paragraphs.length ?? 0,
+      contextBefore: state.context.contextBefore.length,
+      memories: state.context.memories.length,
+      descriptionsIncluded: options.includeDescriptions,
+      descriptionBudget: CHUNK_DESCRIPTION_BUDGET,
+    },
+    assemble: (selected, tightening) => assembleChunk(state, selected, tightening),
+    measure: (payload) => ({
+      total: jsonByteLength(payload),
+      paragraphs: jsonByteLength(payload.paragraphs),
+    }),
+    measureContext: measureChunkContext,
+    measureParagraph: (paragraph) => jsonByteLength(formatChunkParagraph(paragraph, state)),
+  }).response;
 }
 
 /**
