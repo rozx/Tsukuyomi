@@ -40,7 +40,7 @@ import { type PerformanceMetrics } from './tool-executor';
 import { buildPostOutputPrompt } from './context-builder';
 import { createPromptPolicy, type IPromptPolicy } from './prompt-policy';
 import { agentText, translateText } from 'src/i18n/translate';
-import { StateMachineEngine } from './state-machine-engine';
+import { StateMachineEngine } from 'src/services/agent-base/guide/task-flow';
 import { ToolDispatcher } from './tool-dispatcher';
 import { TodoWorkflow } from './todo-workflow';
 import { runLLMRequest } from './llm-stream-adapter';

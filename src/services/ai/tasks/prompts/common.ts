@@ -1,13 +1,12 @@
 import { taskPromptLabel, statusCall } from './runner';
-import type { AppLocale, ExecutionLanguages } from 'src/models/locale';
-import { captureExecutionLanguages } from '../utils/execution-languages';
+import type { ExecutionLanguages } from 'src/models/locale';
 import { aiLanguageName } from 'src/services/agent-base/guide/language';
 import { agentText } from 'src/i18n/translate';
 import type { AITool } from 'src/services/ai/types/ai-service';
 import { MAX_TRANSLATION_BATCH_SIZE } from 'src/services/ai/constants';
 export { MAX_TRANSLATION_BATCH_SIZE };
 import type { TaskType, TaskStatus } from '../utils/task-types';
-import { getTaskStateWorkflowText } from '../utils/task-types';
+import { describeTaskFlow } from 'src/services/agent-base/guide/task-flow';
 
 /**
  * 判断本次请求是否提供了 `query_chapter` 工具。
@@ -94,7 +93,7 @@ export function getOutputFormatRules(
           example: JSON.stringify({ chapter_id: 'chapter-id', title_translation: '...' }),
         })
       : '',
-    flow: getTaskStateWorkflowText(taskType),
+    flow: describeTaskFlow(taskType),
     coverage: agentText(isTranslation ? 'aiText.coverage.translation' : 'aiText.coverage.changed'),
     restriction: agentText('aiText.restriction', {
       states: isTranslation ? 'working / review' : 'working',

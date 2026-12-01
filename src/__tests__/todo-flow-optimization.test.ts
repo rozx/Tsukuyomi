@@ -3,9 +3,9 @@ import { describe, test, expect, beforeEach } from 'bun:test';
 import { TodoWorkflow } from 'src/services/ai/tasks/utils/todo-workflow';
 import { TodoListService } from 'src/services/todo-list-service';
 import {
+  describeTaskFlow,
   getValidTransitionsForTaskType,
-  getTaskStateWorkflowText,
-} from 'src/services/ai/tasks/utils/task-types';
+} from 'src/services/agent-base/guide/task-flow';
 
 /**
  * 翻译流程 todo 优化回归测试
@@ -55,10 +55,8 @@ describe('翻译流程 todo 优化', () => {
     });
 
     test('流程文本不应再提及 preparing', () => {
-      expect(getTaskStateWorkflowText('translation')).toBe(
-        'planning → working → review → end',
-      );
-      expect(getTaskStateWorkflowText('polish')).not.toContain('preparing');
+      expect(describeTaskFlow('translation')).toBe('planning → working → review → end');
+      expect(describeTaskFlow('polish')).not.toContain('preparing');
     });
 
     test('generateForState("preparing") 应不再生成任何待办', () => {

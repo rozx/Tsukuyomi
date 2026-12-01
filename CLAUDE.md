@@ -65,11 +65,11 @@ pages/components (UI) → composables (逻辑复用) → stores (Pinia 状态) �
   - 译文：`translation-submission`（提交校验）、`translation-checks`（提交后的机械校验）、`translation-write` / `translation-edit`（写入）、`translation-versions`（版本的增改选删与撤销）、`translation-replace`（批量替换）
   - 翻译块：`chunk-briefing` / `chunk-context` / `chunk-memories` / `chunk-formatter`、`repeated-passages`、`translation-style`
   - 设定：`entities`（术语、角色）、`entity-restore`（撤销）、`memories`、`special-instructions`
-  - 任务与交互：`task-progress`（任务推进时读的数据）、`todos`、`user-questions`（向用户提问）、`web-search`、`navigation`、`app-context`（应用现状）、`help-docs` / `help-search`
+  - 任务与交互：`task-state`（进行中任务的阶段读写、译文能否提交、一批能交多少、切换阶段的把关）、`task-progress`（任务推进时读的数据）、`todos`、`user-questions`（向用户提问）、`web-search`、`navigation`、`app-context`（应用现状）、`help-docs` / `help-search`
   - 通用：`tool-args`（读取文字、数字与分页参数）、`tool-availability`（工具现在能不能用）、`tool-descriptions`（工具说明文字）、`keyword-match`
 - 两边确实需要不同的行为（默认值、上限、匹配方式）做成基底函数的选项，由适配层传入；不要为此再写一份实现
 - **翻译流程**：一块译文给哪些参考由 `chunk-briefing`（`collectChapterOpening` / `collectChunkBriefing`）和 `chunk-memories` 决定；提交后的机械校验是 `translation-checks` 的 `reviewChapterSubmission`
-- **指南基底** `agent-base/guide/`：任务流程（`task-flow`）、翻译规则（`rules`）、阶段清单（`checklists`）、各项参考的说明（`reference-notes`）。站内提示词与外部指南（`agent-mcp/agent-quick-start`、`workflows`）都从这里取；怎么翻译、怎么复核这类要点写进这里对应的 i18n 文字（`aiText.*`、`aiWorkflow.*`），`agentMcp.guide.*` 里只写外部工具的操作步骤
+- **指南基底** `agent-base/guide/`：任务流程与状态机（`task-flow`，阶段怎么切换只有这一张表，任务执行器、`update_task_status` 与外部指南都用它）、翻译规则（`rules`）、阶段清单（`checklists`）、各项参考的说明（`reference-notes`）。站内提示词与外部指南（`agent-mcp/agent-quick-start`、`workflows`）都从这里取；怎么翻译、怎么复核这类要点写进这里对应的 i18n 文字（`aiText.*`、`aiWorkflow.*`），`agentMcp.guide.*` 里只写外部工具的操作步骤
 - 外部指南保存版有 20,000 字节上限（`agent-mcp-quick-start.test.ts`），改共用文字后要看三种语言、两种通道是否仍在上限内
 
 ## 设备变体规则（Dispatcher + Desktop/Tablet/Mobile）

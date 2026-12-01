@@ -97,7 +97,7 @@ const mockBooksStore: {
 
 const { createTranslationTools } = await import('../services/ai/tools/translation-tools');
 const translationTools = createTranslationTools();
-const { calculateAllowedBatchSize } = await import('../services/ai/tools/translation-tools');
+const { calculateAllowedBatchSize } = await import('../services/agent-base/task-state');
 
 // 使用 spyOn 替代 mock.module 来 mock BookService（避免全局污染模块缓存）
 let mockGetBookById: ReturnType<typeof spyOn<typeof BookService, 'getBookById'>>;

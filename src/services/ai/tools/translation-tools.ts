@@ -1,3 +1,4 @@
+import { checkBatchSize, checkSubmissionPhase } from 'src/services/agent-base/task-state';
 import { reviewChapterSubmission } from 'src/services/agent-base/translation-checks';
 import { agentErrorMessage, localizedErrorCode } from 'src/utils/localized-error';
 import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
@@ -9,7 +10,6 @@ import { agentText, translateText } from 'src/i18n/translate';
 import { incompleteTodoReminder } from './tool-feedback';
 import type { ToolDefinition, ToolContext } from './types';
 import type { AIProcessingStore } from 'src/services/ai/tasks/utils/task-types';
-import { TRANSLATION_BATCH_LIMITS } from 'src/services/ai/constants';
 import type { AppLocale } from 'src/models/locale';
 import {
   validateTranslationSubmission,
@@ -51,12 +51,6 @@ interface FailedParagraphItem {
   error_code: BatchErrorCode;
   error: string;
 }
-
-// ============ Constants ============
-
-const MAX_BATCH_SIZE = TRANSLATION_BATCH_LIMITS.normal;
-const MAX_BATCH_SIZE_WITH_TOLERANCE = TRANSLATION_BATCH_LIMITS.withTolerance;
-const MAX_BATCH_SIZE_DOUBLE = TRANSLATION_BATCH_LIMITS.remaining;
 
 // 错误消息常量
 function createBatchMessages() {
@@ -267,70 +261,39 @@ function validateTaskStatus(
   taskId: string | undefined,
   messages: BatchMessages,
 ): { valid: boolean; error?: string; errorCode?: string; currentStatus?: string | undefined } {
-  if (!aiProcessingStore) {
-    return {
-      valid: false,
-      error: messages.AI_STORE_NOT_INITIALIZED,
-      errorCode: 'AI_STORE_NOT_INITIALIZED',
-    };
+  // 译文只能在 working 与 review 阶段提交：判断在基底（agent-base/task-state）
+  const phase = checkSubmissionPhase(aiProcessingStore, taskId);
+  if (phase.ok) return { valid: true, currentStatus: phase.status };
+  switch (phase.reason) {
+    case 'STORE_MISSING':
+      return {
+        valid: false,
+        error: messages.AI_STORE_NOT_INITIALIZED,
+        errorCode: 'AI_STORE_NOT_INITIALIZED',
+      };
+    case 'TASK_ID_MISSING':
+      return { valid: false, error: messages.TASK_ID_MISSING, errorCode: 'TASK_ID_MISSING' };
+    case 'TASK_NOT_FOUND':
+      return {
+        valid: false,
+        error: messages.TASK_NOT_FOUND(taskId!),
+        errorCode: 'TASK_NOT_FOUND',
+      };
+    case 'WRONG_PHASE':
+      return {
+        valid: false,
+        error: messages.TASK_STATUS_INVALID(phase.currentStatus),
+        errorCode: 'TASK_STATUS_INVALID',
+        currentStatus: phase.currentStatus,
+      };
   }
-
-  if (!taskId) {
-    return { valid: false, error: messages.TASK_ID_MISSING, errorCode: 'TASK_ID_MISSING' };
-  }
-
-  const task = aiProcessingStore.activeTasks.find((t) => t.id === taskId);
-  if (!task) {
-    return { valid: false, error: messages.TASK_NOT_FOUND(taskId), errorCode: 'TASK_NOT_FOUND' };
-  }
-
-  const currentStatus = task.workflowStatus;
-  if (currentStatus !== 'working' && currentStatus !== 'review') {
-    return {
-      valid: false,
-      error: messages.TASK_STATUS_INVALID(currentStatus),
-      errorCode: 'TASK_STATUS_INVALID',
-      currentStatus,
-    };
-  }
-
-  return { valid: true, currentStatus };
 }
 
 // ============ Translation Batch Functions ============
 
 /**
- * 计算允许的批次大小上限
- *
- * 规则：
- * - 默认上限：MAX_BATCH_SIZE，允许 10% 容差（MAX_BATCH_SIZE_WITH_TOLERANCE）
- * - 特例：当 chunk 剩余未提交段落数 <= 2x MAX_BATCH_SIZE 时，上限提升至 2x MAX_BATCH_SIZE
- *
- * @returns hardMax - 绝对上限，超过则拒绝
- * @returns allowDoubleBatchSize - 是否处于"双倍批次大小"模式
- * @returns remainingCount - 当前 chunk 剩余未提交段落数
- */
-export function calculateAllowedBatchSize(
-  chunkTotal?: number,
-  submittedCount?: number,
-): {
-  hardMax: number;
-  allowDoubleBatchSize: boolean;
-  remainingCount: number;
-} {
-  const submitted = submittedCount ?? 0;
-  const remainingCount =
-    typeof chunkTotal === 'number' && chunkTotal > 0 ? chunkTotal - submitted : 0;
-
-  const allowDoubleBatchSize = remainingCount > 0 && remainingCount <= MAX_BATCH_SIZE_DOUBLE;
-
-  const hardMax = allowDoubleBatchSize ? MAX_BATCH_SIZE_DOUBLE : MAX_BATCH_SIZE_WITH_TOLERANCE;
-
-  return { hardMax, allowDoubleBatchSize, remainingCount };
-}
-
-/**
- * 批次大小：空批次与超过上限的批次拒绝；落在容差或「剩余段落翻倍」范围内时给出警告
+ * 批次大小：空批次与超过上限的批次拒绝；落在容差或「剩余段落翻倍」范围内时给出警告。
+ * 上限怎么算在基底（agent-base/task-state 的 checkBatchSize）。
  */
 function validateBatchSize(
   paragraphs: unknown,
@@ -340,40 +303,32 @@ function validateBatchSize(
 ):
   | { valid: true; items: unknown[]; warning?: string }
   | { valid: false; error: string; errorCode: BatchErrorCode } {
-  if (!Array.isArray(paragraphs) || paragraphs.length === 0) {
-    return {
-      valid: false,
-      error: messages.EMPTY_PARAGRAPH_LIST,
-      errorCode: 'EMPTY_PARAGRAPH_LIST',
-    };
+  const items: unknown[] = Array.isArray(paragraphs) ? paragraphs : [];
+  const size = checkBatchSize(items.length, chunkParagraphIds?.length, submittedParagraphIds?.size);
+  if (!size.ok) {
+    return size.reason === 'EMPTY'
+      ? { valid: false, error: messages.EMPTY_PARAGRAPH_LIST, errorCode: 'EMPTY_PARAGRAPH_LIST' }
+      : {
+          valid: false,
+          error: messages.BATCH_SIZE_EXCEEDED(size.count, size.hardMax),
+          errorCode: 'BATCH_SIZE_EXCEEDED',
+        };
   }
-  const items: unknown[] = paragraphs;
-  if (items.length <= MAX_BATCH_SIZE) return { valid: true, items };
-
-  const { hardMax, allowDoubleBatchSize, remainingCount } = calculateAllowedBatchSize(
-    chunkParagraphIds?.length,
-    submittedParagraphIds?.size,
-  );
-  if (items.length > hardMax) {
-    return {
-      valid: false,
-      error: messages.BATCH_SIZE_EXCEEDED(items.length, hardMax),
-      errorCode: 'BATCH_SIZE_EXCEEDED',
-    };
-  }
-  const warning = allowDoubleBatchSize
-    ? messages.BATCH_SIZE_DOUBLE_WARNING(
-        items.length,
-        MAX_BATCH_SIZE,
-        MAX_BATCH_SIZE_DOUBLE,
-        remainingCount,
-      )
-    : messages.BATCH_SIZE_TOLERANCE_WARNING(
-        items.length,
-        MAX_BATCH_SIZE,
-        MAX_BATCH_SIZE_WITH_TOLERANCE,
-      );
-  return { valid: true, items, warning };
+  const { warning } = size;
+  if (!warning) return { valid: true, items };
+  return {
+    valid: true,
+    items,
+    warning:
+      warning.kind === 'double'
+        ? messages.BATCH_SIZE_DOUBLE_WARNING(
+            warning.count,
+            warning.normal,
+            warning.hardMax,
+            warning.remainingCount,
+          )
+        : messages.BATCH_SIZE_TOLERANCE_WARNING(warning.count, warning.normal, warning.hardMax),
+  };
 }
 
 // ---- 取出校验要对照的段落 ----

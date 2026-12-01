@@ -25,21 +25,6 @@ export function getStatusLabel(status: TaskStatus, taskType: TaskType): string {
   return labels[status];
 }
 
-export function getTaskStateWorkflowText(taskType: TaskType): string {
-  switch (taskType) {
-    case 'translation':
-      return 'planning → working → review → end';
-    case 'polish':
-    case 'proofreading':
-      return 'planning → working → end';
-
-    default: {
-      const _exhaustive: never = taskType;
-      throw new Error('Unknown task type: ' + String(_exhaustive));
-    }
-  }
-}
-
 /**
  * AI 处理 Store 接口
  */
