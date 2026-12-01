@@ -7,6 +7,7 @@ import {
   refreshBookKeepingOpenChapter,
 } from 'src/services/agent-base/book-access';
 import {
+  findToolArgumentIssue,
   paginate,
   parseLimit,
   parseNonNegativeInt,
@@ -75,6 +76,103 @@ describe('基底 · 读取工具参数（站内工具与外部 Agent 工具共�
       next_offset: null,
     });
     expect(paginate(items, { offset: 9 }, { defaultLimit: 3, maxLimit: 10 }).page).toEqual([]);
+  });
+});
+
+describe('基底 · 按工具的参数定义校验参数', () => {
+  const schema = {
+    type: 'object',
+    properties: {
+      name: { type: 'string' },
+      mode: { type: 'string', enum: ['fast', 'full'] },
+      count: { type: 'integer', minimum: 1, maximum: 5 },
+      ratio: { type: 'number' },
+      flag: { type: 'boolean' },
+      target: { type: ['string', 'null'] },
+      ids: { type: 'array', minItems: 1, maxItems: 2, items: { type: 'string' } },
+      scope: {
+        type: 'object',
+        properties: {
+          chapters: {
+            type: 'array',
+            items: { type: 'object', properties: { id: { type: 'string' } }, required: ['id'] },
+          },
+        },
+        required: ['chapters'],
+      },
+      free: { type: 'object' },
+    },
+    required: ['name'],
+  };
+  const issue = (value: unknown, path?: string) => findToolArgumentIssue(schema, value, path);
+
+  it('合规的参数没有问题', () => {
+    expect(
+      issue({
+        name: '书',
+        mode: 'full',
+        count: 5,
+        ratio: 0.5,
+        flag: false,
+        target: null,
+        ids: ['a', 'b'],
+        scope: { chapters: [{ id: 'c1' }] },
+        free: { anything: 1 },
+      }),
+    ).toBeNull();
+  });
+
+  it('类型：整数须为安全整数，数字须有限，对象不含数组与 null，可以列出多种类型', () => {
+    expect(issue('书')).toEqual({ reason: 'TYPE', path: '', types: ['object'] });
+    expect(issue([])).toEqual({ reason: 'TYPE', path: '', types: ['object'] });
+    expect(issue({ name: 3 })).toEqual({ reason: 'TYPE', path: 'name', types: ['string'] });
+    expect(issue({ name: '书', count: 1.5 })).toMatchObject({ reason: 'TYPE', path: 'count' });
+    expect(issue({ name: '书', ratio: Number.NaN })).toMatchObject({ reason: 'TYPE' });
+    expect(issue({ name: '书', flag: 'yes' })).toMatchObject({ reason: 'TYPE', path: 'flag' });
+    expect(issue({ name: '书', free: null })).toMatchObject({ reason: 'TYPE', path: 'free' });
+    expect(issue({ name: '书', target: 3 })).toEqual({
+      reason: 'TYPE',
+      path: 'target',
+      types: ['string', 'null'],
+    });
+  });
+
+  it('枚举、数值范围与数组长度', () => {
+    expect(issue({ name: '书', mode: 'slow' })).toEqual({ reason: 'ENUM', path: 'mode' });
+    expect(issue({ name: '书', count: 0 })).toEqual({ reason: 'MINIMUM', path: 'count', limit: 1 });
+    expect(issue({ name: '书', count: 6 })).toEqual({ reason: 'MAXIMUM', path: 'count', limit: 5 });
+    expect(issue({ name: '书', ids: [] })).toEqual({ reason: 'MIN_ITEMS', path: 'ids', limit: 1 });
+    expect(issue({ name: '书', ids: ['a', 'b', 'c'] })).toEqual({
+      reason: 'MAX_ITEMS',
+      path: 'ids',
+      limit: 2,
+    });
+  });
+
+  it('声明了字段的对象拒绝未知字段（含原型链上的键名），必填字段不能缺', () => {
+    expect(issue({})).toEqual({ reason: 'MISSING', path: 'name' });
+    expect(issue({ name: '书', extra: 1 })).toEqual({ reason: 'UNKNOWN', path: 'extra' });
+    expect(issue({ name: '书', constructor: 'x' })).toEqual({
+      reason: 'UNKNOWN',
+      path: 'constructor',
+    });
+    expect(issue({ name: '书', toString: 'x' })).toEqual({ reason: 'UNKNOWN', path: 'toString' });
+  });
+
+  it('位置：嵌套字段用点号，数组元素用下标，接在给出的起始位置后面', () => {
+    expect(issue({ name: '书', ids: ['a', 2] })).toMatchObject({ reason: 'TYPE', path: 'ids[1]' });
+    expect(issue({ name: '书', scope: {} })).toEqual({ reason: 'MISSING', path: 'scope.chapters' });
+    expect(issue({ name: '书', scope: { chapters: [{ id: 'c1' }, {}] } })).toEqual({
+      reason: 'MISSING',
+      path: 'scope.chapters[1].id',
+    });
+    expect(issue({}, 'input')).toEqual({ reason: 'MISSING', path: 'input.name' });
+    expect(issue(3, 'input')).toMatchObject({ reason: 'TYPE', path: 'input' });
+  });
+
+  it('只报第一处：按参数里字段的先后，先查已有字段再查缺失的必填字段', () => {
+    expect(issue({ mode: 'slow', count: 9 })).toEqual({ reason: 'ENUM', path: 'mode' });
+    expect(issue({ extra: 1 })).toEqual({ reason: 'UNKNOWN', path: 'extra' });
   });
 });
 
