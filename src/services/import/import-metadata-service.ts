@@ -4,8 +4,12 @@ import type { ImportDraft, ImportMetadataValue, ImportSource } from 'src/models/
 import { ImportRepository } from './import-repository';
 import { ImportSourceService } from './import-source-service';
 import { ImportDraftService, invalidateImportPreview } from './import-draft-service';
-import { searchWeb } from 'src/services/ai/tools/web-search-tools';
-import type { WebFeedbackEntry } from 'src/services/ai/tools/web-search-tools';
+import { agentText } from 'src/i18n/translate';
+import {
+  searchWeb,
+  type WebFeedbackEntry,
+  type WebSearchResult,
+} from 'src/services/agent-base/web-search';
 import type { ImportFailure } from 'src/models/import-feedback';
 import { runAbortable } from 'src/utils/abortable-operation';
 
@@ -13,16 +17,27 @@ import { runAbortable } from 'src/utils/abortable-operation';
  * 网络失败的自有说明转为带身份的记录：模型读取时投影为简中，工作台事件按界面语言重新投影；
  * 外部原始诊断（无身份）保持原文字符串。
  */
-function webNotice(
-  code: string | undefined,
-  entry: WebFeedbackEntry | undefined,
-  text: string,
-): string | ImportFailure {
-  if (!entry) return text;
+function webNotice(code: string, entry: WebFeedbackEntry): ImportFailure {
   return {
-    code: code ?? 'WEB_SEARCH_FAILED',
-    message: text,
+    code,
+    message: agentText(`aiWebFeedback.${entry.key}`, entry.values),
     localization: { key: `importUi.web.${entry.key}`, values: { ...entry.values } },
+  };
+}
+
+/** 搜索失败时返回给模型的 error / error_code / message；成功时为空 */
+function searchFailureFields(searched: WebSearchResult): {
+  error?: string | ImportFailure;
+  error_code?: string;
+  message?: string | ImportFailure;
+} {
+  if (searched.success) return {};
+  const { error, message } = searched.feedback;
+  const reason = error ? webNotice(searched.error_code, error) : searched.detail;
+  return {
+    ...(reason ? { error: reason } : {}),
+    error_code: searched.error_code,
+    message: webNotice(searched.error_code, message),
   };
 }
 
@@ -36,7 +51,7 @@ export class ImportMetadataService {
     const newSources: ImportSource[] = [];
     const results: { title: string; snippet: string; url: string; sourceId: string }[] = [];
     const seen = new Map<string, ImportSource>();
-    for (const item of searched.results ?? []) {
+    for (const item of searched.success ? searched.results : []) {
       if (typeof item.url !== 'string') continue;
       try {
         const prepared = await ImportSourceService.prepareMetadataUrl(
@@ -64,16 +79,8 @@ export class ImportMetadataService {
       result: {
         success: searched.success,
         results,
-        ...(searched.error
-          ? { error: webNotice(searched.error_code, searched.feedback?.error, searched.error) }
-          : {}),
-        ...(searched.error_code ? { error_code: searched.error_code } : {}),
-        ...(searched.message
-          ? {
-              message: webNotice(searched.error_code, searched.feedback?.message, searched.message),
-            }
-          : {}),
-        ...(searched.answer ? { answer: searched.answer } : {}),
+        ...searchFailureFields(searched),
+        ...(searched.success && searched.answer ? { answer: searched.answer } : {}),
         purpose: 'metadata-only' as const,
       },
     };

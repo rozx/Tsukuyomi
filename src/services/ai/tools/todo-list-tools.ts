@@ -1,12 +1,28 @@
-import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import type { MessageKey } from 'src/i18n/types';
-import type { ExecutionLanguages } from 'src/models/locale';
+import type { AppLocale, ExecutionLanguages } from 'src/models/locale';
 import { LocalizedError, localizedErrorMessage } from 'src/utils/localized-error';
-import { describeTool } from 'src/services/agent-base/tool-descriptions';
-import type { AppLocale } from 'src/models/locale';
-import { TodoListService, type TodoItem, type TodoStatus } from 'src/services/todo-list-service';
+import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
+import {
+  TODO_STATUSES,
+  createTodos,
+  deleteTodo,
+  listTodos,
+  markTodosDone,
+  markTodosWorking,
+  updateTodo,
+  updateTodos,
+  type TodoBatchResult,
+  type TodoFailure,
+  type TodoScope,
+} from 'src/services/agent-base/todos';
+import type { TodoItem, TodoStatus } from 'src/services/todo-list-service';
 import type { ToolDefinition } from './types';
+
+/**
+ * 待办工具。归属校验、写入与自动推进都在基底（agent-base/todos）；这里只解析参数、
+ * 上报操作（供界面与撤销）并把结果写成工具 JSON 与说明。
+ */
 
 type CreateTodoAction = {
   type: 'create';
@@ -64,31 +80,53 @@ type UpdateTodoAction = {
 
 type TodoAction = CreateTodoAction | UpdateTodoAction;
 
-/** 自动推进 / 归属校验的作用域（任务/会话） */
-interface AdvanceScope {
-  taskId?: string | undefined;
-  sessionId?: string | undefined;
+function dispatchTodoUpdated(
+  previous: TodoItem | undefined,
+  updated: TodoItem,
+  onAction: ((action: UpdateTodoAction) => void) | undefined,
+): void {
+  if (!onAction) return;
+  onAction({
+    type: 'update',
+    entity: 'todo',
+    data: updated,
+    ...(previous ? { previousData: previous } : {}),
+  });
 }
 
-/**
- * 校验待办存在且属于当前任务/会话作用域，防止跨会话、跨任务或无作用域调用越权修改/删除待办。
- */
-function assertTodoInScope(todoId: string, scope: AdvanceScope | undefined): TodoItem {
-  const todo = TodoListService.getTodoById(todoId);
-  if (!todo) {
-    throw new LocalizedError('TODO_NOT_FOUND', 'aiTodoFeedback.missing', { id: todoId });
+/** 上报自动推进：被推进的待办此前是 pending */
+function dispatchTodoAdvanced(
+  promoted: TodoItem | null,
+  onAction: ((action: UpdateTodoAction) => void) | undefined,
+): void {
+  if (promoted) dispatchTodoUpdated({ ...promoted, status: 'pending' }, promoted, onAction);
+}
+
+/** 基底报回的失败写成工具抛出的错误：错误码沿用原有写法，待办服务拒绝的原样抛出 */
+function todoFailureError(failure: TodoFailure): unknown {
+  switch (failure.reason) {
+    case 'REJECTED':
+      return failure.error;
+    case 'NOT_FOUND':
+      return new LocalizedError('TODO_NOT_FOUND', 'aiTodoFeedback.missing', { id: failure.id });
+    case 'CONTENT_REQUIRED':
+      return new LocalizedError('TODO_CONTENT_REQUIRED', 'aiTodoFeedback.contentRequired', {});
+    case 'ID_REQUIRED':
+      return new LocalizedError('TODO_ID_REQUIRED', 'aiTodoFeedback.idRequired', {});
+    case 'INVALID_STATUS':
+      return new LocalizedError('TODO_STATUS_INVALID', 'aiTodoFeedback.invalidStatus', {
+        status: failure.status,
+        valid: TODO_STATUSES.join(', '),
+      });
   }
-  if (!scope?.sessionId && !scope?.taskId) {
-    throw new LocalizedError('TODO_NOT_FOUND', 'aiTodoFeedback.missing', { id: todoId });
-  }
-  if (scope.sessionId) {
-    if (todo.sessionId !== scope.sessionId) {
-      throw new LocalizedError('TODO_NOT_FOUND', 'aiTodoFeedback.missing', { id: todoId });
-    }
-  } else if (todo.taskId !== scope.taskId) {
-    throw new LocalizedError('TODO_NOT_FOUND', 'aiTodoFeedback.missing', { id: todoId });
-  }
-  return todo;
+}
+
+function failureDetail(failure: TodoFailure): string {
+  return localizedErrorMessage(
+    todoFailureError(failure),
+    AGENT_LOCALE,
+    'aiTodoFeedback.unknownError',
+  );
 }
 
 /**
@@ -105,6 +143,18 @@ function autoAdvancedField(promoted: TodoItem | null): Record<string, unknown> {
   };
 }
 
+/** 发生自动推进时在说明里带上一句 */
+function withAdvanceNote(message: string, promoted: TodoItem | null): string {
+  return promoted ? translateText(AGENT_LOCALE, 'aiTodoFeedback.advanced', { message }) : message;
+}
+
+/** 「N 条失败」的补充说明；没有失败时为空 */
+function failedCountNote(errors: readonly string[]): string {
+  return errors.length
+    ? translateText(AGENT_LOCALE, 'aiTodoFeedback.failedCount', { count: errors.length })
+    : '';
+}
+
 /**
  * 批量待办操作（创建 / 更新 / 状态翻转）共用的成功响应格式：
  * 逐项处理、部分失败不中断，最后统一回报成功项与错误列表。
@@ -114,18 +164,35 @@ function buildBatchTodoResponse(
   message: string,
   todos: TodoItem[],
   errors: string[],
-  autoAdvanced: TodoItem | null | undefined,
+  autoAdvanced: TodoItem | null,
 ): string {
   return JSON.stringify({
     success: true,
-    message: autoAdvanced
-      ? translateText(AGENT_LOCALE, 'aiTodoFeedback.advanced', { message })
-      : message,
+    message: withAdvanceNote(message, autoAdvanced),
     todos: todos.map((todo) => ({ id: todo.id, text: todo.text, status: todo.status })),
     count: todos.length,
     ...(errors.length > 0 ? { errors } : {}),
-    ...autoAdvancedField(autoAdvanced ?? null),
+    ...autoAdvancedField(autoAdvanced),
   });
+}
+
+/** 单条待办操作（创建 / 更新 / 删除）的成功响应 */
+function buildSingleTodoResponse(
+  messageKey: MessageKey,
+  todo: Record<string, unknown>,
+  promoted: TodoItem | null,
+): string {
+  return JSON.stringify({
+    success: true,
+    message: withAdvanceNote(translateText(AGENT_LOCALE, messageKey), promoted),
+    todo,
+    ...autoAdvancedField(promoted),
+  });
+}
+
+/** 报告里用推进之后的状态：被推进的那条换成推进后的待办 */
+function reportedTodos(todos: TodoItem[], promoted: TodoItem | null): TodoItem[] {
+  return promoted ? todos.map((todo) => (todo.id === promoted.id ? promoted : todo)) : todos;
 }
 
 function createBatchTodos(
@@ -135,155 +202,73 @@ function createBatchTodos(
   onAction: ((action: TodoAction) => void) | undefined,
   todoLocale: AppLocale,
 ): string {
-  const createdTodos: TodoItem[] = [];
-  const errors: string[] = [];
-
-  for (const itemText of items) {
-    if (!itemText || !itemText.trim()) {
-      errors.push(translateText(AGENT_LOCALE, 'aiTodoFeedback.contentRequired'));
-      continue;
-    }
-    try {
-      const todo = TodoListService.createTodo(itemText.trim(), taskId, sessionId, {
-        uiLocale: todoLocale,
-      });
-      createdTodos.push(todo);
-      dispatchTodoCreated(todo, onAction);
-    } catch (error) {
-      errors.push(
-        translateText(AGENT_LOCALE, 'aiTodoFeedback.createItemFailed', {
-          text: itemText.slice(0, 20),
-          detail: localizedErrorMessage(error, AGENT_LOCALE, 'aiTodoFeedback.unknownError'),
-        }),
-      );
-    }
-  }
-
-  if (createdTodos.length === 0) {
+  const { created, failures, advanced } = createTodos(items, { taskId, sessionId }, todoLocale);
+  const errors = failures.map((failure) =>
+    failure.reason === 'REJECTED'
+      ? translateText(AGENT_LOCALE, 'aiTodoFeedback.createItemFailed', {
+          text: (failure.text ?? '').slice(0, 20),
+          detail: failureDetail(failure),
+        })
+      : translateText(AGENT_LOCALE, 'aiTodoFeedback.contentRequired'),
+  );
+  if (created.length === 0) {
     throw new LocalizedError('TODO_BATCH_CREATE_FAILED', 'aiTodoFeedback.batchCreateFailed', {
       details: errors.join('; '),
     });
   }
-
-  const promoted = autoAdvanceNextTodo({ taskId, sessionId }, onAction);
-  const reported = promoted
-    ? createdTodos.map((todo) => (todo.id === promoted.id ? promoted : todo))
-    : createdTodos;
+  for (const todo of created) dispatchTodoCreated(todo, onAction);
+  dispatchTodoAdvanced(advanced, onAction);
 
   return buildBatchTodoResponse(
     translateText(AGENT_LOCALE, 'aiTodoFeedback.batchCreated', {
-      count: createdTodos.length,
-      failed: errors.length
-        ? translateText(AGENT_LOCALE, 'aiTodoFeedback.failedCount', { count: errors.length })
-        : '',
+      count: created.length,
+      failed: failedCountNote(errors),
     }),
-    reported,
+    reportedTodos(created, advanced),
     errors,
-    promoted,
+    advanced,
   );
 }
 
-const VALID_TODO_STATUSES: readonly TodoStatus[] = ['pending', 'working', 'done'];
+function createSingleTodo(
+  text: string,
+  taskId: string,
+  sessionId: string | undefined,
+  onAction: ((action: TodoAction) => void) | undefined,
+  todoLocale: AppLocale,
+): string {
+  const { created, failures, advanced } = createTodos([text], { taskId, sessionId }, todoLocale);
+  const todo = created[0];
+  if (!todo) throw todoFailureError(failures[0]!);
+  dispatchTodoCreated(todo, onAction);
+  dispatchTodoAdvanced(advanced, onAction);
+  const reported = reportedTodos([todo], advanced)[0]!;
+  return buildSingleTodoResponse(
+    'aiTodoFeedback.created',
+    { id: reported.id, text: reported.text, status: reported.status },
+    advanced,
+  );
+}
 
-function dispatchTodoUpdated(
-  previous: TodoItem | undefined,
-  updated: TodoItem,
+/** 上报一批修改与随后的自动推进 */
+function dispatchBatchChanges(
+  result: TodoBatchResult,
   onAction: ((action: UpdateTodoAction) => void) | undefined,
 ): void {
-  if (!onAction) return;
-  onAction({
-    type: 'update',
-    entity: 'todo',
-    data: updated,
-    ...(previous ? { previousData: previous } : {}),
-  });
-}
-
-/**
- * 自动推进：完成/删除/创建待办后，若作用域内没有进行中的待办，
- * 把下一个 pending 提升为 working，并派发 update action 让 UI / 操作流同步。
- */
-function autoAdvanceNextTodo(
-  scope: AdvanceScope | undefined,
-  onAction: ((action: UpdateTodoAction) => void) | undefined,
-): TodoItem | null {
-  if (!scope || (!scope.taskId && !scope.sessionId)) return null;
-  const promoted = TodoListService.ensureWorkingTodo(scope.taskId ?? '', scope.sessionId);
-  if (promoted) {
-    dispatchTodoUpdated({ ...promoted, status: 'pending' }, promoted, onAction);
+  for (const change of result.changes) {
+    dispatchTodoUpdated(change.previous, change.updated, onAction);
   }
-  return promoted;
-}
-
-/**
- * 单 todo 状态翻转工具（mark_todo_done / mark_todo_working / 等）共用的执行体：
- * 校验 id → 取前置快照 → 调 mutate → 派发 update action → 返回统一 JSON 响应。
- */
-function runTodoStatusTransition(
-  args: { id?: string; ids?: string[] },
-  mutate: (id: string) => TodoItem,
-  successMessage: string,
-  onAction: ((action: UpdateTodoAction) => void) | undefined,
-  ownershipScope: AdvanceScope | undefined,
-  autoAdvance: boolean,
-): string {
-  const targetIds = args.ids?.length ? args.ids : args.id ? [args.id] : [];
-  if (targetIds.length === 0) {
-    throw new LocalizedError('TODO_ARGUMENTS_REQUIRED', 'aiTodoFeedback.idOrIds', {});
-  }
-
-  const updatedTodos: TodoItem[] = [];
-  const errors: string[] = [];
-
-  for (const todoId of targetIds) {
-    if (!todoId) {
-      errors.push(translateText(AGENT_LOCALE, 'aiTodoFeedback.idRequired'));
-      continue;
-    }
-    try {
-      const previousTodo = assertTodoInScope(todoId, ownershipScope);
-      const updatedTodo = mutate(todoId);
-      dispatchTodoUpdated(previousTodo, updatedTodo, onAction);
-      updatedTodos.push(updatedTodo);
-    } catch (error) {
-      errors.push(
-        `${todoId}: ${localizedErrorMessage(error, AGENT_LOCALE, 'aiTodoFeedback.unknownError')}`,
-      );
-    }
-  }
-
-  if (updatedTodos.length === 0) {
-    throw new LocalizedError('TODO_TRANSITION_FAILED', 'aiTodoFeedback.transitionFailed', {
-      message: successMessage,
-      details: errors.join('; '),
-    });
-  }
-
-  const promoted = autoAdvance ? autoAdvanceNextTodo(ownershipScope, onAction) : null;
-
-  return buildBatchTodoResponse(
-    translateText(AGENT_LOCALE, 'aiTodoFeedback.statusCount', {
-      message: successMessage,
-      count: updatedTodos.length,
-      failed: errors.length
-        ? translateText(AGENT_LOCALE, 'aiTodoFeedback.failedCount', { count: errors.length })
-        : '',
-    }),
-    updatedTodos,
-    errors,
-    promoted,
-  );
+  dispatchTodoAdvanced(result.advanced, onAction);
 }
 
 /**
  * 生成 mark_todo_done / mark_todo_working 的 handler：
- * 两者只差一个 mutate 与提示文案，其余参数解析逻辑完全一致。
- * autoAdvance 仅对 mark_todo_done 开启：完成后自动把下一项 pending 标记为 working。
+ * 两者只差基底的翻转函数与提示文案，其余参数解析逻辑完全一致。
+ * 支持 id 单条或 ids 批量；完成后的自动推进由基底的 markTodosDone 负责。
  */
 function createTodoStatusHandler(
-  mutate: (id: string) => TodoItem,
+  transition: (ids: readonly string[], scope: TodoScope) => TodoBatchResult,
   successMessage: MessageKey,
-  autoAdvance = false,
 ) {
   return (
     args: Record<string, unknown>,
@@ -295,86 +280,81 @@ function createTodoStatusHandler(
     },
   ) => {
     const { id, ids } = args as { id?: string; ids?: string[] };
-    return runTodoStatusTransition(
-      { ...(id ? { id } : {}), ...(ids ? { ids } : {}) },
-      mutate,
-      translateText(AGENT_LOCALE, successMessage),
-      ctx.onAction,
-      { taskId: ctx.taskId, sessionId: ctx.sessionId },
-      autoAdvance,
+    const targetIds = ids?.length ? ids : id ? [id] : [];
+    if (targetIds.length === 0) {
+      throw new LocalizedError('TODO_ARGUMENTS_REQUIRED', 'aiTodoFeedback.idOrIds', {});
+    }
+    const message = translateText(AGENT_LOCALE, successMessage);
+    const result = transition(targetIds, { taskId: ctx.taskId, sessionId: ctx.sessionId });
+    const errors = result.failures.map((failure) =>
+      failure.reason === 'ID_REQUIRED'
+        ? translateText(AGENT_LOCALE, 'aiTodoFeedback.idRequired')
+        : `${('id' in failure ? failure.id : undefined) ?? ''}: ${failureDetail(failure)}`,
+    );
+    if (result.changes.length === 0) {
+      throw new LocalizedError('TODO_TRANSITION_FAILED', 'aiTodoFeedback.transitionFailed', {
+        message,
+        details: errors.join('; '),
+      });
+    }
+    dispatchBatchChanges(result, ctx.onAction);
+
+    return buildBatchTodoResponse(
+      translateText(AGENT_LOCALE, 'aiTodoFeedback.statusCount', {
+        message,
+        count: result.changes.length,
+        failed: failedCountNote(errors),
+      }),
+      result.changes.map((change) => change.updated),
+      errors,
+      result.advanced,
     );
   };
 }
 
-function updateSingleTodoItem(
-  item: { id: string; text?: string; status?: TodoStatus },
-  onAction: ((action: UpdateTodoAction) => void) | undefined,
-  ownershipScope: AdvanceScope | undefined,
-  errors: string[],
-): TodoItem | null {
-  if (!item.id) {
-    errors.push(translateText(AGENT_LOCALE, 'aiTodoFeedback.idRequired'));
-    return null;
-  }
-  if (item.status !== undefined && !VALID_TODO_STATUSES.includes(item.status)) {
-    errors.push(
-      translateText(AGENT_LOCALE, 'aiTodoFeedback.itemInvalidStatus', {
-        id: item.id,
-        status: item.status,
-        valid: VALID_TODO_STATUSES.join(', '),
-      }),
-    );
-    return null;
-  }
-  try {
-    const updates: { text?: string; status?: TodoStatus } = {};
-    if (item.text !== undefined) updates.text = item.text;
-    if (item.status !== undefined) updates.status = item.status;
-    const previousTodo = assertTodoInScope(item.id, ownershipScope);
-    const updatedTodo = TodoListService.updateTodo(item.id, updates);
-    dispatchTodoUpdated(previousTodo, updatedTodo, onAction);
-    return updatedTodo;
-  } catch (error) {
-    errors.push(
-      translateText(AGENT_LOCALE, 'aiTodoFeedback.updateItemFailed', {
-        id: item.id,
-        detail: localizedErrorMessage(error, AGENT_LOCALE, 'aiTodoFeedback.unknownError'),
-      }),
-    );
-    return null;
+/** 批量更新里一条失败的说明 */
+function describeUpdateFailure(failure: TodoFailure): string {
+  switch (failure.reason) {
+    case 'ID_REQUIRED':
+      return translateText(AGENT_LOCALE, 'aiTodoFeedback.idRequired');
+    case 'INVALID_STATUS':
+      return translateText(AGENT_LOCALE, 'aiTodoFeedback.itemInvalidStatus', {
+        id: failure.id,
+        status: failure.status,
+        valid: TODO_STATUSES.join(', '),
+      });
+    default:
+      return translateText(AGENT_LOCALE, 'aiTodoFeedback.updateItemFailed', {
+        id: ('id' in failure ? failure.id : undefined) ?? '',
+        detail: failureDetail(failure),
+      });
   }
 }
 
 function updateBatchTodos(
   items: Array<{ id: string; text?: string; status?: TodoStatus }>,
   onAction: ((action: UpdateTodoAction) => void) | undefined,
-  advanceScope: AdvanceScope | undefined,
+  scope: TodoScope,
 ): string {
-  const updatedTodos: TodoItem[] = [];
-  const errors: string[] = [];
-  for (const item of items) {
-    const updated = updateSingleTodoItem(item, onAction, advanceScope, errors);
-    if (updated) updatedTodos.push(updated);
-  }
-  if (updatedTodos.length === 0) {
+  const result = updateTodos(items, scope);
+  const errors = result.failures.map(describeUpdateFailure);
+  if (result.changes.length === 0) {
     throw new LocalizedError('TODO_BATCH_UPDATE_FAILED', 'aiTodoFeedback.batchUpdateFailed', {
       details: errors.join('; '),
     });
   }
-  const promoted = autoAdvanceNextTodo(advanceScope, onAction);
-  const reported = promoted
-    ? updatedTodos.map((todo) => (todo.id === promoted.id ? promoted : todo))
-    : updatedTodos;
+  dispatchBatchChanges(result, onAction);
   return buildBatchTodoResponse(
     translateText(AGENT_LOCALE, 'aiTodoFeedback.batchUpdated', {
-      count: updatedTodos.length,
-      failed: errors.length
-        ? translateText(AGENT_LOCALE, 'aiTodoFeedback.failedCount', { count: errors.length })
-        : '',
+      count: result.changes.length,
+      failed: failedCountNote(errors),
     }),
-    reported,
+    reportedTodos(
+      result.changes.map((change) => change.updated),
+      result.advanced,
+    ),
     errors,
-    promoted,
+    result.advanced,
   );
 }
 
@@ -383,52 +363,18 @@ function updateOneTodo(
   text: string | undefined,
   status: TodoStatus | undefined,
   onAction: ((action: UpdateTodoAction) => void) | undefined,
-  advanceScope: AdvanceScope | undefined,
+  scope: TodoScope,
 ): string {
-  const updates: { text?: string; status?: TodoStatus } = {};
-  if (text !== undefined) updates.text = text;
-  if (status !== undefined) updates.status = status;
-  const previousTodo = assertTodoInScope(id, advanceScope);
-  const updatedTodo = TodoListService.updateTodo(id, updates);
-  dispatchTodoUpdated(previousTodo, updatedTodo, onAction);
-  const promoted = autoAdvanceNextTodo(advanceScope, onAction);
-  const reported = promoted && promoted.id === updatedTodo.id ? promoted : updatedTodo;
-  return JSON.stringify({
-    success: true,
-    message: promoted
-      ? translateText(AGENT_LOCALE, 'aiTodoFeedback.advanced', {
-          message: translateText(AGENT_LOCALE, 'aiTodoFeedback.updated'),
-        })
-      : translateText(AGENT_LOCALE, 'aiTodoFeedback.updated'),
-    todo: { id: reported.id, text: reported.text, status: reported.status },
-    ...autoAdvancedField(promoted),
-  });
-}
-
-function createSingleTodo(
-  text: string,
-  taskId: string,
-  sessionId: string | undefined,
-  onAction: ((action: TodoAction) => void) | undefined,
-  todoLocale: AppLocale,
-): string {
-  if (!text || !text.trim()) {
-    throw new LocalizedError('TODO_CONTENT_REQUIRED', 'aiTodoFeedback.contentRequired', {});
-  }
-  const todo = TodoListService.createTodo(text, taskId, sessionId, { uiLocale: todoLocale });
-  dispatchTodoCreated(todo, onAction);
-  const promoted = autoAdvanceNextTodo({ taskId, sessionId }, onAction);
-  const reported = promoted && promoted.id === todo.id ? promoted : todo;
-  return JSON.stringify({
-    success: true,
-    message: promoted
-      ? translateText(AGENT_LOCALE, 'aiTodoFeedback.advanced', {
-          message: translateText(AGENT_LOCALE, 'aiTodoFeedback.created'),
-        })
-      : translateText(AGENT_LOCALE, 'aiTodoFeedback.created'),
-    todo: { id: reported.id, text: reported.text, status: reported.status },
-    ...autoAdvancedField(promoted),
-  });
+  const result = updateTodo(id, { text, status }, scope);
+  if (!result.ok) throw todoFailureError(result.failure);
+  dispatchTodoUpdated(result.previous, result.updated, onAction);
+  dispatchTodoAdvanced(result.advanced, onAction);
+  const reported = reportedTodos([result.updated], result.advanced)[0]!;
+  return buildSingleTodoResponse(
+    'aiTodoFeedback.updated',
+    { id: reported.id, text: reported.text, status: reported.status },
+    result.advanced,
+  );
 }
 
 export const todoListTools: ToolDefinition[] = [
@@ -524,7 +470,7 @@ export const todoListTools: ToolDefinition[] = [
         status?: TodoStatus;
         items?: Array<{ id: string; text?: string; status?: TodoStatus }>;
       };
-      const advanceScope: AdvanceScope = { taskId, sessionId };
+      const advanceScope: TodoScope = { taskId, sessionId };
       if (items && Array.isArray(items) && items.length > 0) {
         return updateBatchTodos(items, onAction as never, advanceScope);
       }
@@ -536,18 +482,11 @@ export const todoListTools: ToolDefinition[] = [
   },
   {
     definition: toolDefinition('mark_todo_done', TODO_STATUS_PARAMETERS),
-    handler: createTodoStatusHandler(
-      (todoId) => TodoListService.markTodoAsDone(todoId),
-      'aiTodoFeedback.done',
-      true,
-    ),
+    handler: createTodoStatusHandler(markTodosDone, 'aiTodoFeedback.done'),
   },
   {
     definition: toolDefinition('mark_todo_working', TODO_STATUS_PARAMETERS),
-    handler: createTodoStatusHandler(
-      (todoId) => TodoListService.markTodoAsWorking(todoId),
-      'aiTodoFeedback.working',
-    ),
+    handler: createTodoStatusHandler(markTodosWorking, 'aiTodoFeedback.working'),
   },
   {
     definition: toolDefinition('delete_todo', TODO_BY_ID_PARAMETERS),
@@ -559,9 +498,9 @@ export const todoListTools: ToolDefinition[] = [
         throw new LocalizedError('TODO_ID_REQUIRED', 'aiTodoFeedback.idRequired', {});
       }
 
-      const todo = assertTodoInScope(id, { taskId, sessionId });
-
-      TodoListService.deleteTodo(id);
+      const result = deleteTodo(id, { taskId, sessionId });
+      if (!result.ok) throw todoFailureError(result.failure);
+      const todo = result.deleted;
 
       // 通过 onAction 回调传递操作信息（不需要 toast）
       if (onAction) {
@@ -571,22 +510,13 @@ export const todoListTools: ToolDefinition[] = [
           data: todo,
         });
       }
+      dispatchTodoAdvanced(result.advanced, onAction as never);
 
-      const promoted = autoAdvanceNextTodo({ taskId, sessionId }, onAction as never);
-
-      return JSON.stringify({
-        success: true,
-        message: promoted
-          ? translateText(AGENT_LOCALE, 'aiTodoFeedback.advanced', {
-              message: translateText(AGENT_LOCALE, 'aiTodoFeedback.deleted'),
-            })
-          : translateText(AGENT_LOCALE, 'aiTodoFeedback.deleted'),
-        todo: {
-          id: todo.id,
-          text: todo.text,
-        },
-        ...autoAdvancedField(promoted),
-      });
+      return buildSingleTodoResponse(
+        'aiTodoFeedback.deleted',
+        { id: todo.id, text: todo.text },
+        result.advanced,
+      );
     },
   },
   {
@@ -611,20 +541,7 @@ export const todoListTools: ToolDefinition[] = [
 
       // taskId 和 sessionId 由服务层自动提供
       // 对于助手聊天，优先使用 sessionId 过滤待办事项；否则使用 taskId
-      let todos: TodoItem[];
-      const taskTodos = sessionId
-        ? TodoListService.getTodosBySessionId(sessionId)
-        : TodoListService.getTodosByTaskId(taskId);
-      switch (filter) {
-        case 'active':
-          todos = taskTodos.filter((todo) => todo.status !== 'done');
-          break;
-        case 'completed':
-          todos = taskTodos.filter((todo) => todo.status === 'done');
-          break;
-        default:
-          todos = taskTodos;
-      }
+      const todos = listTodos({ taskId, sessionId }, filter);
 
       return JSON.stringify({
         success: true,

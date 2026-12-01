@@ -1,15 +1,14 @@
-import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
-import { describeTool } from 'src/services/agent-base/tool-descriptions';
+import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
+import { askUserQuestion, askUserQuestions } from 'src/services/agent-base/user-questions';
 import { parseToolArgs, type ActionInfo, type ToolDefinition, type ToolContext } from './types';
-import type {
-  AskUserBatchPayload,
-  AskUserBatchResult,
-  AskUserPayload,
-  AskUserResult,
-} from 'src/stores/ask-user';
-import { GlobalConfig } from 'src/services/global-config-cache';
+import type { AskUserBatchPayload, AskUserPayload, AskUserResult } from 'src/stores/ask-user';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import { localizedErrorMessage, localizedErrorCode } from 'src/utils/localized-error';
+
+/**
+ * 追问工具。是否跳过追问、把问题交给界面并等待回答都在基底（agent-base/user-questions）；
+ * 这里只整理问题、上报操作并把结果写成工具 JSON。
+ */
 
 type AskUserOnAction = ToolContext['onAction'];
 
@@ -90,20 +89,14 @@ function buildAskUserPayload(question: string, parsedArgs: AskUserPayload): AskU
   };
 }
 
-function resolveAskUserBridge(): ((p: AskUserPayload) => Promise<AskUserResult>) | undefined {
-  if (typeof window === 'undefined') return undefined;
-  return (window as unknown as { __lunaAskUser?: (p: AskUserPayload) => Promise<AskUserResult> })
-    .__lunaAskUser;
-}
-
-async function invokeAskUserBridge(
+/** 用户回答或取消之后：上报操作并写成工具 JSON */
+function presentAskUserResult(
   question: string,
   payload: AskUserPayload,
-  askFn: (p: AskUserPayload) => Promise<AskUserResult>,
+  result: AskUserResult,
   onAction: AskUserOnAction,
-): Promise<string> {
+): string {
   try {
-    const result = await askFn(payload);
     onAction?.({
       type: 'ask',
       entity: 'user',
@@ -191,20 +184,22 @@ export const askUserTools: ToolDefinition[] = [
       }
 
       const bookId = typeof context?.bookId === 'string' ? context.bookId : undefined;
-      if (bookId && (await GlobalConfig.isSkipAskUserEnabledForBook(bookId))) {
-        return handleAskUserSkipped(question, parsedArgs, onAction);
-      }
-
       const payload = buildAskUserPayload(question, parsedArgs);
-      const askFn = resolveAskUserBridge();
-      if (!askFn) {
-        return JSON.stringify({
-          success: false,
-          error_code: 'ASK_UI_UNAVAILABLE',
-          error: translateText(AGENT_LOCALE, 'aiEntityFeedback.askUnavailable'),
-        });
+      const outcome = await askUserQuestion(bookId, payload);
+      switch (outcome.status) {
+        case 'skipped':
+          return handleAskUserSkipped(question, parsedArgs, onAction);
+        case 'unavailable':
+          return JSON.stringify({
+            success: false,
+            error_code: 'ASK_UI_UNAVAILABLE',
+            error: translateText(AGENT_LOCALE, 'aiEntityFeedback.askUnavailable'),
+          });
+        case 'failed':
+          return JSON.stringify(buildAskUserErrorJson(question, outcome.error));
+        case 'answered':
+          return presentAskUserResult(question, payload, outcome.result, onAction);
       }
-      return invokeAskUserBridge(question, payload, askFn, onAction);
     },
   },
   {
@@ -244,9 +239,21 @@ export const askUserTools: ToolDefinition[] = [
         });
       }
 
-      // 书籍级配置：若开启“跳过 AI 追问”，则直接返回 cancelled（不弹 UI）
+      const batchErrorJson = (error: unknown) =>
+        JSON.stringify({
+          success: false,
+          error_code: localizedErrorCode(error),
+          error: localizedErrorMessage(error, AGENT_LOCALE, 'aiEntityFeedback.askFailed'),
+        });
+
       const bookId = typeof context?.bookId === 'string' ? context.bookId : undefined;
-      if (bookId && (await GlobalConfig.isSkipAskUserEnabledForBook(bookId))) {
+      const payload: AskUserBatchPayload = {
+        questions,
+      };
+      const outcome = await askUserQuestions(bookId, payload);
+
+      // 书籍级配置：若开启“跳过 AI 追问”，则直接返回 cancelled（不弹 UI）
+      if (outcome.status === 'skipped') {
         if (onAction) {
           onAction({
             type: 'ask',
@@ -267,29 +274,17 @@ export const askUserTools: ToolDefinition[] = [
         });
       }
 
-      const payload: AskUserBatchPayload = {
-        questions,
-      };
-
-      const askBatchFn =
-        typeof window !== 'undefined'
-          ? (
-              window as unknown as {
-                __lunaAskUserBatch?: (p: AskUserBatchPayload) => Promise<AskUserBatchResult>;
-              }
-            ).__lunaAskUserBatch
-          : undefined;
-
-      if (!askBatchFn) {
+      if (outcome.status === 'unavailable') {
         return JSON.stringify({
           success: false,
           error_code: 'ASK_UI_UNAVAILABLE',
           error: translateText(AGENT_LOCALE, 'aiEntityFeedback.askBatchUnavailable'),
         });
       }
+      if (outcome.status === 'failed') return batchErrorJson(outcome.error);
 
       try {
-        const result = await askBatchFn(payload);
+        const { result } = outcome;
 
         if (onAction) {
           onAction({
@@ -317,12 +312,7 @@ export const askUserTools: ToolDefinition[] = [
           answers: result.answers,
         });
       } catch (error) {
-        const msg = localizedErrorMessage(error, AGENT_LOCALE, 'aiEntityFeedback.askFailed');
-        return JSON.stringify({
-          success: false,
-          error_code: localizedErrorCode(error),
-          error: msg,
-        });
+        return batchErrorJson(error);
       }
     },
   },
