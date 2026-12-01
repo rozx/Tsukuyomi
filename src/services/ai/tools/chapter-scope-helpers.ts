@@ -1,5 +1,5 @@
 import { LocalizedError } from 'src/utils/localized-error';
-import { useBooksStore } from 'src/stores/books';
+import { getLibraryBook } from 'src/services/agent-base/book-access';
 import type { Novel } from 'src/models/novel';
 
 /**
@@ -18,14 +18,13 @@ export function requireValidKeywords(raw: unknown): string[] {
 }
 
 /**
- * 通过 Pinia books store 同步读取书籍，未找到抛错
+ * 同步读取书库（界面正在用的那份）里的书，未找到抛错
  *
- * 注意：使用同步的 `useBooksStore().getBookById`，与 `book-tools.ts` 中基于
- * `BookService.getBookById` 的异步版本不通用。仅用于工具已在 store 初始化后的场景。
+ * 注意：读的是基底 `getLibraryBook` 给出的书库状态，与 `book-tools.ts` 中从存储异步读取的
+ * 版本不通用。仅用于工具已在书库加载后的场景。
  */
 export function resolveBookSync(bookId: string): Novel {
-  const booksStore = useBooksStore();
-  const book = booksStore.getBookById(bookId);
+  const book = getLibraryBook(bookId);
   if (!book) {
     throw new LocalizedError('BOOK_NOT_FOUND', 'aiEntityFeedback.bookMissing', { id: bookId });
   }

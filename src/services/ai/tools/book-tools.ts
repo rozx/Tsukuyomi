@@ -13,33 +13,32 @@ import {
   type BookInfoPlan,
   type BookInfoSnapshot,
 } from 'src/services/agent-base/book-info';
-import { countChapterProgress } from 'src/services/agent-base/chapter-progress';
+import { getLibraryBook, loadStoredBook } from 'src/services/agent-base/book-access';
+import {
+  countLoadedChapterStats,
+  findAdjacentChapter,
+  listBookChapters,
+  moveChapters,
+  moveChaptersParameters,
+  pickVolumes,
+  readChapterPage,
+  readMoveChaptersRequest,
+  type ChapterPage,
+  type ChapterStats,
+} from 'src/services/agent-base/chapters';
 import {
   checkChapterSearchAvailability,
   queryRelevantChapters,
 } from 'src/services/agent-base/chapter-search';
 import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import { describeTool } from 'src/services/agent-base/tool-descriptions';
-import { BookService } from 'src/services/book-service';
-import { ChapterContentService } from 'src/services/chapter-content-service';
-import { ChapterService } from 'src/services/chapter-service';
-import { useBooksStore } from 'src/stores/books';
 import { getLanguageTranslation } from 'src/services/localization/selection';
 import { titleOriginal } from 'src/services/localization/title-edit';
-import { getChapterDisplayTitle } from 'src/utils/novel-utils';
+import { findChapterById, getChapterDisplayTitle } from 'src/utils/novel-utils';
 import { parseToolArgs, type ToolDefinition, type ToolContext } from './types';
-import type { Chapter, Novel, Volume } from 'src/models/novel';
+import type { Chapter, Novel, Paragraph, Volume } from 'src/models/novel';
 import { searchRelatedMemoriesHybrid } from './memory-helper';
-import {
-  moveChapters,
-  moveChaptersParameters,
-  readMoveChaptersRequest,
-  type MoveChaptersFailure,
-} from 'src/services/library-structure/move-chapters';
-
-/**
- * 统一的 JSON 错误响应构造器
- */
+import type { MoveChaptersFailure } from 'src/services/library-structure/move-chapters';
 
 /**
  * 统一的 bookId 校验 + 加载：若缺失返回 error JSON，否则返回 book。
@@ -54,7 +53,7 @@ async function resolveBookByIdOrError(
       json: toolErrorJson('BOOK_ID_REQUIRED', 'aiEntityFeedback.bookRequired'),
     };
   }
-  const book = await BookService.getBookById(bookId);
+  const book = await loadStoredBook(bookId);
   if (!book) {
     return {
       kind: 'error',
@@ -64,41 +63,6 @@ async function resolveBookByIdOrError(
     };
   }
   return { kind: 'ok', bookId, book };
-}
-
-/**
- * 处理 chapter.content 的懒加载：从 IndexedDB 按需读取并回填
- */
-async function ensureChapterContentLoaded(chapter: Chapter): Promise<void> {
-  if (chapter.content !== undefined) return;
-  const content = await ChapterContentService.loadChapterContent(chapter.id);
-  chapter.content = content || [];
-  chapter.contentLoaded = true;
-}
-
-/**
- * 章节的段落数与翻译进度。paragraphCount 是全部段落数（含空段落），offset / limit 分页按它算；
- * translatableCount 与 translatedCount 取自基底的进度定义（空段落不计，目标语言下选用的
- * 译文非空才算已译），与外部 Agent 的工具看到的数字一致。
- */
-interface ChapterTranslationStats {
-  paragraphCount: number;
-  translatableCount: number;
-  translatedCount: number;
-}
-
-/** 统计一章已加载的正文；正文没有加载时都是 0 */
-function countChapterTranslationStats(
-  chapter: Chapter,
-  language: AppLocale,
-): ChapterTranslationStats {
-  const content = chapter.content || [];
-  const progress = countChapterProgress(content, language);
-  return {
-    paragraphCount: content.length,
-    translatableCount: progress.total,
-    translatedCount: progress.translated,
-  };
 }
 
 /** 标题在工具响应里的常用写法；原文与译文取自基底的 formatTitle */
@@ -316,55 +280,47 @@ function flattenBookChaptersForList(
   book: Novel,
   language: AppLocale,
 ): Array<{ id: string; title_original: string; title_translation: string }> {
-  return (book.volumes ?? []).flatMap((volume) =>
-    (volume?.chapters ?? [])
-      .filter(Boolean)
-      .map((chapter) => ({ id: chapter.id, ...formatTitleFields(chapter.title, language) })),
-  );
+  return listBookChapters(book).map((chapter) => ({
+    id: chapter.id,
+    ...formatTitleFields(chapter.title, language),
+  }));
 }
 
-/**
- * 对章节段落做分页切片，返回切片后的段落数据与分页元信息
- */
-function paginateChapterParagraphs(
-  chapter: Chapter,
-  offset: number,
-  limit: number,
-  paragraphCount: number,
-  language: AppLocale = 'zh-CN',
+/** 段落在分页响应里的写法：原文、目标语言下选用的译文、该语言的版本数 */
+function presentPageParagraph(
+  para: Paragraph,
+  language: AppLocale,
 ): {
-  paragraphs: Array<{
-    id: string;
-    text: string;
-    translation: string;
-    hasTranslation: boolean;
-    translationCount: number;
-  }>;
-  chapterContent: string;
-  effectiveOffset: number;
-  effectiveEnd: number;
-  hasMore: boolean;
+  id: string;
+  text: string;
+  translation: string;
+  hasTranslation: boolean;
+  translationCount: number;
 } {
-  const effectiveOffset = Math.min(offset, paragraphCount);
-  const effectiveEnd = Math.min(effectiveOffset + limit, paragraphCount);
-  const slicedParagraphs = chapter.content?.slice(effectiveOffset, effectiveEnd) || [];
-  const paragraphs = slicedParagraphs.map((para) => {
-    const selectedTranslation = getLanguageTranslation(para, language);
-    return {
-      id: para.id,
-      text: para.text,
-      translation: selectedTranslation?.translation || '',
-      hasTranslation: !!selectedTranslation,
-      translationCount:
-        para.translations?.filter((value) => (value.language ?? 'zh-CN') === language).length || 0,
-    };
-  });
+  const selectedTranslation = getLanguageTranslation(para, language);
   return {
-    paragraphs,
-    chapterContent: slicedParagraphs.map((p) => p.text).join('\n'),
-    effectiveOffset,
-    effectiveEnd,
-    hasMore: effectiveEnd < paragraphCount,
+    id: para.id,
+    text: para.text,
+    translation: selectedTranslation?.translation || '',
+    hasTranslation: !!selectedTranslation,
+    translationCount:
+      para.translations?.filter((value) => (value.language ?? 'zh-CN') === language).length || 0,
+  };
+}
+
+/** 一页正文的原文，按行拼接 */
+function joinPageText(page: ChapterPage): string {
+  return page.paragraphs.map((p) => p.text).join('\n');
+}
+
+/** 分页元信息在响应里的写法 */
+function presentPagination(page: ChapterPage, limit: number) {
+  return {
+    offset: page.offset,
+    limit,
+    returned: page.paragraphs.length,
+    hasMore: page.hasMore,
+    nextOffset: page.hasMore ? page.end : null,
   };
 }
 
@@ -422,15 +378,6 @@ function buildAdjacentChapterTool(spec: {
 }
 
 /**
- * 按方向取相邻章节（前一章 / 后一章），统一 ChapterService 调用
- */
-function getAdjacentChapter(book: Novel, chapterId: string, direction: 'previous' | 'next') {
-  return direction === 'previous'
-    ? ChapterService.getPreviousChapter(book, chapterId)
-    : ChapterService.getNextChapter(book, chapterId);
-}
-
-/**
  * 发送相邻章节工具的读取操作回调（onAction 为空时跳过）
  */
 function emitAdjacentReadAction(
@@ -483,14 +430,14 @@ async function handleAdjacentChapterTool(
   const { limit, offset } = resolveChapterPaging(parsedArgs);
 
   try {
-    const book = await BookService.getBookById(bookId);
+    const book = await loadStoredBook(bookId);
     if (!book) {
       return toolErrorJson('BOOK_NOT_FOUND', 'aiEntityFeedback.bookMissing', {
         id: bookId,
       });
     }
 
-    const adjacentInfo = getAdjacentChapter(book, chapter_id, config.direction);
+    const adjacentInfo = findAdjacentChapter(book, chapter_id, config.direction);
     if (!adjacentInfo) {
       return toolErrorJson('ADJACENT_CHAPTER_NOT_FOUND', config.notFoundError);
     }
@@ -500,21 +447,12 @@ async function handleAdjacentChapterTool(
 
     emitAdjacentReadAction(onAction, chapter.id, chapterTitle, config.toolName);
 
-    // 如果章节内容未加载，从 IndexedDB 加载（summary_only 模式跳过 content 读取）
-    // 分页：与 get_chapter_info 一致，按 offset/limit 切片，防止超长章节塞爆工具结果
-    let page: ReturnType<typeof paginateChapterParagraphs> | undefined;
-    if (!summary_only) {
-      await ensureChapterContentLoaded(chapter);
-      page = paginateChapterParagraphs(
-        chapter,
-        offset,
-        limit,
-        chapter.content?.length || 0,
-        language,
-      );
-    }
-
-    const stats = countChapterTranslationStats(chapter, language);
+    // summary_only 模式不读正文，统计只看已在内存里的正文；否则与 get_chapter_info 一致，
+    // 按 offset/limit 读一页（基底的 readChapterPage），防止超长章节塞爆工具结果
+    const page = summary_only
+      ? undefined
+      : await readChapterPage(chapter, language, { offset, limit });
+    const stats = page?.stats ?? countLoadedChapterStats(chapter, language);
     const relatedMemories = await fetchChapterRelatedMemories(
       bookId,
       chapter,
@@ -549,9 +487,9 @@ function buildAdjacentChapterResponse(
   params: {
     chapter: Chapter;
     volume: VolumeLike | null | undefined;
-    page: ReturnType<typeof paginateChapterParagraphs> | undefined;
+    page: ChapterPage | undefined;
     limit: number;
-    stats: ChapterTranslationStats;
+    stats: ChapterStats;
     relatedMemories: Array<{ id: string; summary: string }>;
     includeMemory: boolean;
   },
@@ -563,19 +501,9 @@ function buildAdjacentChapterResponse(
       id: params.chapter.id,
       title: getChapterDisplayTitle(params.chapter, undefined, language),
       ...formatTitleFields(params.chapter.title, language),
-      content: params.page?.chapterContent ?? '',
+      content: params.page ? joinPageText(params.page) : '',
       ...params.stats,
-      ...(params.page
-        ? {
-            pagination: {
-              offset: params.page.effectiveOffset,
-              limit: params.limit,
-              returned: params.page.paragraphs.length,
-              hasMore: params.page.hasMore,
-              nextOffset: params.page.hasMore ? params.page.effectiveEnd : null,
-            },
-          }
-        : {}),
+      ...(params.page ? { pagination: presentPagination(params.page, params.limit) } : {}),
       volume: formatVolumeResponse(params.volume ?? null, language),
     },
     ...(params.includeMemory && params.relatedMemories.length > 0
@@ -635,12 +563,8 @@ function buildListChaptersByVolumeResponse(
     chapters: Array<{ id: string; title_original: string; title_translation: string }>;
     chapterCount: number;
   }> = [];
-  if (book.volumes) {
-    for (const volume of book.volumes) {
-      if (volume_ids.includes(volume.id)) {
-        volumes.push(summarizeVolumeForChapterList(volume, language));
-      }
-    }
+  for (const volume of pickVolumes(book, volume_ids)) {
+    volumes.push(summarizeVolumeForChapterList(volume, language));
   }
   return {
     success: true,
@@ -670,8 +594,7 @@ function buildGetChapterInfoResponse(
   params: {
     chapter: Chapter;
     chapterTitle: string;
-    page: ReturnType<typeof paginateChapterParagraphs>;
-    stats: ChapterTranslationStats;
+    page: ChapterPage;
     limit: number;
     volume: VolumeLike | null | undefined;
     relatedMemories: Array<{ id: string; summary: string }>;
@@ -679,24 +602,17 @@ function buildGetChapterInfoResponse(
   },
   language: AppLocale = 'zh-CN',
 ): Record<string, unknown> {
-  const { chapter, chapterTitle, page, stats, limit, volume, relatedMemories, includeMemory } =
-    params;
+  const { chapter, chapterTitle, page, limit, volume, relatedMemories, includeMemory } = params;
   return {
     success: true,
     chapter: {
       id: chapter.id,
       title: chapterTitle,
       ...formatTitleFields(chapter.title, language),
-      content: page.chapterContent,
-      ...stats,
-      paragraphs: page.paragraphs,
-      pagination: {
-        offset: page.effectiveOffset,
-        limit,
-        returned: page.paragraphs.length,
-        hasMore: page.hasMore,
-        nextOffset: page.hasMore ? page.effectiveEnd : null,
-      },
+      content: joinPageText(page),
+      ...page.stats,
+      paragraphs: page.paragraphs.map((para) => presentPageParagraph(para, language)),
+      pagination: presentPagination(page, limit),
       volume: formatVolumeResponse(volume ?? null, language),
     },
     ...(includeMemory && relatedMemories.length > 0 ? { related_memories: relatedMemories } : {}),
@@ -1028,7 +944,7 @@ export const bookTools: ToolDefinition[] = [
 
       try {
         // 查找章节及其所属卷
-        const located = ChapterService.findChapterById(book, chapter_id);
+        const located = findChapterById(book, chapter_id);
         if (!located) {
           return toolErrorJson('CHAPTER_NOT_FOUND', 'aiEntityFeedback.chapterMissing', {
             id: chapter_id,
@@ -1036,8 +952,9 @@ export const bookTools: ToolDefinition[] = [
         }
         const { chapter, volume } = located;
 
-        // 如果章节内容未加载，从 IndexedDB 加载
-        await ensureChapterContentLoaded(chapter);
+        // 分页：按 offset/limit 读一页（正文不在内存里时由基底从存储读取），
+        // 避免一次性返回整章把 context 塞满
+        const page = await readChapterPage(chapter, language, { offset, limit });
 
         const chapterTitle = getChapterDisplayTitle(chapter, undefined, language);
 
@@ -1053,16 +970,6 @@ export const bookTools: ToolDefinition[] = [
             },
           });
         }
-        const stats = countChapterTranslationStats(chapter, language);
-
-        // 分页：根据 offset/limit 切片段落，避免一次性返回整章把 context 塞满
-        const page = paginateChapterParagraphs(
-          chapter,
-          offset,
-          limit,
-          stats.paragraphCount,
-          language,
-        );
 
         // 搜索相关记忆（使用章节标题作为关键词）
         const relatedMemories = await fetchChapterRelatedMemories(
@@ -1078,7 +985,6 @@ export const bookTools: ToolDefinition[] = [
               chapter,
               chapterTitle,
               page,
-              stats,
               limit,
               volume,
               relatedMemories,
@@ -1142,8 +1048,7 @@ export const bookTools: ToolDefinition[] = [
       }
 
       try {
-        const booksStore = useBooksStore();
-        const book = booksStore.getBookById(bookId);
+        const book = getLibraryBook(bookId);
         if (!book) {
           return toolErrorJson('BOOK_NOT_FOUND', 'aiEntityFeedback.bookMissing', {
             id: bookId,
@@ -1151,7 +1056,7 @@ export const bookTools: ToolDefinition[] = [
         }
 
         // 查找章节
-        const chapterInfo = ChapterService.findChapterById(book, chapter_id);
+        const chapterInfo = findChapterById(book, chapter_id);
         if (!chapterInfo) {
           return toolErrorJson('CHAPTER_NOT_FOUND', 'aiEntityFeedback.chapterMissing', {
             id: chapter_id,
@@ -1214,7 +1119,7 @@ export const bookTools: ToolDefinition[] = [
     },
   },
   {
-    // 移动逻辑与外部 Agent 的同名工具共用 library-structure/move-chapters
+    // 移动逻辑在基底（agent-base/chapters），参数定义与读法和外部 Agent 的同名工具共用
     definition: toolDefinition('move_chapters', {
       type: 'object',
       properties: moveChaptersParameters((name) =>
@@ -1228,12 +1133,12 @@ export const bookTools: ToolDefinition[] = [
         const result = await moveChapters(bookId, readMoveChaptersRequest(parseToolArgs(args)));
         if (!result.ok) return moveChaptersErrorJson(result);
 
-        const book = useBooksStore().getBookById(bookId);
+        const { book } = result;
         const displayBook = book
           ? { ...book, targetLanguage: languages?.targetLanguage ?? 'zh-CN' }
           : undefined;
         const titleOf = (chapterId: string): string => {
-          const found = book ? ChapterService.findChapterById(book, chapterId) : null;
+          const found = book ? findChapterById(book, chapterId) : null;
           return found ? getChapterDisplayTitle(found.chapter, displayBook) : chapterId;
         };
         const first = result.moved[0];
