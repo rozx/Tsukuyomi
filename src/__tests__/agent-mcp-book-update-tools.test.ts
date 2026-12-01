@@ -176,9 +176,22 @@ describe('AgentMcp book update tools', () => {
       in_progress_chapter_count: 1,
       untranslated_chapter_count: 1,
       first_untranslated_chapter: { chapter_id: 'c2', volume_id: 'v1', title_original: 'c2话' },
+      trailing_unfinished_count: 2,
       latest_chapters: [
-        { chapter_id: 'c2', title_original: 'c2话', paragraph_count: 2, translated_count: 1 },
-        { chapter_id: 'c3', title_original: 'c3话', paragraph_count: 2, translated_count: 0 },
+        {
+          chapter_id: 'c2',
+          title_original: 'c2话',
+          created_at: now.toISOString(),
+          paragraph_count: 2,
+          translated_count: 1,
+        },
+        {
+          chapter_id: 'c3',
+          title_original: 'c3话',
+          created_at: now.toISOString(),
+          paragraph_count: 2,
+          translated_count: 0,
+        },
       ],
     });
   });

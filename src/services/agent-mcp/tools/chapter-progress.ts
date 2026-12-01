@@ -91,8 +91,30 @@ export function summarizeVolumeProgress(volume: Volume, stats: ChapterStats) {
 const LATEST_CHAPTER_COUNT = 2;
 
 /**
- * 整本书的翻译进度，附带最新几章的已译段落数：检查来源站点更新时一并给出，
+ * 章节加入书库的时间（ISO 8601）：从站点导入的章节是站点上的发布日期，没有时是导入的时间。
+ * 时间无效（旧数据）时返回 undefined。
+ */
+export function formatChapterCreatedAt(chapter: Chapter): string | undefined {
+  const time = new Date(chapter.createdAt);
+  return Number.isFinite(time.getTime()) ? time.toISOString() : undefined;
+}
+
+/** 末尾连着有多少章（有正文的）还没译完：追更时新增的章节通常都在这里 */
+function countTrailingUnfinished(refs: readonly ChapterRef[], stats: ChapterStats): number {
+  let count = 0;
+  for (let i = refs.length - 1; i >= 0; i--) {
+    const stat = stats.get(refs[i]!.chapter.id);
+    if (!stat || stat.paragraph_count === 0) continue;
+    if (!isUnfinishedChapter(stat)) break;
+    count += 1;
+  }
+  return count;
+}
+
+/**
+ * 整本书的翻译进度，附带最新几章的已译段落数与加入时间：检查来源站点更新时一并给出，
  * 手动导入后还没译的章节不会因为站点上没有新章节而被漏掉。
+ * trailing_unfinished_count 直接回答「末尾新增了几章还没译」，不用再对着最新两章去推断。
  */
 export async function summarizeBookProgress(book: Novel, language: AppLocale) {
   const refs = chapterRefs(book.volumes ?? []);
@@ -113,10 +135,15 @@ export async function summarizeBookProgress(book: Novel, language: AppLocale) {
           title_original: titleOriginal(first.chapter.title),
         }
       : null,
-    latest_chapters: latest.map((ref) => ({
-      chapter_id: ref.chapter.id,
-      title_original: titleOriginal(ref.chapter.title),
-      ...stats.get(ref.chapter.id)!,
-    })),
+    trailing_unfinished_count: countTrailingUnfinished(refs, stats),
+    latest_chapters: latest.map((ref) => {
+      const createdAt = formatChapterCreatedAt(ref.chapter);
+      return {
+        chapter_id: ref.chapter.id,
+        title_original: titleOriginal(ref.chapter.title),
+        ...(createdAt ? { created_at: createdAt } : {}),
+        ...stats.get(ref.chapter.id)!,
+      };
+    }),
   };
 }

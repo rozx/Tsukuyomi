@@ -90,9 +90,9 @@ export default {
       overviewHelp:
         'When the user asks how to use Tsukuyomi or where a feature is, find the relevant guide with search_help_docs, read it in full with get_help_doc, then answer. Do not answer from memory.',
       overviewWorkflows:
-        'The full procedure for each kind of task is written under "Workflows" below; there is nothing else to read. The MCP prompts translate-chapter, polish-chapter and import-and-translate (prompts/get) contain the same steps and exist so the user can start a task directly.',
+        'Everyday tasks are described in full under "Workflows" below; rarely used ones are only listed by name, read their steps with get_workflow_guide when needed. The MCP prompts translate-chapter, polish-chapter and import-and-translate (prompts/get) contain the same steps and exist so the user can start a task directly.',
       overviewWorkflowsWeb:
-        'Each kind of task is described under "Workflows" below; nothing else needs reading. get_workflow_guide returns the same steps and is only needed when this guide is out of date.',
+        'Everyday tasks are described in full under "Workflows" below; rarely used ones are only listed by name, read their steps with get_workflow_guide when needed.',
       ruleIds:
         'Submit strictly one translation per returned paragraph ID; do not merge, split or skip paragraphs.',
       ruleNoRepeat:
@@ -123,11 +123,15 @@ export default {
       toolListJoin: ', ',
       workflowsTitle: 'Workflows',
       workflowsNote: 'These are the steps for each kind of task; follow them as written.',
+      workflowsOnDemandTitle: 'Other workflows (read on demand)',
+      workflowsOnDemandNote:
+        'These tasks come up rarely, so their steps are not written here. When one does, first call get_workflow_guide (workflow is the name in parentheses) and follow the steps it returns: {list}.',
+      workflowOnDemandItem: '{title} (`{id}`)',
       wfTranslateTitle: 'Translate a chapter',
       wfTranslate1:
         'Call get_translation_chunk with the chapter_id and mode set to "untranslated". Translate and submit each chunk in one go (at most 60 paragraphs and about 9000 bytes; adjust with max_paragraphs, max_response_bytes). For later chunks of the same chapter, and the first chunk of the next chapter, pass compact: true, which drops what earlier chunks already gave and empty lists; it has no descriptions, so skip it when a new chapter brings many new characters.',
       wfTranslate2:
-        "paragraphs are what to translate. context_before is this chapter's preceding translated text; without it, previous_chapter_tail gives the end of the previous chapter: keep its punctuation habits and fixed closing phrases. style_hints (first chunk) counts punctuation styles in earlier translations: follow the dominant one unless special_instructions differ. Match recent_chapter_titles when translating the chapter title. matched_terms and matched_characters occur in this chunk; possible_terms and possible_characters are near matches (text_in_source is the source spelling, likely a typo): confirm before using them. repeated_passages gives the earlier translation of identical source lines in this chapter or the previous 30: reuse it for flashbacks and callbacks unless the context differs; find older or merely similar lines with search_paragraphs. memories are related notes; follow special_instructions and translate into target_language.",
+        "paragraphs are what to translate. context_before is this chapter's preceding translated text; without it, previous_chapter_tail gives the end of the previous chapter: keep its punctuation habits and fixed closing phrases. style_hints (first chunk) counts punctuation styles in earlier translations: follow the dominant one unless special_instructions differ. Match recent_chapter_titles when translating the chapter title; for a rarer form (an interlude, a side story), similar_chapter_titles gives earlier titles of that form. matched_terms and matched_characters occur in this chunk (one with ambiguous_match only shares a name or alias with others and may not be present); possible_terms and possible_characters are near matches (text_in_source is the source spelling, likely a typo): confirm before using them. repeated_passages gives the earlier translation of identical source lines in this chapter or the previous 30: reuse it for flashbacks and callbacks unless the context differs; find older or merely similar lines with search_paragraphs. memories are related notes; follow special_instructions and translate into target_language. Context that would crowd out the paragraphs is tightened; context_trimmed tells what was left out.",
       wfTranslate3:
         'Translate paragraph by paragraph: one translated paragraph per source paragraph, with no merging, splitting or omission. Use the given renderings for terms and character names.',
       wfTranslate4:
@@ -137,7 +141,7 @@ export default {
       wfTranslatePlan:
         'Before submitting any translation, prepare the same way the built-in translation does in its planning phase. Create new terms, new characters and reusable translation decisions now, not afterwards:',
       wfTranslateReview:
-        'After submitting this chunk, review it as the built-in translation does in its review phase. To correct a translation you just submitted, set write_mode to "overwrite": it revises that draft in place instead of using another version. Whatever you had to confirm with search_paragraphs (a form of address, a voice, punctuation, a fixed rendering) is missing from the settings: add it to that character\'s speaking_style or an existing memory (honorific address forms go in memories, not aliases). Watch for “” or —— the source lacks, typos, and he/she for a character of unknown gender. Checklist:',
+        'After submitting this chunk, review it as the built-in translation does in its review phase. To correct a translation you just submitted, set write_mode to "overwrite": it revises that draft in place instead of using another version. Whatever you had to confirm with search_paragraphs (a form of address, a voice, punctuation, a fixed rendering) is missing from the settings: add it to that character\'s speaking_style or an existing memory (honorific address forms go in memories, not aliases). Lines starting with Paragraph in the warnings of the submit result are mechanical checks (lost symbols or quotes, “” or —— the source lacks, leftover kana, an unused term or name translation): check each one and ignore intended ones. Also watch for typos and he/she for a character of unknown gender. Checklist:',
       wfTranslateBrief:
         'For later chunks a short preparation is enough, then the same translate, submit and review steps:',
       wfPolishTitle: 'Polish and proofread',
@@ -190,7 +194,7 @@ export default {
         'Finally run count_occurrences again to confirm nothing is left, and tell the user how many places changed.',
       translationRulesTitle: 'Translation rules',
       translationRulesNote:
-        'The rules below are the same ones the built-in Tsukuyomi translator uses (they are written in Chinese). Follow them when translating, polishing and proofreading.',
+        'The rules below are the same ones the built-in Tsukuyomi translator uses (they are written in Chinese). Follow them when translating. Polishing and proofreading have rules of their own, which come with the polish-chapter workflow.',
       rulesTitle: 'Rules',
       ruleWriteBack:
         'Write all translations and settings back to the app through the tools; do not only paste them in the conversation.',
@@ -319,7 +323,7 @@ export default {
       navigate_to:
         'Navigate the UI to home, library, a book, a chapter, or scroll directly to a paragraph.',
       get_workflow_guide:
-        'Retrieve workflow instructions for translate-chapter, polish-chapter, or import-and-translate.',
+        'Retrieve the steps of a workflow by name: translating, polishing, importing, following updates, maintaining settings, renaming everywhere.',
       search_help_docs:
         'Search the built-in user guide by title, description and content, or list every guide when no query is given.',
       get_help_doc: 'Read one built-in user guide in full.',

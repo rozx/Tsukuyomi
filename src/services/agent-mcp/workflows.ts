@@ -37,10 +37,15 @@ export type AgentWorkflowId =
   | 'maintain-worldbuilding'
   | 'rename-everywhere';
 
-type AgentWorkflow = { id: AgentWorkflowId; titleKey: MessageKey } & (
-  | { steps: readonly WorkflowStep[] }
-  | { taskType: TaskType; phased: PhasedWorkflowSteps }
-);
+type AgentWorkflow = {
+  id: AgentWorkflowId;
+  titleKey: MessageKey;
+  /**
+   * 用得少的工作流：保存下来的指南（AGENTS.md）每次会话都整份注入，这类工作流只在指南里留一行索引，
+   * 步骤由 get_workflow_guide 按需读取。
+   */
+  onDemand?: true;
+} & ({ steps: readonly WorkflowStep[] } | { taskType: TaskType; phased: PhasedWorkflowSteps });
 
 /** 站内任务依次经过的阶段（不含结束），沿状态机每一步的第一个去向走到结束 */
 export function taskPhases(taskType: TaskType): WorkflowPhase[] {
@@ -99,6 +104,7 @@ export const AGENT_WORKFLOWS: readonly AgentWorkflow[] = [
   {
     id: 'polish-chapter',
     titleKey: 'agentMcp.guide.wfPolishTitle',
+    onDemand: true,
     // 润色与校对在站内走同一套阶段
     taskType: 'polish',
     phased: {
@@ -113,6 +119,7 @@ export const AGENT_WORKFLOWS: readonly AgentWorkflow[] = [
   {
     id: 'import-book',
     titleKey: 'agentMcp.guide.wfImportTitle',
+    onDemand: true,
     steps: ['agentMcp.guide.wfImport1', 'agentMcp.guide.wfImport2', 'agentMcp.guide.wfImport3'],
   },
   {
@@ -139,6 +146,7 @@ export const AGENT_WORKFLOWS: readonly AgentWorkflow[] = [
   {
     id: 'rename-everywhere',
     titleKey: 'agentMcp.guide.wfRenameTitle',
+    onDemand: true,
     steps: [
       'agentMcp.guide.wfRename1',
       'agentMcp.guide.wfRename2',

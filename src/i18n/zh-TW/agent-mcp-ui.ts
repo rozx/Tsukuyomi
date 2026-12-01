@@ -83,9 +83,9 @@ export default {
       overviewHelp:
         '使用者問 Tsukuyomi 怎麼用、某個功能在哪裡時，先用 search_help_docs 找到相關文件，再用 get_help_doc 讀完全文後回答，不要憑印象回答。',
       overviewWorkflows:
-        '每類任務的完整流程就寫在下面的「工作流程」裡，不需要另外讀取。MCP 提示詞 translate-chapter、polish-chapter、import-and-translate（prompts/get）給出的是同一份步驟，供使用者直接發起任務。',
+        '常用任務的完整流程就寫在下面的「工作流程」裡；用得少的只列出名稱，需要時用 get_workflow_guide 讀取步驟。MCP 提示詞 translate-chapter、polish-chapter、import-and-translate（prompts/get）給出的是同一份步驟，供使用者直接發起任務。',
       overviewWorkflowsWeb:
-        '每類任務的完整流程就寫在下面的「工作流程」裡，不需要另外讀取。get_workflow_guide 回傳的是同一份步驟，只有本指南已經過期時才需要用它讀取最新的流程。',
+        '常用任務的完整流程就寫在下面的「工作流程」裡；用得少的只列出名稱，需要時用 get_workflow_guide 讀取步驟。',
       ruleIds: '嚴格按回傳的段落 ID 一一對應提交，不要合併、拆分或省略段落。',
       ruleNoRepeat:
         '同一段不要重複提交不同的譯文；提交被拒絕時按回傳的原因修正，只重提被拒絕的段落。',
@@ -115,11 +115,15 @@ export default {
       toolListJoin: '、',
       workflowsTitle: '工作流程',
       workflowsNote: '下面是每類任務的步驟，照著執行即可。',
+      workflowsOnDemandTitle: '其他工作流程（需要時讀取）',
+      workflowsOnDemandNote:
+        '下面幾類任務用得少，步驟不寫在這裡。遇到時先呼叫 get_workflow_guide（workflow 填括號裡的名稱）讀取步驟再動手：{list}。',
+      workflowOnDemandItem: '{title}（`{id}`）',
       wfTranslateTitle: '翻譯一章',
       wfTranslate1:
         '呼叫 get_translation_chunk，傳入 chapter_id，mode 設為 "untranslated"。一塊最多 60 段（不計標點不超過 8 個字的短行算半段）、約 4000 字原文，整個回應不超過約 9000 位元組（可用 max_paragraphs、chunk_size、max_response_bytes 調整）；續取同一章的後續塊時加上 compact: true，省略第一塊已給過的資訊和空清單。下一章的第一塊也可用；它不帶設定說明，新角色多的新章別用。',
       wfTranslate2:
-        '回傳的 paragraphs 是待翻譯段落（含 id 與原文）；context_before 是本章前文已有的譯文，用來銜接語氣；本章還沒有譯文時改看 previous_chapter_tail，它是上一章末尾的原文與譯文，標點習慣和章末固定用語要與它保持一致；style_hints（只在第一塊）統計了前文譯文的引號、破折號、刪節號、對白句末句號、數字與空格的寫法，特殊指令沒有規定時照多數的寫法；recent_chapter_titles 是最近幾章的標題原文與譯名，新章節的標題格式要與它們一致。matched_terms、matched_characters 是這一塊命中的術語和角色；possible_terms、possible_characters 是原文寫法略有出入的近似命中（text_in_source 是原文裡的寫法），可能是原文的錯字或異寫，確認是同一個詞後再使用。repeated_passages 列出本塊裡與前文同文的段落（本章前文或之前 30 章裡原文完全相同、已有譯文）和當時的譯法：回憶、首尾呼應的句子沿用它，語境不同時再調整；更早的章節和只是相近的句子不會列出，遇到前後篇、回憶、複述前文的段落時用 search_paragraphs 查前文的譯法。memories 是相關記憶，special_instructions 是特殊指令，target_language 是目標語言。',
+        '回傳的 paragraphs 是待翻譯段落（含 id 與原文）；context_before 是本章前文已有的譯文，用來銜接語氣；本章還沒有譯文時改看 previous_chapter_tail，它是上一章末尾的原文與譯文，標點習慣和章末固定用語要與它保持一致；style_hints（只在第一塊）統計了前文譯文的引號、破折號、刪節號、對白句末句號、數字與空格的寫法，特殊指令沒有規定時照多數的寫法；recent_chapter_titles 是最近 3 章的標題原文與譯名，新章節的標題格式要與它們一致；標題是間章、番外編這類少見的形式時，similar_chapter_titles 另給之前同類標題的譯名。matched_terms、matched_characters 是這一塊命中的術語和角色（帶 ambiguous_match 的只靠共用的姓或別名帶出，未必在場）；possible_terms、possible_characters 是原文寫法略有出入的近似命中（text_in_source 是原文裡的寫法），可能是原文的錯字或異寫，確認是同一個詞後再使用。repeated_passages 列出本塊裡與前文同文的段落（本章前文或之前 30 章裡原文完全相同、已有譯文）和當時的譯法：回憶、首尾呼應的句子沿用它，語境不同時再調整；更早的章節和只是相近的句子不會列出，遇到前後篇、回憶、複述前文的段落時用 search_paragraphs 查前文的譯法。memories 是相關記憶，special_instructions 是特殊指令，target_language 是目標語言。上下文擠掉正文時會被收緊，context_trimmed 說明省掉了什麼。',
       wfTranslate3:
         '逐段翻譯：一個原文段落對應一個譯文段落，不合併、不拆分、不省略；術語和角色名使用給出的譯法。',
       wfTranslate4:
@@ -129,7 +133,7 @@ export default {
       wfTranslatePlan:
         '提交譯文之前先做準備，與內建翻譯的規劃階段相同。新術語、新角色和可重複使用的翻譯決定在這一步就建好，不要留到譯完之後：',
       wfTranslateReview:
-        '這一塊提交之後複核，與內建翻譯的複核階段相同。修正自己剛提交的譯文時把 write_mode 設為 "overwrite"，就地改寫這份草稿，不多佔一個版本。靠 search_paragraphs 查前文才確定的稱呼、口吻、標點或固定譯法，表示設定裡缺了它：複核時補進該角色的 speaking_style，或併入既有記憶（帶敬稱的稱呼記進記憶，不加進角色別名）。留意原文沒有的“”或——、錯別字，以及給性別不明的角色用了「他」「她」。清單如下：',
+        '這一塊提交之後複核，與內建翻譯的複核階段相同。修正自己剛提交的譯文時把 write_mode 設為 "overwrite"，就地改寫這份草稿，不多佔一個版本。靠 search_paragraphs 查前文才確定的稱呼、口吻、標點或固定譯法，表示設定裡缺了它：複核時補進該角色的 speaking_style，或併入既有記憶（帶敬稱的稱呼記進記憶，不加進角色別名）。提交結果 warnings 裡 Paragraph 開頭的行是機械檢查的提示（符號或引號遺失、原文沒有的“”或——、殘留假名、譯名沒用上）：逐條核對，有意為之的可忽略。另外留意錯別字，以及給性別不明的角色用了「他」「她」。清單如下：',
       wfTranslateBrief: '之後的每一塊只需簡短準備，然後同樣翻譯、提交、複核：',
       wfPolishTitle: '潤飾校對',
       wfPolish1:
@@ -177,7 +181,7 @@ export default {
       wfRename5: '最後再用 count_occurrences 確認舊譯名已經沒有殘留，並向使用者回報改了多少處。',
       translationRulesTitle: '翻譯規則',
       translationRulesNote:
-        '下面的規則與 Tsukuyomi 內建翻譯使用的是同一份（以簡體中文書寫），翻譯、潤飾、校對時都要遵守。',
+        '下面的規則與 Tsukuyomi 內建翻譯使用的是同一份（以簡體中文書寫），翻譯時都要遵守。潤飾、校對另有專門的規則，隨 polish-chapter 工作流程給出。',
       rulesTitle: '規則',
       ruleWriteBack: '所有譯文和設定都透過工具寫回應用程式，不要只貼在對話裡。',
       ruleConfirm:
@@ -290,7 +294,7 @@ export default {
       get_quick_start_guide: '回傳目前版本的快速上手指南，用來更新 Agent 儲存的舊指南。',
       navigate_to: '切換介面至首頁、書庫、指定書籍、章節或定位至特定段落。',
       get_workflow_guide:
-        '取得 translate-chapter / polish-chapter / import-and-translate 標準工作流指引。',
+        '依名稱取得工作流程的步驟：翻譯、潤飾校對、匯入、跟進更新、維護設定、統一修改譯名。',
       search_help_docs: '依標題、簡介和內文搜尋內建使用文件；不帶搜尋詞時列出全部文件。',
       get_help_doc: '讀取一篇內建使用文件的全文。',
       list_books:

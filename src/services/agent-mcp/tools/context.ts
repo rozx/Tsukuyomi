@@ -10,7 +10,7 @@ import { useSettingsStore } from 'src/stores/settings';
 import { isElectron } from 'src/utils/platform';
 import { isLocalEmbeddingEffectivelyEnabled } from 'src/utils/local-embedding';
 import { buildAgentQuickStartGuide } from '../agent-quick-start';
-import { getAgentMcpPrompt, listAgentMcpPrompts } from '../prompts';
+import { getWorkflowGuide, WORKFLOW_GUIDE_NAMES } from '../prompts';
 import { agentMcpError, type AgentMcpToolSpec } from '../types';
 import {
   findChapterInBook,
@@ -346,18 +346,17 @@ export const agentMcpContextTools: AgentMcpToolSpec[] = [
   {
     name: 'get_workflow_guide',
     description:
-      'Retrieve Tsukuyomi standard agent workflow instructions for translate-chapter, polish-chapter, or import-and-translate.',
+      'Retrieve the steps of a Tsukuyomi agent workflow. The saved quick start guide spells out only the everyday workflows and lists the rarely used ones (polish-chapter, import-book, rename-everywhere) by name: read those here when the task comes up. translate-chapter, polish-chapter and import-and-translate are task templates that also carry the translation rules and take the optional arguments below; the other names return the steps and general rules.',
     category: 'context',
     permission: 'read_only',
     readOnlyHint: true,
-    webMcpOnly: true,
     requiresBookStore: false,
     inputSchema: {
       type: 'object',
       properties: {
         workflow: {
           type: 'string',
-          enum: ['translate-chapter', 'polish-chapter', 'import-and-translate'],
+          enum: [...WORKFLOW_GUIDE_NAMES],
           description: 'Workflow name to retrieve.',
         },
         book_id: { type: 'string', description: 'Optional target book ID.' },
@@ -371,7 +370,7 @@ export const agentMcpContextTools: AgentMcpToolSpec[] = [
     },
     execute: (args) => {
       const workflow = readTrimmedString(args.workflow);
-      const prompt = getAgentMcpPrompt(workflow, {
+      const prompt = getWorkflowGuide(workflow, {
         book_id: typeof args.book_id === 'string' ? args.book_id : undefined,
         chapter_id: typeof args.chapter_id === 'string' ? args.chapter_id : undefined,
         model_label: typeof args.model_label === 'string' ? args.model_label : undefined,
@@ -382,7 +381,7 @@ export const agentMcpContextTools: AgentMcpToolSpec[] = [
       });
       if (!prompt) {
         return agentMcpError('UNKNOWN_WORKFLOW', `Unknown workflow: ${workflow}`, {
-          available_workflows: listAgentMcpPrompts().map((p) => p.name),
+          available_workflows: [...WORKFLOW_GUIDE_NAMES],
         });
       }
       return {

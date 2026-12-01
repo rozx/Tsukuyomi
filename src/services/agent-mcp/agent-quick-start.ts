@@ -124,10 +124,11 @@ function buildSetupSection(locale: AppLocale, connection: AgentQuickStartConnect
  *
  * 保存下来的指南每次会话都会整份注入，而且部分客户端对规则文件有大小上限（Antigravity 为
  * 24,000 字节，超出的部分被截掉）。所以「首次设置」不进保存的版本，工具一览只列工具名
- * （参数与说明在工具自带的描述里）；大小由 agent-mcp-quick-start.test.ts 把关。
+ * （参数与说明在工具自带的描述里），用得少的工作流（润色校对、导入新书、统一修改译名）只留一行
+ * 索引、步骤由 get_workflow_guide 按需读取；大小由 agent-mcp-quick-start.test.ts 把关。
  *
- * 桌面通道直连本地 MCP 服务并引用 Prompt；浏览器通道经 webmcp-local-relay 连接，
- * 改用工作流指南工具，并说明中继自带的管理工具。工具一览直接由已注册的工具生成。
+ * 桌面通道直连本地 MCP 服务，另有供用户直接发起任务的 Prompt；浏览器通道经 webmcp-local-relay
+ * 连接，并说明中继自带的管理工具。工具一览直接由已注册的工具生成。
  */
 export function buildAgentQuickStartGuide(options: AgentQuickStartOptions): string {
   const { locale, channel, connection } = options;
@@ -155,12 +156,26 @@ export function buildAgentQuickStartGuide(options: AgentQuickStartOptions): stri
     return [`- **${text(labelKey)}**${text('agentMcp.guide.toolSeparator')}${list}`];
   });
 
-  // 步骤与 MCP 工作流模板共用 workflows.ts 里的同一份
-  const workflows = AGENT_WORKFLOWS.flatMap(({ id, titleKey }) => [
-    '',
-    `### ${text(titleKey)}`,
-    ...renderWorkflowSteps(id, locale),
-  ]);
+  // 步骤与 MCP 工作流模板共用 workflows.ts 里的同一份；用得少的工作流只留一行索引，
+  // 步骤由 get_workflow_guide 按需读取
+  const workflows = AGENT_WORKFLOWS.filter((workflow) => !workflow.onDemand).flatMap(
+    ({ id, titleKey }) => ['', `### ${text(titleKey)}`, ...renderWorkflowSteps(id, locale)],
+  );
+  const onDemandList = AGENT_WORKFLOWS.filter((workflow) => workflow.onDemand)
+    .map(({ id, titleKey }) =>
+      translateText(locale, 'agentMcp.guide.workflowOnDemandItem', {
+        title: text(titleKey),
+        id,
+      }),
+    )
+    .join(text('agentMcp.guide.toolListJoin'));
+  const onDemand = onDemandList
+    ? [
+        '',
+        `### ${text('agentMcp.guide.workflowsOnDemandTitle')}`,
+        translateText(locale, 'agentMcp.guide.workflowsOnDemandNote', { list: onDemandList }),
+      ]
+    : [];
 
   return [
     `# ${text('agentMcp.guide.title')}`,
@@ -189,12 +204,14 @@ export function buildAgentQuickStartGuide(options: AgentQuickStartOptions): stri
     `## ${text('agentMcp.guide.workflowsTitle')}`,
     text('agentMcp.guide.workflowsNote'),
     ...workflows,
+    ...onDemand,
     '',
     `## ${text('agentMcp.guide.translationRulesTitle')}`,
     text('agentMcp.guide.translationRulesNote'),
     '',
-    // 与站内翻译 / 润色 / 校对任务的系统提示词是同一份文字；给模型读的规则固定用简体中文
-    buildExternalTaskRules(['translation', 'polish', 'proofreading']),
+    // 与站内翻译任务的系统提示词是同一份文字；给模型读的规则固定用简体中文。
+    // 润色、校对的专门规则随按需读取的 polish-chapter 工作流给出，不占保存下来的指南
+    buildExternalTaskRules(['translation']),
     '',
     `## ${text('agentMcp.guide.rulesTitle')}`,
     ...bullets(AGENT_GENERAL_RULE_KEYS),

@@ -6,6 +6,7 @@ import { WEBMCP_RELAY_PACKAGE } from 'src/services/agent-mcp/client-config';
 import { buildAgentQuickStartGuide } from 'src/services/agent-mcp/agent-quick-start';
 import { translateText } from 'src/i18n/translate';
 import { getPhaseChecklist } from 'src/services/ai/tasks/utils/todo-workflow';
+import { renderWorkflowSteps, type AgentWorkflowId } from 'src/services/agent-mcp/workflows';
 
 const DESKTOP = {
   kind: 'desktop' as const,
@@ -36,11 +37,14 @@ const savedGuide = (
 
 /**
  * 保存下来的指南的大小上限（UTF-8 字节）。Antigravity 自动注入单个规则文件时最多读 24,000 字节，
- * 超出的部分会被截掉（实际发生过：指南末尾的「出错时」被截断）；这里留出 500 字节余量。
- * 超限时请精简指南的文字，不要调高这个数。
+ * 超出的部分会被截掉（实际发生过：指南末尾的「出错时」被截断）。指南曾经贴着 23,500 字节，
+ * 再加两三百个汉字就会被截断，所以把用得少的工作流改成按需读取，并把上限收到 20,000，留出迭代的余量。
+ * 超限时请精简指南的文字或把内容改成按需读取，不要调高这个数。
  */
-const SAVED_GUIDE_MAX_BYTES = 23_500;
+const SAVED_GUIDE_MAX_BYTES = 20_000;
 const byteLength = (text: string) => new TextEncoder().encode(text).length;
+/** 只在指南里留了索引的工作流：步骤由 get_workflow_guide 给出，这里取同一份文字 */
+const workflowSteps = (id: AgentWorkflowId) => renderWorkflowSteps(id, 'zh-CN').join('\n');
 
 describe('buildAgentQuickStartGuide', () => {
   it('是一份快速上手指南，开头让 Agent 替用户完成首次设置：建项目文件夹、配置 MCP、把指南存为 AGENTS.md', () => {
@@ -128,6 +132,35 @@ describe('buildAgentQuickStartGuide', () => {
     }
   });
 
+  it('用得少的工作流在保存下来的指南里只留一行索引，步骤由 get_workflow_guide 按需读取', () => {
+    for (const channel of ['desktop-mcp', 'webmcp'] as const) {
+      const saved = savedGuide('zh-CN', channel);
+      // 每天都用的工作流仍然写全
+      for (const title of ['### 翻译一章', '### 跟进连载更新', '### 维护术语、角色与记忆'])
+        expect(saved).toContain(title);
+      // 润色校对、导入新书、统一修改译名只列出名称
+      for (const title of ['### 润色校对', '### 导入新书', '### 统一修改译名'])
+        expect(saved).not.toContain(title);
+      const index = saved.slice(
+        saved.indexOf('### 其他工作流（按需读取）'),
+        saved.indexOf('## 翻译规则'),
+      );
+      expect(index).toContain('get_workflow_guide');
+      for (const entry of [
+        '润色校对（`polish-chapter`）',
+        '导入新书（`import-book`）',
+        '统一修改译名（`rename-everywhere`）',
+      ])
+        expect(index).toContain(entry);
+      // 步骤本身不在指南里
+      expect(saved).not.toContain('replace_in_translations 并把 dry_run 设为 true');
+      // 润色、校对的专门规则随 polish-chapter 工作流给出，不占指南
+      expect(saved).toContain('【核心规则】\n1. 保持准确、流畅与自然口语表达');
+      expect(saved).not.toContain('【校对检查项】');
+      expect(saved).toMatch(/润色、校对另有专门的规则.*polish-chapter/);
+    }
+  });
+
   it('工具一览按类别列出该通道的全部工具名，并标出会写入的工具', () => {
     const desktop = desktopGuide();
     const web = webGuide();
@@ -159,7 +192,7 @@ describe('buildAgentQuickStartGuide', () => {
 
   it('翻译一章：一块对应一次提交，复核时就地改写自己的草稿，前文同文的句子沿用原来的译法', () => {
     const guide = desktopGuide();
-    const translate = guide.slice(guide.indexOf('### 翻译一章'), guide.indexOf('### 润色校对'));
+    const translate = guide.slice(guide.indexOf('### 翻译一章'), guide.indexOf('### 跟进连载更新'));
     // 一块最多 60 段、整个响应不超过约 9000 字节，取到的一块一次提交完，不再另行分批
     expect(translate).toMatch(
       /最多 60 段[^\n]*9000 字节[^\n]*max_paragraphs[^\n]*max_response_bytes/,
@@ -182,8 +215,9 @@ describe('buildAgentQuickStartGuide', () => {
     // 连续翻译多章时不能省略复核
     expect(translate).toMatch(/多章[^\n]*复核/);
     // 润色校对已有的译文仍然默认追加新版本
-    const polish = guide.slice(guide.indexOf('### 润色校对'), guide.indexOf('### 导入新书'));
-    expect(polish).toMatch(/默认[^\n]*新增[^\n]*只有用户明确要求[^\n]*"overwrite"/);
+    expect(workflowSteps('polish-chapter')).toMatch(
+      /默认[^\n]*新增[^\n]*只有用户明确要求[^\n]*"overwrite"/,
+    );
   });
 
   it('包含数据模型、分步骤的工作流与出错处理，细到参数与返回字段', () => {
@@ -202,11 +236,11 @@ describe('buildAgentQuickStartGuide', () => {
       'remaining_untranslated_count',
     ])
       expect(guide).toContain(field);
-    // 润色、导入、更新
+    // 更新写在指南里；润色、导入的步骤按需读取
     expect(guide).toContain('"overwrite"');
-    expect(guide).toContain('has_more');
-    expect(guide).toContain('IMPORT_IN_PROGRESS');
     expect(guide).toContain('include_updated');
+    expect(workflowSteps('polish-chapter')).toContain('has_more');
+    expect(workflowSteps('import-book')).toContain('IMPORT_IN_PROGRESS');
     // 出错处理
     for (const code of ['PERMISSION_DENIED', 'NOT_READY', 'BOOK_ID_REQUIRED'])
       expect(guide).toContain(code);
@@ -221,15 +255,16 @@ describe('buildAgentQuickStartGuide', () => {
     expect(guide).toContain('selected_text');
     // 使用问题先查帮助文档
     expect(guide).toMatch(/怎么用[^\n]*search_help_docs[^\n]*get_help_doc/);
-    // 统一译名：先统计、预览，再替换
+    for (const field of ['search_paragraphs', 'count_occurrences', 'replace_in_translations'])
+      expect(guide).toContain(field);
+    // 统一译名（按需读取的工作流）：先统计、预览，再替换
     for (const field of [
-      'search_paragraphs',
       'count_occurrences',
       'replace_in_translations',
       'dry_run',
       'original_contains',
     ])
-      expect(guide).toContain(field);
+      expect(workflowSteps('rename-everywhere')).toContain(field);
     // 删除前要先向用户确认
     expect(guide).toMatch(/delete_terms[^\n]*确认/);
   });
@@ -323,7 +358,7 @@ describe('buildAgentQuickStartGuide', () => {
 
       const translate = guide.slice(
         guide.indexOf(`### ${translateText(locale, 'agentMcp.guide.wfTranslateTitle')}`),
-        guide.indexOf(`### ${translateText(locale, 'agentMcp.guide.wfPolishTitle')}`),
+        guide.indexOf(`### ${translateText(locale, 'agentMcp.guide.wfUpdateTitle')}`),
       );
       // 准备在提交译文之前，复核在提交之后
       const submitStep = translate.indexOf(translateText(locale, 'agentMcp.guide.wfTranslate4'));
@@ -342,8 +377,7 @@ describe('buildAgentQuickStartGuide', () => {
 
   it('批量替换与导入更新的步骤写明续传位置和「没检查完」的状态', () => {
     const guide = desktopGuide();
-    expect(guide).toContain('next_cursor');
-    expect(guide).toMatch(/replace_in_translations[\s\S]*cursor/);
+    expect(workflowSteps('rename-everywhere')).toMatch(/replace_in_translations[\s\S]*next_cursor/);
     expect(guide).toContain('partial');
     // 站点上没有新章节时也要看本地还有没有没译完的章节（用户可能刚手动导入过）
     expect(guide).toMatch(/check_book_updates[^\n]*local_progress[^\n]*has_updates 为 false/);
@@ -363,12 +397,13 @@ describe('buildAgentQuickStartGuide', () => {
     });
     const reference = sections(desktopGuide('zh-CN'));
     expect(reference.h2).toBe(8);
-    expect(reference.h3).toBe(6);
+    // 写全的三个工作流，加上「其他工作流（按需读取）」
+    expect(reference.h3).toBe(4);
     for (const locale of ['zh-CN', 'zh-TW', 'en-US'] as const) {
       expect(sections(desktopGuide(locale))).toEqual(reference);
       expect(sections(webGuide(locale))).toEqual(reference);
       // 保存的版本只少「首次设置」一节
-      expect(sections(savedGuide(locale))).toEqual({ h2: 7, h3: 6 });
+      expect(sections(savedGuide(locale))).toEqual({ h2: 7, h3: 4 });
       expect(desktopGuide(locale)).toContain('get_translation_chunk');
       expect(desktopGuide(locale)).toContain('AGENTS.md');
     }

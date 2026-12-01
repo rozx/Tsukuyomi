@@ -5,6 +5,7 @@ import {
   collectChunkEntities,
   collectPreviousChapterTail,
   collectRecentChapterTitles,
+  collectSimilarChapterTitles,
   collectTranslatedBefore,
   listChaptersBefore,
 } from 'src/services/library-query/chunk-context';
@@ -119,6 +120,100 @@ describe('翻译块上下文（站内翻译与外部工具共用）', () => {
       ['１話', '１话'],
       ['３話', '３话'],
     ]);
+  });
+
+  it('最近几章的标题可以指定条数：外部 Agent 的翻译块只带 3 条，站内仍是 5 条', () => {
+    const many = Array.from({ length: 7 }, (_, i) =>
+      chapter(`n${i}`, `第${i + 1}話`, `第${i + 1}话`, []),
+    );
+    expect(collectRecentChapterTitles(many, 'zh-CN').map((t) => t.original)).toEqual([
+      '第3話',
+      '第4話',
+      '第5話',
+      '第6話',
+      '第7話',
+    ]);
+    expect(collectRecentChapterTitles(many, 'zh-CN', 3).map((t) => t.original)).toEqual([
+      '第5話',
+      '第6話',
+      '第7話',
+    ]);
+  });
+
+  describe('同类标题：本章标题不是最近几章的那种形式时，找之前同一形式的已译标题', () => {
+    const history = [
+      chapter('s1', '第1話　出会い', '第1话　相遇', []),
+      chapter('s2', '間章　　馬車にて', '间章　　马车之中', []),
+      chapter('s3', '番外編　　未訳の話', '', []),
+      chapter('s4', '【幕間１】　茶会', '【幕间１】　茶会', []),
+      chapter('s5', '間章　　森にて', '间章　　森林之中', []),
+      chapter('s6', '間章　　城にて', '间章　　城中', []),
+      chapter('s7', '第47話　旅立ち', '第47话　启程', []),
+      chapter('s8', '第四十八話　再会', '第四十八话　重逢', []),
+      chapter('s9', '第49話　決意', '第49话　决意', []),
+    ];
+    const similar = (title: string, recentCount = 3) =>
+      collectSimilarChapterTitles(
+        history,
+        title,
+        collectRecentChapterTitles(history, 'zh-CN', recentCount),
+        'zh-CN',
+      ).map((t) => t.original);
+
+    it('間章、番外編这类少见的形式：取最近的两条同类已译标题，按阅读顺序', () => {
+      expect(similar('間章　　玉座にて')).toEqual(['間章　　森にて', '間章　　城にて']);
+      // 括号与编号不影响归类
+      expect(similar('【幕間２】　夜会')).toEqual(['【幕間１】　茶会']);
+    });
+
+    it('最近几章里已经有同类标题时不再重复给', () => {
+      expect(similar('第50話　出発')).toEqual([]);
+      // 汉字数字与阿拉伯数字的编号是同一类
+      expect(similar('第五十話　出発')).toEqual([]);
+      // 回看的条数够多、已经看得到間章时也不重复
+      expect(similar('間章　　玉座にて', 5)).toEqual([]);
+    });
+
+    it('之前没有同类的已译标题，或标题没有可归类的开头时为空', () => {
+      // 之前的番外編还没有译名
+      expect(similar('番外編　　後方腕組みカプ厨')).toEqual([]);
+      expect(similar('プロローグ')).toEqual([]);
+      expect(similar('◆◇◆')).toEqual([]);
+      expect(similar('')).toEqual([]);
+    });
+  });
+
+  it('只靠与别的角色共用的名字或别名命中的角色单独标出，并给出命中的写法', () => {
+    const family: Pick<Novel, 'terminologies' | 'characterSettings'> = {
+      terminologies: [],
+      characterSettings: [
+        ['aria', 'アリア・ルクスリア', ['聖女']],
+        ['alisha', 'アリーシャ・ルクスリア', ['王女']],
+        ['astrea', 'アストレア・ルクスリア', ['王女']],
+        ['yuzu', 'ユズ', []],
+      ].map(([id, name, aliases]) => ({
+        id: id as string,
+        name: name as string,
+        sex: undefined,
+        translation: { id: `t-${id as string}`, translation: '', aiModelId: '' },
+        aliases: (aliases as string[]).map((alias) => ({
+          name: alias,
+          translation: { id: `a-${alias}`, translation: '', aiModelId: '' },
+        })),
+      })),
+    };
+    // 「ルクスリア」是三个人共用的姓：只有アリア另有自己的名字出现
+    const shared = collectChunkEntities(family, 'アリアはルクスリア家の娘だ。').sharedNameOnly;
+    expect([...shared.entries()]).toEqual([
+      ['alisha', ['ルクスリア']],
+      ['astrea', ['ルクスリア']],
+    ]);
+    // 共用的别名同理；谁都没有自己的写法出现时全部标出
+    const title = collectChunkEntities(family, '王女が来た。');
+    expect(title.characters.map((c) => c.id).sort()).toEqual(['alisha', 'astrea']);
+    expect([...title.sharedNameOnly.keys()].sort()).toEqual(['alisha', 'astrea']);
+    // 各自的名字都出现时不标
+    expect(collectChunkEntities(family, 'アリアとアリーシャとユズ。').sharedNameOnly.size).toBe(0);
   });
 
   it('上一章末尾的已译段落；上一章不存在、没有译文或条数为 0 时为空', async () => {

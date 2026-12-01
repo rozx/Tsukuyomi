@@ -26,8 +26,11 @@ import {
   collectChunkEntities,
   collectPreviousChapterTail,
   collectRecentChapterTitles,
+  collectSimilarChapterTitles,
   collectTranslatedBefore,
   listChaptersBefore,
+  type ChapterTitleRef,
+  type ChunkEntities,
   type ContinuityParagraph,
   type PreviousChapterTail,
 } from 'src/services/library-query/chunk-context';
@@ -35,6 +38,10 @@ import {
   findRepeatedPassages,
   type RepeatedPassage,
 } from 'src/services/library-query/repeated-passages';
+import {
+  reviewSubmittedTranslations,
+  type SubmittedTranslation,
+} from 'src/services/library-query/translation-checks';
 import {
   collectTranslationStyleHints,
   type TranslationStyleHints,
@@ -92,6 +99,21 @@ const TAIL_BYTE_RATIO = 1.05;
  */
 const TINY_TAIL_BYTE_RATIO = 1.12;
 const TINY_TAIL_PARAGRAPHS = 8;
+/**
+ * 上下文（段落之外的全部内容）挤得这一块装不下本来能装的段落时，上下文最多占字节预算的这个比例。
+ * 上下文先放、段落后放：上一章末尾是几段长段落、记忆又带出七八条时，上下文自己就能占满预算，
+ * 首块只剩三五段正文（实测 9000 字节的预算只装了 5 段）。超出时按体积从大到小收紧
+ * 上一章末尾、记忆、前文衔接与设定说明，并在 context_trimmed 里说明省掉了什么。
+ */
+const CONTEXT_BYTE_RATIO = 0.55;
+/** 收紧上下文时记忆至少留这么多条（排在前面的最相关） */
+const MIN_KEPT_MEMORIES = 2;
+/** 收紧上下文时说明的合计额度最少降到这么多字 */
+const MIN_TIGHTENED_DESCRIPTION_BUDGET = 150;
+/** 收紧上下文最多走这么多步：每步去掉一段衔接、一条记忆，或把说明的额度减半 */
+const MAX_TIGHTEN_STEPS = 24;
+/** 翻译块里带上最近多少章的标题：对齐标题格式三条就够，站内翻译不受响应大小限制仍带 5 条 */
+const CHUNK_RECENT_TITLE_COUNT = 3;
 
 const utf8 = new TextEncoder();
 const jsonByteLength = (value: unknown): number => utf8.encode(JSON.stringify(value)).length;
@@ -263,9 +285,9 @@ const MIN_CHUNK_DESCRIPTION_LIMIT = 40;
  * 每条说明的截短长度：短说明照常带全，剩下的预算由长说明平分，
  * 结果限制在 MIN_CHUNK_DESCRIPTION_LIMIT..CHUNK_DESCRIPTION_LIMIT 之间。
  */
-function resolveDescriptionLimit(descriptions: readonly string[]): number {
+function resolveDescriptionLimit(descriptions: readonly string[], budget: number): number {
   const lengths = descriptions.map((d) => Array.from(d).length).sort((a, b) => a - b);
-  let remaining = CHUNK_DESCRIPTION_BUDGET;
+  let remaining = budget;
   for (let i = 0; i < lengths.length; i++) {
     const share = remaining / (lengths.length - i);
     const length = lengths[i]!;
@@ -585,6 +607,18 @@ interface ChunkContext {
   repeatedPassages: RepeatedPassage[];
 }
 
+/** 上下文收紧了多少（见 CONTEXT_BYTE_RATIO）；都为初始值时表示没有收紧 */
+interface ContextTightening {
+  /** 上一章末尾去掉了前面几段 */
+  tailDropped: number;
+  /** 本章前文的衔接去掉了前面几段 */
+  contextBeforeDropped: number;
+  /** 记忆去掉了排在后面的几条 */
+  memoriesDropped: number;
+  /** 说明合计最多带多少字 */
+  descriptionBudget: number;
+}
+
 interface ChunkState {
   book: Novel;
   language: AppLocale;
@@ -594,6 +628,21 @@ interface ChunkState {
   progress: ReturnType<typeof countChapterProgress>;
   basePayload: Record<string, unknown>;
   context: ChunkContext;
+  tightening: ContextTightening;
+  /** 一段原文命中的术语与角色；裁短、收紧上下文时同一段文字会反复组装，匹配只做一次 */
+  entitiesOf: (chunkText: string) => ChunkEntities;
+}
+
+function memoizeChunkEntities(book: Novel): ChunkState['entitiesOf'] {
+  const cache = new Map<string, ChunkEntities>();
+  return (chunkText) => {
+    let entities = cache.get(chunkText);
+    if (!entities) {
+      entities = collectChunkEntities(book, chunkText);
+      cache.set(chunkText, entities);
+    }
+    return entities;
+  };
 }
 
 function formatChunkParagraph(paragraph: Paragraph, state: ChunkState) {
@@ -611,30 +660,63 @@ function formatChunkParagraph(paragraph: Paragraph, state: ChunkState) {
 }
 
 /** 上一章末尾只用来对齐语气与标点：不带段落 ID 与序号，省下响应体积 */
-function formatPreviousTail(tail: PreviousChapterTail | null) {
+function formatPreviousTail(tail: PreviousChapterTail | null, dropped: number) {
   if (!tail) return null;
   return {
     chapter_id: tail.title.chapter.id,
     title_original: tail.title.original,
     title_translation: tail.title.translation,
-    paragraphs: tail.paragraphs.map((p) => ({ original: p.original, translation: p.translation })),
+    // 收紧时去掉的是离本章远的那几段
+    paragraphs: tail.paragraphs
+      .slice(dropped)
+      .map((p) => ({ original: p.original, translation: p.translation })),
   };
+}
+
+const formatTitleRef = (title: ChapterTitleRef) => ({
+  title_original: title.original,
+  title_translation: title.translation,
+});
+
+/** 收紧上下文时省掉了什么；没有收紧时返回 null */
+function describeTightening(state: ChunkState) {
+  const { tightening } = state;
+  const trimmed = {
+    ...(tightening.tailDropped > 0
+      ? { previous_chapter_tail_omitted: tightening.tailDropped }
+      : {}),
+    ...(tightening.contextBeforeDropped > 0
+      ? { context_before_omitted: tightening.contextBeforeDropped }
+      : {}),
+    ...(tightening.memoriesDropped > 0 ? { memories_omitted: tightening.memoriesDropped } : {}),
+    ...(tightening.descriptionBudget < CHUNK_DESCRIPTION_BUDGET
+      ? { descriptions_shortened: true }
+      : {}),
+  };
+  return Object.keys(trimmed).length > 0 ? trimmed : null;
 }
 
 /** 本块命中的术语与角色，以及说明的截短长度 */
 function formatChunkEntities(state: ChunkState, chunkText: string) {
   const { language } = state;
-  const { terms, characters, nearTerms, nearCharacters } = collectChunkEntities(
-    state.book,
-    chunkText,
-  );
-  // 说明的额度只分给确定命中的条目
+  const { terms, characters, nearTerms, nearCharacters, sharedNameOnly } =
+    state.entitiesOf(chunkText);
+  // 说明的额度只分给确定命中的条目；只靠共用的姓或别名带出来的角色在场与否并不确定，不带说明
+  const certain = characters.filter((char) => !sharedNameOnly.has(char.id));
   const limit: DescriptionLimit = state.options.includeDescriptions
-    ? resolveDescriptionLimit([...terms, ...characters].map((entity) => entity.description ?? ''))
+    ? resolveDescriptionLimit(
+        [...terms, ...certain].map((entity) => entity.description ?? ''),
+        state.tightening.descriptionBudget,
+      )
     : null;
   return {
     matched_terms: terms.map((term) => formatChunkTerm(term, language, limit)),
-    matched_characters: characters.map((char) => formatChunkCharacter(char, language, limit)),
+    matched_characters: characters.map((char) => {
+      const sharedNames = sharedNameOnly.get(char.id);
+      return sharedNames
+        ? { ...formatChunkCharacter(char, language, null), ambiguous_match: sharedNames }
+        : formatChunkCharacter(char, language, limit);
+    }),
     // 原文写法与名称接近但不完全相同（错字、异写）：不是确定命中，由 Agent 自行确认。
     // 多数是巧合，所以只给认出它所需的名称、译法与原文写法，不占说明的额度；
     // 确认是同一个条目后，完整的设定用 list_terms / list_characters 读取
@@ -651,7 +733,8 @@ function formatChunkEntities(state: ChunkState, chunkText: string) {
 
 /** 按选定的段落组装响应；compact 时去掉续块里重复和为空的字段 */
 function assembleChunk(state: ChunkState, selected: readonly Paragraph[]): Record<string, unknown> {
-  const { options, progress, context } = state;
+  const { options, progress, context, tightening } = state;
+  const trimmed = describeTightening(state);
   const lastIndex = state.indexById.get(selected[selected.length - 1]!.id) ?? 0;
   const nextInOrder = findNextCursor(state.allParagraphs, lastIndex, options.mode, state.language);
   const selectedIds = new Set(selected.map((p) => p.id));
@@ -664,8 +747,8 @@ function assembleChunk(state: ChunkState, selected: readonly Paragraph[]): Recor
         ? nextInOrder !== null
         : progress.remainingUntranslated > selected.length,
     paragraphs: selected.map((p) => formatChunkParagraph(p, state)),
-    context_before: context.contextBefore,
-    previous_chapter_tail: formatPreviousTail(context.previousTail),
+    context_before: context.contextBefore.slice(tightening.contextBeforeDropped),
+    previous_chapter_tail: formatPreviousTail(context.previousTail, tightening.tailDropped),
     ...(context.styleHints ? { style_hints: context.styleHints } : {}),
     ...formatChunkEntities(state, selected.map((p) => p.text).join('\n')),
     repeated_passages: context.repeatedPassages
@@ -677,7 +760,8 @@ function assembleChunk(state: ChunkState, selected: readonly Paragraph[]): Recor
         index: passage.index,
         translation: passage.translation,
       })),
-    memories: context.memories,
+    memories: context.memories.slice(0, context.memories.length - tightening.memoriesDropped),
+    ...(trimmed ? { context_trimmed: trimmed } : {}),
     // untranslated 模式返回当前最早未翻索引，确保即使调用方直接透传该游标也不会跳过本块中提交失败的段落
     next_cursor: options.mode === 'untranslated' ? progress.firstUntranslatedIndex : nextInOrder,
   };
@@ -737,6 +821,79 @@ function fitParagraphsToBudget(
   return kept;
 }
 
+const utf8Length = (text: string) => utf8.encode(text).length;
+
+/** 一组术语或角色条目里说明的字节数 */
+function descriptionBytes(entries: unknown): number {
+  if (!Array.isArray(entries)) return 0;
+  return (entries as Array<{ description?: unknown }>).reduce(
+    (sum, entry) =>
+      sum + (typeof entry.description === 'string' ? utf8Length(entry.description) : 0),
+    0,
+  );
+}
+
+/** 上下文里可以收紧的部分：现在占多少字节，以及收紧一步的做法（已经到底时为 null） */
+function tighteningSteps(state: ChunkState, payload: Record<string, unknown>) {
+  const { tightening, context, options } = state;
+  const tail = (payload.previous_chapter_tail as { paragraphs?: unknown[] } | null | undefined)
+    ?.paragraphs;
+  const contextBefore = Array.isArray(payload.context_before) ? payload.context_before : [];
+  const memories = Array.isArray(payload.memories) ? payload.memories : [];
+  return [
+    {
+      bytes: tail ? jsonByteLength(tail) : 0,
+      apply: tail && tail.length > 1 ? () => (tightening.tailDropped += 1) : null,
+    },
+    {
+      bytes: jsonByteLength(contextBefore),
+      apply: contextBefore.length > 1 ? () => (tightening.contextBeforeDropped += 1) : null,
+    },
+    {
+      bytes: jsonByteLength(memories),
+      apply:
+        context.memories.length - tightening.memoriesDropped > MIN_KEPT_MEMORIES
+          ? () => (tightening.memoriesDropped += 1)
+          : null,
+    },
+    {
+      bytes: descriptionBytes(payload.matched_terms) + descriptionBytes(payload.matched_characters),
+      apply:
+        options.includeDescriptions &&
+        tightening.descriptionBudget > MIN_TIGHTENED_DESCRIPTION_BUDGET
+          ? () =>
+              (tightening.descriptionBudget = Math.max(
+                MIN_TIGHTENED_DESCRIPTION_BUDGET,
+                Math.floor(tightening.descriptionBudget / 2),
+              ))
+          : null,
+    },
+  ];
+}
+
+/**
+ * 这一块被字节预算裁短、而上下文占了预算的一大半时，收紧上下文（见 CONTEXT_BYTE_RATIO）。
+ * 每一步收紧当前体积最大、还能再收的那一部分：上一章末尾与本章前文去掉离得最远的一段（至少留一段），
+ * 记忆去掉排在最后的一条（至少留 MIN_KEPT_MEMORIES 条），说明的额度减半。
+ * 特殊指令、命中条目的译法与说话风格、标点统计、标题参考不动。
+ * @returns 是否收紧了什么；收紧之后调用方应当重新装段落
+ */
+function tightenContext(state: ChunkState, selected: readonly Paragraph[]): boolean {
+  const cap = Math.floor(state.options.byteBudget * CONTEXT_BYTE_RATIO);
+  let tightened = false;
+  for (let step = 0; step < MAX_TIGHTEN_STEPS; step++) {
+    const payload = assembleChunk(state, selected);
+    if (jsonByteLength(payload) - jsonByteLength(payload.paragraphs) <= cap) break;
+    const next = tighteningSteps(state, payload)
+      .filter((part) => part.apply !== null && part.bytes > 0)
+      .sort((a, b) => b.bytes - a.bytes)[0];
+    if (!next?.apply) break;
+    next.apply();
+    tightened = true;
+  }
+  return tightened;
+}
+
 async function loadChunkContext(
   book: Novel,
   chapter: Chapter,
@@ -745,12 +902,13 @@ async function loadChunkContext(
   allParagraphs: Paragraph[],
   chunk: readonly Paragraph[],
   firstIndex: number,
+  entitiesOf: ChunkState['entitiesOf'],
 ): Promise<ChunkContext> {
   const previousChapters = listChaptersBefore(book, chapter.id);
   const chunkText = chunk.map((p) => p.text).join('\n');
   // 与站内翻译用同一套匹配（姓名拆分、注音归一化），并且只把本块命中的术语和角色交给记忆打分：
   // 关键词得分是「命中数 ÷ 传入的实体数」，传全书的设定会把得分稀释到阈值以下
-  const { terms, characters } = collectChunkEntities(book, chunkText);
+  const { terms, characters } = entitiesOf(chunkText);
   const selectedMemories = await selectRelevantMemoriesForChunk(
     book.id,
     chunkText,
@@ -821,6 +979,60 @@ function collectChunkCandidates(
   return found;
 }
 
+/**
+ * 对齐标题格式用的参考（不带章节 ID）：最近几章的标题；本章标题是间章、番外这类
+ * 最近几章里没有的形式时，另给之前同一形式的已译标题（没有时省略该字段）。
+ */
+function formatTitleReferences(book: Novel, chapter: Chapter, language: AppLocale) {
+  const previous = listChaptersBefore(book, chapter.id);
+  const recent = collectRecentChapterTitles(previous, language, CHUNK_RECENT_TITLE_COUNT);
+  const similar = collectSimilarChapterTitles(
+    previous,
+    titleOriginal(chapter.title),
+    recent,
+    language,
+  );
+  return {
+    recent_chapter_titles: recent.map(formatTitleRef),
+    ...(similar.length > 0 ? { similar_chapter_titles: similar.map(formatTitleRef) } : {}),
+  };
+}
+
+/**
+ * 按整个响应的字节预算从候选里选出这一块：并入章末尾巴时可略微超出，超出更多就不并入并裁短
+ * （只剩几段零头时除外）。
+ * @param quota 按段数配额与字符预算取出的一块
+ * @param upper quota 加上可以并入的章末尾巴
+ * @param reachesEnd upper 是否已经到了本次候选的末尾
+ */
+function selectWithinByteBudget(
+  state: ChunkState,
+  quota: readonly Paragraph[],
+  upper: readonly Paragraph[],
+  reachesEnd: boolean,
+): Record<string, unknown> {
+  const { byteBudget } = state.options;
+  const full = assembleChunk(state, upper);
+  const limit = upper.length > quota.length ? Math.floor(byteBudget * TAIL_BYTE_RATIO) : byteBudget;
+  const fullBytes = jsonByteLength(full);
+  if (fullBytes <= limit) return full;
+  const fitted = fitChunkToBudget(state, full, quota, upper.length === quota.length);
+  // 裁短后这一章只剩几段零头：宁可略微超出预算一次给完
+  const leftover = upper.slice(paragraphCount(fitted));
+  if (
+    reachesEnd &&
+    leftover.length > 0 &&
+    totalWeight(leftover) <= TINY_TAIL_PARAGRAPHS &&
+    fullBytes <= Math.floor(byteBudget * TINY_TAIL_BYTE_RATIO)
+  ) {
+    return full;
+  }
+  return fitted;
+}
+
+const paragraphCount = (payload: Record<string, unknown>): number =>
+  Array.isArray(payload.paragraphs) ? payload.paragraphs.length : 0;
+
 async function buildTranslationChunk(args: Record<string, unknown>, ctx: AgentMcpExecutionContext) {
   const resolved = resolveBookAndChapterFromArgs(args, ctx);
   if (!resolved.ok) return resolved.error;
@@ -848,18 +1060,7 @@ async function buildTranslationChunk(args: Record<string, unknown>, ctx: AgentMc
     chapter_total_count: progress.total,
     chapter_translated_count: progress.translated,
     remaining_untranslated_count: progress.remainingUntranslated,
-    ...(options.compact
-      ? {}
-      : {
-          // 只用来对齐标题格式：不带章节 ID
-          recent_chapter_titles: collectRecentChapterTitles(
-            listChaptersBefore(book, chapter.id),
-            targetLanguage,
-          ).map((title) => ({
-            title_original: title.original,
-            title_translation: title.translation,
-          })),
-        }),
+    ...(options.compact ? {} : formatTitleReferences(book, chapter, targetLanguage)),
   };
 
   if (candidates.length === 0) {
@@ -890,6 +1091,7 @@ async function buildTranslationChunk(args: Record<string, unknown>, ctx: AgentMc
     options.maxParagraphs,
   );
   const upper = absorbShortTail(quota, candidates, options.maxParagraphs, options.chunkSize);
+  const entitiesOf = memoizeChunkEntities(book);
   const state: ChunkState = {
     book,
     language: targetLanguage,
@@ -906,30 +1108,26 @@ async function buildTranslationChunk(args: Record<string, unknown>, ctx: AgentMc
       allParagraphs,
       upper,
       indexById.get(upper[0]!.id) ?? 0,
+      entitiesOf,
     ),
+    tightening: {
+      tailDropped: 0,
+      contextBeforeDropped: 0,
+      memoriesDropped: 0,
+      descriptionBudget: CHUNK_DESCRIPTION_BUDGET,
+    },
+    entitiesOf,
   };
 
-  // 再按整个响应的字节预算收口：并入尾巴时可略微超出，超出更多就不并入并裁短（只剩几段零头时除外）
-  const full = assembleChunk(state, upper);
-  const limit =
-    upper.length > quota.length
-      ? Math.floor(options.byteBudget * TAIL_BYTE_RATIO)
-      : options.byteBudget;
-  const fullBytes = jsonByteLength(full);
-  if (fullBytes <= limit) return full;
-  const fitted = fitChunkToBudget(state, full, quota, upper.length === quota.length);
-  // 裁短后这一章只剩几段零头：宁可略微超出预算一次给完
-  const fittedCount = Array.isArray(fitted.paragraphs) ? fitted.paragraphs.length : 0;
-  const leftover = upper.slice(fittedCount);
-  if (
-    upper.length === candidates.length &&
-    leftover.length > 0 &&
-    totalWeight(leftover) <= TINY_TAIL_PARAGRAPHS &&
-    fullBytes <= Math.floor(options.byteBudget * TINY_TAIL_BYTE_RATIO)
-  ) {
-    return full;
+  // 再按整个响应的字节预算收口
+  const reachesEnd = upper.length === candidates.length;
+  const chunk = selectWithinByteBudget(state, quota, upper, reachesEnd);
+  // 被字节预算裁短、上下文又占了预算的一大半：收紧上下文后重新装段落
+  const fitted = paragraphCount(chunk);
+  if (fitted < upper.length && tightenContext(state, upper.slice(0, fitted))) {
+    return selectWithinByteBudget(state, quota, upper, reachesEnd);
   }
-  return fitted;
+  return chunk;
 }
 
 /**
@@ -974,6 +1172,56 @@ async function attachNextChunk(
     console.warn('[agent-mcp] 提交后取下一块失败', error);
   }
   return { ...result, next_chunk: null, next_chunk_omitted_reason: 'UNAVAILABLE' };
+}
+
+/**
+ * 本章里这次提交之外的已译段落少于这么多时，机械校验看引号写法再参照上一章：
+ * 新章节的第一块还没有本章的译文可比。
+ */
+const QUOTE_REFERENCE_MIN_PARAGRAPHS = 20;
+
+/** 一条写入对应的译文：追加的新版本，或就地改写后的文字 */
+function submittedText(edit: ParagraphTranslationEdit): string {
+  if (edit.type === 'append') return edit.translation.translation;
+  return edit.type === 'update' ? edit.text : '';
+}
+
+/**
+ * 写入之后对这次提交的译文做机械校验（符号、引号、破折号、译名、残留假名），结果作为警告返回。
+ * 只是提醒：译文已经保存，校验出错也不能让提交看起来失败。
+ */
+async function reviewSubmission(
+  book: Novel,
+  chapter: Chapter,
+  language: AppLocale,
+  edits: readonly ParagraphTranslationEdit[],
+  updatedParagraphs: readonly Paragraph[],
+): Promise<string[]> {
+  try {
+    const batch: SubmittedTranslation[] = edits.map((edit) => ({
+      id: edit.paragraphId,
+      original: edit.originalText,
+      translation: submittedText(edit),
+    }));
+    const submittedIds = new Set(batch.map((item) => item.id));
+    const reference = updatedParagraphs.filter(
+      (paragraph) =>
+        !submittedIds.has(paragraph.id) && isTranslatedForLanguage(paragraph, language),
+    );
+    if (reference.length < QUOTE_REFERENCE_MIN_PARAGRAPHS) {
+      const previous = listChaptersBefore(book, chapter.id).at(-1);
+      if (previous) reference.push(...(await loadChapterParagraphs(previous)));
+    }
+    return reviewSubmittedTranslations(batch, {
+      referenceParagraphs: reference,
+      language,
+      terms: book.terminologies ?? [],
+      characters: book.characterSettings ?? [],
+    });
+  } catch (error) {
+    console.warn('[agent-mcp] 提交后的机械校验失败', error);
+    return [];
+  }
 }
 
 async function executeSubmitTranslations(
@@ -1029,6 +1277,9 @@ async function executeSubmitTranslations(
       edits,
       targetLanguage,
     );
+    warnings.push(
+      ...(await reviewSubmission(book, chapter, targetLanguage, edits, updatedParagraphs)),
+    );
   }
 
   let chapterTitleUpdated = false;
@@ -1070,7 +1321,7 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
   {
     name: 'get_translation_chunk',
     description:
-      'Fetch the next chunk of paragraphs to translate or review, bundled with preceding translated context (context_before; for the first chunk of a chapter, previous_chapter_tail carries the end of the previous chapter instead), recent_chapter_titles for title formatting, style_hints (first chunk only: counts of the quote, dash, ellipsis, dialogue-final period, digit and space styles in up to 200 existing translations of this and the previous 5 chapters; follow the dominant style unless special_instructions say otherwise; omitted when fewer than 10 translated paragraphs exist), matched terms and characters (plus possible_terms / possible_characters: near matches where the source spelling differs slightly, e.g. a typo; they carry only id, name, translation, sex for characters, and text_in_source showing the spelling; confirm before applying and read the full entry with list_terms / list_characters; descriptions of matched entries are cut to at most 150 characters, less when many entries match, so that together they stay around 600 characters, and marked description_truncated: true; read the full text with list_terms / list_characters before rewriting a description), repeated_passages (paragraphs of this chunk whose source text also appears, already translated, earlier in this chapter or in the previous 30 chapters, such as flashbacks and callbacks, with that earlier translation; only exact repeats with 10+ characters of text, punctuation not counted; a short line under 24 characters is left out when its two most recent earlier translations differ, since its wording follows the context; search_paragraphs is still needed for older or merely similar lines), relevant memories (those whose recorded source spelling, written on its own in the memory such as "ヴァシリ殿 → …", occurs in this chunk or in the chapter title, plus semantically related ones; at most 8), special instructions, target language, and continuation cursor (next_cursor: in mode all the paragraph after this chunk; in mode untranslated the earliest untranslated paragraph, which is the start of this chunk until it is submitted, so after submitting call again without cursor, or use return_next_chunk of submit_translations). A chunk holds at most 60 paragraphs and about 4000 source characters by default, sized to be translated and submitted in one submit_translations call; a paragraph with 8 or fewer characters of text (punctuation not counted), such as a short interjection or a symbol-only line, counts as half a paragraph. The whole JSON response is also kept within max_response_bytes (default 9000 UTF-8 bytes, below the roughly 10 KiB some clients show inline before saving a result to a file): the context above is placed first and the paragraphs fill the rest, so a first chunk with many characters holds fewer paragraphs and compact follow-up chunks hold more; only terms and characters that occur in the returned paragraphs count against the budget. When the rest of the chapter after a chunk is at most a quarter of the paragraph limit, the combined chunk stays within 1.25 times the character budget and the response within 5% over max_response_bytes, it is folded in, so the last chunk can run over; when only a few paragraphs (at most 8) would otherwise be left for a final chunk, they are folded in up to 12% over max_response_bytes. has_more tells whether another chunk follows this one; completed is true only when the call returned no paragraphs (nothing left in this mode), so always process the returned paragraphs first.',
+      'Fetch the next chunk of paragraphs to translate or review, bundled with preceding translated context (context_before; for the first chunk of a chapter, previous_chapter_tail carries the end of the previous chapter instead), recent_chapter_titles for title formatting (the last 3 translated titles; when the title of this chapter has a form none of them has, such as an interlude, side story, prologue or epilogue, similar_chapter_titles adds up to 2 earlier translated titles of that same form), style_hints (first chunk only: counts of the quote, dash, ellipsis, dialogue-final period, digit and space styles in up to 200 existing translations of this and the previous 5 chapters; follow the dominant style unless special_instructions say otherwise; omitted when fewer than 10 translated paragraphs exist), matched terms and characters (a character found only through a name or alias it shares with other characters, such as a family name, carries ambiguous_match with those spellings and no description: the text may mean one of the others; plus possible_terms / possible_characters: near matches where the source spelling differs slightly, e.g. a typo; they carry only id, name, translation, sex for characters, and text_in_source showing the spelling; confirm before applying and read the full entry with list_terms / list_characters; descriptions of matched entries are cut to at most 150 characters, less when many entries match, so that together they stay around 600 characters, and marked description_truncated: true; read the full text with list_terms / list_characters before rewriting a description), repeated_passages (paragraphs of this chunk whose source text also appears, already translated, earlier in this chapter or in the previous 30 chapters, such as flashbacks and callbacks, with that earlier translation; only exact repeats with 10+ characters of text, punctuation not counted; a short line under 24 characters is left out when its two most recent earlier translations differ, since its wording follows the context; search_paragraphs is still needed for older or merely similar lines), relevant memories (those whose recorded source spelling, written on its own in the memory such as "ヴァシリ殿 → …", occurs in this chunk or in the chapter title, plus semantically related ones; at most 8), special instructions, target language, and continuation cursor (next_cursor: in mode all the paragraph after this chunk; in mode untranslated the earliest untranslated paragraph, which is the start of this chunk until it is submitted, so after submitting call again without cursor, or use return_next_chunk of submit_translations). A chunk holds at most 60 paragraphs and about 4000 source characters by default, sized to be translated and submitted in one submit_translations call; a paragraph with 8 or fewer characters of text (punctuation not counted), such as a short interjection or a symbol-only line, counts as half a paragraph. The whole JSON response is also kept within max_response_bytes (default 9000 UTF-8 bytes, below the roughly 10 KiB some clients show inline before saving a result to a file): the context above is placed first and the paragraphs fill the rest, so a first chunk with many characters holds fewer paragraphs and compact follow-up chunks hold more; only terms and characters that occur in the returned paragraphs count against the budget. When that context would take more than 55% of the budget and so squeeze out paragraphs, it is tightened, largest part first: previous_chapter_tail and context_before lose their farthest paragraphs (one always stays), memories lose the lowest ranked (2 always stay) and descriptions get shorter; context_trimmed then reports previous_chapter_tail_omitted, context_before_omitted, memories_omitted (counts) and descriptions_shortened, and search_memories, get_chapter_paragraphs or list_characters give the rest when needed. When the rest of the chapter after a chunk is at most a quarter of the paragraph limit, the combined chunk stays within 1.25 times the character budget and the response within 5% over max_response_bytes, it is folded in, so the last chunk can run over; when only a few paragraphs (at most 8) would otherwise be left for a final chunk, they are folded in up to 12% over max_response_bytes. has_more tells whether another chunk follows this one; completed is true only when the call returned no paragraphs (nothing left in this mode), so always process the returned paragraphs first.',
     category: 'translation',
     permission: 'read_only',
     readOnlyHint: true,
@@ -1127,7 +1378,7 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
         compact: {
           type: 'boolean',
           description:
-            'Smaller response for follow-up chunks of a chapter you already started (default false): omits what the first chunk already gave (recent_chapter_titles, style_hints, chapter_title_original / chapter_title_translation, target_language, enable_original_text_validation, mode) and the descriptions of terms and characters. Also usable for the first chunk of the next chapter when you translate several chapters of the same book in a row: a chunk with no translated paragraph before it keeps chapter_title_original / chapter_title_translation and previous_chapter_tail. Since it carries no descriptions, leave it off for the first chunk of a chapter that switches point of view or introduces many new characters. It leaves out context_before, matched_terms, matched_characters, possible_terms, possible_characters, repeated_passages and memories when empty, previous_chapter_tail when null and special_instructions when empty: a missing field means there is none. Characters keep sex, speaking_style and aliases, so one who first appears in a later chunk still comes with a voice. Paragraphs, progress counts, has_more, completed and next_cursor are always present.',
+            'Smaller response for follow-up chunks of a chapter you already started (default false): omits what the first chunk already gave (recent_chapter_titles, similar_chapter_titles, style_hints, chapter_title_original / chapter_title_translation, target_language, enable_original_text_validation, mode) and the descriptions of terms and characters. Also usable for the first chunk of the next chapter when you translate several chapters of the same book in a row: a chunk with no translated paragraph before it keeps chapter_title_original / chapter_title_translation and previous_chapter_tail. Since it carries no descriptions, leave it off for the first chunk of a chapter that switches point of view or introduces many new characters. It leaves out context_before, matched_terms, matched_characters, possible_terms, possible_characters, repeated_passages and memories when empty, previous_chapter_tail when null and special_instructions when empty: a missing field means there is none. Characters keep sex, speaking_style and aliases, so one who first appears in a later chunk still comes with a voice. Paragraphs, progress counts, has_more, completed and next_cursor are always present.',
         },
       },
       required: ['chapter_id'],
@@ -1137,7 +1388,7 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
   {
     name: 'submit_translations',
     description:
-      'Validate and persist a batch of paragraph translations (and optional chapter title translation) to the local library, refreshing the live UI immediately. Submit one chunk from get_translation_chunk per call (at most 60 paragraphs by default); send calls one after another, waiting for each result. Set return_next_chunk to true to get the next chunk back in the same result (as next_chunk, in the compact form of get_translation_chunk), which saves one round trip per chunk: it is read after the write, so its context_before already holds the translations just submitted. Do not fetch the next chunk in parallel with the submission instead: a parallel read can see the chapter as it was before the write. Submissions to the same book are applied one at a time, so parallel calls gain nothing; get_translation_chunk is read-only, so the next chunk can be fetched while a review correction (write_mode overwrite) is being saved.',
+      'Validate and persist a batch of paragraph translations (and optional chapter title translation) to the local library, refreshing the live UI immediately. Submit one chunk from get_translation_chunk per call (at most 60 paragraphs by default); send calls one after another, waiting for each result. After saving, each submitted translation is checked mechanically and the findings come back in warnings as "Paragraph <id>: ..." lines (at most 10 paragraphs listed): decorative symbols, 【】 or repeated ・ of the source missing; dialogue quotes dropped, or 「」 written differently from most earlier translations of this chapter (or the previous one); a dash or quotation marks the source does not have; unbalanced quotes or brackets; runs of kana left in the translation; and a term or character name in the source whose recorded translation (any alias, name part or listed alternative counts) is not in the translation. These are hints, not errors: the translations are saved either way. Check each one during review, fix real mistakes with write_mode overwrite and ignore those that are intended (a name deliberately replaced by a pronoun, for example). Set return_next_chunk to true to get the next chunk back in the same result (as next_chunk, in the compact form of get_translation_chunk), which saves one round trip per chunk: it is read after the write, so its context_before already holds the translations just submitted. Do not fetch the next chunk in parallel with the submission instead: a parallel read can see the chapter as it was before the write. Submissions to the same book are applied one at a time, so parallel calls gain nothing; get_translation_chunk is read-only, so the next chunk can be fetched while a review correction (write_mode overwrite) is being saved.',
     category: 'translation',
     permission: 'translate_and_edit',
     readOnlyHint: false,

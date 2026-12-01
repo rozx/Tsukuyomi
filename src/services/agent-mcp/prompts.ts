@@ -2,7 +2,12 @@ import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import type { MessageKey } from 'src/i18n/types';
 import { buildExternalTaskRules } from './task-rules';
 import type { AgentMcpPromptDescriptor, AgentMcpPromptResult } from './types';
-import { AGENT_GENERAL_RULE_KEYS, renderWorkflowSteps, type AgentWorkflowId } from './workflows';
+import {
+  AGENT_GENERAL_RULE_KEYS,
+  AGENT_WORKFLOWS,
+  renderWorkflowSteps,
+  type AgentWorkflowId,
+} from './workflows';
 
 export type AgentMcpPromptName = 'translate-chapter' | 'polish-chapter' | 'import-and-translate';
 
@@ -135,4 +140,26 @@ export function getAgentMcpPrompt(
     default:
       return null;
   }
+}
+
+/** get_workflow_guide 可以读取的名称：三个任务模板，以及指南里每一个工作流的步骤 */
+export const WORKFLOW_GUIDE_NAMES: readonly string[] = [
+  ...new Set([...PROMPT_DESCRIPTORS.map((item) => item.name), ...AGENT_WORKFLOWS.map((w) => w.id)]),
+];
+
+/**
+ * 按名称读取工作流的步骤（get_workflow_guide）。名称是任务模板时返回该模板（带本次任务的参数与翻译规则）；
+ * 是指南里的其他工作流时返回它的步骤与通用规则。保存下来的指南只给用得少的工作流留了一行索引，
+ * Agent 靠这里按需读取。
+ */
+export function getWorkflowGuide(
+  name: string,
+  args: Record<string, string | undefined> = {},
+): AgentMcpPromptResult | null {
+  const prompt = getAgentMcpPrompt(name, args);
+  if (prompt) return prompt;
+  const workflow = AGENT_WORKFLOWS.find((entry) => entry.id === name);
+  if (!workflow) return null;
+  const title = workflowTitle(workflow.titleKey);
+  return message(title, [`【${title}】`, ...steps(workflow.id), '', ...generalRules()]);
 }

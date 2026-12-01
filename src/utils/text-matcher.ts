@@ -853,6 +853,9 @@ function shiftedVariantKind(
  *   （聖銀の騎士団 / 聖銀騎士団）；片假名之间的「の」仍是两个词。
  * - 这个写法的首尾是片假名、外侧还紧挨着片假名：它嵌在更长的片假名词里，是另一个词
  *   （「アリアンロッド」开头的「アリア」之于「アリシア」）。
+ * - 少的是平假名（「の」除外），名称里它所在的那一段平假名少了它之后最多只剩一个字：
+ *   单个假名分不清是名称的一部分还是前一个词的词尾、助词
+ *   （「やっぱりユズ」的「りユズ」之于「りおユズ」）。
  */
 function isPlausibleShift(
   kind: 'extra' | 'missing',
@@ -871,12 +874,24 @@ function isPlausibleShift(
       if (!besideHiragana && !joinsWords) return false;
     }
   }
+  if (kind === 'missing' && leavesLoneHiragana(name, firstMismatch)) return false;
   // 这个写法在原文里实际占的范围：多一个字时比名称长一位，少一个字时短一位
   const end = located.start + name.length + (kind === 'extra' ? 1 : -1);
   const runsOnBefore =
     isKatakanaChar(source[located.start]) && isKatakanaChar(source[located.start - 1]);
   const runsOnAfter = isKatakanaChar(source[end - 1]) && isKatakanaChar(source[end]);
   return !runsOnBefore && !runsOnAfter;
+}
+
+/** 名称里第 index 个字是平假名（「の」除外），并且它所在的那一段平假名不超过两个字 */
+function leavesLoneHiragana(name: string, index: number): boolean {
+  const missing = name[index];
+  if (!isHiraganaChar(missing) || missing === 'の') return false;
+  let from = index;
+  while (isHiraganaChar(name[from - 1])) from--;
+  let to = index;
+  while (isHiraganaChar(name[to + 1])) to++;
+  return to - from + 1 <= 2;
 }
 
 /**

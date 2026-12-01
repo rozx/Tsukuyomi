@@ -296,6 +296,29 @@ describe('近似匹配：原文写法与名称非常接近但不完全相同', (
     ).toEqual(['alicia']);
   });
 
+  it('少一个平假名后那一段平假名只剩一个字时不算：单个假名分不清是名称的一部分还是前一个词的词尾', () => {
+    const terms = [term('pair', 'りおユズ')];
+    // 「やっぱり」的词尾「り」加上「ユズ」，不是少了「お」的「りおユズ」
+    expect(findNearTermsInText('やっぱりユズちゃんは可愛い。', terms)).toEqual([]);
+    expect(findNearTermsInText('祭りユズの屋台が並ぶ。', terms)).toEqual([]);
+    // 换了一个字的异写仍然算
+    expect(findNearTermsInText('りおユヅの二人。', terms).map((m) => m.matchedText)).toEqual([
+      'りおユヅ',
+    ]);
+    // 平假名那一段够长时，少一个字仍然作为可能相关
+    expect(
+      findNearTermsInText('さくらユズが来た。', [term('long', 'さくらこユズ')]).map(
+        (m) => m.item.id,
+      ),
+    ).toEqual(['long']);
+    // 少的是「の」时照旧（聖銀の騎士団 / 聖銀騎士団）
+    expect(
+      findNearTermsInText('聖銀騎士団が動いた。', [term('order', '聖銀の騎士団')]).map(
+        (m) => m.item.id,
+      ),
+    ).toEqual(['order']);
+  });
+
   it('同一个条目只报告一次；空文本或没有条目时返回空', () => {
     const terms = [term('saint', 'エロ聖女')];
     expect(findNearTermsInText('エロ性女、エロ生女、エロ声女。', terms)).toHaveLength(1);

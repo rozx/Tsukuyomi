@@ -32,6 +32,7 @@ import {
 import { importBookFromUrlTool } from './url-import';
 import {
   countChapterStats,
+  formatChapterCreatedAt,
   isUnfinishedChapter,
   summarizeBookProgress,
   summarizeVolumeProgress,
@@ -157,6 +158,7 @@ function formatBookVolumes(
     listed: ReadonlySet<string>;
     stats: ChapterStats | null;
     includeUrls: boolean;
+    includeDates: boolean;
     includeChapters: boolean;
   },
 ) {
@@ -176,10 +178,12 @@ function formatBookVolumes(
               .filter((ch) => listed.has(ch.id))
               .map((ch) => {
                 const chTitle = formatTitle(ch.title, language);
+                const createdAt = options.includeDates ? formatChapterCreatedAt(ch) : undefined;
                 return {
                   id: ch.id,
                   title_original: chTitle.original,
                   title_translation: chTitle.translation,
+                  ...(createdAt ? { created_at: createdAt } : {}),
                   ...(stats?.get(ch.id) ?? {}),
                   ...(options.includeUrls && ch.webUrl ? { web_url: ch.webUrl } : {}),
                 };
@@ -273,7 +277,7 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
         include_progress: {
           type: 'boolean',
           description:
-            'Return the most recently edited books (most recent first) with their local translation progress (default false): translated_chapter_count, in_progress_chapter_count, untranslated_chapter_count (chapters without text are not counted), first_untranslated_chapter, and latest_chapters (paragraph_count / translated_count of the last two chapters with text). To keep the result small, each entry then has only id, title, target_language, chapter_count, last_edited and progress, and only progress_limit books are listed; progress_omitted_count tells how many older books were left out. Reads chapter text from local storage only.',
+            'Return the most recently edited books (most recent first) with their local translation progress (default false): translated_chapter_count, in_progress_chapter_count, untranslated_chapter_count (chapters without text are not counted), first_untranslated_chapter, trailing_unfinished_count (how many chapters at the very end of the book are not fully translated yet, which is where newly added chapters of a serial sit; 0 means the latest chapter is done), and latest_chapters (paragraph_count / translated_count of the last two chapters with text, with created_at: when the chapter was added, the date given by the source site for imported chapters, else the time of the import). To keep the result small, each entry then has only id, title, target_language, chapter_count, last_edited and progress, and only progress_limit books are listed; progress_omitted_count tells how many older books were left out. Reads chapter text from local storage only.',
         },
         progress_limit: {
           type: 'number',
@@ -354,6 +358,11 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
           type: 'boolean',
           description: 'Include each listed chapter source web_url (default false).',
         },
+        include_dates: {
+          type: 'boolean',
+          description:
+            'Include created_at for each listed chapter (default false): when the chapter was added, as an ISO 8601 time. For chapters imported from a site it is the date the site gives, else the time of the import. Combine with recent_chapters to see which chapters were added today.',
+        },
         include_description: {
           type: 'boolean',
           description:
@@ -398,6 +407,7 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
         listed: listed.ids,
         stats,
         includeUrls,
+        includeDates: args.include_dates === true,
         includeChapters: args.include_chapters !== false,
       });
 

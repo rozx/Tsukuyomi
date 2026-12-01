@@ -41,10 +41,44 @@ describe('外部 Agent 的工作流：指南、MCP 模板与站内流程是同�
         expect(steps.length).toBeGreaterThan(2);
         for (const line of steps) {
           expect(text).toContain(line);
-          expect(guide()).toContain(line);
+          // 用得少的工作流（润色校对、导入新书）在指南里只留索引，步骤只在模板里
+          if (workflow === 'translate-chapter') expect(guide()).toContain(line);
         }
       }
     }
+  });
+
+  it('指南里每一个工作流都能用 get_workflow_guide 按名称读到步骤，包括只留了索引的那几个', async () => {
+    const kernel = createAgentMcpKernel({ tools: agentMcpContextTools });
+    for (const workflow of [
+      'polish-chapter',
+      'import-book',
+      'follow-updates',
+      'maintain-worldbuilding',
+      'rename-everywhere',
+    ] as const) {
+      for (const channel of ['desktop-mcp', 'webmcp'] as const) {
+        const res = await kernel.callTool('get_workflow_guide', { workflow }, { channel });
+        expect(res.isError, `${workflow} / ${channel}`).toBe(false);
+        const text = (res.data as { guide: string }).guide;
+        for (const line of renderWorkflowSteps(workflow, 'zh-CN')) expect(text).toContain(line);
+        // 通用规则一并给出
+        expect(text).toContain('所有译文和设定都通过工具写回应用');
+      }
+    }
+    // 润色校对的模板带上润色、校对的专门规则
+    const polish = await kernel.callTool(
+      'get_workflow_guide',
+      { workflow: 'polish-chapter' },
+      { channel: 'webmcp' },
+    );
+    expect((polish.data as { guide: string }).guide).toContain('【校对检查项】');
+    const unknown = await kernel.callTool(
+      'get_workflow_guide',
+      { workflow: 'no-such-workflow' },
+      { channel: 'webmcp' },
+    );
+    expect(unknown.isError).toBe(true);
   });
 
   it('模板仍然带上这次任务的参数', () => {
@@ -161,7 +195,7 @@ describe('外部 Agent 的工作流：指南、MCP 模板与站内流程是同�
     it('指南不再要求开工前把工作流再读一遍', () => {
       for (const channel of ['desktop-mcp', 'webmcp'] as const) {
         expect(guide(channel)).not.toMatch(/开工前|开始之前按/);
-        expect(guide(channel)).toContain('不需要另外读取');
+        expect(guide(channel)).toContain('常用任务的完整流程就写在下面的「工作流」里');
       }
     });
   });

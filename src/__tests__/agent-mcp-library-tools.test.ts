@@ -962,15 +962,49 @@ describe('AgentMcp context & library tools', () => {
         volume_id: 'vol-prog-a',
         title_original: 'a2话',
       },
+      // 末尾连着两章没译完（a2 译了一半、a3 还没开始）：查连载更新不用再推断
+      trailing_unfinished_count: 2,
+      // 最新几章带上加入书库的时间，一眼看出是不是今天新增的
       latest_chapters: [
-        { chapter_id: 'a2', title_original: 'a2话', paragraph_count: 2, translated_count: 1 },
-        { chapter_id: 'a3', title_original: 'a3话', paragraph_count: 2, translated_count: 0 },
+        {
+          chapter_id: 'a2',
+          title_original: 'a2话',
+          created_at: '2026-11-28T10:00:00.000Z',
+          paragraph_count: 2,
+          translated_count: 1,
+        },
+        {
+          chapter_id: 'a3',
+          title_original: 'a3话',
+          created_at: '2026-11-28T10:00:00.000Z',
+          paragraph_count: 2,
+          translated_count: 0,
+        },
       ],
     });
     expect(withProgress.byId.get('prog-b')!.progress).toMatchObject({
       translated_chapter_count: 1,
       untranslated_chapter_count: 0,
       first_untranslated_chapter: null,
+      trailing_unfinished_count: 0,
+    });
+
+    // get_book 的章节列表默认不带时间（长篇的目录会因此变大），include_dates 时带上
+    const bookKernel = createAgentMcpKernel({ tools: agentMcpLibraryTools });
+    const chaptersOf = async (args: Record<string, unknown>) =>
+      (
+        (
+          await bookKernel.callTool(
+            'get_book',
+            { book_id: 'prog-a', recent_chapters: 1, ...args },
+            { channel: 'desktop-mcp' },
+          )
+        ).data as { volumes: Array<{ chapters: Array<Record<string, unknown>> }> }
+      ).volumes[0]!.chapters;
+    expect((await chaptersOf({}))[0]).not.toHaveProperty('created_at');
+    expect((await chaptersOf({ include_dates: true }))[0]).toMatchObject({
+      id: 'a3',
+      created_at: '2026-11-28T10:00:00.000Z',
     });
     expect(withProgress.byId.get('prog-c')!.progress).toMatchObject({
       untranslated_chapter_count: 1,
@@ -1486,14 +1520,12 @@ describe('AgentMcp context & library tools', () => {
     expect(useBooksStore().getBookById(bookId)).toBeUndefined();
   });
 
-  it('get_workflow_guide 仅在 WebMCP 通道暴露并返回工作流指引', async () => {
+  it('get_workflow_guide 在两个通道都暴露并返回工作流指引（保存下来的指南靠它按需读取用得少的工作流）', async () => {
     const kernel = createAgentMcpKernel({
       tools: [...agentMcpContextTools, ...agentMcpLibraryTools],
     });
 
-    expect(kernel.listTools('desktop-mcp').some((t) => t.name === 'get_workflow_guide')).toBe(
-      false,
-    );
+    expect(kernel.listTools('desktop-mcp').some((t) => t.name === 'get_workflow_guide')).toBe(true);
     expect(kernel.listTools('webmcp').some((t) => t.name === 'get_workflow_guide')).toBe(true);
 
     const res = await kernel.callTool(
