@@ -1,7 +1,7 @@
 import { agentText } from 'src/i18n/translate';
-import { BookService } from 'src/services/book-service';
-import { ChapterService } from 'src/services/chapter-service';
 import type { Chapter, Novel } from 'src/models/novel';
+import { findChapterById } from 'src/utils/novel-utils';
+import { loadStoredBook } from 'src/services/agent-base/book-access';
 import { caughtToolErrorJson, toolErrorJson } from './tool-feedback';
 import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import {
@@ -20,7 +20,7 @@ import { parseToolArgs, type ToolDefinition } from './types';
 
 async function loadBook(bookId: string | undefined) {
   if (!bookId) return { error: toolErrorJson('BOOK_ID_REQUIRED', 'aiEntityFeedback.bookRequired') };
-  const book = await BookService.getBookById(bookId);
+  const book = await loadStoredBook(bookId);
   if (!book) {
     return {
       error: toolErrorJson('BOOK_NOT_FOUND', 'aiEntityFeedback.bookMissing', { id: bookId }),
@@ -30,7 +30,7 @@ async function loadBook(bookId: string | undefined) {
 }
 
 function findChapter(book: Novel, chapterId: string) {
-  const found = ChapterService.findChapterById(book, chapterId);
+  const found = findChapterById(book, chapterId);
   if (found) return { chapter: found.chapter };
   return {
     error: toolErrorJson('CHAPTER_NOT_FOUND', 'aiEntityFeedback.chapterMissing', {

@@ -21,25 +21,11 @@ import { taskStatusTools } from './task-status-tools';
 import { createTranslationTools, type CreateTranslationToolsOptions } from './translation-tools';
 import { helpDocsTools } from './help-docs-tools';
 import { specialInstructionTools } from './special-instruction-tools';
-import { GlobalConfig } from 'src/services/global-config-cache';
-import { useSettingsStore } from 'src/stores/settings';
-import { isLocalEmbeddingEffectivelyEnabled } from 'src/utils/local-embedding';
+import { isLocalEmbeddingAvailable } from 'src/services/agent-base/tool-availability';
+import { isWebSearchAvailable } from 'src/services/agent-base/web-search';
 
 /** 依赖本地嵌入的工具 —— 总开关 OFF / 手机端时从可用集合里整体剔除 */
 const EMBEDDING_DEPENDENT_TOOL_NAMES = ['query_chapter'] as const;
-
-/**
- * 根据当前设置判断本地嵌入是否有效启用(桌面 + 用户 toggle on)。
- * 读 Pinia 失败时按"未启用"处理,避免因未初始化就向模型暴露用不了的工具。
- */
-function isLocalEmbeddingOn(): boolean {
-  try {
-    const store = useSettingsStore();
-    return isLocalEmbeddingEffectivelyEnabled(store.settings.enableLocalEmbedding);
-  } catch {
-    return false;
-  }
-}
 
 export type { ActionInfo };
 
@@ -110,7 +96,7 @@ export class ToolRegistry {
     const all = this.mapTools(bookTools);
     // 本地嵌入关闭(手机端 / 用户 toggle off)时,剔除依赖嵌入的工具,
     // 让模型的工具列表和 prompt 描述保持一致 —— 不描述用不了的工具。
-    if (!isLocalEmbeddingOn()) {
+    if (!isLocalEmbeddingAvailable()) {
       return this.filterTools(all, EMBEDDING_DEPENDENT_TOOL_NAMES);
     }
     return all;
@@ -137,11 +123,7 @@ export class ToolRegistry {
    * 翻译 / 润色 / 校对任务不传该选项，避免长任务消耗与网页抓取共用的 keyless 额度。
    */
   static getWebSearchTools(options: { allowFirecrawlOnly?: boolean }): AITool[] {
-    if (GlobalConfig.getTavilyApiKey()) return this.mapTools(webSearchTools);
-    if (options.allowFirecrawlOnly && GlobalConfig.getFirecrawlFallbackEnabled()) {
-      return this.mapTools(webSearchTools);
-    }
-    return [];
+    return isWebSearchAvailable(options) ? this.mapTools(webSearchTools) : [];
   }
 
   static getTodoListTools(): AITool[] {

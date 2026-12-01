@@ -3,6 +3,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { Memory } from 'src/models/memory';
 import {
   deleteMemory,
+  findRelatedMemories,
+  getMemory,
   listMemories,
   parseMemoryFields,
   saveMemory,
@@ -116,6 +118,42 @@ describe('基底 · 记忆（站内工具与外部 Agent 工具共用）', () =>
       ).toEqual({ ok: true, mode: 'recent', query: '', hits: [{ memory: memory('m1', 1, 9) }] });
       expect(recent).toHaveBeenCalledWith(BOOK_ID, 5, 'lastAccessedAt', false);
       expect(search).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('按 ID 读取', () => {
+    it('带回这条记忆；没有时为 null', async () => {
+      const get = vi
+        .spyOn(MemoryService, 'getMemory')
+        .mockImplementation((_bookId, id) =>
+          Promise.resolve(id === 'm1' ? memory('m1', 1, 2) : null),
+        );
+      expect(await getMemory(BOOK_ID, 'm1')).toMatchObject({ id: 'm1', summary: 'summary-m1' });
+      expect(await getMemory(BOOK_ID, 'nope')).toBeNull();
+      expect(get).toHaveBeenCalledWith(BOOK_ID, 'm1');
+    });
+  });
+
+  describe('与关键词相关的记忆（附在术语、角色、段落的查询结果里）', () => {
+    it('把关键词并成一条查询，只带回前几条的 ID 与摘要', async () => {
+      const search = vi
+        .spyOn(MemoryService, 'searchMemories')
+        .mockResolvedValue([memory('m1', 1, 1), memory('m2', 1, 1), memory('m3', 1, 1)]);
+      expect(await findRelatedMemories(BOOK_ID, ['魔导炉', '学院'], 2, 'zh-TW')).toEqual([
+        { id: 'm1', summary: 'summary-m1' },
+        { id: 'm2', summary: 'summary-m2' },
+      ]);
+      expect(search).toHaveBeenCalledWith(BOOK_ID, '魔导炉 学院', 'zh-TW');
+    });
+
+    it('没有书或没有关键词时不搜索；搜索出错时当作没有', async () => {
+      const search = vi.spyOn(MemoryService, 'searchMemories').mockRejectedValue(new Error('坏了'));
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      expect(await findRelatedMemories('', ['词'], 5)).toEqual([]);
+      expect(await findRelatedMemories(BOOK_ID, [], 5)).toEqual([]);
+      expect(search).not.toHaveBeenCalled();
+      expect(await findRelatedMemories(BOOK_ID, ['词'], 5)).toEqual([]);
+      expect(search).toHaveBeenCalledTimes(1);
     });
   });
 

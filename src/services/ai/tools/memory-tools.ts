@@ -2,6 +2,7 @@ import { parseLimit, parseNonNegativeInt } from 'src/services/agent-base/tool-ar
 import { toolErrorJson, caughtToolErrorJson, checkedToolBookContext } from './tool-feedback';
 import {
   deleteMemory,
+  getMemory,
   listMemories,
   saveMemory,
   searchMemories,
@@ -10,7 +11,6 @@ import {
 import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import type { AppLocale } from 'src/models/locale';
-import { MemoryService } from 'src/services/memory-service';
 import { parseToolArgs, type ToolDefinition, type ToolContext } from './types';
 
 /**
@@ -177,7 +177,7 @@ export const memoryTools: ToolDefinition[] = [
 
       try {
         if (!memory_id) return memoryIssueJson('ID_REQUIRED', memory_id);
-        const memory = await MemoryService.getMemory(bookId, memory_id);
+        const memory = await getMemory(bookId, memory_id);
         if (!memory) return memoryIssueJson('NOT_FOUND', memory_id);
 
         // 报告读取操作

@@ -115,6 +115,31 @@ export async function searchMemories(
   };
 }
 
+/** 按 ID 读取一条记忆；没有时为 null */
+export function getMemory(bookId: string, id: string): Promise<Memory | null> {
+  return MemoryService.getMemory(bookId, id);
+}
+
+/**
+ * 与一组关键词相关的记忆，只带回 ID 与摘要（附在术语、角色、段落等查询结果里，需要全文时
+ * 再按 ID 读取）。没有书或关键词时为空；搜索出错也当作没有，不影响主结果。
+ */
+export async function findRelatedMemories(
+  bookId: string,
+  keywords: readonly string[],
+  limit: number,
+  language?: AppLocale,
+): Promise<Array<{ id: string; summary: string }>> {
+  if (!bookId || !keywords || keywords.length === 0) return [];
+  try {
+    const memories = await MemoryService.searchMemories(bookId, keywords.join(' '), language);
+    return memories.slice(0, limit).map((memory) => ({ id: memory.id, summary: memory.summary }));
+  } catch (error) {
+    console.warn('Failed to search related memories:', error);
+    return [];
+  }
+}
+
 export type MemoryFieldsResult =
   | { ok: true; content: string; summary: string }
   | { ok: false; reason: 'CONTENT_REQUIRED' | 'SUMMARY_REQUIRED' };
