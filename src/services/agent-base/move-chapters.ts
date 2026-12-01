@@ -4,8 +4,7 @@ import { useBooksStore } from 'src/stores/books';
 
 /**
  * 移动章节：调整卷内顺序，或移到另一卷（含新建的卷）。
- * 站内 Agent 的工具与外部 Agent（MCP）的工具共用这一份；界面上的拖拽排序走的是
- * ChapterService.moveChapter，写入方式相同（更新书籍的卷章结构）。
+ * 站内 Agent 的工具、外部 Agent（MCP）的工具与界面上的拖拽、上移下移共用这一份。
  */
 export interface MoveChaptersRequest {
   /** 要移动的章节，按希望的先后顺序；多章作为一个整体移动 */
@@ -20,6 +19,12 @@ export interface MoveChaptersRequest {
   afterChapterId?: string | undefined;
   /** 没有 before / after 时放在卷首还是卷尾，默认卷尾 */
   position?: 'start' | 'end' | undefined;
+  /**
+   * 放在目标卷的第几个位置（从 0 开始，按取出要移动的章节之后的顺序算；超出范围时停在
+   * 卷首或卷尾）。界面的拖拽与上移下移用它；必须同时给 targetVolumeId，且不能与
+   * before / after、新建卷同时给。
+   */
+  targetIndex?: number | undefined;
 }
 
 export type MoveChaptersFailureCode =
@@ -71,6 +76,11 @@ function resolveTarget(
   const { beforeChapterId, afterChapterId, targetVolumeId } = request;
   const newVolumeTitle = request.newVolumeTitle?.trim();
   const anchorId = beforeChapterId ?? afterChapterId;
+
+  if (request.targetIndex !== undefined) {
+    if (anchorId !== undefined || newVolumeTitle) return fail('TARGET_CONFLICT');
+    if (!targetVolumeId) return fail('TARGET_REQUIRED');
+  }
 
   if (anchorId !== undefined) {
     if (beforeChapterId !== undefined && afterChapterId !== undefined)
@@ -138,6 +148,9 @@ export function planChapterMove(
   const targetVolume = volumes.find((vol) => vol.id === target.targetVolumeId)!;
   const anchorId = request.beforeChapterId ?? request.afterChapterId;
   let insertAt = request.position === 'start' ? 0 : targetVolume.chapters.length;
+  if (request.targetIndex !== undefined) {
+    insertAt = Math.min(Math.max(Math.trunc(request.targetIndex), 0), targetVolume.chapters.length);
+  }
   if (anchorId !== undefined) {
     const anchorIndex = targetVolume.chapters.findIndex((ch) => ch.id === anchorId);
     insertAt = request.afterChapterId !== undefined ? anchorIndex + 1 : anchorIndex;
@@ -169,7 +182,6 @@ export async function moveChapters(
   if (!book) return fail('BOOK_NOT_FOUND', bookId);
   const plan = planChapterMove(book, request);
   if (!plan.ok || plan.unchanged) return plan;
-  // 与界面上拖拽排序的写入方式相同
   await booksStore.updateBook(bookId, { volumes: plan.volumes, lastEdited: new Date() });
   return plan;
 }

@@ -1,6 +1,9 @@
 export default {
   bookDialogUi: {
     titleRequired: '书籍标题不能为空',
+    invalidWebUrl: '来源网址必须是 http 或 https 开头的完整网址',
+    saveFailed: '保存失败',
+    saveRejected: '表单内容不合格，没有保存',
     editBook: '编辑书籍',
     export: '导出',
     exportJson: '导出 JSON',

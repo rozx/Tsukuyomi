@@ -7,12 +7,13 @@ import {
   createEmptyVolume,
   deleteBook,
   describeBookOutline,
-  isHttpUrl,
   linesToParagraphs,
   listLibraryBooks,
   listRecentBooksWithProgress,
+  restoreDeletedBook,
   textToParagraphs,
 } from 'src/services/agent-base/library';
+import { isHttpUrl } from 'src/services/agent-base/book-info';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { titleOriginal } from 'src/services/localization/title-edit';
 import { useBooksStore } from 'src/stores/books';
@@ -123,6 +124,32 @@ describe('基底 · 书库（列出与描述书籍、建书、加章节、删书
       expect(book.description).toBeUndefined();
       expect(book.tags).toEqual(['奇幻']);
       expect(book.webUrl).toEqual(['https://example.com/n/1']);
+    });
+
+    it('界面表单的建书：别名去掉空项与重复项，多个来源网址合并去重，封面原样保存', async () => {
+      const created = await createBookWithChapters({
+        title: '表单建书',
+        targetLanguage: 'en-US',
+        alternateTitles: [' 别名 ', '', '别名', 'Alias'],
+        webUrl: 'https://example.com/a',
+        webUrls: ['https://example.com/a', ' https://example.com/b '],
+        cover: { url: 'https://example.com/cover.png' },
+      });
+      expect(created.ok).toBe(true);
+      if (!created.ok) return;
+      expect(created.book).toMatchObject({
+        targetLanguage: 'en-US',
+        alternateTitles: ['别名', 'Alias'],
+        webUrl: ['https://example.com/a', 'https://example.com/b'],
+        cover: { url: 'https://example.com/cover.png' },
+      });
+      expect(
+        await createBookWithChapters({
+          title: '网址不对',
+          targetLanguage: 'zh-CN',
+          webUrls: ['https://example.com/a', 'ftp://example.com/b'],
+        }),
+      ).toEqual({ ok: false, reason: 'INVALID_WEB_URL' });
     });
 
     it('给了章节时建一卷放进去：正文落盘，章节带上来源网址', async () => {
@@ -267,6 +294,16 @@ describe('基底 · 书库（列出与描述书籍、建书、加章节、删书
       expect(await deleteBook(book.id)).toEqual({ ok: true, title: '要删的书' });
       expect(useBooksStore().getBookById(book.id)).toBeUndefined();
       expect(await deleteBook(book.id)).toEqual({ ok: false, reason: 'BOOK_NOT_FOUND' });
+    });
+
+    it('撤销删书：把删除前留下的书放回书库；书库里已有这本书时不写入', async () => {
+      const book = await createBook({ title: '删了又恢复' });
+      const copy = structuredClone(book);
+      await deleteBook(book.id);
+      expect(await restoreDeletedBook(copy)).toBe(true);
+      expect(useBooksStore().getBookById(book.id)?.title).toBe('删了又恢复');
+      expect(await restoreDeletedBook({ ...copy, title: '不该覆盖' })).toBe(false);
+      expect(useBooksStore().getBookById(book.id)?.title).toBe('删了又恢复');
     });
   });
 

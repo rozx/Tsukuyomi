@@ -1,13 +1,13 @@
 import { v4 } from 'uuid';
 import { translateText } from 'src/i18n/translate';
 import type { AppLocale } from 'src/models/locale';
-import type { Chapter, Novel, Paragraph, Volume } from 'src/models/novel';
+import type { Chapter, CoverImage, Novel, Paragraph, Volume } from 'src/models/novel';
 import { ChapterService } from 'src/services/chapter-service';
 import { titleOriginal } from 'src/services/localization/title-edit';
 import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';
 import { generateShortId } from 'src/utils/id-generator';
-import { normalizeTextList } from './book-info';
+import { isHttpUrl, normalizeTextList } from './book-info';
 import {
   collectBookProgress,
   countChaptersProgress,
@@ -50,16 +50,6 @@ export function createEmptyVolume(title?: string, chapters: Chapter[] = []): Vol
     },
     chapters,
   };
-}
-
-/** 来源网址只接受 http / https：界面会把它渲染成链接，导入时还会去请求它 */
-export function isHttpUrl(url: string): boolean {
-  try {
-    const { protocol } = new URL(url);
-    return protocol === 'http:' || protocol === 'https:';
-  } catch {
-    return false;
-  }
 }
 
 /** 要加进书里的一章：正文给 paragraphs（已分好段）或 text（每行一段） */
@@ -115,6 +105,11 @@ export interface NewBookInput {
   targetLanguage: AppLocale;
   /** 来源网址；没有时省略或给空字符串 */
   webUrl?: string | undefined;
+  /** 来源网址不止一个时给这个列表（与 webUrl 合并）；去掉空项与重复项 */
+  webUrls?: readonly unknown[] | undefined;
+  /** 别名；去掉空项、重复项与不是文字的项 */
+  alternateTitles?: readonly unknown[] | undefined;
+  cover?: CoverImage | undefined;
   /** 给出时建一卷并放进这些章节 */
   chapters?: readonly ChapterDraft[] | undefined;
   /** 那一卷的标题；没有时用默认卷名 */
@@ -129,8 +124,9 @@ export type CreateBookResult =
 export async function createBookWithChapters(input: NewBookInput): Promise<CreateBookResult> {
   const title = input.title.trim();
   if (!title) return { ok: false, reason: 'TITLE_REQUIRED' };
-  const webUrl = input.webUrl?.trim() ?? '';
-  if (webUrl && !isHttpUrl(webUrl)) return { ok: false, reason: 'INVALID_WEB_URL' };
+  const webUrls = normalizeTextList([input.webUrl, ...(input.webUrls ?? [])]);
+  if (!webUrls.every(isHttpUrl)) return { ok: false, reason: 'INVALID_WEB_URL' };
+  const alternateTitles = normalizeTextList(input.alternateTitles);
 
   const now = new Date();
   const volumes: Volume[] = [];
@@ -151,7 +147,9 @@ export async function createBookWithChapters(input: NewBookInput): Promise<Creat
     author: input.author?.trim() || undefined,
     description: input.description?.trim() || undefined,
     tags: input.tags ? normalizeTextList(input.tags) : undefined,
-    webUrl: webUrl ? [webUrl] : undefined,
+    alternateTitles: alternateTitles.length > 0 ? alternateTitles : undefined,
+    webUrl: webUrls.length > 0 ? webUrls : undefined,
+    cover: input.cover,
     targetLanguage: input.targetLanguage,
     volumes,
     terminologies: [],
@@ -223,6 +221,17 @@ export async function deleteBook(
   const { title } = book;
   await booksStore.deleteBook(bookId);
   return { ok: true, title };
+}
+
+/**
+ * 撤销删书：把删除前留下的那本书放回书库（界面在删除前留一份副本）。
+ * 书库里已经有这个 ID 的书时不写入。
+ */
+export async function restoreDeletedBook(book: Novel): Promise<boolean> {
+  const booksStore = useBooksStore();
+  if (booksStore.getBookById(book.id)) return false;
+  await booksStore.addBook(book);
+  return true;
 }
 
 /** 书库里的全部书 */

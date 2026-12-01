@@ -2,13 +2,18 @@ import './setup';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Chapter, Novel, Paragraph, Volume } from 'src/models/novel';
 import {
+  addVolumeToBook,
   countLoadedChapterStats,
   findAdjacentChapter,
   listBookChapters,
   moveBookChapters,
   pickVolumes,
   readChapterPage,
+  removeChapterFromBook,
+  removeVolumeFromBook,
+  replaceChapterOriginalText,
 } from 'src/services/agent-base/chapters';
+import { ChapterContentService } from 'src/services/chapter-content-service';
 import { BookService } from 'src/services/book-service';
 import { useBooksStore } from 'src/stores/books';
 
@@ -288,5 +293,146 @@ describe('基底 · 移动章节', () => {
       ['v1', ['a', 'b', 'c']],
       ['v2', ['d']],
     ]);
+  });
+});
+
+describe('基底 · 卷章的增删（界面的目录操作）', () => {
+  const BOOK_ID = 'book-chapters-structure';
+  const layout = () =>
+    (useBooksStore().getBookById(BOOK_ID)?.volumes ?? []).map((item) => [
+      item.id,
+      (item.chapters ?? []).map((ch) => ch.id),
+    ]);
+
+  beforeEach(async () => {
+    await useBooksStore().loadBooks();
+    await useBooksStore().addBook({
+      id: BOOK_ID,
+      title: '目录测试书',
+      targetLanguage: 'zh-CN',
+      createdAt: now,
+      lastEdited: now,
+      volumes: [
+        volume('v1', [chapter('a', [paragraph('a-p0', '正文')]), chapter('b', [])]),
+        volume('v2', [chapter('c', [])]),
+      ],
+    });
+  });
+
+  it('新建一卷加到末尾：标题去掉首尾空白，返回新卷', async () => {
+    const result = await addVolumeToBook(BOOK_ID, '  第三卷 ');
+    if (!result.ok) throw new Error(result.code);
+    expect(result.volume.title).toMatchObject({ original: '第三卷' });
+    expect(result.volume.chapters).toEqual([]);
+    expect(layout()).toEqual([
+      ['v1', ['a', 'b']],
+      ['v2', ['c']],
+      [result.volume.id, []],
+    ]);
+    const stored = await BookService.getBookById(BOOK_ID);
+    expect(stored?.volumes?.length).toBe(3);
+  });
+
+  it('新建一卷：标题为空或书不在书库里时不写入', async () => {
+    expect(await addVolumeToBook(BOOK_ID, '   ')).toEqual({ ok: false, code: 'TITLE_REQUIRED' });
+    expect(await addVolumeToBook('missing-book', '卷')).toEqual({
+      ok: false,
+      code: 'BOOK_NOT_FOUND',
+    });
+    expect(layout().length).toBe(2);
+  });
+
+  it('删除一章：只动它所在的卷，返回被删的章节与所在的卷，正文一并删除', async () => {
+    const result = await removeChapterFromBook(BOOK_ID, 'a');
+    if (!result.ok) throw new Error(result.code);
+    expect(result.chapter.id).toBe('a');
+    expect(result.volumeId).toBe('v1');
+    expect(layout()).toEqual([
+      ['v1', ['b']],
+      ['v2', ['c']],
+    ]);
+    expect(await ChapterContentService.loadChapterContent('a')).toBeUndefined();
+  });
+
+  it('删除一章：章节或书不存在时不写入', async () => {
+    const before = useBooksStore().getBookById(BOOK_ID)?.lastEdited;
+    expect(await removeChapterFromBook(BOOK_ID, 'zz')).toEqual({
+      ok: false,
+      code: 'CHAPTER_NOT_FOUND',
+    });
+    expect(await removeChapterFromBook('missing-book', 'a')).toEqual({
+      ok: false,
+      code: 'BOOK_NOT_FOUND',
+    });
+    expect(useBooksStore().getBookById(BOOK_ID)?.lastEdited).toEqual(before);
+  });
+
+  it('删除一卷：连同卷里的章节，返回被删的卷；卷或书不存在时不写入', async () => {
+    const result = await removeVolumeFromBook(BOOK_ID, 'v1');
+    if (!result.ok) throw new Error(result.code);
+    expect(result.volume.id).toBe('v1');
+    expect(layout()).toEqual([['v2', ['c']]]);
+    expect(await removeVolumeFromBook(BOOK_ID, 'v1')).toEqual({
+      ok: false,
+      code: 'VOLUME_NOT_FOUND',
+    });
+    expect(await removeVolumeFromBook('missing-book', 'v2')).toEqual({
+      ok: false,
+      code: 'BOOK_NOT_FOUND',
+    });
+  });
+});
+
+describe('基底 · 改写一章的原文（界面的原文编辑）', () => {
+  const BOOK_ID = 'book-chapters-original';
+
+  beforeEach(async () => {
+    await useBooksStore().loadBooks();
+    await useBooksStore().addBook({
+      id: BOOK_ID,
+      title: '原文编辑测试书',
+      targetLanguage: 'zh-CN',
+      createdAt: now,
+      lastEdited: now,
+      volumes: [
+        volume('v1', [
+          chapter('a', [paragraph('p1', '第一段', '译文一'), paragraph('p2', '第二段', '译文二')]),
+        ]),
+      ],
+    });
+  });
+
+  it('每一行是一个段落：原文没变的段落保留 ID 与译文，新增的行是没有译文的新段落', async () => {
+    const result = await replaceChapterOriginalText(BOOK_ID, 'a', '第一段\n插入的一行\n第二段');
+    if (!result.ok) throw new Error(result.code);
+    expect(result.paragraphs.map((item) => item.text)).toEqual(['第一段', '插入的一行', '第二段']);
+    expect(result.paragraphs[0]).toMatchObject({ id: 'p1', selectedTranslationId: 'tr-p1' });
+    expect(result.paragraphs[2]).toMatchObject({ id: 'p2', selectedTranslationId: 'tr-p2' });
+    expect(result.paragraphs[1]!.translations).toEqual([]);
+    expect(new Set(result.paragraphs.map((item) => item.id)).size).toBe(3);
+
+    const saved = await ChapterContentService.loadChapterContent('a');
+    expect(saved?.map((item) => item.text)).toEqual(['第一段', '插入的一行', '第二段']);
+    // 带回的卷章结构里这一章带着新正文（界面据此更新正在看的章节）
+    const updated = result.volumes.flatMap((item) => item.chapters ?? []).find((ch) => ch.id === 'a');
+    expect(updated?.content?.length).toBe(3);
+  });
+
+  it('空行保留为空段落；删掉的行连同译文一起去掉', async () => {
+    const result = await replaceChapterOriginalText(BOOK_ID, 'a', '第二段\n');
+    if (!result.ok) throw new Error(result.code);
+    expect(result.paragraphs.map((item) => item.text)).toEqual(['第二段', '']);
+    expect(result.paragraphs[0]).toMatchObject({ id: 'p2' });
+  });
+
+  it('章节或书不存在时不写入', async () => {
+    expect(await replaceChapterOriginalText(BOOK_ID, 'zz', '文字')).toEqual({
+      ok: false,
+      code: 'CHAPTER_NOT_FOUND',
+    });
+    expect(await replaceChapterOriginalText('missing-book', 'a', '文字')).toEqual({
+      ok: false,
+      code: 'BOOK_NOT_FOUND',
+    });
   });
 });

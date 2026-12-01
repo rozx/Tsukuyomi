@@ -1,6 +1,9 @@
 export default {
   bookDialogUi: {
     titleRequired: 'Book title is required',
+    invalidWebUrl: 'Source URLs must be full http or https addresses',
+    saveFailed: 'Save failed',
+    saveRejected: 'The form is not valid, so nothing was saved',
     editBook: 'Edit book',
     export: 'Export',
     exportJson: 'Export JSON',

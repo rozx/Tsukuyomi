@@ -47,10 +47,12 @@ import {
   formatRelativeBookDate,
 } from 'src/utils';
 import { getSelectedParagraphTranslationText } from 'src/utils/translation-utils';
-import { buildNovelRevertUpdates, buildNovelUpdatesFromFormData } from 'src/utils/novel-form';
+import {
+  bookFormIssueKey,
+  saveBookFormChanges,
+} from 'src/composables/shared/useBookImportActions';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { toMillis } from 'src/utils/time-utils';
-import { cloneDeep } from 'lodash';
 import type {
   Chapter,
   Novel,
@@ -2120,20 +2122,26 @@ function createBookDetailsPageContext() {
     try {
       saveState(translateText(settings.uiLocale, 'translationUi.editBookState'));
 
-      const updates = buildNovelUpdatesFromFormData(formData);
       // 撤销只恢复本次表单写入的字段，不回滚保存之后其他流程写入的译文、卷章节等
-      const revertUpdates = buildNovelRevertUpdates(cloneDeep(book.value), updates);
-      // 撤销回调会进入消息历史，之后可能在另一本书的页面触发，必须锁定被保存书籍的 id
-      const savedBookId = book.value.id;
-      const bookTitle = updates.title || book.value.title;
-      await booksStore.updateBook(savedBookId, updates);
+      const saved = await saveBookFormChanges(book.value, formData);
+      if (!saved.ok) {
+        toast.add({
+          severity: 'error',
+          summary: translateText(settings.uiLocale, 'bookDialogUi.saveFailed'),
+          detail: translateText(settings.uiLocale, bookFormIssueKey(saved.reason)),
+          life: 3000,
+        });
+        return;
+      }
       showBookDialog.value = false;
       toast.add({
         severity: 'success',
         summary: translateText(settings.uiLocale, 'translationUi.updated'),
-        detail: translateText(settings.uiLocale, 'translationUi.bookUpdated', { name: bookTitle }),
+        detail: translateText(settings.uiLocale, 'translationUi.bookUpdated', {
+          name: saved.title,
+        }),
         life: 3000,
-        onRevert: () => booksStore.updateBook(savedBookId, revertUpdates),
+        onRevert: saved.revert,
       });
     } finally {
       isSavingBook.value = false;
