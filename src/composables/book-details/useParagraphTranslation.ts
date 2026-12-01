@@ -17,11 +17,11 @@ export function useParagraphTranslation(
   selectedChapterWithContent: Ref<Chapter | null>,
   saveState?: (description?: string) => void,
 ) {
-  const toast = useToastWithHistory();
+  const currentlyEditingParagraphId = ref<string | null>(null);
   const settings = useSettingsStore();
+  const toast = useToastWithHistory();
   const text = (key: MessageKey, values: Record<string, string | number> = {}) =>
     translateText(settings.uiLocale, key, values);
-  const currentlyEditingParagraphId = ref<string | null>(null);
 
   /**
    * 经由基底修改译文版本（与 Agent 的 update_translation / select_translation 是同一个操作）：

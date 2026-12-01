@@ -517,7 +517,6 @@ function createBooksPageContext() {
 
   const saveNewBook = createSaveNewBookHandler({
     getUiLocale: () => settingsStore.uiLocale,
-    booksStore,
     coverHistoryStore,
     toast,
     onAfterImport: () => {

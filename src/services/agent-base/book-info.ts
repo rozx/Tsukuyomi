@@ -114,12 +114,20 @@ export interface BookInfoSaveResult {
   book: Novel;
 }
 
+/** 把算好的字段修改写进书库并带回更新后的书；没有要改的字段时不写入 */
+async function writeBookFields(
+  book: Novel,
+  plan: { fields: readonly string[]; updates: Partial<Novel> },
+): Promise<Novel> {
+  const booksStore = useBooksStore();
+  if (plan.fields.length > 0) await booksStore.updateBook(book.id, plan.updates);
+  return booksStore.getBookById(book.id) ?? book;
+}
+
 /** 写入算好的书籍信息修改（planBookInfoUpdate 的结果）；没有要改的字段时不写入 */
 export async function saveBookInfo(book: Novel, plan: BookInfoPlan): Promise<BookInfoSaveResult> {
   const previous = snapshotBookInfo(book);
-  const booksStore = useBooksStore();
-  if (plan.fields.length > 0) await booksStore.updateBook(book.id, plan.updates);
-  return { previous, book: booksStore.getBookById(book.id) ?? book };
+  return { previous, book: await writeBookFields(book, plan) };
 }
 
 /** 来源网址只接受 http / https：界面会把它渲染成链接，导入时还会去请求它 */
@@ -215,9 +223,7 @@ export async function saveBookDetails(
       [field]: field === 'volumes' ? cloneDeep(book.volumes ?? []) : cloneDeep(book[field]),
     });
   }
-  const booksStore = useBooksStore();
-  if (plan.fields.length > 0) await booksStore.updateBook(book.id, plan.updates);
-  return { previous, book: booksStore.getBookById(book.id) ?? book };
+  return { previous, book: await writeBookFields(book, plan) };
 }
 
 /**
