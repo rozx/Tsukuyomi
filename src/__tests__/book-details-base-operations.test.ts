@@ -102,20 +102,25 @@ async function setup() {
 const lastToast = () => toast.add.mock.calls.at(-1)![0] as Record<string, unknown>;
 
 describe('书籍详情页：术语与角色经由基底写入', () => {
-  it('新增术语必须有译名（基底的规则）：不合格时不写入、不留撤销点，弹窗保持打开', async () => {
+  it('新增术语必须有名称（基底的规则）：不合格时不写入、不留撤销点，弹窗保持打开', async () => {
     const { books, details } = await setup();
     details.openCreateTermDialog();
-    await details.handleSaveTerm({ name: '魔導書', translation: '', description: '' });
+    await details.handleSaveTerm({ name: '  ', translation: '魔导书', description: '' });
     expect(books.getBookById('a')?.terminologies).toEqual([]);
     expect(details.showEditTermDialog.value).toBe(true);
     expect(details.canUndo.value).toBe(false);
-    expect(lastToast()).toMatchObject({
-      severity: 'error',
-      summary: '保存失败',
-      detail: '术语翻译不能为空',
-    });
+    expect(lastToast()).toMatchObject({ severity: 'error', summary: '保存失败' });
 
     await details.handleSaveTerm({ name: ' 魔導書 ', translation: ' 魔导书 ', description: '' });
+    expect(books.getBookById('a')?.terminologies?.map((term) => term.name)).toEqual(['魔導書']);
+    expect(details.showEditTermDialog.value).toBe(false);
+    expect(lastToast()).toMatchObject({ severity: 'success' });
+  });
+
+  it('新增术语可以先不给译名（与设定面板一致，留给 AI 补）', async () => {
+    const { books, details } = await setup();
+    details.openCreateTermDialog();
+    await details.handleSaveTerm({ name: '魔導書', translation: '', description: '' });
     expect(books.getBookById('a')?.terminologies?.map((term) => term.name)).toEqual(['魔導書']);
     expect(details.showEditTermDialog.value).toBe(false);
     expect(lastToast()).toMatchObject({ severity: 'success' });
@@ -158,24 +163,27 @@ describe('书籍详情页：术语与角色经由基底写入', () => {
       speakingStyle: '',
       aliases: [],
     });
-    expect(books.getBookById('a')?.characterSettings).toEqual([]);
-    expect(lastToast()).toMatchObject({ severity: 'error', detail: '角色翻译不能为空' });
+    // 新建可以先不给译名（与设定面板一致）
+    expect(books.getBookById('a')?.characterSettings?.map((item) => item.name)).toEqual(['田中']);
+    expect(lastToast()).toMatchObject({ severity: 'success' });
 
+    details.openCreateCharacterDialog();
     await details.handleSaveCharacter({
-      name: '田中',
+      name: '佐藤',
       sex: 'male',
-      translation: '田中',
+      translation: '佐藤',
       description: '',
       speakingStyle: '',
-      aliases: [{ name: ' タナカ ', translation: '田中' }],
+      aliases: [{ name: ' サトウ ', translation: '佐藤' }],
     });
-    const saved = books.getBookById('a')!.characterSettings![0]!;
-    expect(saved).toMatchObject({ name: '田中', sex: 'male' });
-    expect(saved.aliases?.map((alias) => alias.name)).toEqual(['タナカ']);
+    const characters = () => books.getBookById('a')!.characterSettings!;
+    const saved = characters().find((item) => item.name === '佐藤')!;
+    expect(saved).toMatchObject({ name: '佐藤', sex: 'male' });
+    expect(saved.aliases?.map((alias) => alias.name)).toEqual(['サトウ']);
 
     details.openDeleteCharacterConfirm(saved);
     await details.confirmDeleteCharacter();
-    expect(books.getBookById('a')?.characterSettings).toEqual([]);
+    expect(characters().map((item) => item.name)).toEqual(['田中']);
   });
 });
 

@@ -94,6 +94,7 @@ import type { ChapterScrollToIndex } from 'src/composables/book-details/useChapt
 import { useKeyboardShortcuts } from 'src/composables/book-details/useKeyboardShortcuts';
 import { useChapterTranslation } from 'src/composables/book-details/useChapterTranslation';
 import { applyBookSnapshot } from './book-undo-snapshot';
+import { MANUAL_ENTITY_WRITE } from './manual-entity-edits';
 import { useUndoRedo } from 'src/composables/useUndoRedo';
 import { useAIProcessingStore } from 'src/stores/ai-processing';
 import { useAIModelsStore } from 'src/stores/ai-models';
@@ -1874,9 +1875,10 @@ function createBookDetailsPageContext() {
         detail: entityIssueText(kind, issue, editingId),
         life: 3000,
       });
-    // 表单里清空译名就是清除它
+    // 与设定面板同一套手动编辑约定：清空译名就是清除它，新建可以先不给译名
     const checked = normalizeEntityPatch(kind, input, {
-      emptyTranslation: 'clear',
+      emptyTranslation: MANUAL_ENTITY_WRITE.emptyTranslation,
+      translationOptional: MANUAL_ENTITY_WRITE.translationOptional,
       create: !editingId,
     });
     if (!checked.ok) {
@@ -1889,7 +1891,7 @@ function createBookDetailsPageContext() {
       bookValue.id,
       bookValue.targetLanguage ?? 'zh-CN',
       { id: editingId, input },
-      { mode: editingId ? 'update' : 'create', emptyTranslation: 'clear' },
+      { mode: editingId ? 'update' : 'create', ...MANUAL_ENTITY_WRITE },
     );
     if (!result.ok) notify(result.issue);
     return result.ok;
