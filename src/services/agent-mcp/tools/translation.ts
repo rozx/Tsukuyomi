@@ -25,7 +25,6 @@ import {
 } from 'src/services/agent-base/translation-submission';
 import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';
 import { titleOriginal } from 'src/services/localization/title-edit';
-import { useBooksStore } from 'src/stores/books';
 import {
   collectChapterOpening,
   collectChunkBriefing,
@@ -64,6 +63,7 @@ import {
   readTrimmedString,
 } from 'src/services/agent-base/tool-args';
 import { loadChapterParagraphs } from 'src/services/agent-base/book-access';
+import { saveParagraphTranslations } from 'src/services/agent-base/translation-write';
 
 /**
  * 一块默认最多多少段。字符预算（书籍的分块大小）是按站内翻译定的，短段落多的章节一块能有
@@ -1078,15 +1078,15 @@ async function executeSubmitTranslations(
     }),
   );
 
-  const booksStore = useBooksStore();
   let updatedParagraphs = allParagraphs;
   if (edits.length > 0) {
-    updatedParagraphs = await booksStore.editParagraphTranslations(
+    // 落盘与刷新书库在基底（agent-base/translation-write）
+    updatedParagraphs = await saveParagraphTranslations(
       book.id,
       chapter.id,
       targetLanguage,
       edits,
-      targetLanguage,
+      { expectedBookLanguage: targetLanguage },
     );
     // 写入之后做机械校验（与站内 add_translation_batch 共用），结果作为警告返回
     warnings.push(

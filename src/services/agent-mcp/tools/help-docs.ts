@@ -1,9 +1,8 @@
 import { withBuiltinGuidance } from './shared-descriptions';
-import { isUsageHelpDoc, searchHelpDocs } from 'src/services/agent-base/help-search';
+import { getUiLocale } from 'src/services/agent-base/app-context';
+import { listHelpDocs, readHelpDoc } from 'src/services/agent-base/help-docs';
+import { searchHelpDocs } from 'src/services/agent-base/help-search';
 import type { HelpDocument } from 'src/models/help';
-import { HelpService } from 'src/services/help-service';
-import { useSettingsStore } from 'src/stores/settings';
-import { localizedErrorCode } from 'src/utils/localized-error';
 import { agentMcpError, type AgentMcpToolSpec } from '../types';
 import { FUZZY_PROPERTY } from './helpers';
 import { readTrimmedString } from 'src/services/agent-base/tool-args';
@@ -39,10 +38,10 @@ export const agentMcpHelpTools: AgentMcpToolSpec[] = [
       },
     },
     execute: async (args) => {
-      const locale = useSettingsStore().uiLocale;
+      const locale = getUiLocale();
       const query = readTrimmedString(args.query);
       if (!query) {
-        const docs = (await HelpService.getIndex(locale)).filter(isUsageHelpDoc);
+        const docs = await listHelpDocs(locale);
         return { locale, query: '', total: docs.length, docs: docs.map(summarizeDoc) };
       }
       // 搜索本身与站内工具共用 agent-base/help-search
@@ -76,24 +75,20 @@ export const agentMcpHelpTools: AgentMcpToolSpec[] = [
     execute: async (args) => {
       const docId = readTrimmedString(args.doc_id);
       if (!docId) return agentMcpError('INVALID_ARGS', 'doc_id is required.');
-      const locale = useSettingsStore().uiLocale;
-      try {
-        const { doc, markdown, headings } = await HelpService.getDocument(docId, locale);
-        return {
-          locale,
-          ...summarizeDoc(doc),
-          sections: headings.map((heading) => heading.text),
-          content: markdown,
-        };
-      } catch (error) {
-        if (localizedErrorCode(error) === 'HELP_DOCUMENT_NOT_FOUND') {
-          return agentMcpError(
-            'HELP_DOC_NOT_FOUND',
-            `Help document not found: ${docId}. Call search_help_docs to list available guides.`,
-          );
-        }
-        throw error;
+      const locale = getUiLocale();
+      const content = await readHelpDoc(docId, locale);
+      if (!content) {
+        return agentMcpError(
+          'HELP_DOC_NOT_FOUND',
+          `Help document not found: ${docId}. Call search_help_docs to list available guides.`,
+        );
       }
+      return {
+        locale,
+        ...summarizeDoc(content.doc),
+        sections: content.headings.map((heading) => heading.text),
+        content: content.markdown,
+      };
     },
   },
 ];

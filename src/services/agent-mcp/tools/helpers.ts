@@ -1,15 +1,14 @@
-import { findChapterInBook } from 'src/services/agent-base/book-access';
+import { getUiLocale } from 'src/services/agent-base/app-context';
+import { findChapterInBook, getLibraryBook } from 'src/services/agent-base/book-access';
 import { translateText } from 'src/i18n/translate';
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, CharacterSetting, Novel, Terminology } from 'src/models/novel';
 import { describeCharacter, describeTerm } from 'src/services/agent-base/entities';
 import { titleOriginal } from 'src/services/localization/title-edit';
-import { useBooksStore } from 'src/stores/books';
-import { useSettingsStore } from 'src/stores/settings';
 import { agentMcpError, type AgentMcpExecutionContext, type AgentMcpToolError } from '../types';
 
 export function resolveDefaultVolumeTitle(): string {
-  return translateText(useSettingsStore().uiLocale, 'aiImportErrors.defaultVolume');
+  return translateText(getUiLocale(), 'aiImportErrors.defaultVolume');
 }
 
 export function describeChapters(book: Novel, include: (chapter: Chapter) => boolean) {
@@ -30,7 +29,7 @@ export function resolveBookFromArgs(
   const resolved = ctx.resolveBookId(args.book_id as string | undefined);
   if (!resolved.ok) return { ok: false, error: resolved.error };
 
-  const book = useBooksStore().getBookById(resolved.bookId);
+  const book = getLibraryBook(resolved.bookId);
   if (!book) {
     return {
       ok: false,
@@ -74,8 +73,6 @@ export const FUZZY_PROPERTY = {
   description:
     'Fuzzy matching (default false = exact substring). When true, text that differs slightly from the query also matches: about one differing character per 4 characters of query, so typos and variant spellings are found. Queries shorter than 4 characters still need an exact match.',
 };
-
-/** 读取字符串数组参数：去掉首尾空白、空项与重复项（规范化在基底，与站内工具共用） */
 
 /** 术语的外部输出格式；目标语言的译名由基底（agent-base/entities）选取 */
 export function formatTermSummary(term: Terminology, language: AppLocale) {

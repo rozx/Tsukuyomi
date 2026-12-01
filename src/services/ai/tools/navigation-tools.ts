@@ -2,31 +2,10 @@ import { toolErrorJson, caughtToolErrorJson, checkedToolBookContext } from './to
 import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import { describeTool } from 'src/services/agent-base/tool-descriptions';
-import { ChapterService } from 'src/services/chapter-service';
-import { BookService } from 'src/services/book-service';
+import { loadStoredBook } from 'src/services/agent-base/book-access';
+import { resolveNavigationTarget } from 'src/services/agent-base/navigation';
 import { getChapterDisplayTitle } from 'src/utils/novel-utils';
 import type { ToolDefinition, ToolContext } from './types';
-import type { Chapter, Novel } from 'src/models/novel';
-import type { AppLocale } from 'src/models/locale';
-
-/**
- * 在书籍卷章结构中查找指定章节，返回章节对象与执行目标语言下的展示标题
- */
-function findChapterInBook(
-  book: Novel,
-  chapterId: string,
-  language: AppLocale,
-): { chapter: Chapter; title: string } | null {
-  if (!book.volumes) return null;
-  for (const volume of book.volumes) {
-    if (!volume.chapters) continue;
-    const found = volume.chapters.find((ch) => ch.id === chapterId);
-    if (found) {
-      return { chapter: found, title: getChapterDisplayTitle(found, book, language) };
-    }
-  }
-  return null;
-}
 
 export const navigationTools: ToolDefinition[] = [
   {
@@ -53,21 +32,22 @@ export const navigationTools: ToolDefinition[] = [
       }
 
       try {
-        const book = await BookService.getBookById(bookId);
+        const book = await loadStoredBook(bookId);
         if (!book) {
           return toolErrorJson('BOOK_NOT_FOUND', 'aiEntityFeedback.bookMissing', {
             id: bookId,
           });
         }
 
-        // 查找章节
-        const foundChapter = findChapterInBook(book, chapter_id, language);
-        if (!foundChapter) {
+        // 查找章节（目标的确认在基底，与外部 Agent 的 navigate_to 共用）
+        const target = await resolveNavigationTarget(book, { chapterId: chapter_id });
+        if (!target.ok || !target.chapter) {
           return toolErrorJson('CHAPTER_NOT_FOUND', 'aiEntityFeedback.chapterMissing', {
             id: chapter_id,
           });
         }
-        const chapterTitle = foundChapter.title;
+        // 展示标题按本次执行的目标语言
+        const chapterTitle = getChapterDisplayTitle(target.chapter, book, language);
 
         // 触发导航操作
         if (onAction) {
@@ -120,22 +100,22 @@ export const navigationTools: ToolDefinition[] = [
       }
 
       try {
-        const book = await BookService.getBookById(bookId);
+        const book = await loadStoredBook(bookId);
         if (!book) {
           return toolErrorJson('BOOK_NOT_FOUND', 'aiEntityFeedback.bookMissing', {
             id: bookId,
           });
         }
 
-        // 查找段落位置
-        const location = await ChapterService.findParagraphLocationAsync(book, paragraph_id);
-        if (!location) {
+        // 查找段落所在的章节（目标的确认在基底，与外部 Agent 的 navigate_to 共用）
+        const target = await resolveNavigationTarget(book, { paragraphId: paragraph_id });
+        if (!target.ok || !target.chapter) {
           return toolErrorJson('PARAGRAPH_NOT_FOUND', 'aiEntityFeedback.paragraphMissing', {
             id: paragraph_id,
           });
         }
 
-        const { chapter } = location;
+        const { chapter } = target;
         const chapterTitle = getChapterDisplayTitle(chapter, book, language);
 
         // 触发导航操作
