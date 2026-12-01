@@ -1,3 +1,5 @@
+import { refreshBookKeepingOpenChapter } from 'src/services/agent-base/book-access';
+import { parseLimit } from 'src/services/agent-base/tool-args';
 import { agentText } from 'src/i18n/translate';
 import type { AgentMessageKey } from 'src/i18n/types';
 import { AgentError, LocalizedError } from 'src/utils/localized-error';
@@ -24,13 +26,7 @@ import {
   planTranslationReplacements,
 } from 'src/services/agent-base/translation-replace';
 import type { Translation, Chapter, Novel, Volume, Paragraph } from 'src/models/novel';
-import type {
-  ToolDefinition,
-  ToolHandler,
-  ActionInfo,
-  ToolContext,
-  ChunkBoundaries,
-} from './types';
+import type { ToolDefinition, ToolHandler, ActionInfo, ToolContext } from './types';
 import { searchRelatedMemoriesHybrid } from './memory-helper';
 
 /**
@@ -662,7 +658,7 @@ async function persistParagraphEdit(
   edit: ParagraphTranslationEdit,
 ): Promise<ParagraphLocation['paragraph']> {
   const saved = await BookService.editParagraphTranslations(bookId, chapterId, language, [edit]);
-  await useBooksStore().refreshBookFromStorage(bookId, chapterId);
+  await refreshBookKeepingOpenChapter(bookId);
   return saved.content.find((paragraph) => paragraph.id === edit.paragraphId)!;
 }
 
@@ -1143,7 +1139,7 @@ export const paragraphTools: ToolDefinition[] = [
             searchIn: search_in_translation ? 'translation' : 'original',
             translatedOnly: only_with_translation,
             skipSymbolOnly: true,
-            limit: Math.min(Math.max(1, normalizeMaxParagraphs(max_paragraphs)), 200),
+            limit: parseLimit(normalizeMaxParagraphs(max_paragraphs), 1, 200),
             engine: { kind: 'scan' },
           },
         );
@@ -1648,7 +1644,7 @@ export const paragraphTools: ToolDefinition[] = [
         mode: 'overwrite',
         guardSelection: true,
       });
-      await booksStore.refreshBookFromStorage(resolvedBookId);
+      await refreshBookKeepingOpenChapter(resolvedBookId);
 
       const replacedParagraphs: ReplacedParagraphRecord[] = planned.map((item) => ({
         paragraph_id: item.paragraph.id,

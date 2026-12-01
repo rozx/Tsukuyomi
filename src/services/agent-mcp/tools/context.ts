@@ -12,12 +12,9 @@ import { isLocalEmbeddingEffectivelyEnabled } from 'src/utils/local-embedding';
 import { buildAgentQuickStartGuide } from '../agent-quick-start';
 import { getWorkflowGuide, WORKFLOW_GUIDE_NAMES } from '../prompts';
 import { agentMcpError, type AgentMcpToolSpec } from '../types';
-import {
-  findChapterInBook,
-  loadChapterParagraphs,
-  readTrimmedString,
-  resolveBookFromArgs,
-} from './helpers';
+import { resolveBookFromArgs } from './helpers';
+import { readTrimmedString } from 'src/services/agent-base/tool-args';
+import { findChapterInBook, loadChapterParagraphs } from 'src/services/agent-base/book-access';
 
 /** 页面上划选的文字最多带回的长度 */
 const MAX_SELECTED_TEXT_LENGTH = 2000;

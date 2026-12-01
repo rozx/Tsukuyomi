@@ -1,3 +1,4 @@
+import { findChapterInBook, loadChapterParagraphs } from 'src/services/agent-base/book-access';
 import { resolveSpecialInstructionsForTask } from 'src/services/agent-base/special-instructions';
 import {
   budgetFallbackMemories,
@@ -9,7 +10,7 @@ import {
 import type { AppLocale } from 'src/models/locale';
 import { agentText } from 'src/i18n/translate';
 import { getNameTranslation } from 'src/services/localization/selection';
-import type { Paragraph, CharacterSetting, Terminology, Novel, Chapter } from 'src/models/novel';
+import type { Paragraph, CharacterSetting, Terminology, Novel } from 'src/models/novel';
 import { getSelectedTranslation } from 'src/utils/text-utils';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { MemoryService } from 'src/services/memory-service';
@@ -182,11 +183,6 @@ export async function loadPreviousChapterContinuity(
     tail: (opening.previousTail?.paragraphs ?? []).map(titlePair),
     styleHints: opening.styleHints,
   };
-}
-
-/** 章节的全部段落：已在内存里的直接用，否则从存储读取 */
-async function loadChapterParagraphs(chapter: Chapter): Promise<Paragraph[]> {
-  return chapter.content ?? (await ChapterContentService.loadChapterContent(chapter.id)) ?? [];
 }
 
 /**
@@ -467,7 +463,7 @@ async function locateChunk(
   chapterId: string | undefined,
   paragraphIds: readonly string[] | undefined,
 ) {
-  const chapter = chapterId ? findChapterInBook(book, chapterId) : undefined;
+  const chapter = chapterId ? (findChapterInBook(book, chapterId) ?? undefined) : undefined;
   if (!chapter || !paragraphIds || paragraphIds.length === 0) return undefined;
   const chapterParagraphs = await loadChapterParagraphs(chapter);
   const wanted = new Set(paragraphIds);
@@ -501,7 +497,9 @@ async function buildCurrentChunkContext(
     ...(location ? { location } : {}),
   });
   const { terms, characters, nearTerms, nearCharacters, sharedNameOnly } = entities;
-  const chapter = location?.chapter ?? (chapterId ? findChapterInBook(book, chapterId) : undefined);
+  const chapter =
+    location?.chapter ??
+    (chapterId ? (findChapterInBook(book, chapterId) ?? undefined) : undefined);
   const semanticQueryContext = buildChapterSemanticQuery(chapter, languages.targetLanguage);
 
   const contextParts = [
@@ -710,19 +708,6 @@ export function buildSpecialInstructionsSection(specialInstructions?: string): s
 }
 
 /**
- * 在书籍的 volumes 中按 chapterId 查找章节
- */
-function findChapterInBook(book: Novel, chapterId: string): Chapter | undefined {
-  for (const volume of book.volumes || []) {
-    const foundChapter = volume.chapters?.find((c) => c.id === chapterId);
-    if (foundChapter) {
-      return foundChapter;
-    }
-  }
-  return undefined;
-}
-
-/**
  * 获取特殊指令（书籍级别或章节级别）
  * @param bookId 书籍 ID
  * @param chapterId 章节 ID
@@ -747,7 +732,7 @@ export function getSpecialInstructions(
       return undefined;
     }
 
-    const chapter = chapterId ? findChapterInBook(book, chapterId) : undefined;
+    const chapter = chapterId ? (findChapterInBook(book, chapterId) ?? undefined) : undefined;
     return resolveSpecialInstructionsForTask(book, chapter, taskType);
   } catch (e) {
     console.warn(

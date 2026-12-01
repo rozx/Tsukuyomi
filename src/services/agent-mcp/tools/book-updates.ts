@@ -5,7 +5,8 @@ import { BookSyncService } from 'src/services/book-sync/book-sync-service';
 import { agentMcpError, type AgentMcpToolError, type AgentMcpToolSpec } from '../types';
 import { useBooksStore } from 'src/stores/books';
 import { summarizeBookProgress } from './chapter-progress';
-import { describeChapters, refreshBookKeepingOpenChapter, resolveBookFromArgs } from './helpers';
+import { describeChapters, resolveBookFromArgs } from './helpers';
+import { refreshBookKeepingOpenChapter } from 'src/services/agent-base/book-access';
 
 type BookSyncSession = Awaited<ReturnType<typeof BookSyncService.openSession>>;
 

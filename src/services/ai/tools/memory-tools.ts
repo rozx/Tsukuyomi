@@ -1,3 +1,4 @@
+import { parseLimit, parseNonNegativeInt } from 'src/services/agent-base/tool-args';
 import { toolErrorJson, caughtToolErrorJson, checkedToolBookContext } from './tool-feedback';
 import {
   deleteMemory,
@@ -60,8 +61,8 @@ function createListMemoriesHandler(toolName: 'list_memories') {
       include_content = false,
     } = parsedArgs;
 
-    const validOffset = Math.max(0, Math.floor(Number(offset) || 0));
-    const validLimit = Math.min(Math.max(1, Math.floor(Number(limit) || 20)), 100);
+    const validOffset = parseNonNegativeInt(offset, 0);
+    const validLimit = parseLimit(limit, 20, 100);
     const validSortBy = sort_by === 'createdAt' ? 'createdAt' : 'lastAccessedAt';
     const includeContent = Boolean(include_content);
 

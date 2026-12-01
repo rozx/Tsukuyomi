@@ -27,7 +27,12 @@ import { titleOriginal } from 'src/services/localization/title-edit';
 import { useBooksStore } from 'src/stores/books';
 import { generateShortId } from 'src/utils/id-generator';
 import { agentMcpError, type AgentMcpToolSpec } from '../types';
-import { parseLimit, parseNonNegativeInt, readTrimmedString, resolveBookFromArgs } from './helpers';
+import { resolveBookFromArgs } from './helpers';
+import {
+  parseLimit,
+  parseNonNegativeInt,
+  readTrimmedString,
+} from 'src/services/agent-base/tool-args';
 import {
   createEmptyVolume,
   linesToParagraphs,

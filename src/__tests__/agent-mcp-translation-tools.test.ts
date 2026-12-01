@@ -728,6 +728,49 @@ describe('AgentMcp translation tools', () => {
     expect(pastEndData.paragraphs.map((p) => p.id)).toEqual(['p0000003', 'p0000004']);
   });
 
+  it('submit_translations 纠正写错的段落 ID 时，带了原文前缀就要对得上候选段落（与站内同一条规则）', async () => {
+    const book = createTestBook();
+    await useBooksStore().addBook(book);
+    const kernel = createAgentMcpKernel({ tools: agentMcpTranslationTools });
+    const target = book.volumes![0]!.chapters![0]!.content!.find((p) => p.id === 'p0000004')!;
+    const submit = (prefix: string) =>
+      kernel.callTool(
+        'submit_translations',
+        {
+          book_id: book.id,
+          chapter_id: 'ch-1',
+          paragraphs: [
+            {
+              paragraph_id: 'q0000004',
+              original_text_prefix: prefix,
+              translated_text: '远处传来钟声。',
+            },
+          ],
+        },
+        { channel: 'desktop-mcp' },
+      );
+
+    // 前缀不是 p0000004 的原文：候选多半不是它要写的那一段，不纠正也不写入
+    const mismatched = (await submit('まったく別の文章')).data as {
+      saved_count: number;
+      warnings: string[];
+      failed_items: Array<{ paragraph_id: string; error_code: string }>;
+    };
+    expect(mismatched.saved_count).toBe(0);
+    expect(mismatched.warnings).toEqual([]);
+    expect(mismatched.failed_items).toEqual([
+      expect.objectContaining({ paragraph_id: 'q0000004', error_code: 'INVALID_PARAGRAPH_ID' }),
+    ]);
+
+    // 前缀出自 p0000004 的原文：纠正并写入
+    const matched = (await submit(target.text.slice(0, 4))).data as {
+      saved_count: number;
+      warnings: string[];
+    };
+    expect(matched.saved_count).toBe(1);
+    expect(matched.warnings).toEqual(['Corrected paragraph_id "q0000004" -> "p0000004"']);
+  });
+
   it('submit_translations 的条目校验（与站内 add_translation_batch 共用基底）：有问题的条目逐条报失败，其余照常写入', async () => {
     const book = createTestBook();
     await useBooksStore().addBook(book);
@@ -748,7 +791,7 @@ describe('AgentMcp translation tools', () => {
           // 两侧的空白不算拼写偏差
           { paragraph_id: ' p0000003 ', translated_text: '「今晚的星星真美呢」爱丽丝说道。' },
           { paragraph_id: 'p0000003', translated_text: '重复提交的译文' },
-          // 只和 p0000004 差一个字符：自动纠正，不需要前缀佐证
+          // 只和 p0000004 差一个字符：没带原文前缀，候选唯一即自动纠正
           { paragraph_id: 'q0000004', translated_text: '远处传来钟声。' },
         ],
       },

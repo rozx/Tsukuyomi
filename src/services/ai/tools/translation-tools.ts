@@ -199,12 +199,6 @@ function createBatchMessages() {
     QUOTE_CLOSE: (symbol: string, accepted: string) =>
       agentText('aiBatchFeedback.QUOTE_CLOSE', { symbol, accepted }),
     ASCII_QUOTE_PAIR: agentText('aiBatchFeedback.ASCII_QUOTE_PAIR'),
-    CORRECTION_PREFIX_MISSING: (originalId: string, candidateId: string, distance: number) =>
-      agentText('aiBatchFeedback.CORRECTION_PREFIX_MISSING', {
-        originalId,
-        candidateId,
-        distance,
-      }),
     ID_NOTE: agentText('aiBatchFeedback.ID_NOTE'),
     NOTE_SEPARATOR: agentText('aiBatchFeedback.NOTE_SEPARATOR'),
     NOTE_SUFFIX: agentText('aiBatchFeedback.NOTE_SUFFIX'),
@@ -504,32 +498,14 @@ async function loadSubmissionParagraphs(
 
 // ---- 把基底的校验结果（代码 + 数据）写成这个工具的提示语 ----
 
-/** 自动纠正的段落 ID，以及有相近候选但缺前缀佐证而没纠正的，按条目先后 */
+/** 自动纠正的段落 ID，按条目先后 */
 function describeIdCorrections(
   validation: SubmissionValidationResult,
   messages: BatchMessages,
 ): string[] {
-  const notices = validation.corrections.map((correction) => ({
-    index: correction.index,
-    text: messages.PARAGRAPH_ID_AUTO_CORRECTED(correction.from, correction.to, correction.distance),
-  }));
-  for (const failure of validation.failed) {
-    if (
-      (failure.code === 'PARAGRAPH_OUT_OF_RANGE' || failure.code === 'PARAGRAPH_NOT_FOUND') &&
-      failure.id &&
-      failure.candidate?.reason === 'PREFIX_MISSING'
-    ) {
-      notices.push({
-        index: failure.index,
-        text: messages.CORRECTION_PREFIX_MISSING(
-          failure.id,
-          failure.candidate.id,
-          failure.candidate.distance,
-        ),
-      });
-    }
-  }
-  return notices.sort((a, b) => a.index - b.index).map((notice) => notice.text);
+  return validation.corrections.map((correction) =>
+    messages.PARAGRAPH_ID_AUTO_CORRECTED(correction.from, correction.to, correction.distance),
+  );
 }
 
 /** 条目写法有误（不是对象、缺 paragraph_id、缺译文）时整批拒绝，报出第一条 */
@@ -780,7 +756,6 @@ async function evaluateBatch(
   const validation = validateTranslationSubmission(loaded.paragraphs, items, {
     targetLanguage,
     allowedIds,
-    idCorrection: 'prefix-confirmed',
     prefixValidation: params.enableOriginalTextValidation,
     rejectEmptyParagraphs: true,
     restoreSourceQuotes: true,

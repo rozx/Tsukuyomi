@@ -16,16 +16,8 @@ import {
  * 批次大小、任务状态、写入方式与持久化不在这里。
  */
 
-/**
- * 段落 ID 有轻微拼写偏差（编辑距离 2 以内，见 findBestParagraphIdMatch）时怎么纠正：
- * - `prefix-confirmed`：候选唯一，且条目的原文前缀出自候选段落的原文
- * - `unique-candidate`：候选唯一即纠正
- */
-export type ParagraphIdCorrectionMode = 'prefix-confirmed' | 'unique-candidate';
-
 export interface SubmissionValidationOptions {
   targetLanguage: AppLocale;
-  idCorrection: ParagraphIdCorrectionMode;
   /** 可提交的段落范围（站内：当前分块）；不给时为 paragraphs 里的全部段落 */
   allowedIds?: ReadonlySet<string> | undefined;
   /** 校验 original_text_prefix：没给、太短、对不上原文时拒收，过长只提醒 */
@@ -58,7 +50,7 @@ export interface AcceptedSubmission {
 export interface UnconfirmedIdCandidate {
   id: string;
   distance: number;
-  reason: 'PREFIX_MISSING' | 'PREFIX_MISMATCH';
+  reason: 'PREFIX_MISMATCH';
 }
 
 export type MissingQuote =
@@ -141,7 +133,10 @@ type IdResolution =
   /** distance 有值表示 id 是纠正后的 */
   { ok: true; id: string; distance?: number } | { ok: false; detail: SubmissionFailureDetail };
 
-/** 条目指向哪个段落：ID 原样命中，或在可提交范围内找拼写相近的唯一候选 */
+/**
+ * 条目指向哪个段落：ID 原样命中，或在可提交范围内找拼写相近（编辑距离 2 以内，
+ * 见 findBestParagraphIdMatch）的唯一候选并纠正。站内与外部 Agent 是同一条规则
+ */
 function resolveParagraphId(
   item: ParsedItem,
   paragraphById: ReadonlyMap<string, Paragraph>,
@@ -171,16 +166,13 @@ function resolveParagraphId(
 
   const { matchedId, distance } = match;
   const candidate = paragraphById.get(matchedId);
-  if (options.idCorrection === 'prefix-confirmed') {
-    const candidateText = candidate?.text.trim() ?? '';
-    const confirmed =
-      item.prefix !== '' &&
-      candidateText !== '' &&
-      prefixMatchesOriginal(item.prefix, candidateText);
-    if (!confirmed) {
-      const reason = item.prefix ? 'PREFIX_MISMATCH' : 'PREFIX_MISSING';
-      return { ok: false, detail: { code, candidate: { id: matchedId, distance, reason } } };
-    }
+  // 条目带了原文前缀时，前缀必须出自候选段落的原文：对不上说明候选多半不是它要写的那一段
+  const candidateText = candidate?.text.trim() ?? '';
+  if (item.prefix !== '' && !prefixMatchesOriginal(item.prefix, candidateText)) {
+    return {
+      ok: false,
+      detail: { code, candidate: { id: matchedId, distance, reason: 'PREFIX_MISMATCH' } },
+    };
   }
   return candidate
     ? { ok: true, id: matchedId, distance }

@@ -985,46 +985,55 @@ describe('add_translation_batch', () => {
       expect(resultObj.quality_warnings).toBeUndefined();
     });
 
-    test('当存在唯一候选但没有给 original_text_prefix 时不应自动纠正，并提示补上前缀', async () => {
+    describe('没有给 original_text_prefix 时的自动纠正（与外部 Agent 同一条规则）', () => {
       const realParagraphId = 'abc12345';
       const typoParagraphId = 'abc12x4y';
-      const para1 = createTestParagraph(realParagraphId, '原文段落内容');
-      const chapter = createTestChapter('chapter1', [para1]);
-      const novel = createTestNovel([createTestVolume('volume1', [chapter])]);
+      const submitWithoutPrefix = async (enableOriginalTextValidation: boolean) => {
+        const para1 = createTestParagraph(realParagraphId, '原文段落内容', []);
+        const chapter = createTestChapter('chapter1', [para1]);
+        const novel = createTestNovel([createTestVolume('volume1', [chapter])]);
+        mockGetBookById.mockImplementation(() => Promise.resolve(novel));
+        mockBooksStore.books = [novel];
 
-      mockGetBookById.mockImplementation(() => Promise.resolve(novel));
-      mockBooksStore.books = [novel];
+        const result = await getTool().handler(
+          {
+            paragraphs: [
+              {
+                paragraph_id: typoParagraphId,
+                original_text_prefix: '',
+                translated_text: '没带前缀的翻译文本',
+              },
+            ],
+          },
+          {
+            bookId: 'novel-1',
+            taskId: 'task-1',
+            aiProcessingStore: createMockAIProcessingStore('task-1', 'working', 'translation'),
+            aiModelId: 'model-1',
+            chunkBoundaries: createChunkBoundaries([realParagraphId]),
+            enableOriginalTextValidation,
+          },
+        );
+        return JSON.parse(result);
+      };
 
-      const tool = getTool();
-      const mockStore = createMockAIProcessingStore('task-1', 'working', 'translation');
+      test('候选唯一即纠正：书籍没开原文前缀校验时照常收下', async () => {
+        const resultObj = await submitWithoutPrefix(false);
+        expect(resultObj.success).toBe(true);
+        expect(resultObj.accepted_paragraphs).toEqual([
+          { paragraph_id: realParagraphId, translated_text: '没带前缀的翻译文本' },
+        ]);
+        const warnings = (resultObj.quality_warnings as string[]).join('\n');
+        expect(warnings).toContain('自动纠正');
+        expect(warnings).toContain(typoParagraphId);
+        expect(warnings).toContain(realParagraphId);
+      });
 
-      const result = await tool.handler(
-        {
-          paragraphs: [
-            {
-              paragraph_id: typoParagraphId,
-              original_text_prefix: '',
-              translated_text: '缺少前缀的翻译文本',
-            },
-          ],
-        },
-        {
-          bookId: 'novel-1',
-          taskId: 'task-1',
-          aiProcessingStore: mockStore,
-          aiModelId: 'model-1',
-          chunkBoundaries: createChunkBoundaries([realParagraphId]),
-        },
-      );
-
-      const resultObj = JSON.parse(result);
-      expect(resultObj.success).toBe(false);
-      expect(resultObj.error_code).toBe('OUT_OF_RANGE_PARAGRAPHS');
-      expect(resultObj.invalid_paragraph_ids).toEqual([typoParagraphId]);
-      expect(resultObj.warnings).toHaveLength(1);
-      expect(resultObj.warnings[0]).toContain(typoParagraphId);
-      expect(resultObj.warnings[0]).toContain(realParagraphId);
-      expect(resultObj.warnings[0]).toContain('original_text_prefix');
+      test('书籍开了原文前缀校验时，纠正之后仍因缺少前缀而拒收这一段', async () => {
+        const resultObj = await submitWithoutPrefix(true);
+        expect(resultObj.success).toBe(false);
+        expect(JSON.stringify(resultObj)).toContain('MISSING_ORIGINAL_TEXT_PREFIX');
+      });
     });
 
     test('没有 chunkBoundaries 但任务带 chapterId 时，在该章范围内按前缀佐证纠正拼写偏差', async () => {

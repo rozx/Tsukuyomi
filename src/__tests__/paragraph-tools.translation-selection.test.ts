@@ -5,6 +5,7 @@ import { describe, test, expect, beforeEach, afterEach, spyOn, mock } from 'bun:
 import { paragraphTools } from '../services/ai/tools/paragraph-tools';
 import * as BooksStore from '../stores/books';
 import * as AIModelsStore from '../stores/ai-models';
+import { useContextStore } from '../stores/context';
 import type { Novel, Volume, Chapter, Paragraph, Translation } from '../models/novel';
 import type { ActionInfo } from '../services/ai/tools/types';
 
@@ -78,7 +79,7 @@ const mockBooksStore: {
   books: Novel[];
   getBookById: (id: string) => Novel | undefined;
   updateBook: (id: string, updates: Partial<Novel>) => Promise<void>;
-  refreshBookFromStorage: (id: string) => Promise<Novel | undefined>;
+  refreshBookFromStorage: (id: string, chapterId?: string) => Promise<Novel | undefined>;
 } = {
   books: [],
   getBookById: (id: string) => mockBooksStore.books.find((book) => book.id === id),
@@ -144,6 +145,37 @@ describe('add_translation 选中翻译被 5 条上限逐出', () => {
     expect(
       savedParagraph.translations.some((t) => t.id === savedParagraph.selectedTranslationId),
     ).toBe(true);
+  });
+
+  test('写入后刷新书库时保持用户打开着的那一章已加载（与外部 Agent 的工具共用基底的刷新）', async () => {
+    const para = createTestParagraph('para1', '原文段落', makeTranslations(1));
+    const novel = createTestNovel([
+      createTestVolume('vol1', [
+        createTestChapter('ch1', [para]),
+        createTestChapter('ch-open', [createTestParagraph('para2', '另一章', [])]),
+      ]),
+    ]);
+    mockBooksStore.books = [novel];
+    await BookService.saveBook(novel);
+    const refreshed: Array<[string, string | undefined]> = [];
+    const original = mockBooksStore.refreshBookFromStorage;
+    mockBooksStore.refreshBookFromStorage = async (id: string, chapterId?: string) => {
+      refreshed.push([id, chapterId]);
+      return original(id);
+    };
+    useContextStore().setContext({ currentBookId: 'novel-1', currentChapterId: 'ch-open' });
+    try {
+      const result = await getTool('add_translation').handler(
+        { paragraph_id: 'para1', translation: '新的翻译' },
+        { bookId: 'novel-1' },
+      );
+      expect(JSON.parse(result).success).toBe(true);
+      // 改的是 ch1，但界面上打开的是 ch-open：刷新时带上打开的那一章
+      expect(refreshed).toEqual([['novel-1', 'ch-open']]);
+    } finally {
+      mockBooksStore.refreshBookFromStorage = original;
+      useContextStore().setContext({ currentBookId: null, currentChapterId: null });
+    }
   });
 
   test('set_as_selected=false 且选中翻译未被逐出时，应保持原选中不变', async () => {

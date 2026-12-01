@@ -1,6 +1,6 @@
+import { loadChapterParagraphs } from './book-access';
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, CharacterSetting, Novel, Paragraph, Terminology } from 'src/models/novel';
-import { ChapterContentService } from 'src/services/chapter-content-service';
 import { getNameTranslation } from 'src/services/localization/selection';
 import {
   findUniqueCharactersInText,
@@ -341,10 +341,7 @@ async function quoteReference(submission: ChapterSubmission): Promise<Paragraph[
   if (!chapter || reference.length >= QUOTE_REFERENCE_MIN_PARAGRAPHS) return reference;
   const previous = listChaptersBefore(book, chapter.id).at(-1);
   if (!previous) return reference;
-  return [
-    ...reference,
-    ...(previous.content ?? (await ChapterContentService.loadChapterContent(previous.id)) ?? []),
-  ];
+  return [...reference, ...(await loadChapterParagraphs(previous))];
 }
 
 /**

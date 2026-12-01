@@ -28,7 +28,6 @@ function validate(
 ) {
   return validateTranslationSubmission(paragraphs, items, {
     targetLanguage: 'zh-CN',
-    idCorrection: 'unique-candidate',
     ...options,
   });
 }
@@ -110,7 +109,7 @@ describe('基底 · 提交译文的校验（add_translation_batch 与 submit_tra
   });
 
   describe('段落 ID 的认定与纠正', () => {
-    it('候选唯一即纠正（unique-candidate）：编辑距离 2 以内，记下纠正前后的写法', () => {
+    it('候选唯一时纠正：编辑距离 2 以内，记下纠正前后的写法（没带原文前缀也纠正）', () => {
       const result = validate([{ paragraph_id: 'abc12x4y', translated_text: '她打开了窗。' }]);
 
       expect(result.failed).toEqual([]);
@@ -120,17 +119,14 @@ describe('基底 · 提交译文的校验（add_translation_batch 与 submit_tra
       expect(result.accepted[0]?.paragraph.id).toBe('abc12345');
     });
 
-    it('要前缀佐证才纠正（prefix-confirmed）：前缀出自候选段落的原文时纠正', () => {
-      const result = validate(
-        [
-          {
-            paragraph_id: 'abc12x4y',
-            original_text_prefix: '彼女は',
-            translated_text: '她打开了窗。',
-          },
-        ],
-        { idCorrection: 'prefix-confirmed' },
-      );
+    it('带了原文前缀：前缀出自候选段落的原文时纠正', () => {
+      const result = validate([
+        {
+          paragraph_id: 'abc12x4y',
+          original_text_prefix: '彼女は',
+          translated_text: '她打开了窗。',
+        },
+      ]);
 
       expect(result.corrections).toEqual([
         { index: 0, from: 'abc12x4y', to: 'abc12345', distance: 2 },
@@ -138,26 +134,16 @@ describe('基底 · 提交译文的校验（add_translation_batch 与 submit_tra
       expect(result.accepted[0]?.paragraph.id).toBe('abc12345');
     });
 
-    it('prefix-confirmed：没给前缀或前缀对不上候选段落时不纠正，并说明候选与原因', () => {
-      const result = validate(
-        [
-          { paragraph_id: 'abc12x4y', translated_text: '她打开了窗。' },
-          { paragraph_id: 'def67x9y', original_text_prefix: '彼女は', translated_text: '译文' },
-        ],
-        { idCorrection: 'prefix-confirmed' },
-      );
+    it('带了原文前缀但对不上候选段落：不纠正，并说明候选（站内与外部同一条规则）', () => {
+      const result = validate([
+        { paragraph_id: 'def67x9y', original_text_prefix: '彼女は', translated_text: '译文' },
+      ]);
 
       expect(result.corrections).toEqual([]);
       expect(result.accepted).toEqual([]);
       expect(result.failed).toEqual([
         {
           index: 0,
-          id: 'abc12x4y',
-          code: 'PARAGRAPH_NOT_FOUND',
-          candidate: { id: 'abc12345', distance: 2, reason: 'PREFIX_MISSING' },
-        },
-        {
-          index: 1,
           id: 'def67x9y',
           code: 'PARAGRAPH_NOT_FOUND',
           candidate: { id: 'def67890', distance: 2, reason: 'PREFIX_MISMATCH' },

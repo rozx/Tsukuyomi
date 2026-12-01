@@ -1,6 +1,6 @@
+import { loadChapterParagraphs } from './book-access';
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, CharacterSetting, Novel, Paragraph, Terminology } from 'src/models/novel';
-import { ChapterContentService } from 'src/services/chapter-content-service';
 import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';
 import { titleOriginal } from 'src/services/localization/title-edit';
 import {
@@ -227,8 +227,7 @@ export async function collectPreviousChapterTail(
   language: AppLocale,
 ): Promise<PreviousChapterTail | null> {
   if (!previous || count <= 0) return null;
-  const paragraphs =
-    previous.content ?? (await ChapterContentService.loadChapterContent(previous.id)) ?? [];
+  const paragraphs = await loadChapterParagraphs(previous);
   const tail = collectTranslatedBefore(paragraphs, paragraphs.length, count, language);
   if (tail.length === 0) return null;
   return { title: describeChapterTitle(previous, language), paragraphs: tail };

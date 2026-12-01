@@ -1,0 +1,37 @@
+import type { Chapter, Novel, Paragraph } from 'src/models/novel';
+import { ChapterContentService } from 'src/services/chapter-content-service';
+import { useBooksStore } from 'src/stores/books';
+import { useContextStore } from 'src/stores/context';
+
+/**
+ * 基底 · 读书里的章节与正文、写入之后刷新书库。站内工具与外部 Agent（MCP）的工具
+ * 都用这几个函数，不各写一份。
+ */
+
+/** 按章节 ID 在书的各卷里找章节；找不到时为 null */
+export function findChapterInBook(book: Pick<Novel, 'volumes'>, chapterId: string): Chapter | null {
+  for (const volume of book.volumes ?? []) {
+    for (const chapter of volume.chapters ?? []) {
+      if (chapter.id === chapterId) return chapter;
+    }
+  }
+  return null;
+}
+
+/** 章节的全部段落：已在内存里的直接用，否则从存储读取；没有正文时为空数组 */
+export async function loadChapterParagraphs(chapter: Chapter): Promise<Paragraph[]> {
+  if (chapter.content !== undefined) return chapter.content;
+  return (await ChapterContentService.loadChapterContent(chapter.id)) ?? [];
+}
+
+/**
+ * 从存储重新读取一本书并更新书库（工具写入之后刷新界面用）。
+ * 用户正打开这本书的某一章时保持该章正文已加载：只按被修改的章节去刷新，
+ * 会让界面上打开着的另一章失去正文。
+ */
+export async function refreshBookKeepingOpenChapter(bookId: string): Promise<Novel | undefined> {
+  const contextStore = useContextStore();
+  const openChapterId =
+    contextStore.currentBookId === bookId ? contextStore.currentChapterId : null;
+  return useBooksStore().refreshBookFromStorage(bookId, openChapterId ?? undefined);
+}

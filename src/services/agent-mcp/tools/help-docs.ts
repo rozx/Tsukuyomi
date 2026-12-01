@@ -5,7 +5,8 @@ import { HelpService } from 'src/services/help-service';
 import { useSettingsStore } from 'src/stores/settings';
 import { localizedErrorCode } from 'src/utils/localized-error';
 import { agentMcpError, type AgentMcpToolSpec } from '../types';
-import { FUZZY_PROPERTY, readTrimmedString } from './helpers';
+import { FUZZY_PROPERTY } from './helpers';
+import { readTrimmedString } from 'src/services/agent-base/tool-args';
 
 function summarizeDoc(doc: HelpDocument) {
   return {

@@ -11,12 +11,12 @@ import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';
 import { mapConcurrent } from 'src/utils/map-concurrent';
 import { agentMcpError, type AgentMcpToolSpec } from '../types';
+import { describeChapters } from './helpers';
+import { readTrimmedString } from 'src/services/agent-base/tool-args';
 import {
-  describeChapters,
   loadChapterParagraphs,
-  readTrimmedString,
   refreshBookKeepingOpenChapter,
-} from './helpers';
+} from 'src/services/agent-base/book-access';
 import { createEmptyVolume, textToParagraphs } from './library-helpers';
 
 const DEFAULT_IMPORT_MAX_CHAPTERS = 20;

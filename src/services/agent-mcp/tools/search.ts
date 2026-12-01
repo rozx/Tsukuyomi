@@ -30,14 +30,13 @@ import {
   type AgentMcpToolError,
   type AgentMcpToolSpec,
 } from '../types';
+import { FUZZY_PROPERTY, resolveBookFromArgs } from './helpers';
 import {
-  FUZZY_PROPERTY,
   parseLimit,
   parseNonNegativeInt,
   readTrimmedString,
-  refreshBookKeepingOpenChapter,
-  resolveBookFromArgs,
-} from './helpers';
+} from 'src/services/agent-base/tool-args';
+import { refreshBookKeepingOpenChapter } from 'src/services/agent-base/book-access';
 
 const MAX_KEYWORDS = 20;
 const MAX_CHAPTERS_PER_KEYWORD = 20;

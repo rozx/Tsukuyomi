@@ -1,3 +1,4 @@
+import { buildTranslationEdit } from 'src/services/agent-base/translation-edit';
 import { updateChapterTitle } from 'src/services/agent-base/book-info';
 import {
   countChapterProgress,
@@ -22,11 +23,9 @@ import {
   type SubmissionFailure,
   type SubmissionValidationResult,
 } from 'src/services/agent-base/translation-submission';
-import type { ParagraphTranslationEdit } from 'src/services/localization/paragraph-edit';
 import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';
 import { titleOriginal } from 'src/services/localization/title-edit';
 import { useBooksStore } from 'src/stores/books';
-import { generateShortId } from 'src/utils/id-generator';
 import {
   collectChapterOpening,
   collectChunkBriefing,
@@ -57,12 +56,14 @@ import {
   formatCharacterSummary,
   formatTermSummary,
   FUZZY_PROPERTY,
-  loadChapterParagraphs,
+  resolveBookAndChapterFromArgs,
+} from './helpers';
+import {
   parseLimit,
   parseNonNegativeInt,
   readTrimmedString,
-  resolveBookAndChapterFromArgs,
-} from './helpers';
+} from 'src/services/agent-base/tool-args';
+import { loadChapterParagraphs } from 'src/services/agent-base/book-access';
 
 /**
  * 一块默认最多多少段。字符预算（书籍的分块大小）是按站内翻译定的，短段落多的章节一块能有
@@ -406,38 +407,6 @@ function describeSubmissionWarnings(validation: SubmissionValidationResult): str
     });
   }
   return notices.sort((a, b) => a.index - b.index).map((notice) => notice.text);
-}
-
-/** 按写入方式生成一条译文修改：追加为新版本并选用，或就地修改当前选用的版本 */
-function buildEditForParagraph(
-  targetParagraph: Paragraph,
-  translatedText: string,
-  writeMode: AgentMcpWriteMode,
-  targetLanguage: AppLocale,
-  externalModelId: string,
-): ParagraphTranslationEdit {
-  const currentSelected = getLanguageTranslation(targetParagraph, targetLanguage);
-  if (writeMode === 'overwrite' && currentSelected) {
-    return {
-      type: 'update',
-      paragraphId: targetParagraph.id,
-      originalText: targetParagraph.text,
-      translationId: currentSelected.id,
-      text: translatedText,
-    };
-  }
-  return {
-    type: 'append',
-    paragraphId: targetParagraph.id,
-    originalText: targetParagraph.text,
-    translation: {
-      id: generateShortId(),
-      translation: translatedText,
-      aiModelId: externalModelId,
-      language: targetLanguage,
-    },
-    selectNew: true,
-  };
 }
 
 type ChunkMode = 'untranslated' | 'all';
@@ -1096,13 +1065,17 @@ async function executeSubmitTranslations(
   // 丢引号、长度这些站内才拦截或提醒的规则不打开，机械校验在写入后只作为警告返回
   const validation = validateTranslationSubmission(allParagraphs, args.paragraphs, {
     targetLanguage,
-    idCorrection: 'unique-candidate',
     prefixValidation: book.enableOriginalTextValidation === true,
   });
   const failedItems = validation.failed.map(describeSubmissionFailure);
   const warnings = describeSubmissionWarnings(validation);
   const edits = validation.accepted.map((item) =>
-    buildEditForParagraph(item.paragraph, item.text, writeMode, targetLanguage, externalModelId),
+    // 构造写入与批量替换译文共用基底的 buildTranslationEdit
+    buildTranslationEdit(item.paragraph, item.text, {
+      mode: writeMode,
+      language: targetLanguage,
+      modelId: externalModelId,
+    }),
   );
 
   const booksStore = useBooksStore();

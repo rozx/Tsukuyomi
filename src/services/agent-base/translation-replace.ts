@@ -1,3 +1,4 @@
+import { buildTranslationEdit } from './translation-edit';
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, Paragraph, Translation } from 'src/models/novel';
 import { BookService } from 'src/services/book-service';
@@ -6,7 +7,6 @@ import type {
   ParagraphTranslationEdit,
 } from 'src/services/localization/paragraph-edit';
 import { getLanguageTranslation } from 'src/services/localization/selection';
-import { generateShortId } from 'src/utils/id-generator';
 import { CJK_CHAR_CLASS, hasCJK } from 'src/utils/text-utils';
 import { scanChapters } from './paragraph-scan';
 
@@ -246,27 +246,12 @@ function buildReplacementEdit(
   language: AppLocale,
   options: ApplyReplacementOptions,
 ): ParagraphTranslationEdit {
-  const target = { paragraphId: item.paragraph.id, originalText: item.paragraph.text };
-  if (options.mode === 'append') {
-    return {
-      ...target,
-      type: 'append',
-      translation: {
-        id: generateShortId(),
-        translation: item.after,
-        aiModelId: options.modelId,
-        language,
-      },
-      selectNew: true,
-    };
-  }
-  return {
-    ...target,
-    type: 'update',
-    translationId: item.selected.id,
-    text: item.after,
-    ...(options.guardSelection ? { expectedSelectedTranslationId: item.selected.id } : {}),
-  };
+  return buildTranslationEdit(item.paragraph, item.after, {
+    mode: options.mode,
+    language,
+    modelId: options.mode === 'append' ? options.modelId : '',
+    ...(options.mode === 'overwrite' && options.guardSelection ? { guardSelection: true } : {}),
+  });
 }
 
 /**

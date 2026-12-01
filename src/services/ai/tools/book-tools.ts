@@ -1,3 +1,4 @@
+import { parseLimit, parseNonNegativeInt } from 'src/services/agent-base/tool-args';
 import type { MessageKey } from 'src/i18n/types';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import { toolErrorJson, caughtToolErrorJson } from './tool-feedback';
@@ -656,11 +657,9 @@ function resolveChapterPaging(parsedArgs: { limit?: number; offset?: number }): 
   limit: number;
   offset: number;
 } {
-  const rawLimit = typeof parsedArgs.limit === 'number' ? parsedArgs.limit : 30;
-  const rawOffset = typeof parsedArgs.offset === 'number' ? parsedArgs.offset : 0;
   return {
-    limit: Math.max(1, Math.min(200, Math.floor(rawLimit))),
-    offset: Math.max(0, Math.floor(rawOffset)),
+    limit: parseLimit(parsedArgs.limit, 30, 200),
+    offset: parseNonNegativeInt(parsedArgs.offset, 0),
   };
 }
 

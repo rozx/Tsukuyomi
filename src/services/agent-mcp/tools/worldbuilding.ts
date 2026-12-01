@@ -29,16 +29,18 @@ import {
 import { describeTool, stringToolParameter } from 'src/services/agent-base/tool-descriptions';
 import { agentMcpError, type AgentMcpExecutionContext, type AgentMcpToolSpec } from '../types';
 import {
-  findChapterInBook,
   formatCharacterSummary,
   formatTermSummary,
   FUZZY_PROPERTY,
+  resolveBookFromArgs,
+} from './helpers';
+import {
   paginate,
   parseLimit,
   parseNonNegativeInt,
   readTrimmedString,
-  resolveBookFromArgs,
-} from './helpers';
+} from 'src/services/agent-base/tool-args';
+import { findChapterInBook } from 'src/services/agent-base/book-access';
 
 interface UpsertItemResult {
   id?: string;
