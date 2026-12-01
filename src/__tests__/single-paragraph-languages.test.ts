@@ -10,7 +10,7 @@ import type { Paragraph } from '../models/novel';
 import { useBooksStore } from '../stores/books';
 import { useAIProcessingStore } from '../stores/ai-processing';
 import { createAIProcessingStoreAdapter } from '../services/ai/tasks/utils/task-types';
-import { saveLanguageParagraphResults } from '../services/ai/tasks/utils/save-language-results';
+import { saveTaskParagraphResults } from '../services/agent-base/task-results';
 import { ChapterContentService } from '../services/chapter-content-service';
 import { BookService } from '../services/book-service';
 
@@ -117,14 +117,14 @@ describe('单段执行语言', () => {
         allChapterParagraphs: [source],
         aiProcessingStore: createAIProcessingStoreAdapter(processing),
         onParagraphResult: (results) =>
-          saveLanguageParagraphResults(
-            'b',
-            'c',
-            languages.targetLanguage,
-            model.id,
-            [source],
+          saveTaskParagraphResults({
+            bookId: 'b',
+            chapterId: 'c',
+            language: languages.targetLanguage,
+            modelId: model.id,
+            sourceParagraphs: [source],
             results,
-          ).then(() => {}),
+          }).then(() => {}),
       },
       config,
     );

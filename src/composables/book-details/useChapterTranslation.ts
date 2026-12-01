@@ -27,7 +27,7 @@ import { BookExecutionGuard } from 'src/services/book-execution-guard';
 import { useSettingsStore } from 'src/stores/settings';
 import { translateText } from 'src/i18n/translate';
 import { captureExecutionLanguages } from 'src/services/ai/tasks/utils/execution-languages';
-import { saveLanguageParagraphResults } from 'src/services/ai/tasks/utils/save-language-results';
+import { saveTaskParagraphResults } from 'src/services/agent-base/task-results';
 import type { AppLocale, ExecutionLanguages } from 'src/models/locale';
 import type { MessageKey } from 'src/i18n/types';
 import { localizedErrorMessage } from 'src/utils/localized-error';
@@ -94,15 +94,17 @@ export function useChapterTranslation(
       memoryScoreBreakdown?: Record<string, ScoreBreakdown>;
     }[],
   ) => {
-    await saveLanguageParagraphResults(
-      ctx.bookId,
-      ctx.chapterId,
-      ctx.languages.targetLanguage,
-      ctx.modelId,
-      ctx.sourceParagraphs,
+    // 原文与语言来自执行快照；基底在最新正文上提交并刷新书库（这一章的正文保持已载入），
+    // 这里直接取书库里刷新后的书
+    await saveTaskParagraphResults({
+      bookId: ctx.bookId,
+      chapterId: ctx.chapterId,
+      language: ctx.languages.targetLanguage,
+      modelId: ctx.modelId,
+      sourceParagraphs: ctx.sourceParagraphs,
       results,
-    );
-    const current = await refreshBookWithChapter(ctx.bookId, ctx.chapterId);
+    });
+    const current = booksStore.getBookById(ctx.bookId);
     if (current?.volumes) updateSelectedChapterWithContent(current.volumes);
   };
 

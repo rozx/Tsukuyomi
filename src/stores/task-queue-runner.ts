@@ -1,6 +1,6 @@
 import { TranslationService, PolishService, ProofreadingService } from 'src/services/ai';
 import { createAIProcessingStoreAdapter } from 'src/services/ai/tasks/utils/task-types';
-import { saveLanguageParagraphResults } from 'src/services/ai/tasks/utils/save-language-results';
+import { saveTaskParagraphResults } from 'src/services/agent-base/task-results';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import {
   runChapterTask,
@@ -148,15 +148,15 @@ export const runQueueItemWithStores: TaskQueueRunner = async (item, signal, ctx)
       aiModelsStore.getModelForTask(kind === 'translation' ? 'translation' : 'proofreading', book),
     loadChapterParagraphs: (chapterId) => ChapterContentService.loadChapterContent(chapterId),
     saveParagraphResults: async (saveCtx, results) => {
-      await saveLanguageParagraphResults(
-        saveCtx.bookId,
-        saveCtx.chapterId,
-        saveCtx.languages.targetLanguage,
-        saveCtx.modelId,
-        saveCtx.sourceParagraphs,
+      // 原文与语言来自执行快照；基底在最新正文上提交并刷新书库（这一章的正文保持已载入）
+      await saveTaskParagraphResults({
+        bookId: saveCtx.bookId,
+        chapterId: saveCtx.chapterId,
+        language: saveCtx.languages.targetLanguage,
+        modelId: saveCtx.modelId,
+        sourceParagraphs: saveCtx.sourceParagraphs,
         results,
-      );
-      await booksStore.refreshBookFromStorage(saveCtx.bookId, saveCtx.chapterId);
+      });
       ctx.onChapterWrite?.(saveCtx.bookId, saveCtx.chapterId);
     },
     saveTitleTranslation: async (titleCtx) => {
