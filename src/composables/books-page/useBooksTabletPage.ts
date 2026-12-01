@@ -17,7 +17,8 @@ import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { injectBooksPage } from 'src/composables/books-page/useBooksPage';
 import { useChapterManagement } from 'src/composables/book-details/useChapterManagement';
 import { ChapterContentService } from 'src/services/chapter-content-service';
-import { ChapterService } from 'src/services/chapter-service';
+import { moveBookChapters } from 'src/services/agent-base/chapters';
+import { moveIssueKey } from 'src/composables/book-details/useChapterDragDrop';
 import { isPortrait } from 'src/utils/device-orientation';
 import { getVolumeDisplayTitle, getChapterTranslationStats } from 'src/utils/novel-utils';
 import {
@@ -278,13 +279,19 @@ function createBooksTabletPageContext() {
     if (targetIndex === null) return;
     isMovingChapter.value = true;
     try {
-      const updatedVolumes = ChapterService.moveChapter(
-        book,
-        target.chapter.id,
-        target.volumeId,
+      const moved = await moveBookChapters(book.id, {
+        chapterIds: [target.chapter.id],
+        targetVolumeId: target.volumeId,
         targetIndex,
-      );
-      await booksStore.updateBook(book.id, { volumes: updatedVolumes, lastEdited: new Date() });
+      });
+      if (!moved.ok) {
+        toast.add({
+          severity: 'error',
+          summary: i18nT('libraryUi.sortFailed'),
+          detail: i18nT(moveIssueKey(moved.code)),
+          life: 3000,
+        });
+      }
     } catch (err) {
       toast.add({
         severity: 'error',

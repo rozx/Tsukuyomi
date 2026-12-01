@@ -47,10 +47,7 @@ import {
   formatRelativeBookDate,
 } from 'src/utils';
 import { getSelectedParagraphTranslationText } from 'src/utils/translation-utils';
-import {
-  bookFormIssueKey,
-  saveBookFormChanges,
-} from 'src/composables/shared/useBookImportActions';
+import { bookFormIssueKey, saveBookFormChanges } from 'src/composables/shared/useBookImportActions';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { toMillis } from 'src/utils/time-utils';
 import type {
@@ -68,7 +65,8 @@ import {
   countUniqueActions,
 } from 'src/composables/book-details/useActionInfoToast';
 import { useChapterExport } from 'src/composables/book-details/useChapterExport';
-import { useChapterDragDrop } from 'src/composables/book-details/useChapterDragDrop';
+import { moveIssueKey, useChapterDragDrop } from 'src/composables/book-details/useChapterDragDrop';
+import { moveBookChapters } from 'src/services/agent-base/chapters';
 import { useParagraphTranslation } from 'src/composables/book-details/useParagraphTranslation';
 import { useEditMode } from 'src/composables/book-details/useEditMode';
 import { useParagraphNavigation } from 'src/composables/book-details/useParagraphNavigation';
@@ -704,16 +702,19 @@ function createBookDetailsPageContext() {
     isMovingChapter.value = true;
     try {
       saveState?.(translateText(settings.uiLocale, 'bookUi.details.touchSortState'));
-      const updatedVolumes = ChapterService.moveChapter(
-        book.value,
-        payload.chapter.id,
-        payload.volumeId,
+      const moved = await moveBookChapters(book.value.id, {
+        chapterIds: [payload.chapter.id],
+        targetVolumeId: payload.volumeId,
         targetIndex,
-      );
-      await booksStore.updateBook(book.value.id, {
-        volumes: updatedVolumes,
-        lastEdited: new Date(),
       });
+      if (!moved.ok) {
+        toast.add({
+          severity: 'error',
+          summary: translateText(settings.uiLocale, 'readerUi.structureChangeFailed'),
+          detail: translateText(settings.uiLocale, moveIssueKey(moved.code)),
+          life: 3000,
+        });
+      }
     } finally {
       isMovingChapter.value = false;
     }

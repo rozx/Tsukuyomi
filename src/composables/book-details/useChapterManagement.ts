@@ -2,30 +2,51 @@ import { ref } from 'vue';
 import type { Ref } from 'vue';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import type { Volume, Chapter, Novel } from 'src/models/novel';
-import { useBooksStore } from 'src/stores/books';
-import { ChapterService } from 'src/services/chapter-service';
-import { TerminologyService } from 'src/services/terminology-service';
-import { CharacterSettingService } from 'src/services/character-setting-service';
-import { getNameTranslation } from 'src/services/localization/selection';
-import { normalizeNameTranslations } from 'src/services/localization/normalize';
+import {
+  formatTitle,
+  saveChapterDetails,
+  undoTitleEdit,
+  updateVolumeTitle,
+  type ChapterDetailsChange,
+} from 'src/services/agent-base/book-info';
+import {
+  addVolumeToBook,
+  removeChapterFromBook,
+  removeVolumeFromBook,
+} from 'src/services/agent-base/chapters';
+import { addChaptersToBook } from 'src/services/agent-base/library';
 import { titleOriginal } from 'src/services/localization/title-edit';
-import type { TitleEdit } from 'src/services/localization/title-edit';
 import type { AppLocale } from 'src/models/locale';
 import type { MessageKey } from 'src/i18n/types';
 import { translateText } from 'src/i18n/translate';
 import { useSettingsStore } from 'src/stores/settings';
 import { getVolumeDisplayTitle, getChapterDisplayTitle } from 'src/utils';
-import { cloneDeep } from 'lodash';
 
 export function useChapterManagement(
   book: Ref<Novel | undefined>,
   saveState?: (description?: string) => void,
 ) {
-  const booksStore = useBooksStore();
   const toast = useToastWithHistory();
   const settings = useSettingsStore();
   const text = (key: MessageKey, values: Record<string, string | number> = {}) =>
     translateText(settings.uiLocale, key, values);
+
+  /** 基底没有完成操作时的说明：书、卷、章已经不在，或表单内容不合格 */
+  const STRUCTURE_ISSUES: Record<string, MessageKey> = {
+    BOOK_NOT_FOUND: 'readerUi.bookMissing',
+    VOLUME_NOT_FOUND: 'readerUi.volumeMissing',
+    CHAPTER_NOT_FOUND: 'readerUi.chapterMissing',
+    TITLE_REQUIRED: 'readerUi.titleRequired',
+    INVALID_CHAPTERS: 'readerUi.titleRequired',
+    INVALID_WEB_URL: 'readerUi.chapterWebUrlInvalid',
+  };
+  const notifyStructureIssue = (code: string) =>
+    toast.add({
+      severity: 'error',
+      summary: text('readerUi.structureChangeFailed'),
+      detail: text(STRUCTURE_ISSUES[code] ?? 'readerUi.structureChangeFailed'),
+      life: 3000,
+    });
 
   // Add Volume/Chapter Dialog State
   const showAddVolumeDialog = ref(false);
@@ -43,7 +64,11 @@ export function useChapterManagement(
   const chapterLanguage = ref<AppLocale>('zh-CN');
   const volumeOriginal = ref('');
   const chapterOriginal = ref('');
-  let chapterBefore: Chapter | null = null;
+  /** 章节表单打开时四个附加字段的值：保存时只提交用户改过的 */
+  let chapterBefore: Pick<
+    Chapter,
+    'translationInstructions' | 'polishInstructions' | 'proofreadingInstructions' | 'webUrl'
+  > | null = null;
   const checkLanguage = (language: AppLocale) => {
     if (language === (book.value?.targetLanguage ?? 'zh-CN')) return true;
     toast.add({
@@ -93,16 +118,16 @@ export function useChapterManagement(
 
     isAddingVolume.value = true;
     try {
-      const updatedVolumes = ChapterService.addVolume(book.value, newVolumeTitle.value);
-      await booksStore.updateBook(book.value.id, {
-        volumes: updatedVolumes,
-        lastEdited: new Date(),
-      });
+      const added = await addVolumeToBook(book.value.id, newVolumeTitle.value);
+      if (!added.ok) {
+        notifyStructureIssue(added.code);
+        return;
+      }
 
       toast.add({
         severity: 'success',
         summary: text('readerUi.added'),
-        detail: text('readerUi.addedVolume', { name: newVolumeTitle.value.trim() }),
+        detail: text('readerUi.addedVolume', { name: titleOriginal(added.volume.title) }),
         life: 3000,
       });
 
@@ -125,24 +150,20 @@ export function useChapterManagement(
 
     isAddingChapter.value = true;
     try {
-      const updatedVolumes = ChapterService.addChapter(
-        book.value,
-        selectedVolumeId.value,
-        newChapterTitle.value,
-      );
-
-      await booksStore.updateBook(book.value.id, {
-        volumes: updatedVolumes,
-        lastEdited: new Date(),
+      // 与 Agent 加章节用同一个操作：新章节没有正文
+      const added = await addChaptersToBook(book.value, {
+        chapters: [{ title: newChapterTitle.value, text: '' }],
+        volumeId: selectedVolumeId.value,
       });
-
-      // 新添加的章节没有内容，无需刷新出现次数
-      // 当章节内容被编辑时，会自动更新出现次数
+      if (!added.ok) {
+        notifyStructureIssue(added.reason);
+        return;
+      }
 
       toast.add({
         severity: 'success',
         summary: text('readerUi.added'),
-        detail: text('readerUi.addedChapter', { name: newChapterTitle.value.trim() }),
+        detail: text('readerUi.addedChapter', { name: titleOriginal(added.chapters[0]!.title) }),
         life: 3000,
       });
 
@@ -173,26 +194,10 @@ export function useChapterManagement(
     editingVolumeId.value = volume.id;
     volumeLanguage.value = book.value?.targetLanguage ?? 'zh-CN';
     volumeOriginal.value = titleOriginal(volume.title);
-    // Compatibility with old data format
-    if (typeof volume.title === 'string') {
-      editingVolumeTitle.value = volume.title;
-      editingVolumeTranslation.value = '';
-    } else {
-      editingVolumeTitle.value = volume.title?.original || '';
-      editingVolumeTranslation.value =
-        getNameTranslation(volume.title, volumeLanguage.value)?.translation || '';
-    }
+    const titleFields = formatTitle(volume.title, volumeLanguage.value);
+    editingVolumeTitle.value = titleFields.original;
+    editingVolumeTranslation.value = titleFields.translation;
     showEditVolumeDialog.value = true;
-  };
-
-  const extractTitleFields = (
-    title: Chapter['title'] | undefined,
-  ): { original: string; translation: string } => {
-    if (typeof title === 'string') return { original: title, translation: '' };
-    return {
-      original: title?.original || '',
-      translation: title ? getNameTranslation(title, chapterLanguage.value)?.translation || '' : '',
-    };
   };
 
   const primeChapterDialogInstructions = (chapter: Chapter): void => {
@@ -213,8 +218,13 @@ export function useChapterManagement(
       null;
     chapterLanguage.value = book.value.targetLanguage ?? 'zh-CN';
     chapterOriginal.value = titleOriginal(chapter.title);
-    chapterBefore = cloneDeep(chapter);
-    const titleFields = extractTitleFields(chapter.title);
+    chapterBefore = {
+      translationInstructions: chapter.translationInstructions,
+      polishInstructions: chapter.polishInstructions,
+      proofreadingInstructions: chapter.proofreadingInstructions,
+      webUrl: chapter.webUrl,
+    };
+    const titleFields = formatTitle(chapter.title, chapterLanguage.value);
 
     editingChapterId.value = chapter.id;
     editingChapterTitle.value = titleFields.original;
@@ -223,31 +233,6 @@ export function useChapterManagement(
     editingChapterTargetVolumeId.value = sourceVolumeId;
     primeChapterDialogInstructions(chapter);
     showEditChapterDialog.value = true;
-  };
-
-  const revertTitle = async (
-    bookId: string,
-    language: AppLocale,
-    edit: TitleEdit,
-    before: Chapter['title'],
-  ) => {
-    const owner = normalizeNameTranslations(
-      typeof before === 'string'
-        ? { original: before, translation: { id: '', translation: '', aiModelId: '' } }
-        : before,
-      0,
-    );
-    const original = titleOriginal(before);
-    const restore: TitleEdit = {
-      ...edit,
-      expectedOriginal: edit.original ?? edit.expectedOriginal,
-    };
-    if (original !== restore.expectedOriginal) {
-      restore.original = original;
-      restore.restoreTranslations = owner.translationsByLanguage!;
-      delete restore.translation;
-    } else restore.translation = getNameTranslation(owner, language)?.translation ?? '';
-    await booksStore.editTitle(bookId, language, restore);
   };
 
   const handleEditVolume = async () => {
@@ -266,21 +251,23 @@ export function useChapterManagement(
       if (!currentVolume || !checkLanguage(volumeLanguage.value)) return;
       const bookId = book.value.id;
       const language = volumeLanguage.value;
-      const before = cloneDeep(currentVolume.title);
-      const edit: TitleEdit = {
-        kind: 'volume',
-        id: currentVolume.id,
-        expectedOriginal: volumeOriginal.value,
-        original: editingVolumeTitle.value.trim(),
-        translation: editingVolumeTranslation.value.trim(),
-      };
-      await booksStore.editTitle(bookId, language, edit, language);
+      const saved = await updateVolumeTitle(
+        bookId,
+        currentVolume,
+        language,
+        { original: editingVolumeTitle.value, translation: editingVolumeTranslation.value },
+        { expectedOriginal: volumeOriginal.value, expectedBookLanguage: language },
+      );
+      if (!saved.ok) {
+        notifyStructureIssue(saved.reason);
+        return;
+      }
       toast.add({
         severity: 'success',
         summary: text('readerUi.updated'),
         detail: text('readerUi.volumeUpdated'),
         life: 3000,
-        onRevert: () => revertTitle(bookId, language, edit, before),
+        onRevert: () => undoTitleEdit(bookId, language, saved.undo),
       });
 
       showEditVolumeDialog.value = false;
@@ -301,18 +288,32 @@ export function useChapterManagement(
     return null;
   };
 
-  const buildChapterUpdatePayload = (): TitleEdit['updates'] => {
-    const updates: NonNullable<TitleEdit['updates']> = {};
-    const fields = {
-      translationInstructions: editingChapterTranslationInstructions.value.trim(),
-      polishInstructions: editingChapterPolishInstructions.value.trim(),
-      proofreadingInstructions: editingChapterProofreadingInstructions.value.trim(),
-      webUrl: editingChapterWebUrl.value.trim(),
-    };
-    for (const key of Object.keys(fields) as Array<keyof typeof fields>) {
-      if (fields[key] !== (chapterBefore?.[key] ?? '')) updates[key] = fields[key] || undefined;
+  /**
+   * 表单里用户改过的附加字段（来源网址与三类章节指令）：没改的不提交，
+   * 免得用打开表单时的旧值盖掉这期间别处写入的内容。
+   */
+  const collectChangedChapterFields = (): Pick<ChapterDetailsChange, 'webUrl' | 'instructions'> => {
+    const changed = (value: string, before: string | undefined) => value.trim() !== (before ?? '');
+    const instructions: NonNullable<ChapterDetailsChange['instructions']> = {};
+    if (
+      changed(editingChapterTranslationInstructions.value, chapterBefore?.translationInstructions)
+    ) {
+      instructions.translation = editingChapterTranslationInstructions.value;
     }
-    return updates;
+    if (changed(editingChapterPolishInstructions.value, chapterBefore?.polishInstructions)) {
+      instructions.polish = editingChapterPolishInstructions.value;
+    }
+    if (
+      changed(editingChapterProofreadingInstructions.value, chapterBefore?.proofreadingInstructions)
+    ) {
+      instructions.proofreading = editingChapterProofreadingInstructions.value;
+    }
+    return {
+      instructions,
+      ...(changed(editingChapterWebUrl.value, chapterBefore?.webUrl)
+        ? { webUrl: editingChapterWebUrl.value }
+        : {}),
+    };
   };
 
   const resetChapterEditDialog = (): void => {
@@ -348,43 +349,28 @@ export function useChapterManagement(
       const currentChapter = findChapterInAnyVolume(editingChapterId.value);
       if (!currentChapter || !checkLanguage(chapterLanguage.value)) return;
       const language = chapterLanguage.value;
-      const before = cloneDeep(currentChapter);
-      const previousVolumeId = bookValue.volumes?.find((volume) =>
-        volume.chapters?.some((chapter) => chapter.id === currentChapter.id),
-      )?.id;
-      const updates = buildChapterUpdatePayload();
-      const moved = editingChapterSourceVolumeId.value !== editingChapterTargetVolumeId.value;
-      const edit: TitleEdit = {
-        kind: 'chapter',
-        id: currentChapter.id,
-        expectedOriginal: chapterOriginal.value,
-        original: editingChapterTitle.value.trim(),
-        translation: editingChapterTranslation.value.trim(),
-        ...(updates ? { updates } : {}),
-        ...(moved ? { targetVolumeId: editingChapterTargetVolumeId.value } : {}),
-      };
-      await booksStore.editTitle(bookValue.id, language, edit, language);
-      const revertUpdates: NonNullable<TitleEdit['updates']> = {};
-      for (const key of Object.keys(updates ?? {}) as Array<
-        keyof NonNullable<TitleEdit['updates']>
-      >)
-        revertUpdates[key] = before[key];
+      const saved = await saveChapterDetails(
+        bookValue.id,
+        currentChapter,
+        language,
+        {
+          original: editingChapterTitle.value,
+          translation: editingChapterTranslation.value,
+          ...collectChangedChapterFields(),
+          targetVolumeId: editingChapterTargetVolumeId.value,
+        },
+        { expectedOriginal: chapterOriginal.value, expectedBookLanguage: language },
+      );
+      if (!saved.ok) {
+        notifyStructureIssue(saved.reason);
+        return;
+      }
       toast.add({
         severity: 'success',
         summary: text('readerUi.updated'),
-        detail: text(moved ? 'readerUi.chapterMoved' : 'readerUi.chapterUpdated'),
+        detail: text(saved.moved ? 'readerUi.chapterMoved' : 'readerUi.chapterUpdated'),
         life: 3000,
-        onRevert: () =>
-          revertTitle(
-            bookValue.id,
-            language,
-            {
-              ...edit,
-              updates: revertUpdates,
-              ...(moved && previousVolumeId ? { targetVolumeId: previousVolumeId } : {}),
-            },
-            before.title,
-          ),
+        onRevert: () => undoTitleEdit(bookValue.id, language, saved.undo),
       });
       resetChapterEditDialog();
     } finally {
@@ -413,19 +399,16 @@ export function useChapterManagement(
 
     isDeletingVolume.value = true;
     try {
-      const updatedVolumes = ChapterService.deleteVolume(book.value, deletingVolumeId.value);
-
-      await booksStore.updateBook(book.value.id, {
-        volumes: updatedVolumes,
-        lastEdited: new Date(),
-      });
-
-      toast.add({
-        severity: 'success',
-        summary: text('readerUi.deleted'),
-        detail: text('readerUi.deletedVolume', { name: deletingVolumeTitle.value }),
-        life: 3000,
-      });
+      const removed = await removeVolumeFromBook(book.value.id, deletingVolumeId.value);
+      if (removed.ok)
+        toast.add({
+          severity: 'success',
+          summary: text('readerUi.deleted'),
+          detail: text('readerUi.deletedVolume', { name: deletingVolumeTitle.value }),
+          life: 3000,
+        });
+      // 卷已经不在了：同样关掉确认框
+      else notifyStructureIssue(removed.code);
 
       showDeleteVolumeConfirm.value = false;
       deletingVolumeId.value = null;
@@ -442,20 +425,16 @@ export function useChapterManagement(
 
     isDeletingChapter.value = true;
     try {
-      const chapterIdToDelete = deletingChapterId.value;
-      const updatedVolumes = ChapterService.deleteChapter(book.value, chapterIdToDelete);
-
-      await booksStore.updateBook(book.value.id, {
-        volumes: updatedVolumes,
-        lastEdited: new Date(),
-      });
-
-      toast.add({
-        severity: 'success',
-        summary: text('readerUi.deleted'),
-        detail: text('readerUi.deletedChapter', { name: deletingChapterTitle.value }),
-        life: 3000,
-      });
+      const removed = await removeChapterFromBook(book.value.id, deletingChapterId.value);
+      if (removed.ok)
+        toast.add({
+          severity: 'success',
+          summary: text('readerUi.deleted'),
+          detail: text('readerUi.deletedChapter', { name: deletingChapterTitle.value }),
+          life: 3000,
+        });
+      // 章节已经不在了：同样关掉确认框
+      else notifyStructureIssue(removed.code);
 
       showDeleteChapterConfirm.value = false;
       deletingChapterId.value = null;

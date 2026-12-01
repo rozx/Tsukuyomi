@@ -24,9 +24,8 @@ const mockUseToastWithHistory = mock(() => ({
 
 const mockUpdateChapter = mock((): Volume[] => []);
 const mockBooksStoreUpdateBook = mock(() => Promise.resolve());
-const mockUseBooksStore = mock(() => ({
-  updateBook: mockBooksStoreUpdateBook,
-}));
+// 原文编辑经由基底的 replaceChapterOriginalText：它从书库读这本书，再把新的正文写回书库
+let libraryBook: Novel | undefined;
 
 // Helper functions
 function createTestParagraph(id: string, text: string): Paragraph {
@@ -77,8 +76,10 @@ describe('useEditMode', () => {
     mockToastAdd.mockClear();
     mockUpdateChapter.mockClear();
     mockBooksStoreUpdateBook.mockClear();
+    libraryBook = undefined;
     spyOn(BooksStore, 'useBooksStore').mockReturnValue({
       updateBook: mockBooksStoreUpdateBook,
+      getBookById: (id: string) => (libraryBook?.id === id ? libraryBook : undefined),
     } as any);
     spyOn(ChapterService, 'updateChapter').mockImplementation(mockUpdateChapter);
     spyOn(useToastHistory, 'useToastWithHistory').mockImplementation(mockUseToastWithHistory);
@@ -201,6 +202,7 @@ describe('useEditMode', () => {
     const novel = createTestNovel([chapter]);
 
     const book = ref<Novel | undefined>(novel);
+    libraryBook = novel;
     const selectedChapterWithContent = ref<Chapter | null>(chapter);
     const selectedChapterParagraphs = computed(() => chapter.content || []);
     const selectedChapterId = ref<string | null>('chapter-1');
@@ -242,6 +244,7 @@ describe('useEditMode', () => {
     expect(saveState).toHaveBeenCalledWith('编辑原始文本');
     expect(mockUpdateChapter).toHaveBeenCalled();
     expect(mockBooksStoreUpdateBook).toHaveBeenCalled();
+    expect(updateSelectedChapterWithContent).toHaveBeenCalledWith(updatedVolumes);
     // 注意：编辑状态会在 updateSelectedChapterWithContent 后重置
     // 由于我们 mock 了 updateSelectedChapterWithContent，状态可能不会自动重置
     // 这是预期的测试行为

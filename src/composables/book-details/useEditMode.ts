@@ -2,10 +2,7 @@ import { ref, computed, watch, type Ref } from 'vue';
 import { useSettingsStore } from 'src/stores/settings';
 import { translateText } from 'src/i18n/translate';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
-import { useBooksStore } from 'src/stores/books';
-import { ChapterService } from 'src/services/chapter-service';
-import { UniqueIdGenerator } from 'src/utils/id-generator';
-import { matchImportParagraphs } from 'src/services/import/import-paragraph-matching';
+import { replaceChapterOriginalText } from 'src/services/agent-base/chapters';
 import type { Chapter, Novel, Paragraph } from 'src/models/novel';
 
 export type EditMode = 'original' | 'translation' | 'preview';
@@ -20,7 +17,6 @@ export function useEditMode(
 ) {
   const toast = useToastWithHistory();
   const settings = useSettingsStore();
-  const booksStore = useBooksStore();
 
   // 编辑模式状态
   const editMode = ref<EditMode>('translation');
@@ -74,46 +70,20 @@ export function useEditMode(
     saveState?.(translateText(settings.uiLocale, 'translationUi.editOriginal'));
 
     try {
-      // 将文本按换行符分割为段落（允许空段落）
-      const textLines = originalTextEditValue.value.split('\n');
-
-      // 获取现有段落以保留翻译
-      const existingParagraphs = selectedChapterWithContent.value.content || [];
-
-      // 按明确原文匹配保留身份；插入、移动和拆合不会按数组位置移植译文。
+      // 每一行是一个段落（允许空段落）；原文没变的段落保留身份与译文，由基底按原文对应。
+      // 写入按书与章节的 ID 进行：保存期间切换了章节也只会写进被编辑的那一章
       const chapterId = selectedChapterWithContent.value.id;
       const bookId = book.value.id;
-      const ids = new UniqueIdGenerator(existingParagraphs.map((paragraph) => paragraph.id));
-      const matched = await matchImportParagraphs({
-        scopeId: chapterId,
-        old: existingParagraphs.map((paragraph) => ({ chapterId, paragraph })),
-        next: textLines.map((text, index) => ({
-          key: String(index),
-          chapterId,
-          text,
-          newId: ids.generate(),
-        })),
-      });
-      if (book.value?.id !== bookId || selectedChapterWithContent.value?.id !== chapterId) return;
-      const updatedParagraphs = matched.paragraphs.map((entry) => entry.paragraph);
-
-      // 更新章节内容（ChapterService.updateChapter 会自动更新 lastEdited 时间）
-      const updatedVolumes = ChapterService.updateChapter(
-        book.value,
-        selectedChapterWithContent.value.id,
-        {
-          content: updatedParagraphs,
-        },
+      const saved = await replaceChapterOriginalText(
+        bookId,
+        chapterId,
+        originalTextEditValue.value,
       );
-
-      // 先保存章节内容
-      await booksStore.updateBook(book.value.id, {
-        volumes: updatedVolumes,
-        lastEdited: new Date(),
-      });
+      if (!saved.ok) throw new Error(saved.code);
+      if (book.value?.id !== bookId || selectedChapterWithContent.value?.id !== chapterId) return;
 
       // 更新 selectedChapterWithContent 以反映保存的更改
-      updateSelectedChapterWithContent(updatedVolumes);
+      updateSelectedChapterWithContent(saved.volumes);
 
       toast.add({
         severity: 'success',
