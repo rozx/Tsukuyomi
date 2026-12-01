@@ -1,17 +1,23 @@
 import { agentText, translateText } from 'src/i18n/translate';
 import { agentErrorMessage, AgentError } from 'src/utils/localized-error';
-import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
-import { describeTool } from 'src/services/agent-base/tool-descriptions';
-import type { AppLocale } from 'src/models/locale';
-import type { Chapter } from 'src/models/novel';
-import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';
+import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
+import {
+  findTranslationReviewBlocker,
+  type ReviewBlocker,
+} from 'src/services/agent-base/task-progress';
+import { incompleteTodoReminder } from './tool-feedback';
 import type { ToolDefinition, ToolContext } from './types';
 import type {
   TaskType,
   TaskStatus,
   AIProcessingStore,
 } from 'src/services/ai/tasks/utils/task-types';
-import { TodoListService } from 'src/services/todo-list-service';
+
+/**
+ * 任务状态工具。阶段之间能不能切换（任务状态机）是站内任务通道自己的规则，留在这里；
+ * 进入复核前的完整性检查（读书、章节与正文）与未完成待办在基底（agent-base/task-progress、
+ * agent-base/todos），这里把结论写成说明。
+ */
 
 const VALID_STATUSES: TaskStatus[] = ['planning', 'preparing', 'working', 'review', 'end'];
 
@@ -175,135 +181,34 @@ function formatMissingIds(ids: string[]): string {
     : head;
 }
 
-/**
- * 判断章节标题是否已翻译
- */
-function hasTitleTranslation(chapter: Pick<Chapter, 'title'>, language: AppLocale): boolean {
-  const title = chapter.title;
-  if (typeof title === 'string') return !title.trim();
-  if (!title) return false;
-  if (typeof title.original === 'string' && !title.original.trim()) return true;
-  return !!getNameTranslation(title, language);
-}
-
 interface ReviewCheckFailure {
   error: string;
 }
 
-/**
- * 在本块段落中找出"非空且尚未提交翻译"的段落 ID（用于 review 完整性校验）
- */
-function findMissingNonEmptyParagraphIds(
-  paragraphIdsToCheck: string[],
-  paragraphTextMap: Map<string, string>,
-  accumulatedParagraphs: Map<string, string>,
-): string[] {
-  const missingIds: string[] = [];
-  for (const pId of paragraphIdsToCheck) {
-    const text = paragraphTextMap.get(pId);
-    const isNonEmpty = text && text.trim().length > 0;
-    if (isNonEmpty && !accumulatedParagraphs.has(pId)) {
-      missingIds.push(pId);
-    }
+/** 把基底的检查结论写成说明 */
+function describeReviewBlocker(blocker: ReviewBlocker): string {
+  switch (blocker.reason) {
+    case 'TITLE_UNTRANSLATED':
+      return agentText('aiTaskFeedback.missingTitle');
+    case 'CHUNK_PARAGRAPHS_MISSING':
+      return agentText('aiTaskFeedback.missingChunk', {
+        count: blocker.ids.length,
+        ids: formatMissingIds(blocker.ids),
+      });
+    case 'CHUNK_PARAGRAPHS_UNSUBMITTED':
+      return agentText('aiTaskFeedback.missingUninitialized', {
+        count: blocker.ids.length,
+        ids: formatMissingIds(blocker.ids),
+      });
+    case 'PARAGRAPHS_UNTRANSLATED':
+      return agentText('aiTaskFeedback.missingDatabase', {
+        scope: agentText(
+          blocker.scope === 'chunk' ? 'aiTaskFeedback.chunk' : 'aiTaskFeedback.chapter',
+        ),
+        count: blocker.ids.length,
+        ids: formatMissingIds(blocker.ids),
+      });
   }
-  return missingIds;
-}
-
-/**
- * 使用 accumulatedParagraphs 进行 review 校验（最准确，避免 skipSave 竞态）
- * 返回 null 表示通过或无法完整判断需要回退到数据库检查；返回 {error} 表示检查失败
- */
-async function checkReviewWithAccumulated(params: {
-  chapterId: string;
-  accumulatedParagraphs: Map<string, string>;
-  chunkBoundaries: { paragraphIds: string[]; allowedParagraphIds: Set<string> } | undefined;
-}): Promise<ReviewCheckFailure | null> {
-  const { chapterId, accumulatedParagraphs, chunkBoundaries } = params;
-  const paragraphIdsToCheck: string[] = chunkBoundaries ? chunkBoundaries.paragraphIds : [];
-
-  if (paragraphIdsToCheck.length === 0) {
-    // 全章场景：没有 chunkBoundaries 无法完整校验，交给路径二
-    return null;
-  }
-
-  // 分块场景：检查本块所有段落是否都在 accumulatedParagraphs 中
-  // 空段落不需要翻译，仍需要段落文本数据来区分空/非空。
-  const { ChapterContentService } = await import('src/services/chapter-content-service');
-  const fullContent = await ChapterContentService.loadChapterContent(chapterId);
-
-  if (fullContent) {
-    const paragraphTextMap = new Map(fullContent.map((p) => [p.id, p.text]));
-    const missingIds = findMissingNonEmptyParagraphIds(
-      paragraphIdsToCheck,
-      paragraphTextMap,
-      accumulatedParagraphs,
-    );
-    if (missingIds.length > 0) {
-      return {
-        error: agentText('aiTaskFeedback.missingChunk', {
-          count: missingIds.length,
-          ids: formatMissingIds(missingIds),
-        }),
-      };
-    }
-    // fullContent 有数据且所有非空段落均已翻译，允许 review
-    return null;
-  }
-
-  // fullContent 为 null：IndexedDB 中暂无该章节的内容记录（可能是新章节首次翻译）。
-  // 不能 fail-open——无段落文本时无法区分「空段落」和「非空段落」。
-  // 保守策略：比较 paragraphIdsToCheck.length 与 accumulatedParagraphs.size。
-  console.warn(
-    `[task-status-tools] ⚠️ review 检查：章节 ${chapterId} 在 IndexedDB 中无内容记录，` +
-      `无法通过段落文本判断空段落，改用段落数量保守估算`,
-  );
-  const notSubmitted = paragraphIdsToCheck.filter((id) => !accumulatedParagraphs.has(id));
-  if (notSubmitted.length > 0) {
-    return {
-      error: agentText('aiTaskFeedback.missingUninitialized', {
-        count: notSubmitted.length,
-        ids: formatMissingIds(notSubmitted),
-      }),
-    };
-  }
-  return null;
-}
-
-/**
- * 通过数据库内容进行 review 校验（向后兼容路径）
- */
-async function checkReviewWithDatabase(params: {
-  language: AppLocale;
-  chapterId: string;
-  chunkBoundaries: { allowedParagraphIds: Set<string> } | undefined;
-}): Promise<ReviewCheckFailure | null> {
-  const { chapterId, chunkBoundaries, language } = params;
-  const { ChapterContentService } = await import('src/services/chapter-content-service');
-  const dbContent = await ChapterContentService.loadChapterContent(chapterId);
-  const contentToCheck =
-    dbContent && chunkBoundaries
-      ? dbContent.filter((p) => chunkBoundaries.allowedParagraphIds.has(p.id))
-      : dbContent;
-
-  if (!contentToCheck || contentToCheck.length === 0) {
-    return null;
-  }
-
-  const nonEmptyParagraphs = contentToCheck.filter((p) => p.text && p.text.trim().length > 0);
-  const untranslated = nonEmptyParagraphs.filter((p) => !getLanguageTranslation(p, language));
-  if (untranslated.length === 0) {
-    return null;
-  }
-
-  const scopeMsg = agentText(chunkBoundaries ? 'aiTaskFeedback.chunk' : 'aiTaskFeedback.chapter');
-  const ids = untranslated.map((p) => p.id);
-  return {
-    error: agentText('aiTaskFeedback.missingDatabase', {
-      scope: scopeMsg,
-      count: untranslated.length,
-      ids: formatMissingIds(ids),
-    }),
-  };
 }
 
 /**
@@ -331,45 +236,16 @@ async function validateTranslationReview(
   }
 
   try {
-    // 延迟导入以避免循环依赖
-    const { BookService } = await import('src/services/book-service');
-    const { ChapterService } = await import('src/services/chapter-service');
-
-    const book = await BookService.getBookById(bookId);
-    if (!book) return null;
-    const chapterInfo = ChapterService.findChapterById(book, chapterId);
-    if (!chapterInfo) return null;
-    const { chapter } = chapterInfo;
-
-    // 检查: 章节标题是否已翻译（仅首块需要检查）
-    if (isFirstChunk && !hasTitleTranslation(chapter, language)) {
-      return { error: agentText('aiTaskFeedback.missingTitle') };
-    }
-
     // 分块优先使用本次已完成保存的提交记录；全章/旧调用按执行语言读正文。
-    const accumulatedParagraphs = context.accumulatedParagraphs;
-
-    if (accumulatedParagraphs && accumulatedParagraphs.size > 0) {
-      const failure = await checkReviewWithAccumulated({
-        chapterId,
-        accumulatedParagraphs,
-        chunkBoundaries: context.chunkBoundaries,
-      });
-      if (failure) return failure;
-    }
-
-    if (!accumulatedParagraphs || !context.chunkBoundaries) {
-      // 路径二：回退到数据库检查（向后兼容）
-      // 当 accumulatedParagraphs 为空，或者是全章非分块场景时使用
-      const failure = await checkReviewWithDatabase({
-        language,
-        chapterId,
-        chunkBoundaries: context.chunkBoundaries,
-      });
-      if (failure) return failure;
-    }
-
-    return null;
+    const blocker = await findTranslationReviewBlocker({
+      bookId,
+      chapterId,
+      language,
+      checkTitle: isFirstChunk,
+      submitted: context.accumulatedParagraphs,
+      chunk: context.chunkBoundaries,
+    });
+    return blocker ? { error: describeReviewBlocker(blocker) } : null;
   } catch (checkError) {
     console.error('Review check failed:', checkError);
     return {
@@ -378,23 +254,6 @@ async function validateTranslationReview(
       }),
     };
   }
-}
-
-/**
- * 收集 review 状态下未完成的待办事项提醒
- */
-function collectTodoReminder(
-  taskId: string,
-): { incomplete_count: number; todos: Array<{ id: string; text: string }> } | undefined {
-  const todos = TodoListService.getTodosByTaskId(taskId);
-  const incompleteTodos = todos.filter((t) => t.status !== 'done');
-  if (incompleteTodos.length === 0) {
-    return undefined;
-  }
-  return {
-    incomplete_count: incompleteTodos.length,
-    todos: incompleteTodos.map((t) => ({ id: t.id, text: t.text })),
-  };
 }
 
 function jsonError(error: string, code: string): string {
@@ -493,7 +352,7 @@ export const taskStatusTools: ToolDefinition[] = [
         }
 
         // 当状态变更为 review 时，获取并提醒未完成的待办事项（仅当有待办时返回，减少 token 消耗）
-        const todoReminder = status === 'review' ? collectTodoReminder(taskId) : undefined;
+        const todoReminder = status === 'review' ? incompleteTodoReminder(taskId) : undefined;
 
         const result: Record<string, unknown> = {
           success: true,

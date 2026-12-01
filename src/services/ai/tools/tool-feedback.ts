@@ -30,6 +30,7 @@ export function checkedToolBookContext(
     : { error: toolErrorJson('BOOK_ID_REQUIRED', 'aiEntityFeedback.bookRequired') };
 }
 import type { AgentMessageKey } from 'src/i18n/types';
+import { listIncompleteTodos } from 'src/services/agent-base/todos';
 import { AGENT_LOCALE, agentText, translateText } from 'src/i18n/translate';
 import { agentErrorMessage, LocalizedError, localizedErrorCode } from 'src/utils/localized-error';
 
@@ -75,4 +76,17 @@ export function fuzzyMatchMessage(name: string, max: number, total: number): str
     limit:
       total > max ? translateText(AGENT_LOCALE, 'aiEntityFeedback.fuzzyLimit', { max, total }) : '',
   });
+}
+
+/** 任务里还没完成的待办提醒（切换阶段、提交译文之后附在结果里）；都完成时为 undefined */
+export function incompleteTodoReminder(
+  taskId: string | undefined,
+): { incomplete_count: number; todos: Array<{ id: string; text: string }> } | undefined {
+  if (!taskId) return undefined;
+  const incompleteTodos = listIncompleteTodos(taskId);
+  if (incompleteTodos.length === 0) return undefined;
+  return {
+    incomplete_count: incompleteTodos.length,
+    todos: incompleteTodos.map((todo) => ({ id: todo.id, text: todo.text })),
+  };
 }

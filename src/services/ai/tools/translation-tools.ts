@@ -1,16 +1,15 @@
 import { reviewChapterSubmission } from 'src/services/agent-base/translation-checks';
 import { agentErrorMessage, localizedErrorCode } from 'src/utils/localized-error';
-import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
-import { describeTool } from 'src/services/agent-base/tool-descriptions';
+import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
+import {
+  loadSubmissionParagraphs,
+  type SubmissionParagraphs,
+} from 'src/services/agent-base/task-progress';
 import { agentText, translateText } from 'src/i18n/translate';
+import { incompleteTodoReminder } from './tool-feedback';
 import type { ToolDefinition, ToolContext } from './types';
 import type { AIProcessingStore } from 'src/services/ai/tasks/utils/task-types';
-import { BookService } from 'src/services/book-service';
-import { ChapterContentService } from 'src/services/chapter-content-service';
-import { ChapterService } from 'src/services/chapter-service';
-import type { Chapter, Novel, Paragraph } from 'src/models/novel';
 import { TRANSLATION_BATCH_LIMITS } from 'src/services/ai/constants';
-import { TodoListService } from 'src/services/todo-list-service';
 import type { AppLocale } from 'src/models/locale';
 import {
   validateTranslationSubmission,
@@ -379,15 +378,6 @@ function validateBatchSize(
 
 // ---- 取出校验要对照的段落 ----
 
-/** 确保章节的 content 字段已加载（按需从 ChapterContentService 懒加载并回填） */
-async function ensureChapterContentLoaded(chapter: Chapter): Promise<void> {
-  if (chapter.content === undefined) {
-    const content = await ChapterContentService.loadChapterContent(chapter.id);
-    chapter.content = content || [];
-    chapter.contentLoaded = true;
-  }
-}
-
 /** 条目里写的段落 ID（只用来决定惰性扫描找哪些段落；认定与纠正由基底完成） */
 function writtenParagraphIds(items: readonly unknown[]): Set<string> {
   const ids = new Set<string>();
@@ -398,102 +388,30 @@ function writtenParagraphIds(items: readonly unknown[]): Set<string> {
   return ids;
 }
 
-/**
- * 在未提供 chapterId 的情况下遍历全书，惰性加载章节直到收集齐目标段落
- */
-async function collectParagraphsLazy(
-  book: Novel,
-  wantedIds: ReadonlySet<string>,
-  logInfo: { bookId: string; taskType: string; batchSize: number },
-): Promise<Paragraph[]> {
-  const volumes = book.volumes ?? [];
-  const totalChapterCount = volumes.reduce(
-    (count, volume) => count + (volume.chapters?.length || 0),
-    0,
-  );
-  console.warn(
-    '[translation-tools] ⚠️ 未提供 chapterId，触发惰性章节扫描。建议确保任务对象包含 chapterId 以提升性能',
-    { ...logInfo, totalChapterCount },
-  );
-
-  const foundIds = new Set<string>();
-  const paragraphs: Paragraph[] = [];
-
-  for (const volume of volumes) {
-    if (foundIds.size === wantedIds.size) break;
-    for (const chapter of volume.chapters || []) {
-      if (!chapter || foundIds.size === wantedIds.size) continue;
-      await ensureChapterContentLoaded(chapter);
-      for (const p of chapter.content ?? []) {
-        if (wantedIds.has(p.id)) {
-          paragraphs.push(p);
-          foundIds.add(p.id);
-        }
-      }
-    }
-  }
-  return paragraphs;
-}
-
 interface BatchLevelError {
   error: string;
   errorCode: string;
 }
 
-interface SubmissionParagraphs {
-  book?: Novel;
-  paragraphs: Paragraph[];
-  /** 书或章节取不到：先报批次自身的问题（写法、重复、越界），再报这个 */
-  error?: BatchLevelError;
-}
-
-/**
- * 取出这一批要对照的段落：任务带 chapterId 时是该章的全部段落（避免加载所有章节），
- * 否则遍历全书找当前分块（没有分块信息时找条目里写的 ID）。
- */
-async function loadSubmissionParagraphs(
-  params: {
-    bookId: string;
-    chapterId: string | undefined;
-    taskType: string;
-    items: readonly unknown[];
-    allowedIds: ReadonlySet<string> | undefined;
-  },
+/** 书或章节取不到时的说明：先报批次自身的问题（写法、重复、越界），再报这个 */
+function describeLoadIssue(
+  issue: SubmissionParagraphs['issue'],
+  params: { bookId: string; chapterId: string | undefined },
   messages: BatchMessages,
-): Promise<SubmissionParagraphs> {
-  const { bookId, chapterId, taskType, items, allowedIds } = params;
-  const book = (await BookService.getBookById(bookId)) ?? undefined;
-  if (!book) {
-    return {
-      paragraphs: [],
-      error: { error: messages.BOOK_NOT_FOUND(bookId), errorCode: 'BOOK_NOT_FOUND' },
-    };
+): BatchLevelError | undefined {
+  switch (issue) {
+    case undefined:
+      return undefined;
+    case 'BOOK_NOT_FOUND':
+      return { error: messages.BOOK_NOT_FOUND(params.bookId), errorCode: 'BOOK_NOT_FOUND' };
+    case 'BOOK_NO_VOLUMES':
+      return { error: messages.BOOK_NO_VOLUMES, errorCode: 'BOOK_NO_VOLUMES' };
+    case 'CHAPTER_NOT_FOUND':
+      return {
+        error: messages.CHAPTER_NOT_FOUND(params.chapterId ?? ''),
+        errorCode: 'CHAPTER_NOT_FOUND',
+      };
   }
-  if (!book.volumes) {
-    return {
-      book,
-      paragraphs: [],
-      error: { error: messages.BOOK_NO_VOLUMES, errorCode: 'BOOK_NO_VOLUMES' },
-    };
-  }
-  if (!chapterId) {
-    const paragraphs = await collectParagraphsLazy(book, allowedIds ?? writtenParagraphIds(items), {
-      bookId,
-      taskType,
-      batchSize: items.length,
-    });
-    return { book, paragraphs };
-  }
-  const found = ChapterService.findChapterById(book, chapterId);
-  if (!found) {
-    return {
-      book,
-      paragraphs: [],
-      error: { error: messages.CHAPTER_NOT_FOUND(chapterId), errorCode: 'CHAPTER_NOT_FOUND' },
-    };
-  }
-  await ensureChapterContentLoaded(found.chapter);
-  return { book, paragraphs: found.chapter.content ?? [] };
 }
 
 // ---- 把基底的校验结果（代码 + 数据）写成这个工具的提示语 ----
@@ -749,7 +667,23 @@ async function evaluateBatch(
   messages: BatchMessages,
 ): Promise<BatchEvaluation> {
   const { items, allowedIds, targetLanguage, warning } = params;
-  const loaded = await loadSubmissionParagraphs(params, messages);
+  // 任务带 chapterId 时对照该章的全部段落，否则遍历全书找当前分块（没有分块信息时找条目里写的 ID）
+  const loaded = await loadSubmissionParagraphs({
+    bookId: params.bookId,
+    chapterId: params.chapterId,
+    wantedIds: allowedIds ?? writtenParagraphIds(items),
+  });
+  if (loaded.scannedChapterCount !== undefined) {
+    console.warn(
+      '[translation-tools] ⚠️ 未提供 chapterId，触发惰性章节扫描。建议确保任务对象包含 chapterId 以提升性能',
+      {
+        bookId: params.bookId,
+        taskType: params.taskType,
+        batchSize: items.length,
+        totalChapterCount: loaded.scannedChapterCount,
+      },
+    );
+  }
 
   // 站内翻译打开基底的全部规则：分块范围、前缀佐证才纠正 ID、还原「」、丢引号拒收、
   // 长度与原样保留的提醒、与已有译文重复的不再新建版本
@@ -771,7 +705,7 @@ async function evaluateBatch(
     {
       items,
       hasRange: allowedIds !== undefined,
-      loadError: loaded.error,
+      loadError: describeLoadIssue(loaded.issue, params, messages),
       correctionWarnings,
       warning,
     },
@@ -868,23 +802,6 @@ function validateAddBatchPreconditions(
   return null;
 }
 
-/**
- * 收集当前任务的未完成待办提醒（供 working 状态下批量提交后返回）
- */
-function collectIncompleteTodos(
-  taskId: string | undefined,
-): { incomplete_count: number; todos: Array<{ id: string; text: string }> } | undefined {
-  if (!taskId) return undefined;
-  const incompleteTodos = TodoListService.getTodosByTaskId(taskId).filter(
-    (t) => t.status !== 'done',
-  );
-  if (incompleteTodos.length === 0) return undefined;
-  return {
-    incomplete_count: incompleteTodos.length,
-    todos: incompleteTodos.map((t) => ({ id: t.id, text: t.text })),
-  };
-}
-
 /** 将已接受段落 ID 合入 submittedParagraphIds 集合（防止下次批次重复提交） */
 function trackSubmittedParagraphIds(
   submittedParagraphIds: Set<string> | undefined,
@@ -948,7 +865,8 @@ function buildSuccessResponse(params: BuildSuccessResponseParams, messages: Batc
     warning,
     taskId,
   } = params;
-  const todoReminder = collectIncompleteTodos(taskId);
+  // 未完成的待办提醒（供 working 状态下批量提交后返回）
+  const todoReminder = incompleteTodoReminder(taskId);
   const responseResult: Record<string, unknown> = {
     success: true,
     message:
@@ -975,8 +893,9 @@ function buildSuccessResponse(params: BuildSuccessResponseParams, messages: Batc
 /**
  * add_translation_batch 工具的主处理入口。
  *
- * 这里只做这个工具自己的事：任务状态与批次大小、取出要对照的段落、把结果写成响应；
- * 一条译文指向哪个段落、能不能收，由基底的 validateTranslationSubmission 决定。
+ * 这里只做这个工具自己的事：任务状态与批次大小、把结果写成响应；要对照的段落由基底的
+ * loadSubmissionParagraphs 取出，一条译文指向哪个段落、能不能收由基底的
+ * validateTranslationSubmission 决定。
  */
 async function handleAddTranslationBatch(
   args: Record<string, unknown>,
