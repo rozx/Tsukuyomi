@@ -1,3 +1,4 @@
+import { findRelatedMemories } from 'src/services/agent-base/memories';
 import type { AppLocale } from 'src/models/locale';
 import type { ToolContext } from './types';
 export function fuzzyMatches<T>(matches: T[], max: number, name: string) {
@@ -89,4 +90,19 @@ export function incompleteTodoReminder(
     incomplete_count: incompleteTodos.length,
     todos: incompleteTodos.map((todo) => ({ id: todo.id, text: todo.text })),
   };
+}
+
+/**
+ * include_memory 打开时附在查询结果里的相关记忆字段（只有 ID 与摘要）；
+ * 没打开、没有书或没找到时是空对象，展开到响应里不会多出字段。
+ */
+export async function relatedMemoriesField(
+  include: boolean | undefined,
+  bookId: string | undefined,
+  keywords: readonly string[],
+  language?: AppLocale,
+): Promise<{ related_memories?: Array<{ id: string; summary: string }> }> {
+  if (!include || !bookId) return {};
+  const memories = await findRelatedMemories(bookId, keywords, 5, language);
+  return memories.length > 0 ? { related_memories: memories } : {};
 }

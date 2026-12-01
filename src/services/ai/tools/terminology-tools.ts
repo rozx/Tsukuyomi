@@ -15,7 +15,7 @@ import { LocalizedError } from 'src/utils/localized-error';
 import { requireValidKeywords, resolveBookSync } from './chapter-scope-helpers';
 import { entityIssueError } from './entity-tool-feedback';
 import { findRelatedMemories } from 'src/services/agent-base/memories';
-import { bookToolContext, fuzzyMatches } from './tool-feedback';
+import { bookToolContext, fuzzyMatches, relatedMemoriesField } from './tool-feedback';
 import type { ToolDefinition } from './types';
 
 /**
@@ -389,19 +389,11 @@ export const terminologyTools: ToolDefinition[] = [
         translationOnly: translation_only,
       });
 
-      // 搜索相关记忆
-      let relatedMemories: Array<{ id: string; summary: string }> = [];
-      if (include_memory && bookId) {
-        relatedMemories = await findRelatedMemories(bookId, validKeywords, 5, language);
-      }
-
       return JSON.stringify({
         success: true,
         terms: filteredTerms.map((term) => serializeTerm(term, language)),
         count: filteredTerms.length,
-        ...(include_memory && relatedMemories.length > 0
-          ? { related_memories: relatedMemories }
-          : {}),
+        ...(await relatedMemoriesField(include_memory, bookId, validKeywords, language)),
       });
     },
   },

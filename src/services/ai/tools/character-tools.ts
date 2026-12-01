@@ -18,7 +18,7 @@ import { requireValidKeywords, resolveBookSync } from './chapter-scope-helpers';
 import { characterEditContext, serializeCharacterForTool } from './character-tool-helpers';
 import { entityIssueError } from './entity-tool-feedback';
 import { findRelatedMemories } from 'src/services/agent-base/memories';
-import { bookToolContext, fuzzyMatches } from './tool-feedback';
+import { bookToolContext, fuzzyMatches, relatedMemoriesField } from './tool-feedback';
 import { parseToolArgs, type ToolDefinition, type ToolContext } from './types';
 
 /**
@@ -395,19 +395,11 @@ export const characterTools: ToolDefinition[] = [
         { language, fuzzy, translationOnly: translation_only },
       );
 
-      // 搜索相关记忆
-      let relatedMemories: Array<{ id: string; summary: string }> = [];
-      if (include_memory && bookId) {
-        relatedMemories = await findRelatedMemories(bookId, validKeywords, 5, language);
-      }
-
       return JSON.stringify({
         success: true,
         characters: filteredCharacters.map((char) => serializeCharacterForTool(char, language)),
         count: filteredCharacters.length,
-        ...(include_memory && relatedMemories.length > 0
-          ? { related_memories: relatedMemories }
-          : {}),
+        ...(await relatedMemoriesField(include_memory, bookId, validKeywords, language)),
       });
     },
   },
