@@ -109,6 +109,31 @@ function findVersion(
   return { ok: true, translation };
 }
 
+interface VersionTarget extends WriteTarget {
+  /** 要动的版本 */
+  translation: Translation;
+  /** 目标语言下现在选用的版本；没有时为 null */
+  selectedId: string | null;
+}
+
+/** 写入前找到段落和它在目标语言下的一个版本 */
+async function locateVersionForWrite(
+  bookId: string,
+  language: AppLocale,
+  target: { paragraphId: string; translationId: string },
+  rejectEmpty: boolean,
+): Promise<VersionTarget | TranslationVersionFailure> {
+  const located = await locateForWrite(bookId, target.paragraphId, rejectEmpty);
+  if (!located.ok) return located;
+  const version = findVersion(located.paragraph, target.translationId, language);
+  if (!version.ok) return version;
+  return {
+    ...located,
+    translation: version.translation,
+    selectedId: getLanguageTranslation(located.paragraph, language)?.id ?? null,
+  };
+}
+
 /** 保存一条对段落译文的修改并刷新书库，返回保存后的段落 */
 async function saveEdit(
   bookId: string,
@@ -140,11 +165,9 @@ export async function updateTranslationVersion(
   language: AppLocale,
   change: { paragraphId: string; translationId: string; text: string },
 ): Promise<TranslationVersionUpdate | TranslationVersionFailure> {
-  const target = await locateForWrite(bookId, change.paragraphId, true);
+  const target = await locateVersionForWrite(bookId, language, change, true);
   if (!target.ok) return target;
-  const version = findVersion(target.paragraph, change.translationId, language);
-  if (!version.ok) return version;
-  const previous = { ...version.translation };
+  const previous = { ...target.translation };
   await saveEdit(bookId, target.chapterId, language, {
     type: 'update',
     paragraphId: change.paragraphId,
@@ -168,11 +191,8 @@ export async function selectTranslationVersion(
   language: AppLocale,
   target: { paragraphId: string; translationId: string },
 ): Promise<TranslationVersionSelection | TranslationVersionFailure> {
-  const located = await locateForWrite(bookId, target.paragraphId, false);
+  const located = await locateVersionForWrite(bookId, language, target, false);
   if (!located.ok) return located;
-  const version = findVersion(located.paragraph, target.translationId, language);
-  if (!version.ok) return version;
-  const previousSelectedId = getLanguageTranslation(located.paragraph, language)?.id ?? null;
   await saveEdit(bookId, located.chapterId, language, {
     type: 'select',
     paragraphId: target.paragraphId,
@@ -183,8 +203,8 @@ export async function selectTranslationVersion(
     ok: true,
     chapterId: located.chapterId,
     originalText: located.paragraph.text,
-    previousSelectedId,
-    translation: version.translation,
+    previousSelectedId: located.selectedId,
+    translation: located.translation,
   };
 }
 
@@ -267,12 +287,8 @@ export async function removeTranslationVersion(
   language: AppLocale,
   target: { paragraphId: string; translationId: string },
 ): Promise<TranslationVersionRemoval | TranslationVersionFailure> {
-  const located = await locateForWrite(bookId, target.paragraphId, false);
+  const located = await locateVersionForWrite(bookId, language, target, false);
   if (!located.ok) return located;
-  const version = findVersion(located.paragraph, target.translationId, language);
-  if (!version.ok) return version;
-  const wasSelected =
-    getLanguageTranslation(located.paragraph, language)?.id === target.translationId;
   const saved = await saveEdit(bookId, located.chapterId, language, {
     type: 'remove',
     paragraphId: target.paragraphId,
@@ -283,8 +299,8 @@ export async function removeTranslationVersion(
     ok: true,
     chapterId: located.chapterId,
     originalText: located.paragraph.text,
-    removed: version.translation,
-    wasSelected,
+    removed: located.translation,
+    wasSelected: located.selectedId === target.translationId,
     newSelectedId: getLanguageTranslation(saved, language)?.id ?? null,
     remaining: saved.translations.filter((value) => value.language === language).length,
   };
