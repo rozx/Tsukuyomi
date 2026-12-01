@@ -3,7 +3,7 @@ import './setup';
 import { ToolRegistry } from '../services/ai/tools/tool-registry';
 import type { AITool } from '../services/ai/types/ai-service';
 import type { ToolDefinition } from '../services/ai/tools/types';
-import { finalizeToolDefinition } from '../services/ai/tools/tool-localization';
+import { finalizeToolDefinition } from 'src/services/agent-base/tool-descriptions';
 import { getImportTools, importTools } from '../services/import/import-tool-definitions';
 import { agentText } from '../i18n/translate';
 import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';

@@ -1,10 +1,10 @@
-import { matchByKeywords } from 'src/services/library-query/keyword-match';
-import { singleIdToolParameters } from './tool-localization';
+import { matchByKeywords } from 'src/services/agent-base/keyword-match';
+import { singleIdToolParameters } from 'src/services/agent-base/tool-descriptions';
 import { bookToolContext, fuzzyMatches } from './tool-feedback';
-import { toolDefinition } from './tool-localization';
+import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import { LocalizedError } from 'src/utils/localized-error';
-import { describeTool, stringToolParameter } from './tool-localization';
+import { describeTool, stringToolParameter } from 'src/services/agent-base/tool-descriptions';
 import { CharacterSettingService } from 'src/services/character-setting-service';
 import { getNameTranslation } from 'src/services/localization/selection';
 import { useBooksStore } from 'src/stores/books';

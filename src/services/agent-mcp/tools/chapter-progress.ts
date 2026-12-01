@@ -1,6 +1,6 @@
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, Novel, Volume } from 'src/models/novel';
-import { scanChapters } from 'src/services/library-query/paragraph-scan';
+import { scanChapters } from 'src/services/agent-base/paragraph-scan';
 import { getLanguageTranslation } from 'src/services/localization/selection';
 import { titleOriginal } from 'src/services/localization/title-edit';
 

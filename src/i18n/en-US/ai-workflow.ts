@@ -16,7 +16,7 @@ export default {
       '2': 'Correct affected paragraphs directly with {submit}; check each mechanical-check hint in the submit result, ignoring intended ones.',
       '3': "Update terminology, characters, and memories for new, missing, or inaccurate information; add what you had to confirm by searching earlier text (address, voice, punctuation, fixed rendering) to that character's speaking_style or an existing memory.",
     },
-    // 翻译参考各项的说明：站内提示词与外部 Agent 指南共用（library-query/chunk-reference-notes）
+    // 翻译参考各项的说明：站内提示词与外部 Agent 指南共用（agent-base/guide/reference-notes）
     context: {
       recentTitles: 'Translated titles of recent chapters (match their format)',
       similarTitles:

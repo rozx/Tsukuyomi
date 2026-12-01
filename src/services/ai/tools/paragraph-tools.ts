@@ -2,8 +2,8 @@ import { agentText } from 'src/i18n/translate';
 import type { AgentMessageKey } from 'src/i18n/types';
 import { AgentError, LocalizedError } from 'src/utils/localized-error';
 import { toolErrorJson } from './tool-feedback';
-import { toolDefinition } from './tool-localization';
-import { describeTool } from './tool-localization';
+import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
+import { describeTool } from 'src/services/agent-base/tool-descriptions';
 import type { AppLocale } from 'src/models/locale';
 import type {
   ParagraphTranslationEdit,
@@ -29,7 +29,7 @@ import {
   isEmptyOrSymbolOnly,
 } from 'src/utils/text-utils';
 import { UniqueIdGenerator } from 'src/utils/id-generator';
-import { validateSafeRegexPattern } from 'src/services/library-query/paragraph-scan';
+import { validateSafeRegexPattern } from 'src/services/agent-base/paragraph-scan';
 import type { Translation, Chapter, Novel, Volume, Paragraph } from 'src/models/novel';
 import type {
   ToolDefinition,

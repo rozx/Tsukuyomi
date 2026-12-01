@@ -16,7 +16,7 @@ export default {
       '2': '修正發現問題的段落（直接使用 {submit} 提交修正；提交結果裡機械校驗的提示逐條核對，有意為之的可忽略）',
       '3': '更新術語、角色、記憶（如有新發現、缺失或不準確；靠查前文才確定的稱呼、口吻、標點或固定譯法，補進該角色的 speaking_style 或併入已有記憶）',
     },
-    // 翻译参考各项的说明：站内提示词与外部 Agent 指南共用（library-query/chunk-reference-notes）
+    // 翻译参考各项的说明：站内提示词与外部 Agent 指南共用（agent-base/guide/reference-notes）
     context: {
       recentTitles: '最近章節的標題譯名（新標題的格式與它們保持一致）',
       similarTitles:

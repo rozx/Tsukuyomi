@@ -3,7 +3,7 @@ import type { Chapter, Paragraph } from 'src/models/novel';
 import {
   REPEAT_LOOKBACK_CHAPTERS,
   findRepeatedPassages,
-} from 'src/services/library-query/repeated-passages';
+} from 'src/services/agent-base/repeated-passages';
 
 const para = (id: string, text: string, translation = ''): Paragraph => ({
   id,

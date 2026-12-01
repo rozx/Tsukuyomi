@@ -11,8 +11,8 @@ import {
   searchParagraphs,
   selectedTranslationText,
   type ParagraphSearchTarget,
-} from 'src/services/library-query/paragraph-scan';
-import { listChaptersBefore } from 'src/services/library-query/chunk-context';
+} from 'src/services/agent-base/paragraph-scan';
+import { listChaptersBefore } from 'src/services/agent-base/chunk-context';
 import { EmbeddingService } from 'src/services/embedding-service';
 import type {
   ChapterTranslationEditGroup,
@@ -150,7 +150,7 @@ async function executeSearchParagraphs(
   const order = args.order === 'desc' ? 'desc' : 'asc';
   let result: Awaited<ReturnType<typeof searchParagraphs>>;
   try {
-    // 搜索本身与站内工具共用 library-query/paragraph-scan
+    // 搜索本身与站内工具共用 agent-base/paragraph-scan
     result = await searchParagraphs(chapters, targetLanguage, {
       query,
       regex: useRegex,
@@ -210,7 +210,7 @@ async function executeCountOccurrences(
   const searchIn = args.search_in === 'translation' ? 'translation' : 'original';
   const fuzzy = args.fuzzy === true;
 
-  // 统计本身与站内工具共用 library-query/paragraph-scan
+  // 统计本身与站内工具共用 agent-base/paragraph-scan
   const tallies = await countKeywordOccurrences(chapters, targetLanguage, {
     keywords,
     searchIn,

@@ -9,7 +9,7 @@ import {
   collectTitleReferences,
   collectTranslatedBefore,
   listChaptersBefore,
-} from 'src/services/library-query/chunk-context';
+} from 'src/services/agent-base/chunk-context';
 import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';
 

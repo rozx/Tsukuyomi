@@ -4,11 +4,11 @@ import { chapterTranslationFixture, translationChapter } from './chapter-transla
 import { MemoryService } from '../services/memory-service';
 import { EmbeddingService } from '../services/embedding-service';
 import { setNameTranslation } from '../services/localization/selection';
+import { getRelatedMemoriesForChunk } from '../services/ai/tasks/utils/context-builder';
 import {
-  getRelatedMemoriesForChunk,
   selectRelevantMemoriesForChunk,
   clearChunkEmbeddingCache,
-} from '../services/ai/tasks/utils/context-builder';
+} from 'src/services/agent-base/chunk-memories';
 import type { Terminology, CharacterSetting } from '../models/novel';
 
 function owner(original: string, cn: string, en: string) {

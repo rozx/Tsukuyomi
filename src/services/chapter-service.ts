@@ -10,8 +10,8 @@ import { hasNonEmptyTranslation } from 'src/utils/text-utils';
 import { formatTranslationForDisplay } from 'src/utils/translation-utils';
 import { getLanguageTranslation } from './localization/selection';
 import { ChapterContentService } from './chapter-content-service';
-import { validateSafeRegexPattern } from './library-query/paragraph-scan';
-import { matchTextsByRegexWithDeadline } from './library-query/regex-worker-matcher';
+import { validateSafeRegexPattern } from './agent-base/paragraph-scan';
+import { matchTextsByRegexWithDeadline } from './agent-base/regex-worker-matcher';
 import { LocalizedError } from 'src/utils/localized-error';
 import type { ParagraphSearchResult } from 'src/models/paragraph-search';
 

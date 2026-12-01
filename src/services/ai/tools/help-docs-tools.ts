@@ -1,10 +1,10 @@
 import { validToolQuery, toolErrorJson, caughtToolErrorJson } from './tool-feedback';
-import { describeTool, stringToolParameter, toolDefinition } from './tool-localization';
+import { describeTool, stringToolParameter, toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import type { ToolDefinition, ToolContext } from './types';
 import type { AppLocale } from 'src/models/locale';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import { HelpService, resolveHelpSection } from 'src/services/help-service';
-import { searchHelpDocs } from 'src/services/library-query/help-search';
+import { searchHelpDocs } from 'src/services/agent-base/help-search';
 import { LocalizedError } from 'src/utils/localized-error';
 
 function helpHandler(
@@ -61,7 +61,7 @@ export const helpDocsTools: ToolDefinition[] = [
       // 只有空白的查询没有可搜的词，共用搜索会把它当作「不过滤」而返回全部文档
       if (!validToolQuery(query, 'HelpDocs') || !query.trim())
         return toolErrorJson('HELP_QUERY_REQUIRED', 'helpFeedback.queryRequired');
-      // 搜索与外部 Agent 的工具共用 library-query/help-search；站内保留按标题找更新日志的能力
+      // 搜索与外部 Agent 的工具共用 agent-base/help-search；站内保留按标题找更新日志的能力
       const hits = await searchHelpDocs(locale, query, {
         fuzzy: args.fuzzy === true,
         includeReleaseNotes: true,

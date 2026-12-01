@@ -11,13 +11,13 @@ import {
   CHUNK_REFERENCE_IDS,
   chunkReferenceNote,
 } from 'src/services/agent-base/guide/reference-notes';
-import { REPEAT_LOOKBACK_CHAPTERS } from 'src/services/library-query/repeated-passages';
+import { REPEAT_LOOKBACK_CHAPTERS } from 'src/services/agent-base/repeated-passages';
 import { APP_LOCALES } from 'src/models/locale';
 import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';
 
 /**
- * 站内翻译拿到的参考与外部 Agent 的翻译块是同一份：数据出自 library-query，
+ * 站内翻译拿到的参考与外部 Agent 的翻译块是同一份：数据出自 agent-base，
  * 每一项「是什么、怎么用」的说明出自 chunk-reference-notes（外部指南也用它）。
  */
 

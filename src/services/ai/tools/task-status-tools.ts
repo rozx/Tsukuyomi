@@ -1,7 +1,7 @@
 import { agentText, translateText } from 'src/i18n/translate';
 import { agentErrorMessage, AgentError } from 'src/utils/localized-error';
-import { toolDefinition } from './tool-localization';
-import { describeTool } from './tool-localization';
+import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
+import { describeTool } from 'src/services/agent-base/tool-descriptions';
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter } from 'src/models/novel';
 import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';

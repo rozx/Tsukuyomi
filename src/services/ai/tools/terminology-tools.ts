@@ -1,10 +1,10 @@
-import { matchByKeywords } from 'src/services/library-query/keyword-match';
-import { countKeywordOccurrences } from 'src/services/library-query/paragraph-scan';
+import { matchByKeywords } from 'src/services/agent-base/keyword-match';
+import { countKeywordOccurrences } from 'src/services/agent-base/paragraph-scan';
 import { bookToolContext, fuzzyMatches } from './tool-feedback';
-import { toolDefinition } from './tool-localization';
+import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import { LocalizedError } from 'src/utils/localized-error';
-import { describeTool } from './tool-localization';
+import { describeTool } from 'src/services/agent-base/tool-descriptions';
 import { TerminologyService } from 'src/services/terminology-service';
 import type { AppLocale } from 'src/models/locale';
 import { getNameTranslation } from 'src/services/localization/selection';
@@ -580,7 +580,7 @@ export const terminologyTools: ToolDefinition[] = [
         });
       }
 
-      // 统计与外部 Agent 的工具共用 library-query/paragraph-scan：一次扫描统计全部关键词，
+      // 统计与外部 Agent 的工具共用 agent-base/paragraph-scan：一次扫描统计全部关键词，
       // 只统计段落原文。精确统计区分大小写（沿用既有行为）。
       const book = resolveBookSync(bookId);
       const chapters = (book.volumes ?? []).flatMap((volume) => volume.chapters ?? []);

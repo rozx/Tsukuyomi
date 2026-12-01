@@ -1,7 +1,7 @@
 import type { AITool, AIToolCall, AIToolCallResult } from 'src/services/ai/types/ai-service';
 import type { ActionInfo, ToolDefinition } from './types';
 import type { ToastCallback } from './toast-helper';
-import { finalizeToolDefinition } from './tool-localization';
+import { finalizeToolDefinition } from 'src/services/agent-base/tool-descriptions';
 import {
   buildErrorToolResult,
   buildUnknownToolResult,

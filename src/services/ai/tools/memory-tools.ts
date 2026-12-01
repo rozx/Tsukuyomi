@@ -1,8 +1,8 @@
 import { toolErrorJson, caughtToolErrorJson, checkedToolBookContext } from './tool-feedback';
-import { toolDefinition } from './tool-localization';
+import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import { LocalizedError } from 'src/utils/localized-error';
-import { describeTool } from './tool-localization';
+import { describeTool } from 'src/services/agent-base/tool-descriptions';
 import { MemoryService } from 'src/services/memory-service';
 import type { Memory } from 'src/models/memory';
 import { parseToolArgs, type ToolDefinition, type ToolContext } from './types';

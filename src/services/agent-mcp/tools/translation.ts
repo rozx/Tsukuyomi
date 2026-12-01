@@ -1,4 +1,4 @@
-import { fuzzyMatchIndexes } from 'src/services/library-query/keyword-match';
+import { fuzzyMatchIndexes } from 'src/services/agent-base/keyword-match';
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, CharacterSetting, Novel, Paragraph, Terminology } from 'src/models/novel';
 import type { AgentMcpWriteMode } from 'src/models/settings';
@@ -6,17 +6,17 @@ import {
   buildChunks,
   resolveRuntimeTaskChunkSize,
   resolveTaskChunkSize,
-} from 'src/services/ai/tasks/utils/chunk-formatter';
+} from 'src/services/agent-base/chunk-formatter';
+import { resolveSpecialInstructionsForTask } from 'src/services/agent-base/special-instructions';
 import {
   buildChapterSemanticQuery,
-  resolveSpecialInstructionsForTask,
   selectRelevantMemoriesForChunk,
-} from 'src/services/ai/tasks/utils/context-builder';
+} from 'src/services/agent-base/chunk-memories';
 import {
   MAX_PARAGRAPH_ID_EDIT_DISTANCE,
   checkOriginalTextPrefix,
   findBestParagraphIdMatch,
-} from 'src/services/ai/tools/translation-batch-validation';
+} from 'src/services/agent-base/translation-batch-validation';
 import type { ParagraphTranslationEdit } from 'src/services/localization/paragraph-edit';
 import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';
 import { titleOriginal } from 'src/services/localization/title-edit';
@@ -28,7 +28,7 @@ import {
   type ChapterOpening,
   type ChapterOpeningPart,
   type ChunkBriefing,
-} from 'src/services/library-query/chunk-briefing';
+} from 'src/services/agent-base/chunk-briefing';
 import {
   collectChunkEntities,
   collectTranslatedBefore,
@@ -36,10 +36,10 @@ import {
   type ChunkEntities,
   type ContinuityParagraph,
   type PreviousChapterTail,
-} from 'src/services/library-query/chunk-context';
-import type { RepeatedPassage } from 'src/services/library-query/repeated-passages';
-import { reviewChapterSubmission } from 'src/services/library-query/translation-checks';
-import type { TranslationStyleHints } from 'src/services/library-query/translation-style';
+} from 'src/services/agent-base/chunk-context';
+import type { RepeatedPassage } from 'src/services/agent-base/repeated-passages';
+import { reviewChapterSubmission } from 'src/services/agent-base/translation-checks';
+import type { TranslationStyleHints } from 'src/services/agent-base/translation-style';
 import { isEmptyParagraph } from 'src/utils/text-utils';
 import { buildExternalTranslationModelId } from 'src/utils/translation-model-label';
 import {
@@ -893,7 +893,7 @@ function tightenContext(state: ChunkState, selected: readonly Paragraph[]): bool
 }
 
 /**
- * 这一块的上下文。参考项取自翻译基底（library-query/chunk-briefing），与站内翻译是同一份；
+ * 这一块的上下文。参考项取自翻译基底（agent-base/chunk-briefing），与站内翻译是同一份；
  * 这里只另外加上本章前文的衔接与相关记忆。
  */
 async function loadChunkContext(

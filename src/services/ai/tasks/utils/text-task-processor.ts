@@ -21,7 +21,7 @@ import type { ActionInfo } from 'src/services/ai/tools/types';
 import type { ToastCallback } from 'src/services/ai/tools/toast-helper';
 import type { TaskType, AIProcessingStore } from './task-types';
 import { TASK_TYPE_LABELS } from 'src/constants/ai';
-import type { TextChunk } from './chunk-formatter';
+import type { TextChunk } from 'src/services/agent-base/chunk-formatter';
 import { AIServiceFactory } from '../../ai-service-factory';
 import { ToolRegistry } from '../../tools/tool-registry';
 import {
@@ -53,7 +53,7 @@ import {
   buildFormattedChunks,
   buildChunks,
   resolveRuntimeTaskChunkSize,
-} from './chunk-formatter';
+} from 'src/services/agent-base/chunk-formatter';
 import {
   createUnifiedAbortController,
   initializeTask,

@@ -1,7 +1,7 @@
-import { reviewChapterSubmission } from 'src/services/library-query/translation-checks';
+import { reviewChapterSubmission } from 'src/services/agent-base/translation-checks';
 import { agentErrorMessage, localizedErrorCode } from 'src/utils/localized-error';
-import { toolDefinition } from './tool-localization';
-import { describeTool } from './tool-localization';
+import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
+import { describeTool } from 'src/services/agent-base/tool-descriptions';
 import { agentText, translateText } from 'src/i18n/translate';
 import type { ToolDefinition, ToolContext } from './types';
 import type { AIProcessingStore } from 'src/services/ai/tasks/utils/task-types';
@@ -20,7 +20,7 @@ import {
   findBestParagraphIdMatch,
   prefixMatchesOriginal,
   validatePrefixLength,
-} from './translation-batch-validation';
+} from 'src/services/agent-base/translation-batch-validation';
 
 // ============ Types ============
 

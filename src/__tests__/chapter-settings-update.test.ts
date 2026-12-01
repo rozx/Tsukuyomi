@@ -16,7 +16,7 @@ import type { Novel } from 'src/models/novel';
 import {
   DEFAULT_TASK_CHUNK_SIZE,
   MIN_TASK_CHUNK_SIZE,
-} from 'src/services/ai/tasks/utils/chunk-formatter';
+} from 'src/services/agent-base/chunk-formatter';
 
 describe('buildNovelSettingsUpdate（按字段存在性构造 partial update）', () => {
   it('书籍目标语言显式保存，章节指令不修改目标语言，非法值拒绝', () => {

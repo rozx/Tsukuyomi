@@ -2,7 +2,7 @@ import type webFeedback from 'src/i18n/zh-CN/web-feedback';
 import { agentText } from 'src/i18n/translate';
 import { toolErrorJson } from './tool-feedback';
 import { validToolQuery } from './tool-feedback';
-import { describeTool, stringToolParameter, toolDefinition } from './tool-localization';
+import { describeTool, stringToolParameter, toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import axios from 'axios';
 import type { ToolDefinition, ToolContext } from './types';
 import { GlobalConfig } from 'src/services/global-config-cache';

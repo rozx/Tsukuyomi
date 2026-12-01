@@ -4,7 +4,7 @@ import {
   readMoveChaptersRequest,
   type MoveChaptersFailureCode,
 } from 'src/services/library-structure/move-chapters';
-import { describeTool } from 'src/services/ai/tools/tool-localization';
+import { describeTool } from 'src/services/agent-base/tool-descriptions';
 import { withBuiltinGuidance } from './shared-descriptions';
 import { v4 } from 'uuid';
 import type { AppLocale } from 'src/models/locale';

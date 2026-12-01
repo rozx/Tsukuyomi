@@ -4,7 +4,7 @@ import type { Chapter, CharacterSetting, Novel, Paragraph } from 'src/models/nov
 import {
   collectChapterOpening,
   collectChunkBriefing,
-} from 'src/services/library-query/chunk-briefing';
+} from 'src/services/agent-base/chunk-briefing';
 
 /**
  * 翻译基底：「开译一章」「翻译一块」各需要哪些参考只在这里定义一次，

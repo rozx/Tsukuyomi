@@ -1,5 +1,5 @@
-import { toolDefinition } from './tool-localization';
-import { describeTool } from './tool-localization';
+import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
+import { describeTool } from 'src/services/agent-base/tool-descriptions';
 import { parseToolArgs, type ActionInfo, type ToolDefinition, type ToolContext } from './types';
 import type {
   AskUserBatchPayload,

@@ -1,9 +1,9 @@
-import { toolDefinition } from './tool-localization';
+import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import type { MessageKey } from 'src/i18n/types';
 import type { ExecutionLanguages } from 'src/models/locale';
 import { LocalizedError, localizedErrorMessage } from 'src/utils/localized-error';
-import { describeTool } from './tool-localization';
+import { describeTool } from 'src/services/agent-base/tool-descriptions';
 import type { AppLocale } from 'src/models/locale';
 import { TodoListService, type TodoItem, type TodoStatus } from 'src/services/todo-list-service';
 import type { ToolDefinition } from './types';

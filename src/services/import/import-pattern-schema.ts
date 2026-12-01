@@ -1,4 +1,4 @@
-import { describeImportTool } from 'src/services/ai/tools/tool-localization';
+import { describeImportTool } from 'src/services/agent-base/tool-descriptions';
 export const importPatternSchema = {
   type: 'object',
   properties: {

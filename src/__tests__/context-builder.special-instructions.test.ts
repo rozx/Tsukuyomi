@@ -1,6 +1,6 @@
 import './setup';
 import { describe, expect, it } from 'vitest';
-import { resolveSpecialInstructionsForTask } from '../services/ai/tasks/utils/context-builder';
+import { resolveSpecialInstructionsForTask } from 'src/services/agent-base/special-instructions';
 import type { Novel, Chapter } from 'src/models/novel';
 import type { TaskType } from '../services/ai/tasks/utils/task-types';
 

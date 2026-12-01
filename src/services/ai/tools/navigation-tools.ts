@@ -1,7 +1,7 @@
 import { toolErrorJson, caughtToolErrorJson, checkedToolBookContext } from './tool-feedback';
-import { toolDefinition } from './tool-localization';
+import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
-import { describeTool } from './tool-localization';
+import { describeTool } from 'src/services/agent-base/tool-descriptions';
 import { ChapterService } from 'src/services/chapter-service';
 import { BookService } from 'src/services/book-service';
 import { getChapterDisplayTitle } from 'src/utils/novel-utils';

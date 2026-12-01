@@ -1,5 +1,5 @@
 import { withBuiltinGuidance } from './shared-descriptions';
-import { isUsageHelpDoc, searchHelpDocs } from 'src/services/library-query/help-search';
+import { isUsageHelpDoc, searchHelpDocs } from 'src/services/agent-base/help-search';
 import type { HelpDocument } from 'src/models/help';
 import { HelpService } from 'src/services/help-service';
 import { useSettingsStore } from 'src/stores/settings';
@@ -44,7 +44,7 @@ export const agentMcpHelpTools: AgentMcpToolSpec[] = [
         const docs = (await HelpService.getIndex(locale)).filter(isUsageHelpDoc);
         return { locale, query: '', total: docs.length, docs: docs.map(summarizeDoc) };
       }
-      // 搜索本身与站内工具共用 library-query/help-search
+      // 搜索本身与站内工具共用 agent-base/help-search
       const hits = await searchHelpDocs(locale, query, { fuzzy: args.fuzzy === true });
       return {
         locale,

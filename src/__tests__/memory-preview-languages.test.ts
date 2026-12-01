@@ -7,12 +7,12 @@ import { getDB } from '../utils/indexed-db';
 import { MemoryService } from '../services/memory-service';
 import { EmbeddingService } from '../services/embedding-service';
 import { setNameTranslation } from '../services/localization/selection';
+import { getRelatedMemoriesForChunk } from '../services/ai/tasks/utils/context-builder';
 import {
   getLastScoreBreakdowns,
-  getRelatedMemoriesForChunk,
   buildChapterSemanticQuery,
   clearLastScoreBreakdowns,
-} from '../services/ai/tasks/utils/context-builder';
+} from 'src/services/agent-base/chunk-memories';
 import { useMemoryReferences } from '../composables/book-details/useMemoryReferences';
 import type { Novel, Terminology, CharacterSetting } from '../models/novel';
 

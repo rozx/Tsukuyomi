@@ -6,11 +6,11 @@ import {
   countKeywordOccurrences,
   searchParagraphs,
   validateSafeRegexPattern,
-} from 'src/services/library-query/paragraph-scan';
+} from 'src/services/agent-base/paragraph-scan';
 import {
   matchTextsByRegexWithDeadline,
   RegexWorkerUnavailableError,
-} from 'src/services/library-query/regex-worker-matcher';
+} from 'src/services/agent-base/regex-worker-matcher';
 import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';
 

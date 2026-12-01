@@ -4,7 +4,7 @@ import { isAppLocale } from 'src/models/locale';
 import {
   DEFAULT_TASK_CHUNK_SIZE,
   resolveTaskChunkSize,
-} from 'src/services/ai/tasks/utils/chunk-formatter';
+} from 'src/services/agent-base/chunk-formatter';
 
 /** 书籍级三类任务特殊指令（翻译设置面板维护，作用于全书）。 */
 export type BookInstructions = {

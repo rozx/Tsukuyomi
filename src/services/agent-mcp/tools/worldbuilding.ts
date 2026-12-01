@@ -1,18 +1,23 @@
 import { withBuiltinGuidance } from './shared-descriptions';
-import { matchByKeywords } from 'src/services/library-query/keyword-match';
+import { matchByKeywords } from 'src/services/agent-base/keyword-match';
 import type { AppLocale } from 'src/models/locale';
 import {
   getDataManagementRules,
   getMemoryWorkflowRules,
 } from 'src/services/agent-base/guide/rules';
-import { mergeInstructions } from 'src/services/ai/tools/special-instruction-tools';
-import { describeTool, stringToolParameter } from 'src/services/ai/tools/tool-localization';
+import {
+  planInstructionsUpdate,
+  readInstructions,
+  saveInstructions,
+  type InstructionMode,
+  type InstructionTask,
+} from 'src/services/agent-base/special-instructions';
+import { describeTool, stringToolParameter } from 'src/services/agent-base/tool-descriptions';
 import type { Memory } from 'src/models/memory';
 import type { CharacterSetting } from 'src/models/novel';
 import { CharacterSettingService } from 'src/services/character-setting-service';
 import { MemoryService } from 'src/services/memory-service';
 import { TerminologyService } from 'src/services/terminology-service';
-import { titleOriginal } from 'src/services/localization/title-edit';
 import { useBooksStore } from 'src/stores/books';
 import { agentMcpError, type AgentMcpExecutionContext, type AgentMcpToolSpec } from '../types';
 import {
@@ -233,13 +238,10 @@ const UPSERT_PATCH_NOTE =
 
 /** 参数名与书籍 / 章节上的字段 */
 const INSTRUCTION_ARG_FIELDS = [
-  ['translation_instructions', 'translationInstructions'],
-  ['polish_instructions', 'polishInstructions'],
-  ['proofreading_instructions', 'proofreadingInstructions'],
-] as const;
-
-type InstructionField = (typeof INSTRUCTION_ARG_FIELDS)[number][1];
-type InstructionMode = 'append' | 'replace';
+  ['translation_instructions', 'translation'],
+  ['polish_instructions', 'polish'],
+  ['proofreading_instructions', 'proofreading'],
+] as const satisfies ReadonlyArray<readonly [string, InstructionTask]>;
 
 /** 不传 mode 时整体替换（与加入 mode 之前的行为一致）；不认识的值返回 null */
 function parseInstructionMode(raw: unknown): InstructionMode | null {
@@ -247,32 +249,24 @@ function parseInstructionMode(raw: unknown): InstructionMode | null {
   return raw === 'append' || raw === 'replace' ? raw : null;
 }
 
-/**
- * 按写入方式算出要写入的字段。replace 时空字符串表示清除；append 时空内容记为 emptyAppend，
- * 由调用方报错，避免什么也没追加却回报成功。
- */
-function buildSpecialInstructionPatch(
-  args: Record<string, unknown>,
-  current: Partial<Record<InstructionField, string | undefined>>,
-  mode: InstructionMode,
-) {
-  const patch: Partial<Record<InstructionField, string | undefined>> = {};
-  const written: Record<string, string> = {};
-  let hasAny = false;
-  let emptyAppend = false;
-  for (const [argKey, field] of INSTRUCTION_ARG_FIELDS) {
+/** 参数里给出的各类指令（参数名 → 任务） */
+function readInstructionArgs(args: Record<string, unknown>) {
+  const fields: Partial<Record<InstructionTask, string>> = {};
+  for (const [argKey, task] of INSTRUCTION_ARG_FIELDS) {
     const value = args[argKey];
-    if (typeof value !== 'string') continue;
-    hasAny = true;
-    if (mode === 'append' && !value.trim()) {
-      emptyAppend = true;
-      continue;
-    }
-    const next = mergeInstructions(current[field] ?? '', value, mode);
-    patch[field] = next || undefined;
-    written[argKey] = next;
+    if (typeof value === 'string') fields[task] = value;
   }
-  return { hasAny, emptyAppend, patch, written };
+  return fields;
+}
+
+/** 按参数名给出各类指令的全文 */
+function formatInstructions(values: Partial<Record<InstructionTask, string>>) {
+  const out: Record<string, string> = {};
+  for (const [argKey, task] of INSTRUCTION_ARG_FIELDS) {
+    const value = values[task];
+    if (value !== undefined) out[argKey] = value;
+  }
+  return out;
 }
 
 async function executeUpsertBatch(
@@ -845,19 +839,13 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
         }
         chapterSection = {
           chapter_id: chapter.id,
-          translation_instructions: chapter.translationInstructions ?? '',
-          polish_instructions: chapter.polishInstructions ?? '',
-          proofreading_instructions: chapter.proofreadingInstructions ?? '',
+          ...formatInstructions(readInstructions(chapter)),
         };
       }
 
       return {
         book_id: book.id,
-        book: {
-          translation_instructions: book.translationInstructions ?? '',
-          polish_instructions: book.polishInstructions ?? '',
-          proofreading_instructions: book.proofreadingInstructions ?? '',
-        },
+        book: formatInstructions(readInstructions(book)),
         ...(chapterSection ? { chapter: chapterSection } : {}),
       };
     },
@@ -908,34 +896,19 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
         return agentMcpError('CHAPTER_NOT_FOUND', `Chapter not found: ${chapterId}`);
       }
 
-      const { hasAny, emptyAppend, patch, written } = buildSpecialInstructionPatch(
-        args,
-        chapter ?? book,
-        mode,
-      );
-      if (!hasAny) {
+      // 合并与写入都在基底（agent-base/special-instructions），与站内的同名工具共用
+      const plan = planInstructionsUpdate(chapter ?? book, readInstructionArgs(args), mode);
+      if (!plan.ok) {
         return agentMcpError(
           'INVALID_ARGS',
-          'Provide at least one of translation_instructions, polish_instructions, or proofreading_instructions.',
+          plan.reason === 'EMPTY_APPEND'
+            ? 'mode "append" needs non-empty instructions.'
+            : 'Provide at least one of translation_instructions, polish_instructions, or proofreading_instructions.',
         );
       }
-      if (emptyAppend) {
-        return agentMcpError('INVALID_ARGS', 'mode "append" needs non-empty instructions.');
-      }
-
-      const booksStore = useBooksStore();
+      await saveInstructions(book, chapter ?? undefined, plan.next, targetLanguage);
+      const written = formatInstructions(plan.next);
       if (chapter) {
-        await booksStore.editTitle(
-          book.id,
-          targetLanguage,
-          {
-            kind: 'chapter',
-            id: chapter.id,
-            expectedOriginal: titleOriginal(chapter.title),
-            updates: patch,
-          },
-          targetLanguage,
-        );
         return {
           book_id: book.id,
           scope: 'chapter',
@@ -945,8 +918,6 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
           updated: true,
         };
       }
-
-      await booksStore.updateBook(book.id, patch);
       return { book_id: book.id, scope: 'book', mode, instructions: written, updated: true };
     },
   },

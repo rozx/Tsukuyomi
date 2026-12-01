@@ -1,4 +1,4 @@
-import { describeTool } from 'src/services/ai/tools/tool-localization';
+import { describeTool } from 'src/services/agent-base/tool-descriptions';
 
 /**
  * 外部工具 → 站内对应工具的说明。表里的外部工具，其说明由「一句功能概述 + 站内说明原文」组成，
