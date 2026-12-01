@@ -13,7 +13,7 @@ export const INSTRUCTION_TASKS = ['translation', 'polish', 'proofreading'] as co
 export type InstructionTask = (typeof INSTRUCTION_TASKS)[number];
 export type InstructionMode = 'append' | 'replace';
 
-export const INSTRUCTION_FIELDS = {
+const INSTRUCTION_FIELDS = {
   translation: 'translationInstructions',
   polish: 'polishInstructions',
   proofreading: 'proofreadingInstructions',
