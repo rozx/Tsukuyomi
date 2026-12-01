@@ -137,6 +137,34 @@ export default defineConfigWithVueTs(
       ],
     },
   },
+  // 站内任务管线（翻译 / 润色 / 校对 / 助手等任务的执行）同样经由基底读写数据
+  {
+    files: ['src/services/ai/tasks/**/*.ts'],
+    rules: {
+      '@typescript-eslint/no-restricted-imports': [
+        'error',
+        {
+          patterns: [
+            {
+              regex: '^src/stores/|^src/services/(?!agent-base/|ai/|localization/)',
+              allowTypeImports: true,
+              message:
+                '站内任务管线不直接使用数据服务与 store：把这段逻辑放进 src/services/agent-base。',
+            },
+          ],
+        },
+      ],
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector:
+            'ImportExpression[source.value=/^src.stores.|^src.services.(?!agent-base.|ai.|localization.)/]',
+          message:
+            '站内任务管线不直接使用数据服务与 store（动态 import 也一样）：经由 src/services/agent-base。',
+        },
+      ],
+    },
+  },
   {
     files: ['src/services/agent-mcp/tools/**/*.ts'],
     rules: {

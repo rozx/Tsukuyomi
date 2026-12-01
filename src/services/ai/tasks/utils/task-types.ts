@@ -1,14 +1,9 @@
 import type { AIProcessingTask } from 'src/stores/ai-processing';
 import { TASK_TYPE_LABELS } from 'src/constants/ai';
-import {
-  getValidTransitionsForTaskType,
-  type TaskStatus,
-  type TaskType,
-} from 'src/services/agent-base/guide/task-flow';
+import type { TaskStatus, TaskType } from 'src/services/agent-base/guide/task-flow';
 
-// 任务类型、阶段与状态机定义在指南基底（站内与外部 Agent 共用），这里沿用原来的导入路径
+// 任务类型与阶段定义在指南基底（站内与外部 Agent 共用），这里沿用原来的类型导入路径
 export type { TaskType, TaskStatus };
-export { getValidTransitionsForTaskType };
 
 export const MAX_DESC_LEN = 600;
 
