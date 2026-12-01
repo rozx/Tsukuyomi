@@ -1,18 +1,21 @@
 import { buildTranslationEdit } from 'src/services/agent-base/translation-edit';
 import { updateChapterTitle } from 'src/services/agent-base/book-info';
-import {
-  countChapterProgress,
-  isTranslatedForLanguage,
-} from 'src/services/agent-base/chapter-progress';
+import { countChapterProgress } from 'src/services/agent-base/chapter-progress';
 import { fuzzyMatchIndexes } from 'src/services/agent-base/keyword-match';
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, CharacterSetting, Novel, Paragraph, Terminology } from 'src/models/novel';
 import type { AgentMcpWriteMode } from 'src/models/settings';
 import {
-  buildChunks,
   resolveRuntimeTaskChunkSize,
   resolveTaskChunkSize,
 } from 'src/services/agent-base/chunk-formatter';
+import {
+  collectChunkCandidates,
+  describeChunkContinuation,
+  takeChunkWithinLimits,
+  totalQuotaWeight,
+  type ChunkMode,
+} from 'src/services/agent-base/chunk-selection';
 import { resolveSpecialInstructionsForTask } from 'src/services/agent-base/special-instructions';
 import {
   buildChapterSemanticQuery,
@@ -120,62 +123,6 @@ const CHUNK_RECENT_TITLE_COUNT = 3;
 const utf8 = new TextEncoder();
 const jsonByteLength = (value: unknown): number => utf8.encode(JSON.stringify(value)).length;
 
-/**
- * 去掉空白、标点与符号后不超过这么多个字的段落算极短段落（「えっ？」「……」、弹幕式的短行），
- * 按半段计入段数上限：它们几乎不占响应和提交的体积，按整段算会让一章拆成很多块。
- */
-const SHORT_PARAGRAPH_TEXT_LENGTH = 8;
-const SHORT_PARAGRAPH_WEIGHT = 0.5;
-const NON_CONTENT = /[\s\p{P}\p{S}]/gu;
-
-/**
- * 这一块之后只剩很少几段时并入这一块，省掉一轮只有十来段的「取块 → 提交」。
- * 剩下的段数（按段数配额折算）不超过段数上限的四分之一、并入后合计不超过字符预算的
- * 1.25 倍时才并入；并入后整个响应的字节数另由 buildTranslationChunk 检查（TAIL_BYTE_RATIO）。
- */
-const TAIL_PARAGRAPH_RATIO = 0.25;
-const TAIL_CHARACTER_RATIO = 1.25;
-
-function paragraphWeight(paragraph: Paragraph): number {
-  const length = Array.from(paragraph.text.replace(NON_CONTENT, '')).length;
-  return length <= SHORT_PARAGRAPH_TEXT_LENGTH ? SHORT_PARAGRAPH_WEIGHT : 1;
-}
-
-const totalWeight = (paragraphs: readonly Paragraph[]) =>
-  paragraphs.reduce((sum, p) => sum + paragraphWeight(p), 0);
-
-const totalLength = (paragraphs: readonly Paragraph[]) =>
-  paragraphs.reduce((sum, p) => sum + p.text.length, 0);
-
-/** 按顺序取到段数配额用完为止；第一段总会取到（配额至少为 1，每段最多计 1） */
-function takeWithinParagraphQuota(paragraphs: readonly Paragraph[], quota: number): Paragraph[] {
-  const taken: Paragraph[] = [];
-  let used = 0;
-  for (const paragraph of paragraphs) {
-    const weight = paragraphWeight(paragraph);
-    if (used + weight > quota) break;
-    used += weight;
-    taken.push(paragraph);
-  }
-  return taken;
-}
-
-function absorbShortTail(
-  chunk: Paragraph[],
-  candidates: readonly Paragraph[],
-  maxParagraphs: number,
-  chunkSize: number,
-): Paragraph[] {
-  // 这一块是候选段落的开头一段，其后的就是剩下的
-  const tail = candidates.slice(chunk.length);
-  if (tail.length === 0 || totalWeight(tail) > Math.floor(maxParagraphs * TAIL_PARAGRAPH_RATIO)) {
-    return chunk;
-  }
-  return totalLength(chunk) + totalLength(tail) <= chunkSize * TAIL_CHARACTER_RATIO
-    ? [...chunk, ...tail]
-    : chunk;
-}
-
 interface FailedBatchItem {
   paragraph_id: string;
   error_code: string;
@@ -198,39 +145,6 @@ async function persistChapterTitleTranslation(
     { translation: titleTranslation },
     { aiModelId: externalModelId, expectedBookLanguage: targetLanguage, keepChapterLoaded },
   );
-}
-
-function collectCandidateParagraphs(
-  allParagraphs: readonly Paragraph[],
-  cursor: number,
-  mode: 'untranslated' | 'all',
-  targetLanguage: AppLocale,
-): { candidates: Paragraph[]; indexById: Map<string, number> } {
-  const indexById = new Map<string, number>();
-  const candidates: Paragraph[] = [];
-  for (let i = cursor; i < allParagraphs.length; i++) {
-    const p = allParagraphs[i]!;
-    if (isEmptyParagraph(p.text)) continue;
-    if (mode === 'untranslated' && isTranslatedForLanguage(p, targetLanguage)) continue;
-    indexById.set(p.id, i);
-    candidates.push(p);
-  }
-  return { candidates, indexById };
-}
-
-function findNextCursor(
-  allParagraphs: readonly Paragraph[],
-  lastOriginalIdx: number,
-  mode: 'untranslated' | 'all',
-  targetLanguage: AppLocale,
-): number | null {
-  for (let i = lastOriginalIdx + 1; i < allParagraphs.length; i++) {
-    const p = allParagraphs[i]!;
-    if (isEmptyParagraph(p.text)) continue;
-    if (mode === 'untranslated' && isTranslatedForLanguage(p, targetLanguage)) continue;
-    return i;
-  }
-  return null;
 }
 
 function getChapterTitleTranslation(chapter: Chapter, language: AppLocale): string {
@@ -410,8 +324,6 @@ function describeSubmissionWarnings(validation: SubmissionValidationResult): str
   }
   return notices.sort((a, b) => a.index - b.index).map((notice) => notice.text);
 }
-
-type ChunkMode = 'untranslated' | 'all';
 
 interface ChunkOptions {
   mode: ChunkMode;
@@ -600,17 +512,17 @@ function formatChunkEntities(state: ChunkState, chunkText: string) {
 function assembleChunk(state: ChunkState, selected: readonly Paragraph[]): Record<string, unknown> {
   const { options, progress, context, tightening } = state;
   const trimmed = describeTightening(state);
-  const lastIndex = state.indexById.get(selected[selected.length - 1]!.id) ?? 0;
-  const nextInOrder = findNextCursor(state.allParagraphs, lastIndex, options.mode, state.language);
+  // 之后还有没有下一块、从哪里续取，由基底按取法决定
+  const continuation = describeChunkContinuation(state.allParagraphs, selected, state.language, {
+    mode: options.mode,
+    progress,
+    indexById: state.indexById,
+  });
   const selectedIds = new Set(selected.map((p) => p.id));
   const payload = {
     ...state.basePayload,
     completed: false,
-    // 这一块之后是否还有下一块：all 模式看章末，untranslated 模式看本块之外是否还有未译段落
-    has_more:
-      options.mode === 'all'
-        ? nextInOrder !== null
-        : progress.remainingUntranslated > selected.length,
+    has_more: continuation.hasMore,
     paragraphs: selected.map((p) => formatChunkParagraph(p, state)),
     context_before: context.contextBefore.slice(tightening.contextBeforeDropped),
     previous_chapter_tail: formatPreviousTail(context.previousTail, tightening.tailDropped),
@@ -627,8 +539,7 @@ function assembleChunk(state: ChunkState, selected: readonly Paragraph[]): Recor
       })),
     memories: context.memories.slice(0, context.memories.length - tightening.memoriesDropped),
     ...(trimmed ? { context_trimmed: trimmed } : {}),
-    // untranslated 模式返回当前最早未翻索引，确保即使调用方直接透传该游标也不会跳过本块中提交失败的段落
-    next_cursor: options.mode === 'untranslated' ? progress.firstUntranslatedIndex : nextInOrder,
+    next_cursor: continuation.nextCursor,
   };
   return options.compact ? compactChunkPayload(payload) : payload;
 }
@@ -798,31 +709,6 @@ async function loadChunkContext(
   };
 }
 
-/** 从游标起的候选段落；untranslated 模式下游标之后没有、章节前部仍有未译段时回绕到最早的未译段 */
-function collectChunkCandidates(
-  allParagraphs: readonly Paragraph[],
-  options: ChunkOptions,
-  progress: ReturnType<typeof countChapterProgress>,
-  language: AppLocale,
-) {
-  const found = collectCandidateParagraphs(allParagraphs, options.cursor, options.mode, language);
-  // 绝不在还有未翻/失败段时误报 completed: true
-  if (
-    found.candidates.length === 0 &&
-    options.mode === 'untranslated' &&
-    progress.remainingUntranslated > 0 &&
-    progress.firstUntranslatedIndex !== null
-  ) {
-    return collectCandidateParagraphs(
-      allParagraphs,
-      progress.firstUntranslatedIndex,
-      options.mode,
-      language,
-    );
-  }
-  return found;
-}
-
 /**
  * 对齐标题格式用的参考（不带章节 ID）：最近几章的标题；本章标题是间章、番外这类
  * 最近几章里没有的形式时，另给之前同一形式的已译标题（没有时省略该字段）。
@@ -860,7 +746,7 @@ function selectWithinByteBudget(
   if (
     reachesEnd &&
     leftover.length > 0 &&
-    totalWeight(leftover) <= TINY_TAIL_PARAGRAPHS &&
+    totalQuotaWeight(leftover) <= TINY_TAIL_PARAGRAPHS &&
     fullBytes <= Math.floor(byteBudget * TINY_TAIL_BYTE_RATIO)
   ) {
     return full;
@@ -879,11 +765,12 @@ async function buildTranslationChunk(args: Record<string, unknown>, ctx: AgentMc
 
   const allParagraphs = await loadChapterParagraphs(chapter);
   const progress = countChapterProgress(allParagraphs, targetLanguage);
+  // 从游标起哪些段落可以取（含 untranslated 的回绕）在基底
   const { candidates, indexById } = collectChunkCandidates(
     allParagraphs,
+    targetLanguage,
     options,
     progress,
-    targetLanguage,
   );
 
   // 开译一章的参考取自翻译基底；续块（compact）不重复给标题与标点统计
@@ -934,15 +821,8 @@ async function buildTranslationChunk(args: Record<string, unknown>, ctx: AgentMc
     return options.compact ? compactChunkPayload(done) : done;
   }
 
-  // 先按段数配额与字符预算取出最大的一块（含并入的章末尾巴），上下文按它算一次
-  const candidateMap = new Map(candidates.map((p) => [p.id, p]));
-  const quota = takeWithinParagraphQuota(
-    buildChunks(candidates, options.chunkSize, (p) => p.text)[0]!
-      .paragraphIds.map((id) => candidateMap.get(id))
-      .filter((p): p is Paragraph => Boolean(p)),
-    options.maxParagraphs,
-  );
-  const upper = absorbShortTail(quota, candidates, options.maxParagraphs, options.chunkSize);
+  // 先按段数配额与字符预算取出最大的一块（含并入的章末尾巴，取法在基底），上下文按它算一次
+  const { quota, upper } = takeChunkWithinLimits(candidates, options);
   const contextBefore = collectTranslatedBefore(
     allParagraphs,
     indexById.get(upper[0]!.id) ?? 0,
