@@ -59,7 +59,14 @@ pages/components (UI) → composables (逻辑复用) → stores (Pinia 状态) �
 
 - **依赖方向**（ESLint `no-restricted-imports` 强制）：`agent-mcp` 不得导入 `services/ai`；`services/ai` 不得导入 `agent-mcp`；`agent-base` 不得导入 `agent-mcp`、`services/ai/tools`、`services/ai/tasks`（只可用 `services/ai` 的 `types` 与 `constants`）
 - **新增或修改工具**：先在基底加（或改）函数并写测试，再写适配层；只有一边需要的工具也一样。不要在一边实现后让另一边去导入它，也不要两边各写一份
-- **基底里已有的模块**：`entities`（术语、角色的校验、查找与写入）、`memories`（记忆的列出、搜索与写入）、`translation-submission`（提交译文的校验）、`translation-checks`（提交后的机械校验）、`paragraph-search` / `paragraph-scan`（段落搜索与词频）、`translation-replace`（译文批量替换）、`book-info` / `chapter-progress` / `chapter-search`（书籍信息、章节进度、章节语义搜索）、`special-instructions`、`translation-edit`（构造写入译文的修改）、`book-access`（按 ID 找章节、读正文、写入后刷新书库）、`tool-args`（读取文字、数字与分页参数）、`chunk-briefing` / `chunk-context` / `chunk-memories` / `chunk-formatter`（翻译块）、`tool-descriptions`（工具说明文字）
+- **基底里已有的模块**（按领域）：
+  - 书库与书籍：`library`（列出、建书、加章节、删书）、`book-info`、`book-access`（读已存的书与书库里的书、按 ID 找章节、读正文、写入后刷新）、`url-import`、`book-updates`（连载更新）
+  - 章节与段落：`chapters`（章节列表、分页读正文、相邻章节、移动）、`move-chapters`、`chapter-progress`、`chapter-search`（语义搜索）、`paragraphs`（定位与前后文）、`paragraph-search` / `paragraph-scan`（搜索与词频）
+  - 译文：`translation-submission`（提交校验）、`translation-checks`（提交后的机械校验）、`translation-write` / `translation-edit`（写入）、`translation-versions`（版本的增改选删与撤销）、`translation-replace`（批量替换）
+  - 翻译块：`chunk-briefing` / `chunk-context` / `chunk-memories` / `chunk-formatter`、`repeated-passages`、`translation-style`
+  - 设定：`entities`（术语、角色）、`entity-restore`（撤销）、`memories`、`special-instructions`
+  - 任务与交互：`task-progress`（任务推进时读的数据）、`todos`、`user-questions`（向用户提问）、`web-search`、`navigation`、`app-context`（应用现状）、`help-docs` / `help-search`
+  - 通用：`tool-args`（读取文字、数字与分页参数）、`tool-availability`（工具现在能不能用）、`tool-descriptions`（工具说明文字）、`keyword-match`
 - 两边确实需要不同的行为（默认值、上限、匹配方式）做成基底函数的选项，由适配层传入；不要为此再写一份实现
 - **翻译流程**：一块译文给哪些参考由 `chunk-briefing`（`collectChapterOpening` / `collectChunkBriefing`）和 `chunk-memories` 决定；提交后的机械校验是 `translation-checks` 的 `reviewChapterSubmission`
 - **指南基底** `agent-base/guide/`：任务流程（`task-flow`）、翻译规则（`rules`）、阶段清单（`checklists`）、各项参考的说明（`reference-notes`）。站内提示词与外部指南（`agent-mcp/agent-quick-start`、`workflows`）都从这里取；怎么翻译、怎么复核这类要点写进这里对应的 i18n 文字（`aiText.*`、`aiWorkflow.*`），`agentMcp.guide.*` 里只写外部工具的操作步骤
