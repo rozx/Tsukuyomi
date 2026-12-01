@@ -63,7 +63,6 @@ export default {
     COUNT_REMAINING: ' 等 {count} 个段落',
     UNSET: '未设置',
     UNKNOWN_ERROR: '未知错误',
-    INVALID_ID: '无效的段落标识',
     PROCESSED: '成功处理 {count} 个段落',
   },
 };

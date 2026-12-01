@@ -518,6 +518,53 @@ describe('add_translation_batch', () => {
       expect(resultObj.error).toContain('缺少翻译文本');
     });
 
+    test('当段落项翻译文本只有空白时应返回错误', async () => {
+      const tool = getTool();
+      const mockStore = createMockAIProcessingStore('task-1', 'working', 'translation');
+
+      const result = await tool.handler(
+        {
+          paragraphs: [{ paragraph_id: 'para1', translated_text: ' \n ' }],
+        },
+        {
+          bookId: 'novel-1',
+          taskId: 'task-1',
+          aiProcessingStore: mockStore,
+          aiModelId: 'model-1',
+        },
+      );
+
+      const resultObj = JSON.parse(result);
+      expect(resultObj.success).toBe(false);
+      expect(resultObj.error_code).toBe('MISSING_TRANSLATION');
+      expect(resultObj.invalid_items).toEqual([
+        { index: 0, reason: 'MISSING_TRANSLATION', paragraph_id: 'para1' },
+      ]);
+    });
+
+    test('当段落项不是对象时应整批拒绝并指出是第几项', async () => {
+      const tool = getTool();
+      const mockStore = createMockAIProcessingStore('task-1', 'working', 'translation');
+
+      const result = await tool.handler(
+        {
+          paragraphs: [{ paragraph_id: 'para1', translated_text: '翻译' }, 'para2'],
+        },
+        {
+          bookId: 'novel-1',
+          taskId: 'task-1',
+          aiProcessingStore: mockStore,
+          aiModelId: 'model-1',
+        },
+      );
+
+      const resultObj = JSON.parse(result);
+      expect(resultObj.success).toBe(false);
+      expect(resultObj.error_code).toBe('EMPTY_PARAGRAPH_ITEM');
+      expect(resultObj.error).toContain('第 2 个段落项为空');
+      expect(resultObj.invalid_items).toEqual([{ index: 1, reason: 'EMPTY_PARAGRAPH_ITEM' }]);
+    });
+
     test('当段落项缺少 paragraph_id 时应返回错误', async () => {
       const tool = getTool();
       const mockStore = createMockAIProcessingStore('task-1', 'working', 'translation');
@@ -936,6 +983,87 @@ describe('add_translation_batch', () => {
       expect(resultObj.note).toBeUndefined();
       expect(resultObj.warnings).toBeUndefined();
       expect(resultObj.quality_warnings).toBeUndefined();
+    });
+
+    test('当存在唯一候选但没有给 original_text_prefix 时不应自动纠正，并提示补上前缀', async () => {
+      const realParagraphId = 'abc12345';
+      const typoParagraphId = 'abc12x4y';
+      const para1 = createTestParagraph(realParagraphId, '原文段落内容');
+      const chapter = createTestChapter('chapter1', [para1]);
+      const novel = createTestNovel([createTestVolume('volume1', [chapter])]);
+
+      mockGetBookById.mockImplementation(() => Promise.resolve(novel));
+      mockBooksStore.books = [novel];
+
+      const tool = getTool();
+      const mockStore = createMockAIProcessingStore('task-1', 'working', 'translation');
+
+      const result = await tool.handler(
+        {
+          paragraphs: [
+            {
+              paragraph_id: typoParagraphId,
+              original_text_prefix: '',
+              translated_text: '缺少前缀的翻译文本',
+            },
+          ],
+        },
+        {
+          bookId: 'novel-1',
+          taskId: 'task-1',
+          aiProcessingStore: mockStore,
+          aiModelId: 'model-1',
+          chunkBoundaries: createChunkBoundaries([realParagraphId]),
+        },
+      );
+
+      const resultObj = JSON.parse(result);
+      expect(resultObj.success).toBe(false);
+      expect(resultObj.error_code).toBe('OUT_OF_RANGE_PARAGRAPHS');
+      expect(resultObj.invalid_paragraph_ids).toEqual([typoParagraphId]);
+      expect(resultObj.warnings).toHaveLength(1);
+      expect(resultObj.warnings[0]).toContain(typoParagraphId);
+      expect(resultObj.warnings[0]).toContain(realParagraphId);
+      expect(resultObj.warnings[0]).toContain('original_text_prefix');
+    });
+
+    test('没有 chunkBoundaries 但任务带 chapterId 时，在该章范围内按前缀佐证纠正拼写偏差', async () => {
+      const realParagraphId = 'abc12345';
+      const typoParagraphId = 'abc12x4y';
+      const para1 = createTestParagraph(realParagraphId, '原文段落内容');
+      const chapter = createTestChapter('chapter1', [para1]);
+      const novel = createTestNovel([createTestVolume('volume1', [chapter])]);
+
+      mockGetBookById.mockImplementation(() => Promise.resolve(novel));
+      mockBooksStore.books = [novel];
+
+      const tool = getTool();
+      const mockStore = createMockAIProcessingStore('task-1', 'working', 'translation', 'chapter1');
+
+      const result = await tool.handler(
+        {
+          paragraphs: [
+            {
+              paragraph_id: typoParagraphId,
+              original_text_prefix: '原文段',
+              translated_text: '纠错后翻译文本',
+            },
+          ],
+        },
+        {
+          bookId: 'novel-1',
+          taskId: 'task-1',
+          aiProcessingStore: mockStore,
+          aiModelId: 'model-1',
+        },
+      );
+
+      const resultObj = JSON.parse(result);
+      expect(resultObj.success).toBe(true);
+      expect(resultObj.accepted_paragraphs).toEqual([
+        { paragraph_id: realParagraphId, translated_text: '纠错后翻译文本' },
+      ]);
+      expect(resultObj.quality_warnings.join('\n')).toContain('自动纠正');
     });
 
     test('当 paragraph_id 存在多个并列最优候选时应拒绝并提示无法唯一匹配', async () => {
@@ -1833,6 +1961,44 @@ describe('add_translation_batch', () => {
       const resultObj = JSON.parse(result);
       expect(resultObj.success).toBe(false);
       expect(resultObj.error).toContain('未找到以下段落');
+    });
+
+    test('当段落是空段落时应整批拒绝并列出空段落', async () => {
+      const para1 = createTestParagraph('para1', '原文1');
+      const blank: Paragraph = {
+        id: 'para2',
+        text: '  ',
+        selectedTranslationId: '',
+        translations: [],
+      };
+      const chapter = createTestChapter('chapter1', [para1, blank]);
+      const novel = createTestNovel([createTestVolume('volume1', [chapter])]);
+
+      mockGetBookById.mockImplementation(() => Promise.resolve(novel));
+      mockBooksStore.books = [novel];
+
+      const tool = getTool();
+      const mockStore = createMockAIProcessingStore('task-1', 'working', 'translation');
+
+      const result = await tool.handler(
+        {
+          paragraphs: [
+            { paragraph_id: 'para1', translated_text: '翻译1' },
+            { paragraph_id: 'para2', translated_text: '翻译2' },
+          ],
+        },
+        {
+          bookId: 'novel-1',
+          taskId: 'task-1',
+          aiProcessingStore: mockStore,
+          aiModelId: 'model-1',
+        },
+      );
+
+      const resultObj = JSON.parse(result);
+      expect(resultObj.success).toBe(false);
+      expect(resultObj.error_code).toBe('EMPTY_PARAGRAPH_CANNOT_TRANSLATE');
+      expect(resultObj.error).toBe('无法翻译空段落: para2');
     });
 
     test('应处理多个段落的批量保存', async () => {

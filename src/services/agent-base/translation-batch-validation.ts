@@ -4,7 +4,8 @@ const MIN_ORIGINAL_TEXT_PREFIX_LENGTH = 3;
 /** 以短词开头的段落（如「はい、…」），与原文开头一致时允许的最短前缀 */
 const MIN_LEADING_WORD_PREFIX_LENGTH = 2;
 const MAX_ORIGINAL_TEXT_PREFIX_LENGTH = 20;
-export const MAX_PARAGRAPH_ID_EDIT_DISTANCE = 2;
+/** 段落 ID 自动纠正允许的最大编辑距离 */
+const MAX_PARAGRAPH_ID_EDIT_DISTANCE = 2;
 
 /** 有效字符：字母 / 数字（含假名、汉字），与 isSymbolOnly 的判定口径一致 */
 const CONTENT_CHAR_PATTERN = /[\p{L}\p{N}]/gu;
@@ -16,7 +17,7 @@ const WHITESPACE_PATTERN = /\s+/gu;
 const SPACE_DELIMITED_CHAR_PATTERN = /[\p{Script=Latin}\p{Script=Greek}\p{Script=Cyrillic}\p{N}]/u;
 const CONTENT_CHAR_TEST_PATTERN = /[\p{L}\p{N}]/u;
 
-export type PrefixLengthResult =
+type PrefixLengthResult =
   | { valid: true }
   | {
       valid: false;
@@ -24,19 +25,16 @@ export type PrefixLengthResult =
       limit: number;
     };
 
-export type ParagraphIdMatchResult =
+type ParagraphIdMatchResult =
   | { type: 'no_match' }
   | { type: 'matched'; matchedId: string; distance: number }
   | { type: 'ambiguous'; distance: number; candidateIds: string[] };
 
-export type PrefixValidationCode =
-  | 'MISSING_ORIGINAL_TEXT_PREFIX'
-  | 'ORIGINAL_TEXT_PREFIX_TOO_SHORT'
-  | 'ORIGINAL_TEXT_PREFIX_TOO_LONG'
-  | 'ORIGINAL_TEXT_PREFIX_MISMATCH';
-
 export interface PrefixCheckOutcome {
-  failure?: { errorCode: PrefixValidationCode; limit?: number };
+  failure?:
+    | { errorCode: 'MISSING_ORIGINAL_TEXT_PREFIX' | 'ORIGINAL_TEXT_PREFIX_MISMATCH' }
+    | { errorCode: 'ORIGINAL_TEXT_PREFIX_TOO_SHORT'; limit: number };
+  /** 过长只提醒，不拒收 */
   warning?: { errorCode: 'ORIGINAL_TEXT_PREFIX_TOO_LONG'; limit: number };
 }
 
@@ -103,7 +101,7 @@ function isAcceptableShortPrefix(prefix: string, originalText: string): boolean 
 /**
  * 校验前缀长度是否在合法范围内（不含 includes 匹配和纯符号跳过逻辑）。
  */
-export function validatePrefixLength(prefix: string, originalText: string): PrefixLengthResult {
+function validatePrefixLength(prefix: string, originalText: string): PrefixLengthResult {
   const effectiveMinLength = Math.min(MIN_ORIGINAL_TEXT_PREFIX_LENGTH, originalText.length);
 
   if (prefix.length < effectiveMinLength && !isAcceptableShortPrefix(prefix, originalText)) {
@@ -120,7 +118,8 @@ export function validatePrefixLength(prefix: string, originalText: string): Pref
 }
 
 /**
- * 纯函数校验原文前缀（长度 + includes 匹配），供站内 add_translation_batch 与外部 Agent submit_translations 共享。
+ * 纯函数校验原文前缀（长度 + includes 匹配）；纯符号段落跳过长度校验。
+ * 由 translation-submission 的 validateTranslationSubmission 调用。
  */
 export function checkOriginalTextPrefix(
   trimmedPrefix: string,
@@ -212,7 +211,7 @@ function calculateLevenshteinDistance(source: string, target: string, maxDistanc
  */
 export function findBestParagraphIdMatch(
   paragraphId: string,
-  allowedParagraphIds: Set<string>,
+  allowedParagraphIds: ReadonlySet<string>,
   maxDistance: number = MAX_PARAGRAPH_ID_EDIT_DISTANCE,
 ): ParagraphIdMatchResult {
   let bestDistance = maxDistance + 1;

@@ -728,6 +728,107 @@ describe('AgentMcp translation tools', () => {
     expect(pastEndData.paragraphs.map((p) => p.id)).toEqual(['p0000003', 'p0000004']);
   });
 
+  it('submit_translations 的条目校验（与站内 add_translation_batch 共用基底）：有问题的条目逐条报失败，其余照常写入', async () => {
+    const book = createTestBook();
+    await useBooksStore().addBook(book);
+    const kernel = createAgentMcpKernel({ tools: agentMcpTranslationTools });
+
+    const res = await kernel.callTool(
+      'submit_translations',
+      {
+        book_id: book.id,
+        chapter_id: 'ch-1',
+        paragraphs: [
+          null,
+          { translated_text: '没有写段落 ID' },
+          { paragraph_id: 'p0000002', translated_text: '  ' },
+          // 与四个段落都只差一个字符：无法唯一匹配
+          { paragraph_id: 'p000000x', translated_text: '译文' },
+          { paragraph_id: 'zzzzzzzz', translated_text: '译文' },
+          // 两侧的空白不算拼写偏差
+          { paragraph_id: ' p0000003 ', translated_text: '「今晚的星星真美呢」爱丽丝说道。' },
+          { paragraph_id: 'p0000003', translated_text: '重复提交的译文' },
+          // 只和 p0000004 差一个字符：自动纠正，不需要前缀佐证
+          { paragraph_id: 'q0000004', translated_text: '远处传来钟声。' },
+        ],
+      },
+      { channel: 'desktop-mcp' },
+    );
+
+    expect(res.isError).toBe(false);
+    const data = res.data as { saved_count: number; warnings: string[]; failed_items: unknown[] };
+    expect(data.saved_count).toBe(2);
+    expect(data.warnings).toEqual(['Corrected paragraph_id "q0000004" -> "p0000004"']);
+    expect(data.failed_items).toEqual([
+      {
+        paragraph_id: '#0',
+        error_code: 'EMPTY_PARAGRAPH_ITEM',
+        error: 'Paragraph item must be an object.',
+      },
+      {
+        paragraph_id: '#1',
+        error_code: 'MISSING_PARAGRAPH_ID',
+        error: 'paragraph_id is required.',
+      },
+      {
+        paragraph_id: 'p0000002',
+        error_code: 'MISSING_TRANSLATION',
+        error: 'translated_text must be non-empty.',
+      },
+      {
+        paragraph_id: 'p000000x',
+        error_code: 'AMBIGUOUS_PARAGRAPH_ID',
+        error:
+          'Ambiguous paragraph_id "p000000x", candidates: p0000001, p0000002, p0000003, p0000004',
+      },
+      {
+        paragraph_id: 'zzzzzzzz',
+        error_code: 'INVALID_PARAGRAPH_ID',
+        error: 'Paragraph not found in chapter: zzzzzzzz',
+      },
+      {
+        paragraph_id: 'p0000003',
+        error_code: 'DUPLICATE_PARAGRAPHS',
+        error: 'Duplicate paragraph_id in batch: p0000003',
+      },
+    ]);
+
+    const stored = useBooksStore().getBookById(book.id)!.volumes![0]!.chapters![0]!.content!;
+    expect(getLanguageTranslation(stored[2]!, 'zh-CN')?.translation).toBe(
+      '「今晚的星星真美呢」爱丽丝说道。',
+    );
+    expect(getLanguageTranslation(stored[3]!, 'zh-CN')?.translation).toBe('远处传来钟声。');
+  });
+
+  it('submit_translations 不启用站内才有的拦截：丢了原文引号、长度悬殊的译文照常写入', async () => {
+    const book = createTestBook();
+    await useBooksStore().addBook(book);
+    const kernel = createAgentMcpKernel({ tools: agentMcpTranslationTools });
+
+    const res = await kernel.callTool(
+      'submit_translations',
+      {
+        book_id: book.id,
+        chapter_id: 'ch-1',
+        paragraphs: [
+          // 原文是「…」对白：引号丢了，也不会被还原成「」
+          { paragraph_id: 'p0000003', translated_text: '爱丽丝说今晚的星星真美。' },
+          { paragraph_id: 'p0000004', translated_text: '钟' },
+        ],
+      },
+      { channel: 'desktop-mcp' },
+    );
+
+    expect(res.isError).toBe(false);
+    const data = res.data as { saved_count: number; failed_items: unknown[] };
+    expect(data.saved_count).toBe(2);
+    expect(data.failed_items).toEqual([]);
+    const stored = useBooksStore().getBookById(book.id)!.volumes![0]!.chapters![0]!.content!;
+    expect(getLanguageTranslation(stored[2]!, 'zh-CN')?.translation).toBe(
+      '爱丽丝说今晚的星星真美。',
+    );
+  });
+
   it('submit_translations 的 return_next_chunk 在写入之后顺带返回下一块（compact），前文衔接用的是刚提交的译文', async () => {
     const book = createTestBook({ id: 'book-next-chunk-1' });
     await useBooksStore().addBook(book);

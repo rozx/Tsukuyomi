@@ -13,10 +13,10 @@ import {
   selectRelevantMemoriesForChunk,
 } from 'src/services/agent-base/chunk-memories';
 import {
-  MAX_PARAGRAPH_ID_EDIT_DISTANCE,
-  checkOriginalTextPrefix,
-  findBestParagraphIdMatch,
-} from 'src/services/agent-base/translation-batch-validation';
+  validateTranslationSubmission,
+  type SubmissionFailure,
+  type SubmissionValidationResult,
+} from 'src/services/agent-base/translation-submission';
 import type { ParagraphTranslationEdit } from 'src/services/localization/paragraph-edit';
 import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';
 import { titleOriginal } from 'src/services/localization/title-edit';
@@ -386,36 +386,56 @@ function compactChunkPayload<T extends Record<string, unknown>>(payload: T): Par
   return result as Partial<T>;
 }
 
-function resolveBatchItemId(
-  rawId: string,
-  paragraphById: Map<string, Paragraph>,
-  allowedIds: Set<string>,
-  warnings: string[],
-): { ok: true; id: string } | { ok: false; failure: FailedBatchItem } {
-  if (paragraphById.has(rawId)) return { ok: true, id: rawId };
-  const match = findBestParagraphIdMatch(rawId, allowedIds, MAX_PARAGRAPH_ID_EDIT_DISTANCE);
-  if (match.type === 'matched') {
-    warnings.push(`Corrected paragraph_id "${rawId}" -> "${match.matchedId}"`);
-    return { ok: true, id: match.matchedId };
+/** 基底给出的失败代码与数据 → failed_items 的一项（错误代码与文字是这个工具自己的） */
+function describeSubmissionFailure(failure: SubmissionFailure): FailedBatchItem {
+  const label = failure.id ?? `#${failure.index}`;
+  const item = (error: string, errorCode: string = failure.code): FailedBatchItem => ({
+    paragraph_id: label,
+    error_code: errorCode,
+    error,
+  });
+  switch (failure.code) {
+    case 'EMPTY_PARAGRAPH_ITEM':
+      return item('Paragraph item must be an object.');
+    case 'MISSING_PARAGRAPH_ID':
+      return item('paragraph_id is required.');
+    case 'MISSING_TRANSLATION':
+      return item('translated_text must be non-empty.');
+    case 'AMBIGUOUS_PARAGRAPH_ID':
+      return item(
+        `Ambiguous paragraph_id "${label}", candidates: ${failure.candidateIds.join(', ')}`,
+      );
+    case 'PARAGRAPH_NOT_FOUND':
+    case 'PARAGRAPH_OUT_OF_RANGE':
+      return item(`Paragraph not found in chapter: ${label}`, 'INVALID_PARAGRAPH_ID');
+    case 'DUPLICATE_PARAGRAPHS':
+      return item(`Duplicate paragraph_id in batch: ${label}`);
+    case 'MISSING_ORIGINAL_TEXT_PREFIX':
+    case 'ORIGINAL_TEXT_PREFIX_TOO_SHORT':
+    case 'ORIGINAL_TEXT_PREFIX_MISMATCH':
+      return item(
+        `Original text prefix validation failed (${failure.code}) for paragraph ${label}.`,
+      );
+    default:
+      // 这个工具没有打开的规则（空段落、丢引号）：打开时至少给出代码
+      return item(`Paragraph ${label} was rejected (${failure.code}).`);
   }
-  if (match.type === 'ambiguous') {
-    return {
-      ok: false,
-      failure: {
-        paragraph_id: rawId,
-        error_code: 'AMBIGUOUS_PARAGRAPH_ID',
-        error: `Ambiguous paragraph_id "${rawId}", candidates: ${match.candidateIds.join(', ')}`,
-      },
-    };
+}
+
+/** 纠正过的段落 ID 与过长的前缀 → warnings，按条目在批次里的先后 */
+function describeSubmissionWarnings(validation: SubmissionValidationResult): string[] {
+  const notices = validation.corrections.map((correction) => ({
+    index: correction.index,
+    text: `Corrected paragraph_id "${correction.from}" -> "${correction.to}"`,
+  }));
+  for (const warning of validation.warnings) {
+    if (warning.code !== 'ORIGINAL_TEXT_PREFIX_TOO_LONG') continue;
+    notices.push({
+      index: warning.index,
+      text: `Paragraph ${warning.id}: original_text_prefix exceeds recommended length (${warning.limit}).`,
+    });
   }
-  return {
-    ok: false,
-    failure: {
-      paragraph_id: rawId,
-      error_code: 'INVALID_PARAGRAPH_ID',
-      error: `Paragraph not found in chapter: ${rawId}`,
-    },
-  };
+  return notices.sort((a, b) => a.index - b.index).map((notice) => notice.text);
 }
 
 /** 按写入方式生成一条译文修改：追加为新版本并选用，或就地修改当前选用的版本 */
@@ -447,100 +467,6 @@ export function buildEditForParagraph(
       language: targetLanguage,
     },
     selectNew: true,
-  };
-}
-
-function parseSingleSubmissionItem(
-  raw: unknown,
-  index: number,
-  options: {
-    paragraphById: Map<string, Paragraph>;
-    allowedIds: Set<string>;
-    seenIds: Set<string>;
-    enablePrefixValidation: boolean;
-    writeMode: AgentMcpWriteMode;
-    targetLanguage: AppLocale;
-    externalModelId: string;
-    warnings: string[];
-  },
-): { edit?: ParagraphTranslationEdit; failure?: FailedBatchItem } {
-  if (!raw || typeof raw !== 'object') {
-    return {
-      failure: {
-        paragraph_id: `#${index}`,
-        error_code: 'EMPTY_PARAGRAPH_ITEM',
-        error: 'Paragraph item must be an object.',
-      },
-    };
-  }
-  const rec = raw as Record<string, unknown>;
-  const rawId = readTrimmedString(rec.paragraph_id);
-  const translatedText = typeof rec.translated_text === 'string' ? rec.translated_text : '';
-  if (!rawId) {
-    return {
-      failure: {
-        paragraph_id: `#${index}`,
-        error_code: 'MISSING_PARAGRAPH_ID',
-        error: 'paragraph_id is required.',
-      },
-    };
-  }
-  if (!translatedText.trim()) {
-    return {
-      failure: {
-        paragraph_id: rawId,
-        error_code: 'MISSING_TRANSLATION',
-        error: 'translated_text must be non-empty.',
-      },
-    };
-  }
-
-  const resolved = resolveBatchItemId(
-    rawId,
-    options.paragraphById,
-    options.allowedIds,
-    options.warnings,
-  );
-  if (!resolved.ok) return { failure: resolved.failure };
-  if (options.seenIds.has(resolved.id)) {
-    return {
-      failure: {
-        paragraph_id: resolved.id,
-        error_code: 'DUPLICATE_PARAGRAPHS',
-        error: `Duplicate paragraph_id in batch: ${resolved.id}`,
-      },
-    };
-  }
-  options.seenIds.add(resolved.id);
-
-  const targetParagraph = options.paragraphById.get(resolved.id)!;
-  if (options.enablePrefixValidation) {
-    const prefix = readTrimmedString(rec.original_text_prefix);
-    const prefixCheck = checkOriginalTextPrefix(prefix, targetParagraph.text.trim());
-    if (prefixCheck.warning) {
-      options.warnings.push(
-        `Paragraph ${resolved.id}: original_text_prefix exceeds recommended length (${prefixCheck.warning.limit}).`,
-      );
-    }
-    if (prefixCheck.failure) {
-      return {
-        failure: {
-          paragraph_id: resolved.id,
-          error_code: prefixCheck.failure.errorCode,
-          error: `Original text prefix validation failed (${prefixCheck.failure.errorCode}) for paragraph ${resolved.id}.`,
-        },
-      };
-    }
-  }
-
-  return {
-    edit: buildEditForParagraph(
-      targetParagraph,
-      translatedText,
-      options.writeMode,
-      options.targetLanguage,
-      options.externalModelId,
-    ),
   };
 }
 
@@ -1175,12 +1101,6 @@ async function attachNextChunk(
   return { ...result, next_chunk: null, next_chunk_omitted_reason: 'UNAVAILABLE' };
 }
 
-/** 一条写入对应的译文：追加的新版本，或就地改写后的文字 */
-function submittedText(edit: ParagraphTranslationEdit): string {
-  if (edit.type === 'append') return edit.translation.translation;
-  return edit.type === 'update' ? edit.text : '';
-}
-
 async function executeSubmitTranslations(
   args: Record<string, unknown>,
   ctx: AgentMcpExecutionContext,
@@ -1202,27 +1122,18 @@ async function executeSubmitTranslations(
   );
 
   const allParagraphs = await loadChapterParagraphs(chapter);
-  const paragraphById = new Map(allParagraphs.map((p) => [p.id, p]));
-  const allowedIds = new Set(paragraphById.keys());
-  const seenIds = new Set<string>();
-  const failedItems: FailedBatchItem[] = [];
-  const warnings: string[] = [];
-  const edits: ParagraphTranslationEdit[] = [];
-
-  for (let i = 0; i < args.paragraphs.length; i++) {
-    const parsed = parseSingleSubmissionItem(args.paragraphs[i], i, {
-      paragraphById,
-      allowedIds,
-      seenIds,
-      enablePrefixValidation: book.enableOriginalTextValidation === true,
-      writeMode,
-      targetLanguage,
-      externalModelId,
-      warnings,
-    });
-    if (parsed.failure) failedItems.push(parsed.failure);
-    if (parsed.edit) edits.push(parsed.edit);
-  }
+  // 这个工具只用两边共有的校验（条目写法、段落 ID、批内重复）加原文前缀；
+  // 丢引号、长度这些站内才拦截或提醒的规则不打开，机械校验在写入后只作为警告返回
+  const validation = validateTranslationSubmission(allParagraphs, args.paragraphs, {
+    targetLanguage,
+    idCorrection: 'unique-candidate',
+    prefixValidation: book.enableOriginalTextValidation === true,
+  });
+  const failedItems = validation.failed.map(describeSubmissionFailure);
+  const warnings = describeSubmissionWarnings(validation);
+  const edits = validation.accepted.map((item) =>
+    buildEditForParagraph(item.paragraph, item.text, writeMode, targetLanguage, externalModelId),
+  );
 
   const booksStore = useBooksStore();
   let updatedParagraphs = allParagraphs;
@@ -1240,10 +1151,10 @@ async function executeSubmitTranslations(
         book,
         chapter,
         chapterParagraphs: updatedParagraphs,
-        batch: edits.map((edit) => ({
-          id: edit.paragraphId,
-          original: edit.originalText,
-          translation: submittedText(edit),
+        batch: validation.accepted.map((item) => ({
+          id: item.paragraph.id,
+          original: item.paragraph.text,
+          translation: item.text,
         })),
         language: targetLanguage,
       })),
