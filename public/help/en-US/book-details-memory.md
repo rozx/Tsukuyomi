@@ -33,7 +33,7 @@ Open book details → Settings → Memories.
 The panel contains:
 
 - Add/search/filter unembedded/re-embed/import/export controls
-- Queue progress with pause/resume
+- Queue progress with pause/resume. When local embeddings are not active (turned off, or on a phone), the banner is hidden, "Rebuild this book’s embeddings" is unavailable, and the detail dialog has no "Generate an embedding for this memory" button
 - Memory cards with vector status badges
 - A detail/edit dialog
 

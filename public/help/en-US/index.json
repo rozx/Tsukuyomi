@@ -553,6 +553,15 @@
     }
   },
   {
+    "id": "v0.20.1",
+    "title": "v0.20.1",
+    "file": "RELEASE_NOTES_v0.20.1.md",
+    "path": "releaseNotes",
+    "category": "Release notes",
+    "description": "Memory relevance now takes the stronger of semantic and literal evidence, recorded source spellings always surface their memories, and recall works on chapter text without embeddings; external agents get byte-bounded chunks, next-chunk-on-submit and post-submit checks; manual edits and agents share one set of validation rules; security hardening for the desktop app, scrapers, the MCP server and Gist sync; fixes such as tablet toolbar popovers closing immediately",
+    "categoryId": "release-notes"
+  },
+  {
     "id": "v0.20.0",
     "title": "v0.20.0",
     "file": "RELEASE_NOTES_v0.20.0.md",
