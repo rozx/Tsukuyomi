@@ -15,7 +15,7 @@ import { formatWordCount } from 'src/utils/format';
  */
 import { computed, ref } from 'vue';
 import Menu from 'primevue/menu';
-import type { MenuItem } from 'primevue/menuitem';
+import type { MenuItem, MenuItemCommandEvent } from 'primevue/menuitem';
 import type { Chapter, Novel, Paragraph } from 'src/models/novel';
 import { getChapterDisplayTitle } from 'src/utils';
 import { countChapterProgress } from 'src/services/agent-base/chapters/chapter-progress';
@@ -71,6 +71,18 @@ const anchoredToOverflow = (event?: Event): Event =>
   overflowAnchor
     ? ({ currentTarget: overflowAnchor } as unknown as Event)
     : (event ?? new Event('click'));
+
+/**
+ * 菜单项里打开另一个弹层时，等这次点击派发完再打开：PrimeVue Popover 在 document 上常驻
+ * click 冒泡监听，若在点击途中就打开，同一次点击冒泡到 document 时，点击目标（菜单项）
+ * 既不在弹层里也不在锚点 ⋮ 按钮里，会被当成点了外面立刻关掉，弹层闪一下就没了。
+ */
+const openFromOverflow =
+  (open: (event: Event) => void) =>
+  ({ originalEvent }: MenuItemCommandEvent) => {
+    const event = anchoredToOverflow(originalEvent);
+    setTimeout(() => open(event), 0);
+  };
 const translateMenuRef = ref<{ toggle: (event: Event) => void } | null>(null);
 
 const stats = computed(() =>
@@ -112,31 +124,29 @@ const overflowMenuItems = computed<MenuItem[]>(() => [
   {
     label: t('readerUi.exportChapter'),
     icon: 'pi pi-file-export',
-    // PrimeVue Menu command 回调只暴露 MenuItemCommandEvent，originalEvent 可能缺失，
-    // 这里仅用 event 用于 Popover 定位；缺失时使用 document.body 兜底。
-    command: (event) => emit('toggleExport', anchoredToOverflow(event.originalEvent)),
+    command: openFromOverflow((event) => emit('toggleExport', event)),
   },
   { separator: true },
   {
     label: t('readerUi.termsCount', { count: props.usedTermCount }),
     icon: 'pi pi-bookmark',
-    command: (event) => emit('toggleTermPopover', anchoredToOverflow(event.originalEvent)),
+    command: openFromOverflow((event) => emit('toggleTermPopover', event)),
   },
   {
     label: t('readerUi.charactersCount', { count: props.usedCharacterCount }),
     icon: 'pi pi-user',
-    command: (event) => emit('toggleCharacterPopover', anchoredToOverflow(event.originalEvent)),
+    command: openFromOverflow((event) => emit('toggleCharacterPopover', event)),
   },
   {
     label: t('readerUi.memoriesCount', { count: props.usedMemoryCount }),
     icon: 'pi pi-lightbulb',
-    command: (event) => emit('toggleMemoryPopover', anchoredToOverflow(event.originalEvent)),
+    command: openFromOverflow((event) => emit('toggleMemoryPopover', event)),
   },
   { separator: true },
   {
     label: t('readerUi.shortcuts'),
     icon: 'pi pi-info-circle',
-    command: (event) => emit('toggleKeyboardShortcuts', anchoredToOverflow(event.originalEvent)),
+    command: openFromOverflow((event) => emit('toggleKeyboardShortcuts', event)),
   },
 ]);
 
