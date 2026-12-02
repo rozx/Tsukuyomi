@@ -95,12 +95,15 @@ Versions have language ownership. Other-language history can be viewed but canno
 ### Search {#book-details-editing-section-15}
 
 - Typing locates matching paragraphs.
+- Highlights in paragraphs follow the same matching as the result list. With Normalize displayed symbols on, half-width and full-width forms of the same punctuation mark match each other (not for English targets).
 - `F3` / `Shift+F3`, or buttons, move between matches.
 
 ### Replace {#book-details-editing-section-16}
 
 - Replace the current match or all matches.
 - Changes apply to raw translation text, before display formatting.
+- Replacement text is written literally; `$&`, `$$`, and similar sequences are not treated as placeholders.
+- Replace all never writes a paragraph that would become blank, and the reported count covers only paragraphs actually written.
 - Replace all creates an undo point.
 
 ## ↩️ Undo/redo {#book-details-editing-section-17}
