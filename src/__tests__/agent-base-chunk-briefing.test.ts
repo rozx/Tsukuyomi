@@ -4,7 +4,9 @@ import type { Chapter, CharacterSetting, Novel, Paragraph } from 'src/models/nov
 import {
   collectChapterOpening,
   collectChunkBriefing,
+  collectChunkReferences,
 } from 'src/services/agent-base/chunk-briefing';
+import { MemoryService } from 'src/services/memory-service';
 
 /**
  * 翻译基底：「开译一章」「翻译一块」各需要哪些参考只在这里定义一次，
@@ -139,5 +141,93 @@ describe('翻译基底：翻译一块的参考', () => {
     });
     expect(briefing.entities.characters.map((c) => c.id)).toEqual(['yuzu']);
     expect(briefing.repeatedPassages).toEqual([]);
+  });
+});
+
+describe('翻译基底：取一块时一次给齐的参考（外部 Agent 的翻译块）', () => {
+  const referencesInput = {
+    book: { ...book, id: 'refs-book' },
+    chapter: current,
+    chapterParagraphs: current.content!,
+    language: 'zh-CN' as const,
+    continuityCount: 2,
+    recentTitleCount: 3,
+    followUp: false,
+  };
+
+  it('本章已有前文：带上紧邻的已译段落，不再给上一章末尾', async () => {
+    const targets = current.content!.slice(1);
+    const references = await collectChunkReferences({ ...referencesInput, targets });
+
+    expect(references.contextBefore.map((p) => p.id)).toEqual(['n0']);
+    expect(references.opening.previousTail).toBeNull();
+    expect(references.opening.recentTitles.map((t) => t.original)).toEqual([
+      '第1話',
+      '第2話',
+      '第3話',
+    ]);
+    expect(references.opening.styleHints).not.toBeNull();
+    expect(references.chunkText).toBe(targets.map((p) => p.text).join('\n'));
+    expect(references.entities.characters.map((c) => c.id).sort()).toEqual([
+      'aria',
+      'mira',
+      'yuzu',
+    ]);
+    expect(references.repeatedPassages.map((p) => p.paragraphId)).toEqual(['n2']);
+  });
+
+  it('本章还没有前文：给上一章末尾，段数与衔接的段数相同', async () => {
+    const references = await collectChunkReferences({
+      ...referencesInput,
+      targets: current.content!,
+    });
+
+    expect(references.contextBefore).toEqual([]);
+    expect(references.opening.previousTail?.paragraphs.map((p) => p.id)).toEqual(['d11', 'old']);
+  });
+
+  it('续块不重复给标题与标点统计，衔接照常', async () => {
+    const references = await collectChunkReferences({
+      ...referencesInput,
+      targets: current.content!.slice(1),
+      followUp: true,
+    });
+
+    expect(references.opening.recentTitles).toEqual([]);
+    expect(references.opening.similarTitles).toEqual([]);
+    expect(references.opening.styleHints).toBeNull();
+    expect(references.contextBefore.map((p) => p.id)).toEqual(['n0']);
+  });
+
+  it('没有要处理的段落：只留标题参考，不读上一章，也不选记忆', async () => {
+    await MemoryService.createMemory('refs-book', 'ユズは料理が得意。', 'ユズ 擅长做饭');
+    const references = await collectChunkReferences({ ...referencesInput, targets: [] });
+
+    expect(references.opening.recentTitles).toHaveLength(3);
+    expect(references.opening.previousTail).toBeNull();
+    expect(references.opening.styleHints).toBeNull();
+    expect(references.contextBefore).toEqual([]);
+    expect(references.entities.characters).toEqual([]);
+    expect(references.repeatedPassages).toEqual([]);
+    expect(references.memories).toEqual([]);
+    expect(
+      (await collectChunkReferences({ ...referencesInput, targets: [], followUp: true })).opening
+        .recentTitles,
+    ).toEqual([]);
+  });
+
+  it('记忆按这一块的原文与命中的术语、角色选取', async () => {
+    await MemoryService.createMemory('refs-book', 'ユズは料理が得意。', 'ユズ 擅长做饭');
+    await MemoryService.createMemory(
+      'refs-book',
+      '魔導列車は王都を走る。',
+      '魔導列車 译作魔导列车',
+    );
+    const references = await collectChunkReferences({
+      ...referencesInput,
+      targets: current.content!.slice(1),
+    });
+
+    expect(references.memories.map((memory) => memory.summary)).toEqual(['ユズ 擅长做饭']);
   });
 });

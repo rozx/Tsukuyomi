@@ -22,10 +22,6 @@ import {
   type ChunkContextTightening,
 } from 'src/services/agent-base/chunk-budget';
 import { resolveSpecialInstructionsForTask } from 'src/services/agent-base/special-instructions';
-import {
-  buildChapterSemanticQuery,
-  selectRelevantMemoriesForChunk,
-} from 'src/services/agent-base/chunk-memories';
 import type {
   SubmissionFailure,
   SubmissionValidationResult,
@@ -33,15 +29,12 @@ import type {
 import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';
 import { titleOriginal } from 'src/services/localization/title-edit';
 import {
-  collectChapterOpening,
-  collectChunkBriefing,
+  collectChunkReferences,
   type ChapterOpening,
-  type ChapterOpeningPart,
-  type ChunkBriefing,
+  type ChunkReferences,
 } from 'src/services/agent-base/chunk-briefing';
 import {
   collectChunkEntities,
-  collectTranslatedBefore,
   type ChapterTitleRef,
   type ChunkEntities,
   type ContinuityParagraph,
@@ -507,42 +500,20 @@ function measureChunkContext(payload: Record<string, unknown>): ChunkContextSize
   };
 }
 
-/**
- * 这一块的上下文。参考项取自翻译基底（agent-base/chunk-briefing），与站内翻译是同一份；
- * 这里只另外加上本章前文的衔接与相关记忆。
- */
-async function loadChunkContext(
-  book: Novel,
-  chapter: Chapter,
-  language: AppLocale,
-  contextBefore: ContinuityParagraph[],
-  opening: ChapterOpening,
-  chunkText: string,
-  briefing: ChunkBriefing,
-): Promise<ChunkContext> {
-  // 与站内翻译用同一套匹配（姓名拆分、注音归一化），并且只把本块命中的术语和角色交给记忆打分：
-  // 关键词得分是「命中数 ÷ 传入的实体数」，传全书的设定会把得分稀释到阈值以下
-  const { terms, characters } = briefing.entities;
-  const selectedMemories = await selectRelevantMemoriesForChunk(
-    book.id,
-    chunkText,
-    terms,
-    characters,
-    buildChapterSemanticQuery(chapter, language),
-    language,
-  );
+/** 这一块的上下文在响应里用到的部分；参考项取自翻译基底（collectChunkReferences） */
+function presentChunkContext(references: ChunkReferences): ChunkContext {
   return {
-    contextBefore,
-    previousTail: opening.previousTail,
-    // 书籍没写标点约定时，Agent 靠它对齐前文的写法；续块已经看过，不再重复统计
-    styleHints: opening.styleHints,
-    memories: selectedMemories.memories.map((m) => ({
+    contextBefore: references.contextBefore,
+    previousTail: references.opening.previousTail,
+    // 书籍没写标点约定时，Agent 靠它对齐前文的写法
+    styleHints: references.opening.styleHints,
+    memories: references.memories.map((m) => ({
       id: m.id,
       summary: m.summary,
       content: m.content,
     })),
     // 回忆、首尾呼应、前后篇里原样重复的句子：带上前文的译法，紧邻的 context_before 看不到它们
-    repeatedPassages: briefing.repeatedPassages,
+    repeatedPassages: references.repeatedPassages,
   };
 }
 
@@ -575,17 +546,21 @@ async function buildTranslationChunk(args: Record<string, unknown>, ctx: AgentMc
     progress,
   );
 
-  // 开译一章的参考取自翻译基底；续块（compact）不重复给标题与标点统计
-  const openingInput = {
+  // 先按段数配额与字符预算取出最大的一块（含并入的章末尾巴，取法在基底），上下文按它算一次
+  const { quota, upper } = takeChunkWithinLimits(candidates, options);
+  // 这一块带哪些参考（衔接取本章前文还是上一章末尾、续块不重复给什么、相关的记忆）在基底；
+  // 续块（compact）与没有可处理的段落时该省的部分也由它决定
+  const references = await collectChunkReferences({
     book,
     chapter,
     chapterParagraphs: allParagraphs,
     language: targetLanguage,
-    tailCount: options.contextBeforeCount,
+    targets: upper,
+    continuityCount: options.contextBeforeCount,
     recentTitleCount: CHUNK_RECENT_TITLE_COUNT,
-  };
-  const skippedWhenCompact: ChapterOpeningPart[] = options.compact ? ['titles', 'styleHints'] : [];
-  const basePayloadWith = (opening: ChapterOpening) => ({
+    followUp: options.compact,
+  });
+  const basePayload = {
     book_id: book.id,
     chapter_id: chapter.id,
     chapter_title_original: titleOriginal(chapter.title),
@@ -597,16 +572,12 @@ async function buildTranslationChunk(args: Record<string, unknown>, ctx: AgentMc
     chapter_total_count: progress.total,
     chapter_translated_count: progress.translated,
     remaining_untranslated_count: progress.remainingUntranslated,
-    ...(options.compact ? {} : formatTitleReferences(opening)),
-  });
+    ...(options.compact ? {} : formatTitleReferences(references.opening)),
+  };
 
   if (candidates.length === 0) {
-    const opening = await collectChapterOpening({
-      ...openingInput,
-      skip: [...skippedWhenCompact, 'previousTail', 'styleHints'],
-    });
     const done = {
-      ...basePayloadWith(opening),
+      ...basePayload,
       completed: true,
       has_more: false,
       paragraphs: [],
@@ -623,26 +594,6 @@ async function buildTranslationChunk(args: Record<string, unknown>, ctx: AgentMc
     return options.compact ? compactChunkPayload(done) : done;
   }
 
-  // 先按段数配额与字符预算取出最大的一块（含并入的章末尾巴，取法在基底），上下文按它算一次
-  const { quota, upper } = takeChunkWithinLimits(candidates, options);
-  const contextBefore = collectTranslatedBefore(
-    allParagraphs,
-    indexById.get(upper[0]!.id) ?? 0,
-    options.contextBeforeCount,
-    targetLanguage,
-  );
-  const opening = await collectChapterOpening({
-    ...openingInput,
-    // 本章已有前文可以衔接时不给上一章末尾
-    skip: [...skippedWhenCompact, ...(contextBefore.length > 0 ? (['previousTail'] as const) : [])],
-  });
-  const upperText = upper.map((p) => p.text).join('\n');
-  const briefing = await collectChunkBriefing({
-    book,
-    language: targetLanguage,
-    chunkText: upperText,
-    location: { chapter, chapterParagraphs: allParagraphs, targets: upper },
-  });
   const state: ChunkState = {
     book,
     language: targetLanguage,
@@ -650,17 +601,9 @@ async function buildTranslationChunk(args: Record<string, unknown>, ctx: AgentMc
     allParagraphs,
     indexById,
     progress,
-    basePayload: basePayloadWith(opening),
-    context: await loadChunkContext(
-      book,
-      chapter,
-      targetLanguage,
-      contextBefore,
-      opening,
-      upperText,
-      briefing,
-    ),
-    entitiesOf: memoizeChunkEntities(book, [upperText, briefing.entities]),
+    basePayload,
+    context: presentChunkContext(references),
+    entitiesOf: memoizeChunkEntities(book, [references.chunkText, references.entities]),
   };
 
   // 再按整个响应的字节预算收口：裁短段落、收紧上下文的做法在基底（agent-base/chunk-budget），
