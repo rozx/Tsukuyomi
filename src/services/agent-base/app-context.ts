@@ -84,6 +84,22 @@ export function getUiLocale(): AppLocale {
   return useSettingsStore().uiLocale;
 }
 
+/** 用户正打开的书与章节、选中与鼠标所在的段落 */
+export interface OpenContext {
+  currentBookId: string | null;
+  currentChapterId: string | null;
+  hoveredParagraphId: string | null;
+  selectedParagraphId: string | null;
+}
+
+/**
+ * 读取用户正打开的位置（只有这几个 ID，不读正文）。聊天助手开始一次执行时取一次，执行期间
+ * 不再跟着界面变；应用上下文的快照（readAppContext）也从这里取位置。
+ */
+export function readOpenContext(): OpenContext {
+  return useContextStore().getContext;
+}
+
 function readSelectedText(maxLength: number): string | null {
   if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return null;
   const text = window.getSelection()?.toString().trim() ?? '';
@@ -193,27 +209,26 @@ export async function readAppContext(options: {
   path: string | null;
   maxSelectedTextLength: number;
 }): Promise<AppContextSnapshot> {
-  const contextStore = useContextStore();
+  const { currentBookId, currentChapterId, selectedParagraphId, hoveredParagraphId } =
+    readOpenContext();
   const settingsStore = useSettingsStore();
   const booksStore = useBooksStore();
-  const currentBook = contextStore.currentBookId
-    ? booksStore.getBookById(contextStore.currentBookId)
-    : undefined;
+  const currentBook = currentBookId ? booksStore.getBookById(currentBookId) : undefined;
   const openChapter = await describeOpenChapter(
     currentBook,
-    contextStore.currentChapterId,
-    contextStore.selectedParagraphId,
-    contextStore.hoveredParagraphId,
+    currentChapterId,
+    selectedParagraphId,
+    hoveredParagraphId,
   );
   const page = describeAppPage(options.path);
 
   return {
     page,
-    currentBookId: contextStore.currentBookId,
+    currentBookId,
     currentBookTitle: currentBook?.title ?? null,
-    currentChapterId: contextStore.currentChapterId,
+    currentChapterId,
     ...openChapter,
-    selectedParagraphId: contextStore.selectedParagraphId,
+    selectedParagraphId,
     selectedText: SENSITIVE_SELECTION_PAGES.has(page.kind)
       ? null
       : readSelectedText(options.maxSelectedTextLength),

@@ -4,10 +4,10 @@ import {
   loadChapterParagraphs,
 } from 'src/services/agent-base/book-access';
 import {
-  isAskUserSkippedForBook,
   isOriginalTextValidatedForBook,
   readBookBrief,
 } from 'src/services/agent-base/task-execution';
+import { isAskUserSkippedForBook } from 'src/services/agent-base/user-questions';
 import { findFirstNonEmptyParagraphId } from 'src/services/agent-base/task-progress';
 import { resolveSpecialInstructionsForTask } from 'src/services/agent-base/special-instructions';
 import {

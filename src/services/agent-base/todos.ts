@@ -1,11 +1,19 @@
 import type { AppLocale } from 'src/models/locale';
-import { TodoListService, type TodoItem, type TodoStatus } from 'src/services/todo-list-service';
+import {
+  TodoListService,
+  type TodoItem,
+  type TodoParagraphInput,
+  type TodoStatus,
+} from 'src/services/todo-list-service';
+import type { TaskStatus } from './guide/task-flow';
 
 /**
  * 基底 · 待办：新建、更新、状态翻转、删除与列出，以及「没有进行中的待办时把下一条推进为
  * 进行中」的自动推进。规则只有这一份（todoOperations），待办放在哪里由各 Agent 给出：
  * 站内的待办按任务 / 会话存在待办服务里（下面按作用域调用的函数），导入 Agent 的待办存在
  * 导入任务上。工具只解析参数、上报操作并把这里返回的结果写成说明。
+ * 站内翻译 / 润色 / 校对任务进入一个阶段时生成的预定义待办也在这里（文件末尾），
+ * 自动推进用的是同一条规则。
  */
 
 export const TODO_STATUSES: readonly TodoStatus[] = ['pending', 'working', 'done'];
@@ -36,10 +44,15 @@ export interface TodoStorage<T extends TodoEntry> {
   remove(id: string): void;
 }
 
-/** 两边规则确实不同的地方 */
-export interface TodoRules {
+/** 各处规则确实不同的地方 */
+export interface TodoRules<T extends TodoEntry = TodoEntry> {
   /** 已完成的待办能否再标记为进行中；默认不能 */
   reopenDone?: boolean;
+  /**
+   * 自动推进只在这些待办里挑下一条；有没有进行中的待办仍看存储里的全部。
+   * 默认在全部待办里挑。
+   */
+  advanceWithin?: (todo: T) => boolean;
 }
 
 export type TodoFailure =
@@ -97,13 +110,15 @@ type ChangeOutcome<T extends TodoEntry> =
  */
 export function todoOperations<T extends TodoEntry>(
   storage: TodoStorage<T>,
-  rules: TodoRules = {},
+  rules: TodoRules<T> = {},
 ) {
   /** 没有进行中的待办时，把按先后第一条 pending 的待办推进为进行中；不需要推进时为 null */
   function advance(): T | null {
     const todos = storage.list();
     if (todos.some((todo) => todo.status === 'working')) return null;
-    const next = todos.find((todo) => todo.status === 'pending');
+    const next = todos.find(
+      (todo) => todo.status === 'pending' && (rules.advanceWithin?.(todo) ?? true),
+    );
     return next ? storage.patch(next.id, { status: 'working' }) : null;
   }
 
@@ -151,6 +166,9 @@ export function todoOperations<T extends TodoEntry>(
   }
 
   return {
+    /** 自动推进（待办由别处建好、只差推进时用） */
+    advance,
+
     /** 逐条新建待办；建成至少一条时做自动推进 */
     create(texts: readonly string[]): TodoCreateResult<T> {
       const created: T[] = [];
@@ -316,4 +334,91 @@ export function listTodos(
 /** 任务里还没完成的待办（切换阶段、提交译文之后提醒用） */
 export function listIncompleteTodos(taskId: string): TodoItem[] {
   return TodoListService.getTodosByTaskId(taskId).filter((todo) => todo.status !== 'done');
+}
+
+// ---- 任务各阶段的预定义待办 ----
+// 站内翻译 / 润色 / 校对任务进入一个阶段时生成的清单，按任务、阶段与第几块区分（模型自己用
+// 待办工具建的待办没有这些标记）。清单写什么由任务执行器决定，这里负责新建、找回与换块时的清理。
+
+/** 一份预定义待办属于哪个任务、哪个阶段、第几块 */
+export interface PhaseTodoScope {
+  taskId: string;
+  phase: TaskStatus;
+  chunkIndex: number;
+}
+
+function belongsToPhase(todo: TodoItem, scope: PhaseTodoScope): boolean {
+  return (
+    todo.predefined === true &&
+    todo.taskState === scope.phase &&
+    todo.chunkIndex === scope.chunkIndex
+  );
+}
+
+/**
+ * 任务里的待办，自动推进只在这个阶段、这一块的预定义待办里挑：早先阶段留下的、模型自己建的
+ * 未开始待办不会被推进（任务里已有进行中的待办时照样不推进）。
+ */
+function phaseTodoOperations(scope: PhaseTodoScope) {
+  return todoOperations(scopedTodos({ taskId: scope.taskId }), {
+    advanceWithin: (todo) => belongsToPhase(todo, scope),
+  });
+}
+
+/** 这个任务在这个阶段、这一块的预定义待办，按新建的先后 */
+export function listPhaseTodos(scope: PhaseTodoScope): TodoItem[] {
+  return phaseTodoOperations(scope)
+    .list('all')
+    .filter((todo) => belongsToPhase(todo, scope));
+}
+
+/**
+ * 这个阶段、这一块是否已经生成过预定义待办（恢复执行的情形）。
+ * 生成过时顺带补一次自动推进：待办还在，但可能没有进行中的一条。
+ */
+export function resumePhaseTodos(scope: PhaseTodoScope): boolean {
+  if (listPhaseTodos(scope).length === 0) return false;
+  phaseTodoOperations(scope).advance();
+  return true;
+}
+
+/** 要新建的一条预定义待办 */
+export interface PhaseTodoDraft {
+  text: string;
+  /** 这一条要处理的段落（翻译阶段按批列出） */
+  paragraphInputs?: TodoParagraphInput[];
+}
+
+/**
+ * 新建一个阶段的预定义待办，并做一次自动推进。
+ * @param locale 待办记录的界面语言
+ * @returns 新建的待办，按给出的先后（被推进的那条是推进之后的）
+ */
+export function createPhaseTodos(
+  scope: PhaseTodoScope,
+  drafts: readonly PhaseTodoDraft[],
+  locale: AppLocale,
+): TodoItem[] {
+  if (drafts.length === 0) return [];
+  const created = drafts.map((draft) =>
+    TodoListService.createTodo(draft.text, scope.taskId, undefined, {
+      uiLocale: locale,
+      ...(draft.paragraphInputs ? { paragraphInputs: draft.paragraphInputs } : {}),
+      predefined: true,
+      taskState: scope.phase,
+      chunkIndex: scope.chunkIndex,
+    }),
+  );
+  return afterAdvance(created, phaseTodoOperations(scope).advance());
+}
+
+/**
+ * 开始新的一块时清掉之前各块留下的待办（含模型自己建的：它们没有标块，按第 0 块算）。
+ * 否则待办工具与界面会把前面各块的完成记录带进这一块。
+ */
+export function clearEarlierChunkTodos(taskId: string, chunkIndex: number): void {
+  if (chunkIndex <= 0) return;
+  for (const todo of TodoListService.getTodosByTaskId(taskId)) {
+    if ((todo.chunkIndex ?? 0) < chunkIndex) TodoListService.deleteTodo(todo.id);
+  }
 }

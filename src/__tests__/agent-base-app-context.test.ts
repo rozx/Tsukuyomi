@@ -2,7 +2,12 @@ import './setup';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { APP_VERSION } from 'src/constants/version';
 import type { Chapter, Novel, Paragraph } from 'src/models/novel';
-import { describeAppPage, getUiLocale, readAppContext } from 'src/services/agent-base/app-context';
+import {
+  describeAppPage,
+  getUiLocale,
+  readAppContext,
+  readOpenContext,
+} from 'src/services/agent-base/app-context';
 import { useBooksStore } from 'src/stores/books';
 import { useContextStore } from 'src/stores/context';
 import { useSettingsStore } from 'src/stores/settings';
@@ -225,5 +230,38 @@ describe('基底 · 应用上下文快照', () => {
       const snapshot = await readAppContext({ path, maxSelectedTextLength: 2000 });
       expect(snapshot.selectedText).toBeNull();
     }
+  });
+});
+
+describe('基底 · 用户正打开的位置', () => {
+  it('给出打开的书与章节、选中与鼠标所在的段落', () => {
+    const contextStore = useContextStore();
+    contextStore.setCurrentBook('book-1');
+    contextStore.setCurrentChapter('chapter-1');
+    contextStore.setSelectedParagraph('p-selected');
+    contextStore.setHoveredParagraph('p-hovered');
+
+    expect(readOpenContext()).toEqual({
+      currentBookId: 'book-1',
+      currentChapterId: 'chapter-1',
+      hoveredParagraphId: 'p-hovered',
+      selectedParagraphId: 'p-selected',
+    });
+  });
+
+  it('什么都没打开时各项为 null', () => {
+    useContextStore().setCurrentBook(null);
+    expect(readOpenContext()).toMatchObject({ currentBookId: null, currentChapterId: null });
+  });
+
+  it('应用上下文快照里的位置就是它：同一处读取', async () => {
+    const contextStore = useContextStore();
+    contextStore.setCurrentBook('book-1');
+    contextStore.setCurrentChapter('chapter-1');
+    contextStore.setSelectedParagraph('p-selected');
+
+    const snapshot = await readAppContext({ path: null, maxSelectedTextLength: 0 });
+    const { currentBookId, currentChapterId, selectedParagraphId } = readOpenContext();
+    expect(snapshot).toMatchObject({ currentBookId, currentChapterId, selectedParagraphId });
   });
 });

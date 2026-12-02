@@ -2,14 +2,14 @@ import type { AppLocale } from 'src/models/locale';
 import { BookExecutionGuard, type BookExecutionOwner } from 'src/services/book-execution-guard';
 import { GlobalConfig } from 'src/services/global-config-cache';
 import { useBooksStore } from 'src/stores/books';
-import { useContextStore } from 'src/stores/context';
 import { getUiLocale } from './app-context';
 import { getLibraryBook } from './book-access';
 
 /**
- * 基底 · 站内任务一次执行的外围：占用一本书再执行、这次执行用的语言、用户正打开的位置，
+ * 基底 · 站内任务一次执行的外围：占用一本书再执行、这次执行用的语言，
  * 以及任务开头要读的书籍级资料与开关。任务管线（ai/tasks）经由这里取，不自己读各个 store；
  * 提示词怎么写、占用者叫什么名字、书不在时提示什么由管线决定。
+ * 用户正打开的位置在 app-context（readOpenContext），是否跳过追问在 user-questions。
  */
 
 // ---- 占用一本书再执行 ----
@@ -62,21 +62,6 @@ export function resolveCurrentLanguages(bookId: string | null): {
   };
 }
 
-// ---- 用户正打开的位置 ----
-
-/** 用户正打开的书与章节、选中与鼠标所在的段落 */
-export interface OpenContext {
-  currentBookId: string | null;
-  currentChapterId: string | null;
-  hoveredParagraphId: string | null;
-  selectedParagraphId: string | null;
-}
-
-/** 读取用户正打开的位置（聊天助手开始一次执行时取一次，执行期间不再跟着界面变） */
-export function readOpenContext(): OpenContext {
-  return useContextStore().getContext;
-}
-
 // ---- 任务开头读的书籍级资料与开关 ----
 
 /** 提示词开头介绍这本书用的资料 */
@@ -90,11 +75,6 @@ export interface BookBrief {
 /** 读取书籍资料（书库还没载入时先载入）；书不存在时为 null */
 export function readBookBrief(bookId: string): Promise<BookBrief | null> {
   return GlobalConfig.getBookContextSource(bookId);
-}
-
-/** 这本书是否设置了「跳过 AI 追问」（书库还没载入时先载入） */
-export function isAskUserSkippedForBook(bookId: string): Promise<boolean> {
-  return GlobalConfig.isSkipAskUserEnabledForBook(bookId);
 }
 
 /** 这本书是否要求提交译文时校验原文开头（original_text_prefix）；默认不校验 */

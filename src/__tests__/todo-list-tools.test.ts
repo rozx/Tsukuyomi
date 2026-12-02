@@ -210,7 +210,7 @@ describe('TodoListTools', () => {
     test('应该能够过滤出未完成的待办事项', async () => {
       const todo1 = TodoListService.createTodo('Todo 1', taskId);
       TodoListService.createTodo('Todo 2', taskId);
-      TodoListService.markTodoAsWorking(todo1.id);
+      TodoListService.updateTodo(todo1.id, { status: 'working' });
       TodoListService.updateTodo(todo1.id, { status: 'done' });
 
       const tool = todoListTools.find((t) => t.definition.function.name === 'list_todos');
@@ -225,7 +225,7 @@ describe('TodoListTools', () => {
     test('应该能够过滤出已完成的待办事项', async () => {
       const todo1 = TodoListService.createTodo('Todo 1', taskId);
       TodoListService.createTodo('Todo 2', taskId);
-      TodoListService.markTodoAsWorking(todo1.id);
+      TodoListService.updateTodo(todo1.id, { status: 'working' });
       TodoListService.updateTodo(todo1.id, { status: 'done' });
 
       const tool = todoListTools.find((t) => t.definition.function.name === 'list_todos');
@@ -407,7 +407,7 @@ describe('TodoListTools', () => {
   describe('mark_todo_done', () => {
     test('应该能够将 working 中的待办事项标记为完成', async () => {
       const todo = TodoListService.createTodo('Test todo', taskId);
-      TodoListService.markTodoAsWorking(todo.id);
+      TodoListService.updateTodo(todo.id, { status: 'working' });
 
       const tool = todoListTools.find((t) => t.definition.function.name === 'mark_todo_done');
       const result = await tool!.handler({ id: todo.id }, context);
@@ -558,7 +558,7 @@ describe('TodoListTools', () => {
     test('mark_todo_done 完成当前项后应自动把下一个 pending 标记为 working', async () => {
       const a = TodoListService.createTodo('Todo A', taskId);
       const b = TodoListService.createTodo('Todo B', taskId);
-      TodoListService.markTodoAsWorking(a.id);
+      TodoListService.updateTodo(a.id, { status: 'working' });
 
       const result = await getTool('mark_todo_done').handler({ id: a.id }, context);
       const parsed = JSON.parse(result);
@@ -573,7 +573,7 @@ describe('TodoListTools', () => {
       const a = TodoListService.createTodo('Todo A', taskId);
       const b = TodoListService.createTodo('Todo B', taskId);
       const c = TodoListService.createTodo('Todo C', taskId);
-      TodoListService.markTodoAsWorking(b.id);
+      TodoListService.updateTodo(b.id, { status: 'working' });
 
       const result = await getTool('mark_todo_done').handler({ id: a.id }, context);
       const parsed = JSON.parse(result);
@@ -596,7 +596,7 @@ describe('TodoListTools', () => {
     test('delete_todo 删除 working 项后应自动推进下一项', async () => {
       const a = TodoListService.createTodo('Todo A', taskId);
       const b = TodoListService.createTodo('Todo B', taskId);
-      TodoListService.markTodoAsWorking(a.id);
+      TodoListService.updateTodo(a.id, { status: 'working' });
 
       const result = await getTool('delete_todo').handler({ id: a.id }, context);
       const parsed = JSON.parse(result);
@@ -608,7 +608,7 @@ describe('TodoListTools', () => {
     test('update_todos 把唯一 working 项标记为 done 后应自动推进', async () => {
       const a = TodoListService.createTodo('Todo A', taskId);
       const b = TodoListService.createTodo('Todo B', taskId);
-      TodoListService.markTodoAsWorking(a.id);
+      TodoListService.updateTodo(a.id, { status: 'working' });
 
       await getTool('update_todos').handler({ id: a.id, status: 'done' }, context);
 
@@ -632,7 +632,7 @@ describe('TodoListTools', () => {
     test('自动推进时应触发 onAction update 回调', async () => {
       const a = TodoListService.createTodo('Todo A', taskId);
       const b = TodoListService.createTodo('Todo B', taskId);
-      TodoListService.markTodoAsWorking(a.id);
+      TodoListService.updateTodo(a.id, { status: 'working' });
 
       const actions: Array<{ type: string; data: { id: string; status?: string } }> = [];
       const contextWithAction: ToolContext = {

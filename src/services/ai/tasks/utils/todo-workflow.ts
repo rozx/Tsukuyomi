@@ -14,7 +14,7 @@ import {
   listPhaseTodos,
   resumePhaseTodos,
   type PhaseTodoScope,
-} from 'src/services/agent-base/task-todos';
+} from 'src/services/agent-base/todos';
 import { MAX_TRANSLATION_BATCH_SIZE } from 'src/services/ai/constants';
 import { getPhaseChecklist } from 'src/services/agent-base/guide/checklists';
 import type { TaskType, TaskStatus } from './task-types';

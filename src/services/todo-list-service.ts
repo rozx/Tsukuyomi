@@ -225,17 +225,6 @@ export class TodoListService {
   }
 
   /**
-   * 标记待办事项为进行中
-   */
-  static markTodoAsWorking(id: string): TodoItem {
-    const todo = this.getTodoById(id);
-    if (todo && todo.status === 'done') {
-      throw new LocalizedError('TODO_ALREADY_DONE', 'aiTodoFeedback.alreadyDone');
-    }
-    return this.updateTodo(id, { status: 'working' });
-  }
-
-  /**
    * 删除待办事项
    */
   static deleteTodo(id: string): void {

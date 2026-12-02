@@ -104,7 +104,7 @@ describe('TodoListService', () => {
       const taskId = 'task-1';
       const todo1 = TodoListService.createTodo('Todo 1', taskId);
       TodoListService.createTodo('Todo 2', taskId);
-      TodoListService.markTodoAsWorking(todo1.id);
+      TodoListService.updateTodo(todo1.id, { status: 'working' });
       TodoListService.updateTodo(todo1.id, { status: 'done' });
 
       const deletedCount = TodoListService.deleteTodosByTaskId(taskId);
@@ -129,7 +129,7 @@ describe('TodoListService', () => {
       const taskId = 'task-1';
       const todo1 = TodoListService.createTodo('Todo 1', taskId);
       const todo2 = TodoListService.createTodo('Todo 2', taskId);
-      TodoListService.markTodoAsWorking(todo1.id);
+      TodoListService.updateTodo(todo1.id, { status: 'working' });
       TodoListService.updateTodo(todo1.id, { status: 'done' });
 
       const activeTodos = TodoListService.getActiveTodos();
@@ -143,7 +143,7 @@ describe('TodoListService', () => {
       const taskId = 'task-1';
       const todo1 = TodoListService.createTodo('Todo 1', taskId);
       TodoListService.createTodo('Todo 2', taskId);
-      TodoListService.markTodoAsWorking(todo1.id);
+      TodoListService.updateTodo(todo1.id, { status: 'working' });
       TodoListService.updateTodo(todo1.id, { status: 'done' });
 
       const completedTodos = TodoListService.getCompletedTodos();
@@ -183,11 +183,11 @@ describe('TodoListService', () => {
     });
   });
 
-  describe('标记完成与 markTodoAsWorking', () => {
+  describe('标记完成与进行中', () => {
     test('应该能够将待办事项标记为完成', () => {
       const taskId = 'task-1';
       const todo = TodoListService.createTodo('Test todo', taskId);
-      TodoListService.markTodoAsWorking(todo.id);
+      TodoListService.updateTodo(todo.id, { status: 'working' });
       const done = TodoListService.updateTodo(todo.id, { status: 'done' });
 
       expect(done.status).toBe('done');
@@ -197,21 +197,10 @@ describe('TodoListService', () => {
     test('应该能够将待办事项标记为进行中', () => {
       const taskId = 'task-1';
       const todo = TodoListService.createTodo('Test todo', taskId);
-      const working = TodoListService.markTodoAsWorking(todo.id);
+      const working = TodoListService.updateTodo(todo.id, { status: 'working' });
 
       expect(working.status).toBe('working');
       expect(working.taskId).toBe(taskId);
-    });
-
-    test('已完成的待办事项不能标记为进行中', () => {
-      const taskId = 'task-1';
-      const todo = TodoListService.createTodo('Test todo', taskId);
-      TodoListService.markTodoAsWorking(todo.id);
-      TodoListService.updateTodo(todo.id, { status: 'done' });
-
-      expect(() => {
-        TodoListService.markTodoAsWorking(todo.id);
-      }).toThrow('该待办已完成，无法重新标记为进行中');
     });
   });
 

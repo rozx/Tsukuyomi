@@ -72,6 +72,14 @@ export type AskOutcomeOf<Reply> =
   | (typeof ANSWER_PENDING extends Reply ? { status: 'pending' } : never);
 
 /**
+ * 这本书是否设置了「跳过 AI 追问」（书库还没载入时先载入）。提问之前的把关与任务提示词里
+ * 「不要向用户提问」的说明看的是同一个判断。
+ */
+export function isAskUserSkippedForBook(bookId: string): Promise<boolean> {
+  return GlobalConfig.isSkipAskUserEnabledForBook(bookId);
+}
+
+/**
  * 经由给定的提问方式向用户提问。
  * @param bookId 给出时先看这本书是否设置了「跳过 AI 追问」；不给时不读这项设置
  */
@@ -81,7 +89,7 @@ export async function askUserThrough<Payload, Reply>(
   bookId?: string,
 ): Promise<AskOutcomeOf<Reply>> {
   type Outcome = AskOutcomeOf<Reply>;
-  if (bookId && (await GlobalConfig.isSkipAskUserEnabledForBook(bookId))) {
+  if (bookId && (await isAskUserSkippedForBook(bookId))) {
     return { status: 'skipped' };
   }
   if (!present) return { status: 'unavailable' };

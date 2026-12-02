@@ -365,6 +365,40 @@ describe('基底 · 待办规则（存储由各 Agent 提供）', () => {
     expect(statuses()).toEqual(['b:working']);
   });
 
+  it('自动推进：没有进行中的待办时把按先后第一条待办推进为进行中；不需要时为 null', () => {
+    const { storage, statuses } = memoryStorage([
+      { id: 'a', status: 'done' },
+      { id: 'b', status: 'pending' },
+      { id: 'c', status: 'pending' },
+    ]);
+    const todos = todoOperations(storage);
+    expect(todos.advance()).toMatchObject({ id: 'b', status: 'working' });
+    expect(todos.advance()).toBeNull();
+    expect(statuses()).toEqual(['a:done', 'b:working', 'c:pending']);
+    expect(todoOperations(memoryStorage([{ id: 'a', status: 'done' }]).storage).advance()).toBe(
+      null,
+    );
+  });
+
+  it('自动推进：规则限定范围时只在范围内挑；范围外有进行中的待办时照样不推进', () => {
+    const inScope = (todo: Entry) => todo.id !== 'a';
+    const first = memoryStorage([
+      { id: 'a', status: 'pending' },
+      { id: 'b', status: 'pending' },
+    ]);
+    expect(todoOperations(first.storage, { advanceWithin: inScope }).advance()).toMatchObject({
+      id: 'b',
+    });
+    expect(first.statuses()).toEqual(['a:pending', 'b:working']);
+
+    const second = memoryStorage([
+      { id: 'a', status: 'working' },
+      { id: 'b', status: 'pending' },
+    ]);
+    expect(todoOperations(second.storage, { advanceWithin: inScope }).advance()).toBeNull();
+    expect(second.statuses()).toEqual(['a:working', 'b:pending']);
+  });
+
   it('删除：带回被删的待办并推进下一条；找不到时不动', () => {
     const { storage, statuses } = memoryStorage([
       { id: 'a', status: 'working' },

@@ -18,11 +18,8 @@ import { ToolRegistry } from '../tools/tool-registry';
 import type { ActionInfo } from '../tools/types';
 import type { ToastCallback } from '../tools/toast-helper';
 import type { AIProcessingStore } from './utils/task-types';
-import {
-  readOpenContext,
-  resolveCurrentLanguages,
-  type OpenContext,
-} from 'src/services/agent-base/task-execution';
+import { readOpenContext, type OpenContext } from 'src/services/agent-base/app-context';
+import { resolveCurrentLanguages } from 'src/services/agent-base/task-execution';
 import type { ExecutionLanguages } from 'src/models/locale';
 import { captureExecutionLanguages } from './utils/execution-languages';
 import { getTodosSystemPrompt } from './utils/todo-helper';

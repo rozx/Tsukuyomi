@@ -5,7 +5,7 @@ import {
   createPhaseTodos,
   listPhaseTodos,
   resumePhaseTodos,
-} from 'src/services/agent-base/task-todos';
+} from 'src/services/agent-base/todos';
 import { TodoListService } from 'src/services/todo-list-service';
 
 /**
@@ -55,7 +55,7 @@ describe('基底 · 任务各阶段的预定义待办', () => {
 
     it('任务里已有进行中的待办时不推进', () => {
       const own = TodoListService.createTodo('模型自己建的', TASK);
-      TodoListService.markTodoAsWorking(own.id);
+      TodoListService.updateTodo(own.id, { status: 'working' });
 
       const created = createPhaseTodos(planning, [{ text: '一' }], 'zh-CN');
 

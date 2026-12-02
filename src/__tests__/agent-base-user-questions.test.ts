@@ -8,6 +8,7 @@ import {
   askUserThrough,
   describeAnswer,
   describeAnswers,
+  isAskUserSkippedForBook,
   readUserQuestion,
   readUserQuestions,
 } from 'src/services/agent-base/user-questions';
@@ -215,6 +216,28 @@ describe('基底 · 经由各自的提问方式向用户提问', () => {
     skip.mockClear();
     expect(await askUserThrough('问', present)).toEqual({ status: 'answered', result: '答' });
     expect(skip).not.toHaveBeenCalled();
+  });
+
+  it('是否跳过追问：书上打开了才是 true；提问与任务提示词看的是同一个判断', async () => {
+    const book = (id: string, skipAskUser?: boolean) => ({
+      id,
+      title: '书',
+      createdAt: new Date(0),
+      lastEdited: new Date(0),
+      ...(skipAskUser === undefined ? {} : { skipAskUser }),
+    });
+    await useBooksStore().addBook(book('skip-book', true));
+    await useBooksStore().addBook(book('ask-book'));
+    expect(await isAskUserSkippedForBook('skip-book')).toBe(true);
+    expect(await isAskUserSkippedForBook('ask-book')).toBe(false);
+    expect(await isAskUserSkippedForBook('missing')).toBe(false);
+
+    const present = vi.fn().mockResolvedValue('答');
+    expect(await askUserThrough('问', present, 'skip-book')).toEqual({ status: 'skipped' });
+    expect(await askUserThrough('问', present, 'ask-book')).toEqual({
+      status: 'answered',
+      result: '答',
+    });
   });
 });
 

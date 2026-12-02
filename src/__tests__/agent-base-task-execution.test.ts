@@ -2,22 +2,19 @@ import './setup';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Novel, Paragraph } from 'src/models/novel';
 import {
-  isAskUserSkippedForBook,
   isOriginalTextValidatedForBook,
   readBookBrief,
-  readOpenContext,
   resolveCurrentLanguages,
   runBookWriteExecution,
 } from 'src/services/agent-base/task-execution';
 import { BookExecutionGuard } from 'src/services/book-execution-guard';
 import { BookService } from 'src/services/book-service';
 import { useBooksStore } from 'src/stores/books';
-import { useContextStore } from 'src/stores/context';
 import { useSettingsStore } from 'src/stores/settings';
 import { webLocksFixture } from './web-locks-fixture';
 
 /**
- * 站内任务一次执行的外围：占用一本书再执行、这次执行用的语言、用户正打开的位置，
+ * 站内任务一次执行的外围：占用一本书再执行、这次执行用的语言，
  * 以及任务开头要读的书籍级资料与开关。任务管线经由这里取，不自己去读各个 store。
  */
 
@@ -157,28 +154,6 @@ describe('基底 · 这次执行用的语言', () => {
   });
 });
 
-describe('基底 · 用户正打开的位置', () => {
-  it('给出打开的书与章节、选中与鼠标所在的段落', () => {
-    const contextStore = useContextStore();
-    contextStore.setCurrentBook('book-1');
-    contextStore.setCurrentChapter('chapter-1');
-    contextStore.setSelectedParagraph('p-selected');
-    contextStore.setHoveredParagraph('p-hovered');
-
-    expect(readOpenContext()).toEqual({
-      currentBookId: 'book-1',
-      currentChapterId: 'chapter-1',
-      hoveredParagraphId: 'p-hovered',
-      selectedParagraphId: 'p-selected',
-    });
-  });
-
-  it('什么都没打开时各项为 null', () => {
-    useContextStore().setCurrentBook(null);
-    expect(readOpenContext()).toMatchObject({ currentBookId: null, currentChapterId: null });
-  });
-});
-
 describe('基底 · 任务开头读的书籍级资料与开关', () => {
   it('书籍资料：书名、简介、标签与是否跳过追问；没有的字段不出现', async () => {
     await useBooksStore().addBook(
@@ -197,14 +172,6 @@ describe('基底 · 任务开头读的书籍级资料与开关', () => {
 
   it('书不存在时书籍资料为 null', async () => {
     expect(await readBookBrief('missing')).toBeNull();
-  });
-
-  it('是否跳过追问：书上打开了才是 true', async () => {
-    await useBooksStore().addBook(testBook({ skipAskUser: true }));
-    await useBooksStore().addBook(testBook({ id: 'ask-book' }));
-    expect(await isAskUserSkippedForBook(BOOK_ID)).toBe(true);
-    expect(await isAskUserSkippedForBook('ask-book')).toBe(false);
-    expect(await isAskUserSkippedForBook('missing')).toBe(false);
   });
 
   it('是否校验原文开头：书上打开了才是 true', async () => {

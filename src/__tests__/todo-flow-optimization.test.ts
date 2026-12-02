@@ -2,6 +2,7 @@ import './setup';
 import { describe, test, expect, beforeEach } from 'bun:test';
 import { TodoWorkflow } from 'src/services/ai/tasks/utils/todo-workflow';
 import { TodoListService } from 'src/services/todo-list-service';
+import { markTodosWorking } from 'src/services/agent-base/todos';
 import {
   describeTaskFlow,
   getValidTransitionsForTaskType,
@@ -155,7 +156,7 @@ describe('翻译流程 todo 优化', () => {
       const titleTodo = todos.find((t) => t.text.includes('翻译章节标题'))!;
       TodoListService.updateTodo(titleTodo.id, { status: 'done' });
       const batchTodo = todos.find((t) => t.text.includes('p001'))!;
-      TodoListService.markTodoAsWorking(batchTodo.id);
+      TodoListService.updateTodo(batchTodo.id, { status: 'working' });
 
       const block = workflow.buildTodoContextBlock('working');
       expect(block).toContain('p001');
@@ -166,7 +167,7 @@ describe('翻译流程 todo 优化', () => {
       const { workflow, todos } = makeWorkingTodos();
       // 把标题待办标记为进行中，段落批次待办保持 pending
       const titleTodo = todos.find((t) => t.text.includes('翻译章节标题'))!;
-      TodoListService.markTodoAsWorking(titleTodo.id);
+      TodoListService.updateTodo(titleTodo.id, { status: 'working' });
 
       const block = workflow.buildTodoContextBlock('working');
       // 当前项（标题）展开
@@ -219,7 +220,10 @@ describe('翻译流程 todo 优化', () => {
       const todo = TodoListService.createTodo('回退测试', taskId);
       TodoListService.updateTodo(todo.id, { status: 'done' });
 
-      expect(() => TodoListService.markTodoAsWorking(todo.id)).toThrow();
+      expect(markTodosWorking([todo.id], { taskId }).failures).toEqual([
+        { reason: 'ALREADY_DONE', id: todo.id },
+      ]);
+      expect(TodoListService.getTodoById(todo.id)!.status).toBe('done');
     });
 
     test('gate 应接受直接从 pending 标记为 done 的待办', () => {
