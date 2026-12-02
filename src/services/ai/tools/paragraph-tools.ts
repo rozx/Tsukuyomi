@@ -1,4 +1,4 @@
-import { getLibraryBook, refreshBookKeepingOpenChapter } from 'src/services/agent-base/book-access';
+import { getLibraryBook } from 'src/services/agent-base/book-access';
 import {
   locateParagraph,
   locateParagraphHits,
@@ -1272,12 +1272,12 @@ export const paragraphTools: ToolDefinition[] = [
         return emptyReplaceResponse(agentText('aiParagraphFeedback.noMatches'));
       }
 
-      // 就地修改当前选用的版本；写入时校验段落选用的仍是这个版本
+      // 就地修改当前选用的版本；写入时校验段落选用的仍是这个版本，写入后由基底刷新书库
       await applyTranslationReplacements(resolvedBookId, language, planned, {
         mode: 'overwrite',
         guardSelection: true,
+        refreshLibrary: true,
       });
-      await refreshBookKeepingOpenChapter(resolvedBookId);
 
       const replacedParagraphs: ReplacedParagraphRecord[] = planned.map((item) => ({
         paragraph_id: item.paragraph.id,

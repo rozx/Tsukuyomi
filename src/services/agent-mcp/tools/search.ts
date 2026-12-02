@@ -36,7 +36,6 @@ import {
   parseNonNegativeInt,
   readTrimmedString,
 } from 'src/services/agent-base/tool-args';
-import { refreshBookKeepingOpenChapter } from 'src/services/agent-base/book-access';
 
 const MAX_KEYWORDS = 20;
 const MAX_CHAPTERS_PER_KEYWORD = 20;
@@ -276,8 +275,8 @@ async function executeReplaceInTranslations(
             ),
           }),
       expectedBookLanguage: scope.targetLanguage,
+      refreshLibrary: true,
     });
-    await refreshBookKeepingOpenChapter(scope.book.id);
   }
 
   const perChapter = new Map<string, number>();

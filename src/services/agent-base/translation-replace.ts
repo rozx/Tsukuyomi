@@ -8,6 +8,7 @@ import type {
 } from 'src/services/localization/paragraph-edit';
 import { getLanguageTranslation } from 'src/services/localization/selection';
 import { CJK_CHAR_CLASS, hasCJK } from 'src/utils/text-utils';
+import { refreshBookKeepingOpenChapter } from './book-access';
 import { scanChapters } from './paragraph-scan';
 
 /**
@@ -351,6 +352,11 @@ export type ApplyReplacementOptions = (
 ) & {
   /** 要求书的目标语言仍是这个，否则拒绝写入 */
   expectedBookLanguage?: AppLocale;
+  /**
+   * 写入后刷新书库里的这本书，界面打开着的那一章正文保持已载入（Agent 的工具用）。
+   * 界面自己的查找替换按它正在编辑的章节去刷新，不给这一项。
+   */
+  refreshLibrary?: boolean;
 };
 
 function buildReplacementEdit(
@@ -368,7 +374,7 @@ function buildReplacementEdit(
 
 /**
  * 把算好的替换写入存储：各章的修改在同一次写入里完成，段落原文与计划时不一致时整批拒绝。
- * 只负责写入；刷新书库里这本书由调用方按各自的界面去做。
+ * 写入之后按 refreshLibrary 刷新书库；没有要改的段落时什么也不做。
  */
 export async function applyTranslationReplacements(
   bookId: string,
@@ -392,4 +398,5 @@ export async function applyTranslationReplacements(
     groups,
     options.expectedBookLanguage,
   );
+  if (options.refreshLibrary) await refreshBookKeepingOpenChapter(bookId);
 }

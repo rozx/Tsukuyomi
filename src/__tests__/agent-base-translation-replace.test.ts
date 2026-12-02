@@ -1,5 +1,5 @@
 import './setup';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Chapter, Novel, Paragraph } from 'src/models/novel';
 import {
   applyTranslationReplacements,
@@ -12,6 +12,7 @@ import { BookService } from 'src/services/book-service';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { getLanguageTranslation } from 'src/services/localization/selection';
 import { useBooksStore } from 'src/stores/books';
+import { useContextStore } from 'src/stores/context';
 import { useSettingsStore } from 'src/stores/settings';
 
 const BOOK_ID = 'book-replace-1';
@@ -423,6 +424,42 @@ describe('译文批量替换（站内工具与外部工具共用）', () => {
         selected: { id: 'tr-p2000001' },
         versions: 1,
       });
+    });
+
+    it('refreshLibrary：写入后刷新书库，界面打开着的那一章正文保持已载入', async () => {
+      const { planned } = await plan({}, await storedChapters());
+      useContextStore().setCurrentBook(BOOK_ID);
+      useContextStore().setCurrentChapter('ch-2');
+      const refresh = vi.spyOn(useBooksStore(), 'refreshBookFromStorage');
+      try {
+        await applyTranslationReplacements(BOOK_ID, 'zh-CN', planned, {
+          mode: 'overwrite',
+          refreshLibrary: true,
+        });
+        expect(refresh.mock.calls).toEqual([[BOOK_ID, 'ch-2']]);
+        const chapters = useBooksStore()
+          .getBookById(BOOK_ID)!
+          .volumes!.flatMap((volume) => volume.chapters ?? []);
+        const open = chapters.find((chapter) => chapter.id === 'ch-2')!;
+        expect(open.content?.find((p) => p.id === 'p2000003')?.translations[0]?.translation).toBe(
+          '月辉石',
+        );
+        expect(chapters.find((chapter) => chapter.id === 'ch-1')!.content).toBeUndefined();
+      } finally {
+        refresh.mockRestore();
+        useContextStore().setCurrentBook(null);
+      }
+    });
+
+    it('不要求刷新时只写存储，书库由调用方自己刷新', async () => {
+      const { planned } = await plan({}, await storedChapters());
+      const refresh = vi.spyOn(useBooksStore(), 'refreshBookFromStorage');
+      try {
+        await applyTranslationReplacements(BOOK_ID, 'zh-CN', planned, { mode: 'overwrite' });
+        expect(refresh).not.toHaveBeenCalled();
+      } finally {
+        refresh.mockRestore();
+      }
     });
 
     it('overwrite：就地修改当前选用的版本，不新增版本，保留版本 ID 与模型', async () => {
