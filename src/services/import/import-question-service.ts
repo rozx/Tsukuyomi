@@ -15,7 +15,7 @@ import {
   describeAnswers,
   readUserQuestion,
   readUserQuestions,
-} from 'src/services/agent-base/user-questions';
+} from 'src/services/agent-base/tasks/user-questions';
 import type { AskUserPayload } from 'src/stores/ask-user';
 
 type AskTool = 'ask_user' | 'ask_user_batch';

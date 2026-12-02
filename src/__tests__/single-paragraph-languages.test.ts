@@ -10,7 +10,7 @@ import type { Paragraph } from '../models/novel';
 import { useBooksStore } from '../stores/books';
 import { useAIProcessingStore } from '../stores/ai-processing';
 import { createAIProcessingStoreAdapter } from '../services/ai/tasks/utils/task-types';
-import { saveTaskParagraphResults } from '../services/agent-base/task-results';
+import { saveTaskParagraphResults } from '../services/agent-base/tasks/task-results';
 import { ChapterContentService } from '../services/chapter-content-service';
 import { BookService } from '../services/book-service';
 

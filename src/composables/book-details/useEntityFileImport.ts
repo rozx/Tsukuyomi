@@ -4,9 +4,9 @@ import { useToastWithHistory } from 'src/composables/useToastHistory';
 import type { MessageKey } from 'src/i18n/types';
 import { resolveAppLocale } from 'src/models/locale';
 import type { Novel } from 'src/models/novel';
-import { importEntities } from 'src/services/agent-base/entities';
-import type { EntityByKind, EntityKind } from 'src/services/agent-base/entities';
-import { revertEntityImport } from 'src/services/agent-base/entity-restore';
+import { importEntities } from 'src/services/agent-base/worldbuilding/entities';
+import type { EntityByKind, EntityKind } from 'src/services/agent-base/worldbuilding/entities';
+import { revertEntityImport } from 'src/services/agent-base/worldbuilding/entity-restore';
 import { localizedErrorMessage } from 'src/utils/localized-error';
 import { entityImportIssueMessageKey } from './manual-entity-edits';
 

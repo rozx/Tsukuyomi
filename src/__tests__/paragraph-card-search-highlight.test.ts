@@ -8,7 +8,7 @@ import PrimeVue from 'primevue/config';
 import ToastService from 'primevue/toastservice';
 import ParagraphCard from '../components/novel/ParagraphCard.vue';
 import { readerSearchMatchOptions } from '../composables/book-details/useSearchReplace';
-import { searchLoadedParagraphs } from '../services/agent-base/paragraph-search';
+import { searchLoadedParagraphs } from '../services/agent-base/chapters/paragraph-search';
 import { useBooksStore } from '../stores/books';
 import type { Novel, Paragraph } from '../models/novel';
 

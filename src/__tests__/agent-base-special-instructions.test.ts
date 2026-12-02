@@ -4,7 +4,7 @@ import {
   planInstructionsUpdate,
   readInstructions,
   resolveSpecialInstructionsForTask,
-} from 'src/services/agent-base/special-instructions';
+} from 'src/services/agent-base/worldbuilding/special-instructions';
 
 describe('基底 · 特殊指令（站内与外部 Agent 的同名工具共用）', () => {
   const holder = { translationInstructions: '保留「」', polishInstructions: '' };

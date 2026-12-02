@@ -1,6 +1,6 @@
 import './setup';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { isLocalEmbeddingAvailable } from 'src/services/agent-base/tool-availability';
+import { isLocalEmbeddingAvailable } from 'src/services/agent-base/tooling/tool-availability';
 import * as SettingsStore from 'src/stores/settings';
 import * as LocalEmbedding from 'src/utils/local-embedding';
 

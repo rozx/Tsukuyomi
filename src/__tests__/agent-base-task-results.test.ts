@@ -1,7 +1,7 @@
 import './setup';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Novel, Paragraph } from 'src/models/novel';
-import { saveTaskParagraphResults } from 'src/services/agent-base/task-results';
+import { saveTaskParagraphResults } from 'src/services/agent-base/tasks/task-results';
 import { BookService } from 'src/services/book-service';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { getLanguageTranslation } from 'src/services/localization/selection';

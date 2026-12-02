@@ -8,7 +8,7 @@ import { createMemoryHistory, createRouter } from 'vue-router';
 import { useBooksStore } from '../stores/books';
 import { useSettingsStore } from '../stores/settings';
 import { provideBookDetailsPage } from '../composables/book-details/useBookDetailsPage';
-import { getMemory, saveMemory } from '../services/agent-base/memories';
+import { getMemory, saveMemory } from '../services/agent-base/worldbuilding/memories';
 import { ChapterContentService } from '../services/chapter-content-service';
 import type { Chapter, Paragraph } from '../models/novel';
 

@@ -15,7 +15,7 @@ import { useBooksStore } from 'src/stores/books';
 import { useUiStore } from 'src/stores/ui';
 import { ChapterService } from 'src/services/chapter-service';
 import { parseTextForHighlightingMemoized } from 'src/utils/text-matcher';
-import { findKeywordMatchRanges } from 'src/services/agent-base/paragraph-search';
+import { findKeywordMatchRanges } from 'src/services/agent-base/chapters/paragraph-search';
 import { readerSearchMatchOptions } from 'src/composables/book-details/useSearchReplace';
 import { formatTranslationForDisplay } from 'src/utils';
 import { ExplainService } from 'src/services/ai/tasks/explain-service';

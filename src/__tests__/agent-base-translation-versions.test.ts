@@ -13,7 +13,7 @@ import {
   restoreTranslationVersions,
   selectTranslationVersion,
   updateTranslationVersion,
-} from 'src/services/agent-base/translation-versions';
+} from 'src/services/agent-base/translation/translation-versions';
 import { BookService } from 'src/services/book-service';
 import { getLanguageTranslation } from 'src/services/localization/selection';
 import { useAIModelsStore } from 'src/stores/ai-models';

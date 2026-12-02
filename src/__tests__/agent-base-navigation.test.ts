@@ -1,12 +1,12 @@
 import './setup';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Chapter, Novel, Paragraph } from 'src/models/novel';
-import { loadStoredBook } from 'src/services/agent-base/book-access';
+import { loadStoredBook } from 'src/services/agent-base/library/book-access';
 import {
   appPagePath,
   openBookView,
   resolveNavigationTarget,
-} from 'src/services/agent-base/navigation';
+} from 'src/services/agent-base/app/navigation';
 import { useBookDetailsStore } from 'src/stores/book-details';
 import { useBooksStore } from 'src/stores/books';
 import { useContextStore } from 'src/stores/context';

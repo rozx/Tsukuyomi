@@ -12,8 +12,8 @@ import {
   listRecentBooksWithProgress,
   restoreDeletedBook,
   textToParagraphs,
-} from 'src/services/agent-base/library';
-import { isHttpUrl } from 'src/services/agent-base/book-info';
+} from 'src/services/agent-base/library/library';
+import { isHttpUrl } from 'src/services/agent-base/library/book-info';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { titleOriginal } from 'src/services/localization/title-edit';
 import { useBooksStore } from 'src/stores/books';

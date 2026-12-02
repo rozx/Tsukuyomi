@@ -7,7 +7,7 @@ import {
   planTranslationReplacements,
   replaceKeyword,
   type TranslationReplacementQuery,
-} from 'src/services/agent-base/translation-replace';
+} from 'src/services/agent-base/translation/translation-replace';
 import { BookService } from 'src/services/book-service';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { getLanguageTranslation } from 'src/services/localization/selection';

@@ -1,5 +1,5 @@
-import type { ToolOperation } from 'src/services/agent-base/tool-catalog';
-import { describeTool } from 'src/services/agent-base/tool-descriptions';
+import type { ToolOperation } from 'src/services/agent-base/tooling/tool-catalog';
+import { describeTool } from 'src/services/agent-base/tooling/tool-descriptions';
 
 /**
  * 外部工具 → 站内对应工具的说明。表里的外部工具，其说明由「一句功能概述 + 站内说明原文」组成，
@@ -8,7 +8,7 @@ import { describeTool } from 'src/services/agent-base/tool-descriptions';
  * 只收录功能对得上的工具；站内说明里提到的工具名与参数写法，由 tools.ts 里的 audience 片段换成外部的说法。
  * agent-mcp-shared-descriptions.test.ts 按这张表校验。
  *
- * 这张表只管工具本身的说明；参数（类型、取值、说明）取自工具目录 agent-base/tool-catalog，
+ * 这张表只管工具本身的说明；参数（类型、取值、说明）取自工具目录 agent-base/tooling/tool-catalog，
  * 见 helpers 的 sharedParameter，成对关系由 agent-tool-pairs.test.ts 校验。
  */
 export const SHARED_TOOL_GUIDANCE = {

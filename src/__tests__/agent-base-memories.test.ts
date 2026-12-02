@@ -10,7 +10,7 @@ import {
   parseMemoryFields,
   saveMemory,
   searchMemories,
-} from 'src/services/agent-base/memories';
+} from 'src/services/agent-base/worldbuilding/memories';
 import { EmbeddingService } from 'src/services/embedding-service';
 import { MemoryService } from 'src/services/memory-service';
 

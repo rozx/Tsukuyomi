@@ -1,6 +1,6 @@
 import { TranslationService, PolishService, ProofreadingService } from 'src/services/ai';
 import { createAIProcessingStoreAdapter } from 'src/services/ai/tasks/utils/task-types';
-import { saveTaskParagraphResults } from 'src/services/agent-base/task-results';
+import { saveTaskParagraphResults } from 'src/services/agent-base/tasks/task-results';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import {
   runChapterTask,

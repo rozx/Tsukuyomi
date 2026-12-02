@@ -4,17 +4,17 @@ import {
   describeTool,
   stringToolParameter,
   toolDefinition,
-} from 'src/services/agent-base/tool-descriptions';
+} from 'src/services/agent-base/tooling/tool-descriptions';
 import {
   fetchWebPage,
   searchWeb,
   type WebPageResult,
   type WebSearchResult,
-} from 'src/services/agent-base/web-search';
+} from 'src/services/agent-base/app/web-search';
 import type { ToolDefinition, ToolContext } from './types';
 
 /**
- * 网络搜索 / 网页读取工具。提供方的选择与回退、地址校验都在基底（agent-base/web-search）；
+ * 网络搜索 / 网页读取工具。提供方的选择与回退、地址校验都在基底（agent-base/app/web-search）；
  * 这里只解析参数、上报操作并把结果写成返回给模型的 JSON（失败说明固定简中）。
  */
 

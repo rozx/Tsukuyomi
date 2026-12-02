@@ -5,8 +5,11 @@ import {
   catalogTool,
   parameterSource,
   TOOL_CATALOG,
-} from 'src/services/agent-base/tool-catalog';
-import { describeTool, finalizeToolDefinition } from 'src/services/agent-base/tool-descriptions';
+} from 'src/services/agent-base/tooling/tool-catalog';
+import {
+  describeTool,
+  finalizeToolDefinition,
+} from 'src/services/agent-base/tooling/tool-descriptions';
 
 type Schema = {
   type: string;

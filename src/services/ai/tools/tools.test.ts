@@ -53,7 +53,7 @@ vi.mock('src/utils/novel-utils', () => ({
   getChapterContentText: jest.fn(() => ''),
 }));
 
-vi.mock('src/services/agent-base/memories', async (importOriginal) => ({
+vi.mock('src/services/agent-base/worldbuilding/memories', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   findRelatedMemories: jest.fn(() => []),
 }));

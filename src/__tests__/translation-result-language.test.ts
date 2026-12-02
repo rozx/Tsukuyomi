@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import './setup';
 import { BookService } from '../services/book-service';
 import { ChapterContentService } from '../services/chapter-content-service';
-import { saveTaskParagraphResults } from '../services/agent-base/task-results';
+import { saveTaskParagraphResults } from '../services/agent-base/tasks/task-results';
 import type { Novel, Paragraph } from '../models/novel';
 
 const source: Paragraph = {

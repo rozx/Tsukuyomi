@@ -26,9 +26,13 @@ import {
 } from 'src/composables/book-details/manual-entity-edits';
 import { useEntityFileImport } from 'src/composables/book-details/useEntityFileImport';
 import { TerminologyService } from 'src/services/terminology-service';
-import { deleteEntities, deleteEntity, writeEntity } from 'src/services/agent-base/entities';
-import type { EntityWriteIssue } from 'src/services/agent-base/entities';
-import { restoreEntitySnapshots } from 'src/services/agent-base/entity-restore';
+import {
+  deleteEntities,
+  deleteEntity,
+  writeEntity,
+} from 'src/services/agent-base/worldbuilding/entities';
+import type { EntityWriteIssue } from 'src/services/agent-base/worldbuilding/entities';
+import { restoreEntitySnapshots } from 'src/services/agent-base/worldbuilding/entity-restore';
 import { getNameTranslation } from 'src/services/localization/selection';
 import { hasDuplicateEntityNames } from 'src/services/localization/entity-identity';
 import { v4 } from 'uuid';

@@ -18,7 +18,7 @@ import {
 } from 'src/stores/chat-sessions';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { getAssetUrl } from 'src/utils';
-import { findChapterInBook } from 'src/services/agent-base/book-access';
+import { findChapterInBook } from 'src/services/agent-base/library/book-access';
 import { TodoListService, type TodoItem } from 'src/services/todo-list-service';
 import { measureAssistantContext } from 'src/utils/ai-context-utils';
 import { AssistantService } from 'src/services/ai/tasks/assistant-service';

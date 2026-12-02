@@ -9,7 +9,7 @@ import {
   searchWeb,
   type WebFeedbackEntry,
   type WebSearchResult,
-} from 'src/services/agent-base/web-search';
+} from 'src/services/agent-base/app/web-search';
 import type { ImportFailure } from 'src/models/import-feedback';
 import { runAbortable } from 'src/utils/abortable-operation';
 

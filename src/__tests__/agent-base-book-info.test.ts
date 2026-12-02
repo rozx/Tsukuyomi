@@ -16,8 +16,8 @@ import {
   undoTitleEdit,
   updateChapterTitle,
   updateVolumeTitle,
-} from 'src/services/agent-base/book-info';
-import { MIN_TASK_CHUNK_SIZE } from 'src/services/agent-base/chunk-formatter';
+} from 'src/services/agent-base/library/book-info';
+import { MIN_TASK_CHUNK_SIZE } from 'src/services/agent-base/chunk/chunk-formatter';
 import { getNameTranslation } from 'src/services/localization/selection';
 import { useBooksStore } from 'src/stores/books';
 

@@ -9,8 +9,8 @@ import {
   restoreBookDetails,
   saveBookDetails,
   type BookDetailsInput,
-} from 'src/services/agent-base/book-info';
-import { createBookWithChapters, deleteBook } from 'src/services/agent-base/library';
+} from 'src/services/agent-base/library/book-info';
+import { createBookWithChapters, deleteBook } from 'src/services/agent-base/library/library';
 
 /**
  * 新增书籍的共享依赖。差异只来自"关闭哪个弹窗"，通过 `onAfterImport` 回调传入。

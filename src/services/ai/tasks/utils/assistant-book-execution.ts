@@ -1,5 +1,5 @@
 import type { AITool } from 'src/services/ai/types/ai-service';
-import { runBookWriteExecution } from 'src/services/agent-base/task-execution';
+import { runBookWriteExecution } from 'src/services/agent-base/tasks/task-execution';
 import { LocalizedError } from 'src/utils/localized-error';
 import { translateText } from 'src/i18n/translate';
 

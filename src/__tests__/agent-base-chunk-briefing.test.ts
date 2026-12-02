@@ -5,7 +5,7 @@ import {
   collectChapterOpening,
   collectChunkBriefing,
   collectChunkReferences,
-} from 'src/services/agent-base/chunk-briefing';
+} from 'src/services/agent-base/chunk/chunk-briefing';
 import { MemoryService } from 'src/services/memory-service';
 
 /**

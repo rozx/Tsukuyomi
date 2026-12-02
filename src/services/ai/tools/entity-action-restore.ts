@@ -1,10 +1,13 @@
 import type { ActionInfo } from './types';
 import type { CharacterSetting, Terminology } from 'src/models/novel';
-import { restoreDeletedEntity, revertEntityUpdate } from 'src/services/agent-base/entity-restore';
+import {
+  restoreDeletedEntity,
+  revertEntityUpdate,
+} from 'src/services/agent-base/worldbuilding/entity-restore';
 
 /**
  * 撤销站内工具上报的术语 / 角色操作：从操作记录里取出范围（书、执行语言）与前后内容，
- * 交给基底（agent-base/entity-restore）。单语更新撤销走字段 diff；删除撤销仍走显式身份恢复协议。
+ * 交给基底（agent-base/worldbuilding/entity-restore）。单语更新撤销走字段 diff；删除撤销仍走显式身份恢复协议。
  */
 export async function restoreEntityAction(
   action: ActionInfo,

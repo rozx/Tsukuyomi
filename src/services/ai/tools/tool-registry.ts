@@ -1,7 +1,7 @@
 import type { AITool, AIToolCall, AIToolCallResult } from 'src/services/ai/types/ai-service';
 import type { ActionInfo, ToolDefinition } from './types';
 import type { ToastCallback } from './toast-helper';
-import { finalizeToolDefinition } from 'src/services/agent-base/tool-descriptions';
+import { finalizeToolDefinition } from 'src/services/agent-base/tooling/tool-descriptions';
 import {
   buildErrorToolResult,
   buildUnknownToolResult,
@@ -21,8 +21,8 @@ import { taskStatusTools } from './task-status-tools';
 import { createTranslationTools, type CreateTranslationToolsOptions } from './translation-tools';
 import { helpDocsTools } from './help-docs-tools';
 import { specialInstructionTools } from './special-instruction-tools';
-import { isLocalEmbeddingAvailable } from 'src/services/agent-base/tool-availability';
-import { isWebSearchAvailable } from 'src/services/agent-base/web-search';
+import { isLocalEmbeddingAvailable } from 'src/services/agent-base/tooling/tool-availability';
+import { isWebSearchAvailable } from 'src/services/agent-base/app/web-search';
 
 /** 依赖本地嵌入的工具 —— 总开关 OFF / 手机端时从可用集合里整体剔除 */
 const EMBEDDING_DEPENDENT_TOOL_NAMES = ['query_chapter'] as const;

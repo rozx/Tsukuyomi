@@ -1,11 +1,11 @@
 import { withBuiltinGuidance } from './shared-descriptions';
-import { getUiLocale } from 'src/services/agent-base/app-context';
-import { listHelpDocs, readHelpDoc } from 'src/services/agent-base/help-docs';
-import { searchHelpDocs } from 'src/services/agent-base/help-search';
+import { getUiLocale } from 'src/services/agent-base/app/app-context';
+import { listHelpDocs, readHelpDoc } from 'src/services/agent-base/app/help-docs';
+import { searchHelpDocs } from 'src/services/agent-base/app/help-search';
 import type { HelpDocument } from 'src/models/help';
 import { agentMcpError, type AgentMcpToolSpec } from '../types';
 import { sharedParameter } from './helpers';
-import { readTrimmedString } from 'src/services/agent-base/tool-args';
+import { readTrimmedString } from 'src/services/agent-base/tooling/tool-args';
 
 function summarizeDoc(doc: HelpDocument) {
   return {
@@ -46,7 +46,7 @@ export const agentMcpHelpTools: AgentMcpToolSpec[] = [
         const docs = await listHelpDocs(locale);
         return { locale, query: '', total: docs.length, docs: docs.map(summarizeDoc) };
       }
-      // 搜索本身与站内工具共用 agent-base/help-search
+      // 搜索本身与站内工具共用 agent-base/app/help-search
       const hits = await searchHelpDocs(locale, query, { fuzzy: args.fuzzy === true });
       return {
         locale,

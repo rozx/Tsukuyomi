@@ -12,7 +12,7 @@ import {
   listChapterRefs,
   summarizeBookProgress,
   summarizeChaptersProgress,
-} from 'src/services/agent-base/chapter-progress';
+} from 'src/services/agent-base/chapters/chapter-progress';
 
 /**
  * 章节翻译进度只有这一个定义：空段落不计，目标语言下当前选用的译文非空才算已译。

@@ -1,4 +1,4 @@
-import { normalizeTextList } from 'src/services/agent-base/book-info';
+import { normalizeTextList } from 'src/services/agent-base/library/book-info';
 import { withBuiltinGuidance } from './shared-descriptions';
 import type { AppLocale } from 'src/models/locale';
 import {
@@ -8,7 +8,7 @@ import {
   type EntityByKind,
   type EntityKind,
   type EntityWriteIssue,
-} from 'src/services/agent-base/entities';
+} from 'src/services/agent-base/worldbuilding/entities';
 import {
   getDataManagementRules,
   getMemoryWorkflowRules,
@@ -19,13 +19,13 @@ import {
   saveInstructions,
   type InstructionMode,
   type InstructionTask,
-} from 'src/services/agent-base/special-instructions';
+} from 'src/services/agent-base/worldbuilding/special-instructions';
 import {
   deleteMemory,
   listMemories,
   saveMemory,
   searchMemories,
-} from 'src/services/agent-base/memories';
+} from 'src/services/agent-base/worldbuilding/memories';
 import { agentMcpError, type AgentMcpExecutionContext, type AgentMcpToolSpec } from '../types';
 import {
   BOOK_ID_PROPERTY,
@@ -39,8 +39,8 @@ import {
   parseLimit,
   parseNonNegativeInt,
   readTrimmedString,
-} from 'src/services/agent-base/tool-args';
-import { findChapterInBook } from 'src/services/agent-base/book-access';
+} from 'src/services/agent-base/tooling/tool-args';
+import { findChapterInBook } from 'src/services/agent-base/library/book-access';
 
 interface UpsertItemResult {
   id?: string;
@@ -74,7 +74,7 @@ function upsertIssueMessage(issue: EntityWriteIssue, id: string): string {
 }
 
 /**
- * 新增或按补丁更新一个术语 / 角色。校验、查找与写入都在基底（agent-base/entities），
+ * 新增或按补丁更新一个术语 / 角色。校验、查找与写入都在基底（agent-base/worldbuilding/entities），
  * 与站内的 create_* / update_* 工具共用；这里只把参数名对应过去、把结果写成逐项报告。
  * 空字符串的译名按省略处理：清空译名没有意义，误传时也不会把译名抹掉。
  */
@@ -476,7 +476,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
       const { book } = resolved;
 
       // 主动搜索由 Agent 自己判断相关性：按分数排序返回，不套用翻译注入时的严格阈值；
-      // 不给查询时列出最近的记忆。检索在基底（agent-base/memories），与站内的同名工具共用
+      // 不给查询时列出最近的记忆。检索在基底（agent-base/worldbuilding/memories），与站内的同名工具共用
       const result = await searchMemories(book.id, args.query, {
         limit: parseLimit(args.limit, 10, 30),
         language: resolved.targetLanguage,
@@ -522,7 +522,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
       if (!resolved.ok) return resolved.error;
       const { book } = resolved;
 
-      // 校验与写入在基底（agent-base/memories），与站内的 create_memory / update_memory 共用
+      // 校验与写入在基底（agent-base/worldbuilding/memories），与站内的 create_memory / update_memory 共用
       const result = await saveMemory(
         book.id,
         { id: args.memory_id, summary: args.summary, content: args.content },
@@ -565,7 +565,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
       const { book } = resolved;
 
       const includeContent = args.include_content === true;
-      // 排序与分页在基底（agent-base/memories）：按创建时间从新到旧
+      // 排序与分页在基底（agent-base/worldbuilding/memories）：按创建时间从新到旧
       const page = await listMemories(book.id, {
         sortBy: 'createdAt',
         offset: parseNonNegativeInt(args.offset, 0),
@@ -723,7 +723,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
         return agentMcpError('CHAPTER_NOT_FOUND', `Chapter not found: ${chapterId}`);
       }
 
-      // 合并与写入都在基底（agent-base/special-instructions），与站内的同名工具共用
+      // 合并与写入都在基底（agent-base/worldbuilding/special-instructions），与站内的同名工具共用
       const plan = planInstructionsUpdate(chapter ?? book, readInstructionArgs(args), mode);
       if (!plan.ok) {
         return agentMcpError(

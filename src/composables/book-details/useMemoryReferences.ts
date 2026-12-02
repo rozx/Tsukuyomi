@@ -12,7 +12,7 @@ import { getNameTranslation } from 'src/services/localization/selection';
 import {
   buildChapterSemanticQuery,
   selectRelevantMemoriesForChunk,
-} from 'src/services/agent-base/chunk-memories';
+} from 'src/services/agent-base/chunk/chunk-memories';
 
 /** 页面三变体共用的记忆预览；输入变化即废弃旧请求。 */
 export function useMemoryReferences(

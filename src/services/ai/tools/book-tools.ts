@@ -1,5 +1,5 @@
-import { readMoveChaptersRequest } from 'src/services/agent-base/move-chapters';
-import { parseLimit, parseNonNegativeInt } from 'src/services/agent-base/tool-args';
+import { readMoveChaptersRequest } from 'src/services/agent-base/chapters/move-chapters';
+import { parseLimit, parseNonNegativeInt } from 'src/services/agent-base/tooling/tool-args';
 import type { MessageKey } from 'src/i18n/types';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import { toolErrorJson, caughtToolErrorJson } from './tool-feedback';
@@ -13,12 +13,12 @@ import {
   type BookInfoField,
   type BookInfoPlan,
   type BookInfoSnapshot,
-} from 'src/services/agent-base/book-info';
+} from 'src/services/agent-base/library/book-info';
 import {
   findChapterInBook,
   getLibraryBook,
   loadStoredBook,
-} from 'src/services/agent-base/book-access';
+} from 'src/services/agent-base/library/book-access';
 import {
   countLoadedChapterStats,
   findAdjacentChapter,
@@ -28,15 +28,15 @@ import {
   readChapterPage,
   type ChapterPage,
   type ChapterStats,
-} from 'src/services/agent-base/chapters';
+} from 'src/services/agent-base/chapters/chapters';
 import {
   checkChapterSearchAvailability,
   queryRelevantChapters,
-} from 'src/services/agent-base/chapter-search';
-import { catalogTool } from 'src/services/agent-base/tool-catalog';
-import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
-import { describeTool } from 'src/services/agent-base/tool-descriptions';
-import { countTranslationVersions } from 'src/services/agent-base/translation-versions';
+} from 'src/services/agent-base/chapters/chapter-search';
+import { catalogTool } from 'src/services/agent-base/tooling/tool-catalog';
+import { toolDefinition } from 'src/services/agent-base/tooling/tool-descriptions';
+import { describeTool } from 'src/services/agent-base/tooling/tool-descriptions';
+import { countTranslationVersions } from 'src/services/agent-base/translation/translation-versions';
 import { getLanguageTranslation } from 'src/services/localization/selection';
 import { findChapterById, getChapterDisplayTitle } from 'src/utils/novel-utils';
 import { parseToolArgs, type ToolDefinition, type ToolContext } from './types';
@@ -44,8 +44,8 @@ import type { Chapter, Novel, Paragraph, Volume } from 'src/models/novel';
 import {
   findBookRelatedMemories,
   findChapterRelatedMemories,
-} from 'src/services/agent-base/related-memories';
-import type { MoveChaptersFailure } from 'src/services/agent-base/move-chapters';
+} from 'src/services/agent-base/worldbuilding/related-memories';
+import type { MoveChaptersFailure } from 'src/services/agent-base/chapters/move-chapters';
 
 /**
  * 统一的 bookId 校验 + 加载：若缺失返回 error JSON，否则返回 book。
@@ -1017,7 +1017,7 @@ export const bookTools: ToolDefinition[] = [
 
         const displayBook = { ...book, targetLanguage: language };
         const oldTitle = getChapterDisplayTitle(existingChapter, displayBook);
-        // 标题的写入在基底（agent-base/book-info），与外部 Agent 的同名工具共用
+        // 标题的写入在基底（agent-base/library/book-info），与外部 Agent 的同名工具共用
         const { previous, current, chapter } = await updateChapterTitle(
           bookId,
           existingChapter,
@@ -1070,7 +1070,7 @@ export const bookTools: ToolDefinition[] = [
     },
   },
   {
-    // 移动逻辑在基底（agent-base/chapters），参数定义与读法和外部 Agent 的同名工具共用
+    // 移动逻辑在基底（agent-base/chapters/chapters），参数定义与读法和外部 Agent 的同名工具共用
     definition: catalogTool('move_chapters'),
     handler: async (args, { bookId, onAction, languages }) => {
       if (!bookId) return toolErrorJson('BOOK_ID_REQUIRED', 'aiEntityFeedback.bookRequired');
@@ -1131,7 +1131,7 @@ export const bookTools: ToolDefinition[] = [
         alternate_titles?: string[];
       }>(args, context);
 
-      // 字段的规范化与写入在基底（agent-base/book-info），与外部 Agent 的 update_book 共用
+      // 字段的规范化与写入在基底（agent-base/library/book-info），与外部 Agent 的 update_book 共用
       const plan = planBookInfoUpdate({
         description: parsedArgs.description,
         tags: parsedArgs.tags,

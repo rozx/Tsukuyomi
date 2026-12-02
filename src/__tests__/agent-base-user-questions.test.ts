@@ -11,7 +11,7 @@ import {
   isAskUserSkippedForBook,
   readUserQuestion,
   readUserQuestions,
-} from 'src/services/agent-base/user-questions';
+} from 'src/services/agent-base/tasks/user-questions';
 import { GlobalConfig } from 'src/services/global-config-cache';
 import { useBooksStore } from 'src/stores/books';
 

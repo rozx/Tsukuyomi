@@ -1,4 +1,4 @@
-import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
+import { describeTool, toolDefinition } from 'src/services/agent-base/tooling/tool-descriptions';
 import {
   askUserQuestion,
   askUserQuestions,
@@ -6,7 +6,7 @@ import {
   describeAnswers,
   readUserQuestion,
   readUserQuestions,
-} from 'src/services/agent-base/user-questions';
+} from 'src/services/agent-base/tasks/user-questions';
 import type { ActionInfo, ToolDefinition, ToolContext } from './types';
 import type { AskUserPayload, AskUserResult } from 'src/stores/ask-user';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
@@ -14,7 +14,7 @@ import { localizedErrorMessage, localizedErrorCode } from 'src/utils/localized-e
 
 /**
  * 追问工具。问题的整理、是否跳过追问、把问题交给界面并等待回答、回答写成什么结果都在基底
- * （agent-base/user-questions）；这里只上报操作并把各种结局写成工具 JSON。
+ * （agent-base/tasks/user-questions）；这里只上报操作并把各种结局写成工具 JSON。
  */
 
 type AskUserOnAction = ToolContext['onAction'];

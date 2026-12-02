@@ -1,8 +1,8 @@
 import { toolErrorJson, caughtToolErrorJson, checkedToolBookContext } from './tool-feedback';
-import { catalogTool } from 'src/services/agent-base/tool-catalog';
+import { catalogTool } from 'src/services/agent-base/tooling/tool-catalog';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
-import { loadStoredBook } from 'src/services/agent-base/book-access';
-import { resolveNavigationTarget } from 'src/services/agent-base/navigation';
+import { loadStoredBook } from 'src/services/agent-base/library/book-access';
+import { resolveNavigationTarget } from 'src/services/agent-base/app/navigation';
 import { getChapterDisplayTitle } from 'src/utils/novel-utils';
 import type { ToolDefinition, ToolContext } from './types';
 

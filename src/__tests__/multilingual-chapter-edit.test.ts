@@ -6,7 +6,7 @@ import ToastService from 'primevue/toastservice';
 import './setup';
 import type { Chapter, Novel, Paragraph } from '../models/novel';
 import { ChapterService } from '../services/chapter-service';
-import { planChapterMove } from '../services/agent-base/move-chapters';
+import { planChapterMove } from '../services/agent-base/chapters/move-chapters';
 import { normalizeParagraphLanguages } from '../services/localization/normalize';
 import { useEditMode } from '../composables/book-details/useEditMode';
 import { useBooksStore } from '../stores/books';

@@ -1,11 +1,11 @@
 import type { MessageKey } from 'src/i18n/types';
-import { deleteEntity } from 'src/services/agent-base/entities';
+import { deleteEntity } from 'src/services/agent-base/worldbuilding/entities';
 import type {
   EntityImportIssue,
   EntityKind,
   EntityWriteIssue,
-} from 'src/services/agent-base/entities';
-import type { MemorySaveResult } from 'src/services/agent-base/memories';
+} from 'src/services/agent-base/worldbuilding/entities';
+import type { MemorySaveResult } from 'src/services/agent-base/worldbuilding/memories';
 import { LocalizedError } from 'src/utils/localized-error';
 
 /**

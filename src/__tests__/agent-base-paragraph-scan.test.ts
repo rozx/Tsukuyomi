@@ -5,11 +5,11 @@ import {
   InvalidSearchPatternError,
   countKeywordOccurrences,
   validateSafeRegexPattern,
-} from 'src/services/agent-base/paragraph-scan';
+} from 'src/services/agent-base/chapters/paragraph-scan';
 import {
   matchTextsByRegexWithDeadline,
   RegexWorkerUnavailableError,
-} from 'src/services/agent-base/regex-worker-matcher';
+} from 'src/services/agent-base/chapters/regex-worker-matcher';
 import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';
 

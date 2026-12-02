@@ -4,7 +4,7 @@ import type { Memory } from 'src/models/memory';
 import {
   selectRecentMemoriesWithinBudget,
   selectRelevantMemoriesForChunk,
-} from 'src/services/agent-base/chunk-memories';
+} from 'src/services/agent-base/chunk/chunk-memories';
 import { MemoryService } from 'src/services/memory-service';
 import { useSettingsStore } from 'src/stores/settings';
 

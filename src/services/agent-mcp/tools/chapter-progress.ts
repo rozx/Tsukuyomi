@@ -6,12 +6,12 @@ import {
   type ChapterProgress,
   type ChapterProgressMap,
   type ChaptersProgressSummary,
-} from 'src/services/agent-base/chapter-progress';
+} from 'src/services/agent-base/chapters/chapter-progress';
 import { titleOriginal } from 'src/services/localization/title-edit';
 
 /**
  * 章节翻译进度在外部 Agent 响应里的写法：get_book 的卷概览与章节条目、list_books 与
- * check_book_updates 的本地进度共用。怎么算进度在基底（agent-base/chapter-progress）。
+ * check_book_updates 的本地进度共用。怎么算进度在基底（agent-base/chapters/chapter-progress）。
  */
 
 /** 一章的段落数与已译段落数（空段落不计） */

@@ -1,14 +1,14 @@
 import './setup';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Chapter, Novel, Paragraph } from 'src/models/novel';
-import { InvalidSearchPatternError } from 'src/services/agent-base/paragraph-scan';
+import { InvalidSearchPatternError } from 'src/services/agent-base/chapters/paragraph-scan';
 import {
   findKeywordMatchRanges,
   resolveChapterScope,
   searchBookParagraphs,
   searchLoadedParagraphs,
   type ParagraphSearchRequest,
-} from 'src/services/agent-base/paragraph-search';
+} from 'src/services/agent-base/chapters/paragraph-search';
 import { FullTextIndexService } from 'src/services/full-text-index-service';
 import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';

@@ -2,7 +2,7 @@ import './setup';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Chapter, Novel, Volume } from 'src/models/novel';
 import { ChapterContentService } from 'src/services/chapter-content-service';
-import { moveChapters, planChapterMove } from 'src/services/agent-base/move-chapters';
+import { moveChapters, planChapterMove } from 'src/services/agent-base/chapters/move-chapters';
 import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';
 
@@ -66,7 +66,11 @@ describe('移动章节（站内工具与外部工具共用）', () => {
       { chapterId: 'a', fromVolumeId: 'v1', toVolumeId: 'v1', index: 1 },
     ]);
     // 拖到另一卷的开头
-    const other = planChapterMove(book, { chapterIds: ['b'], targetVolumeId: 'v2', targetIndex: 0 });
+    const other = planChapterMove(book, {
+      chapterIds: ['b'],
+      targetVolumeId: 'v2',
+      targetIndex: 0,
+    });
     expect(other.ok && layout(other.volumes)).toEqual([
       ['v1', ['a', 'c']],
       ['v2', ['b', 'd', 'e']],

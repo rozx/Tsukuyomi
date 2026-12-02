@@ -12,7 +12,7 @@ import {
   normalizeEntityPatch,
   searchEntities,
   writeEntity,
-} from 'src/services/agent-base/entities';
+} from 'src/services/agent-base/worldbuilding/entities';
 import { BookService } from 'src/services/book-service';
 import { getNameTranslation } from 'src/services/localization/selection';
 import { useBooksStore } from 'src/stores/books';

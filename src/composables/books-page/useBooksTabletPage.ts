@@ -19,8 +19,8 @@ import { useChapterManagement } from 'src/composables/book-details/useChapterMan
 import {
   countStoredChaptersProgress,
   type ChapterProgressMap,
-} from 'src/services/agent-base/chapter-progress';
-import { moveBookChapters } from 'src/services/agent-base/chapters';
+} from 'src/services/agent-base/chapters/chapter-progress';
+import { moveBookChapters } from 'src/services/agent-base/chapters/chapters';
 import { moveIssueKey } from 'src/composables/book-details/useChapterDragDrop';
 import { isPortrait } from 'src/utils/device-orientation';
 import { getVolumeDisplayTitle } from 'src/utils/novel-utils';

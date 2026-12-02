@@ -6,7 +6,7 @@ import {
   readBookBrief,
   resolveCurrentLanguages,
   runBookWriteExecution,
-} from 'src/services/agent-base/task-execution';
+} from 'src/services/agent-base/tasks/task-execution';
 import { BookExecutionGuard } from 'src/services/book-execution-guard';
 import { BookService } from 'src/services/book-service';
 import { useBooksStore } from 'src/stores/books';

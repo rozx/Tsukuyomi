@@ -10,7 +10,11 @@ import {
   FirecrawlRateLimitError,
   FirecrawlTargetError,
 } from 'src/services/firecrawl/firecrawl-errors';
-import { fetchWebPage, isWebSearchAvailable, searchWeb } from 'src/services/agent-base/web-search';
+import {
+  fetchWebPage,
+  isWebSearchAvailable,
+  searchWeb,
+} from 'src/services/agent-base/app/web-search';
 
 let tavilyKey: string | undefined;
 let fallbackEnabled: boolean;

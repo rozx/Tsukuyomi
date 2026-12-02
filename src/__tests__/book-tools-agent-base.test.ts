@@ -11,7 +11,7 @@ import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';
 
 /**
- * 站内的书籍 / 章节工具与外部 Agent 的同名工具共用基底（agent-base/book-info、
+ * 站内的书籍 / 章节工具与外部 Agent 的同名工具共用基底（agent-base/library/book-info、
  * chapter-progress、chapter-search）之后，两边对同一本书给出同样的进度、同样规范化的
  * 书籍信息，按语义找章节时条数上限也一致。
  */

@@ -4,12 +4,12 @@ import { useSettingsStore } from 'src/stores/settings';
 import { ref, computed, nextTick, watch } from 'vue';
 import type { Ref } from 'vue';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
-import { searchLoadedParagraphs } from 'src/services/agent-base/paragraph-search';
+import { searchLoadedParagraphs } from 'src/services/agent-base/chapters/paragraph-search';
 import {
   applyTranslationReplacements,
   planTranslationReplacements,
-} from 'src/services/agent-base/translation-replace';
-import type { PlannedReplacement } from 'src/services/agent-base/translation-replace';
+} from 'src/services/agent-base/translation/translation-replace';
+import type { PlannedReplacement } from 'src/services/agent-base/translation/translation-replace';
 import { useBooksStore } from 'src/stores/books';
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, Paragraph, Novel, Volume } from 'src/models/novel';

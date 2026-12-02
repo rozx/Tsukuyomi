@@ -6,12 +6,12 @@ import {
   type TodoFailure,
   type TodoStorage,
   type TodoUpdates,
-} from 'src/services/agent-base/todos';
-import { readTrimmedString } from 'src/services/agent-base/tool-args';
+} from 'src/services/agent-base/tasks/todos';
+import { readTrimmedString } from 'src/services/agent-base/tooling/tool-args';
 
 /**
  * 导入任务的待办：工具名与参数沿用普通助手（create_todo / update_todos / mark_todo_done /
- * mark_todo_working / delete_todo / list_todos），规则用基底的同一份（agent-base/todos），
+ * mark_todo_working / delete_todo / list_todos），规则用基底的同一份（agent-base/tasks/todos），
  * 数据只保存在当前导入任务中。这里只解析参数、给出存储、把结果写成导入工具的回执与错误。
  */
 export const IMPORT_TODO_TOOLS = [

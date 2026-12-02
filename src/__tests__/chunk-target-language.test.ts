@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import './setup';
-import { buildFormattedChunks } from 'src/services/agent-base/chunk-formatter';
+import { buildFormattedChunks } from 'src/services/agent-base/chunk/chunk-formatter';
 import type { Paragraph } from '../models/novel';
 
 describe('润色分块目标语言', () => {

@@ -13,7 +13,7 @@ import {
   findActiveTask,
   requestTaskStatusChange,
   type TaskStateStore,
-} from 'src/services/agent-base/task-state';
+} from 'src/services/agent-base/tasks/task-state';
 import { TRANSLATION_BATCH_LIMITS } from 'src/services/ai/constants';
 
 /**

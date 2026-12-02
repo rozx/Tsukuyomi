@@ -20,7 +20,7 @@ import {
   getMemory,
   saveMemory,
   searchMemories,
-} from 'src/services/agent-base/memories';
+} from 'src/services/agent-base/worldbuilding/memories';
 import { memoryIssueMessageKey } from 'src/composables/book-details/manual-entity-edits';
 import { useBookDetailsStore } from 'src/stores/book-details';
 import { useToastWithHistory } from 'src/composables/useToastHistory';

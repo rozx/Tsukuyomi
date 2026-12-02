@@ -21,7 +21,7 @@ import type { ActionInfo } from 'src/services/ai/tools/types';
 import type { ToastCallback } from 'src/services/ai/tools/toast-helper';
 import type { TaskType, AIProcessingStore } from './task-types';
 import { TASK_TYPE_LABELS } from 'src/constants/ai';
-import type { TextChunk } from 'src/services/agent-base/chunk-formatter';
+import type { TextChunk } from 'src/services/agent-base/chunk/chunk-formatter';
 import { AIServiceFactory } from '../../ai-service-factory';
 import { ToolRegistry } from '../../tools/tool-registry';
 import {
@@ -53,7 +53,7 @@ import {
   buildFormattedChunks,
   buildChunks,
   resolveRuntimeTaskChunkSize,
-} from 'src/services/agent-base/chunk-formatter';
+} from 'src/services/agent-base/chunk/chunk-formatter';
 import {
   createUnifiedAbortController,
   initializeTask,
@@ -65,8 +65,8 @@ import { measureContext, modelContextKey } from 'src/services/ai/context/measure
 import { withContextUsage } from 'src/services/ai/context/task-context';
 import { resolveModelLimits } from 'src/services/ai/model-limits/resolve';
 import { isSymbolOnly } from 'src/utils/text-utils';
-import { getLibraryBook } from 'src/services/agent-base/book-access';
-import { findAdjacentChapter } from 'src/services/agent-base/chapters';
+import { getLibraryBook } from 'src/services/agent-base/library/book-access';
+import { findAdjacentChapter } from 'src/services/agent-base/chapters/chapters';
 import { getChapterDisplayTitle } from 'src/utils/novel-utils';
 
 /**

@@ -36,7 +36,7 @@ import {
   DEFAULT_TASK_CHUNK_SIZE,
   MIN_TASK_CHUNK_SIZE,
   MAX_TASK_CHUNK_SIZE,
-} from 'src/services/agent-base/chunk-formatter';
+} from 'src/services/agent-base/chunk/chunk-formatter';
 
 const props = defineProps<{
   book: Novel | null;

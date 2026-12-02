@@ -11,7 +11,7 @@ import {
   CHUNK_REFERENCE_IDS,
   chunkReferenceNote,
 } from 'src/services/agent-base/guide/reference-notes';
-import { REPEAT_LOOKBACK_CHAPTERS } from 'src/services/agent-base/repeated-passages';
+import { REPEAT_LOOKBACK_CHAPTERS } from 'src/services/agent-base/chunk/repeated-passages';
 import { APP_LOCALES } from 'src/models/locale';
 import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';

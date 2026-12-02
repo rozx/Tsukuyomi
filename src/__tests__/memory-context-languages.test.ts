@@ -8,7 +8,7 @@ import { getRelatedMemoriesForChunk } from '../services/ai/tasks/utils/context-b
 import {
   selectRelevantMemoriesForChunk,
   clearChunkEmbeddingCache,
-} from 'src/services/agent-base/chunk-memories';
+} from 'src/services/agent-base/chunk/chunk-memories';
 import type { Terminology, CharacterSetting } from '../models/novel';
 
 function owner(original: string, cn: string, en: string) {

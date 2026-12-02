@@ -23,8 +23,8 @@ import {
 } from 'src/composables/book-details/manual-entity-edits';
 import { useEntityFileImport } from 'src/composables/book-details/useEntityFileImport';
 import { CharacterSettingService } from 'src/services/character-setting-service';
-import { deleteEntity, writeEntity } from 'src/services/agent-base/entities';
-import { restoreEntitySnapshots } from 'src/services/agent-base/entity-restore';
+import { deleteEntity, writeEntity } from 'src/services/agent-base/worldbuilding/entities';
+import { restoreEntitySnapshots } from 'src/services/agent-base/worldbuilding/entity-restore';
 import { getNameTranslation } from 'src/services/localization/selection';
 import { hasDuplicateEntityNames } from 'src/services/localization/entity-identity';
 import type { Novel, Alias } from 'src/models/novel';

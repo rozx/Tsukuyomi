@@ -7,7 +7,7 @@ import {
   locateParagraphHits,
   measureParagraphPosition,
   readParagraphNeighbours,
-} from 'src/services/agent-base/paragraphs';
+} from 'src/services/agent-base/chapters/paragraphs';
 import { BookService } from 'src/services/book-service';
 import { useBooksStore } from 'src/stores/books';
 

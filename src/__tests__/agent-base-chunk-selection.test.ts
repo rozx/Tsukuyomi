@@ -1,12 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import type { Paragraph } from 'src/models/novel';
-import { countChapterProgress } from 'src/services/agent-base/chapter-progress';
+import { countChapterProgress } from 'src/services/agent-base/chapters/chapter-progress';
 import {
   collectChunkCandidates,
   describeChunkContinuation,
   quotaWeight,
   takeChunkWithinLimits,
-} from 'src/services/agent-base/chunk-selection';
+} from 'src/services/agent-base/chunk/chunk-selection';
 
 /**
  * 翻译块取哪些段落：从游标起的候选、按段数配额与字符预算取出的一块、之后还有没有下一块。

@@ -4,7 +4,7 @@ import type { Paragraph, Translation } from 'src/models/novel';
 import {
   validateTranslationSubmission,
   type SubmissionValidationOptions,
-} from 'src/services/agent-base/translation-submission';
+} from 'src/services/agent-base/translation/translation-submission';
 
 function paragraph(id: string, text: string, translations: Translation[] = []): Paragraph {
   return { id, text, selectedTranslationId: translations[0]?.id ?? '', translations };

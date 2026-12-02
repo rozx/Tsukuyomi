@@ -1,9 +1,12 @@
 import { importError } from './import-error';
 import type { ImportErrorKey } from './import-error';
-import { findToolArgumentIssue, type ToolArgumentIssue } from 'src/services/agent-base/tool-args';
+import {
+  findToolArgumentIssue,
+  type ToolArgumentIssue,
+} from 'src/services/agent-base/tooling/tool-args';
 
 /**
- * 导入工具参数的校验：规则是基底按参数定义的校验（agent-base/tool-args），这里只把第一处
+ * 导入工具参数的校验：规则是基底按参数定义的校验（agent-base/tooling/tool-args），这里只把第一处
  * 不合规写成导入的 INVALID_ARGUMENTS 错误。
  */
 const ISSUE_KEYS: Record<ToolArgumentIssue['reason'], ImportErrorKey> = {

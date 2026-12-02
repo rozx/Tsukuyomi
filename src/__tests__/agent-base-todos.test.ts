@@ -13,7 +13,7 @@ import {
   updateTodos,
   type TodoEntry,
   type TodoStorage,
-} from 'src/services/agent-base/todos';
+} from 'src/services/agent-base/tasks/todos';
 import { TodoListService } from 'src/services/todo-list-service';
 import { LocalizedError } from 'src/utils/localized-error';
 

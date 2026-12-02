@@ -9,8 +9,8 @@ import type { Novel, Terminology, CharacterSetting } from '../models/novel';
 import { TerminologyService } from 'src/services/terminology-service';
 import { CharacterSettingService } from 'src/services/character-setting-service';
 import * as BooksStore from 'src/stores/books';
-import * as EntityRestore from 'src/services/agent-base/entity-restore';
-import * as Entities from 'src/services/agent-base/entities';
+import * as EntityRestore from 'src/services/agent-base/worldbuilding/entity-restore';
+import * as Entities from 'src/services/agent-base/worldbuilding/entities';
 import * as useToastHistory from '../composables/useToastHistory';
 import { useSettingsStore } from '../stores/settings';
 
@@ -170,7 +170,7 @@ describe('useActionInfoToast', () => {
       mockToastAdd.mock.calls as unknown as Array<[{ onRevert: () => Promise<void> }]>
     ).at(-1)![0].onRevert;
     originalBook.value = { id: 'another', title: 'Another' } as Novel;
-    // 撤销经由基底（agent-base/entity-restore）恢复，不再直接调用书库
+    // 撤销经由基底（agent-base/worldbuilding/entity-restore）恢复，不再直接调用书库
     const restore = spyOn(EntityRestore, 'restoreDeletedEntity').mockResolvedValue(undefined);
     await callback();
     await callback();

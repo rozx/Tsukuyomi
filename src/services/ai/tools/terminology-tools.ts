@@ -5,22 +5,22 @@ import {
   findEntity,
   searchEntities,
   writeEntity,
-} from 'src/services/agent-base/entities';
-import { countKeywordOccurrences } from 'src/services/agent-base/paragraph-scan';
-import { catalogTool } from 'src/services/agent-base/tool-catalog';
-import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
+} from 'src/services/agent-base/worldbuilding/entities';
+import { countKeywordOccurrences } from 'src/services/agent-base/chapters/paragraph-scan';
+import { catalogTool } from 'src/services/agent-base/tooling/tool-catalog';
+import { describeTool, toolDefinition } from 'src/services/agent-base/tooling/tool-descriptions';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import type { AppLocale } from 'src/models/locale';
 import type { Terminology } from 'src/models/novel';
 import { LocalizedError } from 'src/utils/localized-error';
 import { requireValidKeywords, resolveBookSync } from './chapter-scope-helpers';
 import { entityIssueError } from './entity-tool-feedback';
-import { findRelatedMemories } from 'src/services/agent-base/memories';
+import { findRelatedMemories } from 'src/services/agent-base/worldbuilding/memories';
 import { bookToolContext, fuzzyMatches, relatedMemoriesField } from './tool-feedback';
 import type { ToolDefinition } from './types';
 
 /**
- * 术语工具。校验、查找、筛选与写入都在基底（agent-base/entities），与外部 Agent 的
+ * 术语工具。校验、查找、筛选与写入都在基底（agent-base/worldbuilding/entities），与外部 Agent 的
  * upsert_terms / list_terms / delete_terms 共用；这里只解析参数、上报操作（供撤销）
  * 并把结果写成工具 JSON。
  */
@@ -337,7 +337,7 @@ export const terminologyTools: ToolDefinition[] = [
         });
       }
 
-      // 统计与外部 Agent 的工具共用 agent-base/paragraph-scan：一次扫描统计全部关键词，
+      // 统计与外部 Agent 的工具共用 agent-base/chapters/paragraph-scan：一次扫描统计全部关键词，
       // 只统计段落原文。这个工具的精确统计区分大小写；模糊统计在基底里始终不区分。
       const book = resolveBookSync(bookId);
       const chapters = (book.volumes ?? []).flatMap((volume) => volume.chapters ?? []);

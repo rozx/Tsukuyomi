@@ -1,7 +1,7 @@
 import { useMemoryReferences } from './useMemoryReferences';
 import { resolveTranslationModelLabel } from 'src/utils/translation-model-label';
 import { getLanguageTranslation } from 'src/services/localization/selection';
-import { restoreChapterTranslations } from 'src/services/agent-base/translation-versions';
+import { restoreChapterTranslations } from 'src/services/agent-base/translation/translation-versions';
 import {
   computed,
   ref,
@@ -35,8 +35,12 @@ import {
   type EntityKind,
   type EntityPatchInput,
   type EntityWriteIssue,
-} from 'src/services/agent-base/entities';
-import { deleteMemory, getMemory, saveMemory } from 'src/services/agent-base/memories';
+} from 'src/services/agent-base/worldbuilding/entities';
+import {
+  deleteMemory,
+  getMemory,
+  saveMemory,
+} from 'src/services/agent-base/worldbuilding/memories';
 import type { MessageKey } from 'src/i18n/types';
 import { EmbeddingQueue } from 'src/services/embedding-queue';
 import { EmbeddingService } from 'src/services/embedding-service';
@@ -71,22 +75,25 @@ import {
 } from 'src/composables/book-details/useActionInfoToast';
 import { useChapterExport } from 'src/composables/book-details/useChapterExport';
 import { moveIssueKey, useChapterDragDrop } from 'src/composables/book-details/useChapterDragDrop';
-import { saveBookTranslationSettings } from 'src/services/agent-base/book-info';
+import { saveBookTranslationSettings } from 'src/services/agent-base/library/book-info';
 import {
   planInstructionsUpdate,
   saveInstructions,
-} from 'src/services/agent-base/special-instructions';
-import { findChapterInBook, loadChapterWithContent } from 'src/services/agent-base/book-access';
+} from 'src/services/agent-base/worldbuilding/special-instructions';
+import {
+  findChapterInBook,
+  loadChapterWithContent,
+} from 'src/services/agent-base/library/book-access';
 import {
   findAdjacentChapter,
   listBookChapters,
   moveBookChapters,
-} from 'src/services/agent-base/chapters';
+} from 'src/services/agent-base/chapters/chapters';
 import {
   countChapterProgress,
   countStoredChaptersProgress,
   summarizeBookProgress,
-} from 'src/services/agent-base/chapter-progress';
+} from 'src/services/agent-base/chapters/chapter-progress';
 import { useParagraphTranslation } from 'src/composables/book-details/useParagraphTranslation';
 import { useEditMode } from 'src/composables/book-details/useEditMode';
 import { useParagraphNavigation } from 'src/composables/book-details/useParagraphNavigation';

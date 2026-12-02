@@ -8,7 +8,7 @@ import { MemoryService } from 'src/services/memory-service';
 import {
   clearLastScoreBreakdowns,
   getLastScoreBreakdowns,
-} from 'src/services/agent-base/chunk-memories';
+} from 'src/services/agent-base/chunk/chunk-memories';
 import { getLanguageTranslation } from 'src/services/localization/selection';
 import { createAgentMcpKernel } from 'src/services/agent-mcp/kernel';
 import { agentMcpTranslationTools } from 'src/services/agent-mcp/tools/translation';

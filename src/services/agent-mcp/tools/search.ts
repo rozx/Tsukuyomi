@@ -1,4 +1,4 @@
-import { normalizeTextList } from 'src/services/agent-base/book-info';
+import { normalizeTextList } from 'src/services/agent-base/library/book-info';
 import { withBuiltinGuidance } from './shared-descriptions';
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, Novel } from 'src/models/novel';
@@ -6,22 +6,22 @@ import type { AgentMcpWriteMode } from 'src/models/settings';
 import {
   checkChapterSearchAvailability,
   queryRelevantChapters,
-} from 'src/services/agent-base/chapter-search';
+} from 'src/services/agent-base/chapters/chapter-search';
 import {
   InvalidSearchPatternError,
   countKeywordOccurrences,
-} from 'src/services/agent-base/paragraph-scan';
+} from 'src/services/agent-base/chapters/paragraph-scan';
 import {
   resolveChapterScope,
   searchBookParagraphs,
   type ParagraphSearchOutcome,
   type ParagraphSearchTarget,
-} from 'src/services/agent-base/paragraph-search';
+} from 'src/services/agent-base/chapters/paragraph-search';
 import {
   applyTranslationReplacements,
   planTranslationReplacements,
   type ReplacementCursor,
-} from 'src/services/agent-base/translation-replace';
+} from 'src/services/agent-base/translation/translation-replace';
 import { titleOriginal } from 'src/services/localization/title-edit';
 import { buildExternalTranslationModelId } from 'src/utils/translation-model-label';
 import {
@@ -35,7 +35,7 @@ import {
   parseLimit,
   parseNonNegativeInt,
   readTrimmedString,
-} from 'src/services/agent-base/tool-args';
+} from 'src/services/agent-base/tooling/tool-args';
 
 const MAX_KEYWORDS = 20;
 const MAX_CHAPTERS_PER_KEYWORD = 20;
@@ -175,7 +175,7 @@ async function executeCountOccurrences(
   const searchIn = args.search_in === 'translation' ? 'translation' : 'original';
   const fuzzy = args.fuzzy === true;
 
-  // 统计本身与站内工具共用 agent-base/paragraph-scan；这个工具不区分大小写
+  // 统计本身与站内工具共用 agent-base/chapters/paragraph-scan；这个工具不区分大小写
   const tallies = await countKeywordOccurrences(chapters, targetLanguage, {
     keywords,
     searchIn,

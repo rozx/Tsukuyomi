@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import './setup';
-import { containsKeyword, replaceKeyword } from '../services/agent-base/translation-replace';
+import {
+  containsKeyword,
+  replaceKeyword,
+} from '../services/agent-base/translation/translation-replace';
 
 const WHOLE_WORD = { match: 'wholeWord', caseSensitive: false } as const;
 const containsWholeKeyword = (text: string, keyword: string): boolean =>

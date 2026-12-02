@@ -2,7 +2,7 @@ import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import type { MessageKey } from 'src/i18n/types';
 import type { AppLocale, ExecutionLanguages } from 'src/models/locale';
 import { LocalizedError, localizedErrorMessage } from 'src/utils/localized-error';
-import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
+import { describeTool, toolDefinition } from 'src/services/agent-base/tooling/tool-descriptions';
 import {
   TODO_STATUSES,
   afterAdvance,
@@ -16,12 +16,12 @@ import {
   type TodoBatchResult,
   type TodoFailure,
   type TodoScope,
-} from 'src/services/agent-base/todos';
+} from 'src/services/agent-base/tasks/todos';
 import type { TodoItem, TodoStatus } from 'src/services/todo-list-service';
 import type { ToolDefinition } from './types';
 
 /**
- * 待办工具。归属校验、内容与状态的规则、写入与自动推进都在基底（agent-base/todos）；
+ * 待办工具。归属校验、内容与状态的规则、写入与自动推进都在基底（agent-base/tasks/todos）；
  * 这里只解析参数、上报操作（供界面与撤销）并把结果写成工具 JSON 与说明。
  */
 

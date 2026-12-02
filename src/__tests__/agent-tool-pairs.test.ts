@@ -8,14 +8,14 @@ import {
   catalogParameter,
   parameterSource,
   TOOL_CATALOG,
-} from 'src/services/agent-base/tool-catalog';
-import type { ToolParameterRef } from 'src/services/agent-base/tool-catalog';
+} from 'src/services/agent-base/tooling/tool-catalog';
+import type { ToolParameterRef } from 'src/services/agent-base/tooling/tool-catalog';
 import messages from 'src/i18n';
 
 /**
  * 站内工具与外部 Agent（MCP）工具成对的清单，以及各自声明过的差异。
  *
- * 成对的工具，参数必须取自工具目录（agent-base/tool-catalog）；确实只有一边才有的参数列在
+ * 成对的工具，参数必须取自工具目录（agent-base/tooling/tool-catalog）；确实只有一边才有的参数列在
  * CHANNEL_ONLY 里。有人在某一边直接写了一个参数、或绕开目录改了类型与说明，这里就会失败：
  * 要么改成从目录取，要么在这里写明它是这一通道独有的。
  */

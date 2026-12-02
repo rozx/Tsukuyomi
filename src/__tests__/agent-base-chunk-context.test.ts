@@ -10,7 +10,7 @@ import {
   collectTranslatedBefore,
   findBookEntitiesInText,
   listChaptersBefore,
-} from 'src/services/agent-base/chunk-context';
+} from 'src/services/agent-base/chunk/chunk-context';
 import { BookService } from 'src/services/book-service';
 import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';

@@ -1,13 +1,13 @@
 import { ref } from 'vue';
 import type { Ref } from 'vue';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
-import { moveBookChapters } from 'src/services/agent-base/chapters';
+import { moveBookChapters } from 'src/services/agent-base/chapters/chapters';
 import { getChapterDisplayTitle } from 'src/utils';
 import type { Chapter, Novel } from 'src/models/novel';
 import { useSettingsStore } from 'src/stores/settings';
 import { translateText } from 'src/i18n/translate';
 import type { MessageKey } from 'src/i18n/types';
-import type { MoveChaptersFailureCode } from 'src/services/agent-base/move-chapters';
+import type { MoveChaptersFailureCode } from 'src/services/agent-base/chapters/move-chapters';
 
 /** 基底没有完成移动时的说明 */
 export function moveIssueKey(code: MoveChaptersFailureCode): MessageKey {

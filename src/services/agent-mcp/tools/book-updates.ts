@@ -3,14 +3,14 @@ import {
   applyBookUpdates,
   checkBookUpdates,
   type BookUpdateFailure,
-} from 'src/services/agent-base/book-updates';
+} from 'src/services/agent-base/library/book-updates';
 import { agentMcpError, type AgentMcpToolError, type AgentMcpToolSpec } from '../types';
 import { formatBookProgress, LATEST_CHAPTER_COUNT } from './chapter-progress';
 import { BOOK_ID_PROPERTY, describeChapters, resolveBookFromArgs } from './helpers';
 
 /**
  * check_book_updates / apply_book_updates：到来源站点检查与导入更新都在基底
- *（agent-base/book-updates），这里只解析参数、把结果与失败原因写成响应。
+ *（agent-base/library/book-updates），这里只解析参数、把结果与失败原因写成响应。
  */
 
 const MISSING_SOURCE_HINT =

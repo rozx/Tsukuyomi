@@ -1,15 +1,15 @@
-import { findChapterInBook, getLibraryBook } from 'src/services/agent-base/book-access';
+import { findChapterInBook, getLibraryBook } from 'src/services/agent-base/library/book-access';
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, CharacterSetting, Novel, Terminology } from 'src/models/novel';
-import { describeCharacter, describeTerm } from 'src/services/agent-base/entities';
-import { catalogParameter, catalogParameters } from 'src/services/agent-base/tool-catalog';
+import { describeCharacter, describeTerm } from 'src/services/agent-base/worldbuilding/entities';
+import { catalogParameter, catalogParameters } from 'src/services/agent-base/tooling/tool-catalog';
 import type {
   ToolFieldsOptions,
   ToolOperation,
   ToolParameterOptions,
   ToolParameterRef,
   ToolParameterSchema,
-} from 'src/services/agent-base/tool-catalog';
+} from 'src/services/agent-base/tooling/tool-catalog';
 import { titleOriginal } from 'src/services/localization/title-edit';
 import { agentMcpError, type AgentMcpExecutionContext, type AgentMcpToolError } from '../types';
 
@@ -70,7 +70,7 @@ export function resolveBookAndChapterFromArgs(
 }
 
 /**
- * 取用工具目录（agent-base/tool-catalog）里的参数：类型、取值与说明和站内工具是同一份定义，
+ * 取用工具目录（agent-base/tooling/tool-catalog）里的参数：类型、取值与说明和站内工具是同一份定义，
  * 说明里的工具名与参数写法换成外部的。只对外部成立的补充用 note 接在后面。
  */
 export function sharedParameter(
@@ -94,7 +94,7 @@ export const BOOK_ID_PROPERTY = sharedParameter('shared.book_id');
 /** 各搜索工具共用的 fuzzy 参数 */
 export const FUZZY_PROPERTY = sharedParameter('shared.fuzzy');
 
-/** 术语的外部输出格式；目标语言的译名由基底（agent-base/entities）选取 */
+/** 术语的外部输出格式；目标语言的译名由基底（agent-base/worldbuilding/entities）选取 */
 export function formatTermSummary(term: Terminology, language: AppLocale) {
   const view = describeTerm(term, language);
   return {
@@ -105,7 +105,7 @@ export function formatTermSummary(term: Terminology, language: AppLocale) {
   };
 }
 
-/** 角色的外部输出格式；目标语言的译名与别名由基底（agent-base/entities）选取 */
+/** 角色的外部输出格式；目标语言的译名与别名由基底（agent-base/worldbuilding/entities）选取 */
 export function formatCharacterSummary(char: CharacterSetting, language: AppLocale) {
   const view = describeCharacter(char, language);
   return {

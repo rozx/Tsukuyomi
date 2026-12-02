@@ -18,7 +18,7 @@ import Menu from 'primevue/menu';
 import type { MenuItem } from 'primevue/menuitem';
 import type { Chapter, Novel, Paragraph } from 'src/models/novel';
 import { getChapterDisplayTitle } from 'src/utils';
-import { countChapterProgress } from 'src/services/agent-base/chapter-progress';
+import { countChapterProgress } from 'src/services/agent-base/chapters/chapter-progress';
 
 const { t, locale } = useI18n();
 

@@ -4,13 +4,13 @@ import {
   readAppContext,
   type AppPage,
   type ParagraphInView,
-} from 'src/services/agent-base/app-context';
+} from 'src/services/agent-base/app/app-context';
 import {
   appPagePath,
   openBookView,
   resolveNavigationTarget,
-} from 'src/services/agent-base/navigation';
-import { readTrimmedString } from 'src/services/agent-base/tool-args';
+} from 'src/services/agent-base/app/navigation';
+import { readTrimmedString } from 'src/services/agent-base/tooling/tool-args';
 import { buildAgentQuickStartGuide } from '../agent-quick-start';
 import { getWorkflowGuide, WORKFLOW_GUIDE_NAMES } from '../prompts';
 import { agentMcpError, type AgentMcpToolSpec } from '../types';
@@ -19,7 +19,7 @@ import { BOOK_ID_PROPERTY, resolveBookFromArgs, sharedParameter } from './helper
 /** 页面上划选的文字最多带回的长度 */
 const MAX_SELECTED_TEXT_LENGTH = 2000;
 
-/** 用户所在页面的外部输出格式；页面的识别在基底（agent-base/app-context） */
+/** 用户所在页面的外部输出格式；页面的识别在基底（agent-base/app/app-context） */
 function formatPage(page: AppPage) {
   const base = { kind: page.kind, path: page.path };
   switch (page.kind) {
@@ -61,7 +61,7 @@ export const agentMcpContextTools: AgentMcpToolSpec[] = [
       properties: {},
     },
     execute: async (_args, ctx) => {
-      // 快照由基底读取（agent-base/app-context），这里只换成外部的字段名并补上通道信息
+      // 快照由基底读取（agent-base/app/app-context），这里只换成外部的字段名并补上通道信息
       const snapshot = await readAppContext({
         path: ctx.getCurrentPath?.() ?? null,
         maxSelectedTextLength: MAX_SELECTED_TEXT_LENGTH,
@@ -160,7 +160,7 @@ export const agentMcpContextTools: AgentMcpToolSpec[] = [
         );
       }
 
-      // 目标的确认与界面状态的修改在基底（agent-base/navigation）；段落只在定位到段落时才用
+      // 目标的确认与界面状态的修改在基底（agent-base/app/navigation）；段落只在定位到段落时才用
       const destination = {
         ...(chapterId ? { chapterId } : {}),
         ...(target === 'paragraph' ? { paragraphId } : {}),

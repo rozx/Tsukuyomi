@@ -12,7 +12,7 @@ import {
   getLastScoreBreakdowns,
   buildChapterSemanticQuery,
   clearLastScoreBreakdowns,
-} from 'src/services/agent-base/chunk-memories';
+} from 'src/services/agent-base/chunk/chunk-memories';
 import { useMemoryReferences } from '../composables/book-details/useMemoryReferences';
 import type { Novel, Terminology, CharacterSetting } from '../models/novel';
 

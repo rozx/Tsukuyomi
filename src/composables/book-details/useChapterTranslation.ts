@@ -13,12 +13,15 @@ import type {
 } from 'src/stores/chapter-tasks';
 import { TranslationService, PolishService, ProofreadingService } from 'src/services/ai';
 import { createAIProcessingStoreAdapter } from 'src/services/ai/tasks/utils/task-types';
-import { findChapterInBook, refreshBookWithChapter } from 'src/services/agent-base/book-access';
-import { updateChapterTitle } from 'src/services/agent-base/book-info';
+import {
+  findChapterInBook,
+  refreshBookWithChapter,
+} from 'src/services/agent-base/library/book-access';
+import { updateChapterTitle } from 'src/services/agent-base/library/book-info';
 import {
   countChapterProgress,
   isTranslatedForLanguage,
-} from 'src/services/agent-base/chapter-progress';
+} from 'src/services/agent-base/chapters/chapter-progress';
 import type { Chapter, Novel, Paragraph, ScoreBreakdown } from 'src/models/novel';
 import type { AIModel } from 'src/services/ai/types/ai-model';
 import type { ActionInfo } from 'src/services/ai/tools/types';
@@ -27,7 +30,7 @@ import { BookExecutionGuard } from 'src/services/book-execution-guard';
 import { useSettingsStore } from 'src/stores/settings';
 import { translateText } from 'src/i18n/translate';
 import { captureExecutionLanguages } from 'src/services/ai/tasks/utils/execution-languages';
-import { saveTaskParagraphResults } from 'src/services/agent-base/task-results';
+import { saveTaskParagraphResults } from 'src/services/agent-base/tasks/task-results';
 import type { AppLocale, ExecutionLanguages } from 'src/models/locale';
 import type { MessageKey } from 'src/i18n/types';
 import { localizedErrorMessage } from 'src/utils/localized-error';

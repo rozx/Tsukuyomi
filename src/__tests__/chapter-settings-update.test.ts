@@ -10,7 +10,7 @@ import {
   hasChapterInstructionPayload,
 } from 'src/composables/book-details/chapter-settings-update';
 import type { Novel } from 'src/models/novel';
-import { DEFAULT_TASK_CHUNK_SIZE } from 'src/services/agent-base/chunk-formatter';
+import { DEFAULT_TASK_CHUNK_SIZE } from 'src/services/agent-base/chunk/chunk-formatter';
 
 describe('bookToFormState / formStateToPayload（表单状态映射）', () => {
   it('book 为 null 时回退默认状态', () => {

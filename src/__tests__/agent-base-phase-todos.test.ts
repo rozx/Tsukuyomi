@@ -5,7 +5,7 @@ import {
   createPhaseTodos,
   listPhaseTodos,
   resumePhaseTodos,
-} from 'src/services/agent-base/todos';
+} from 'src/services/agent-base/tasks/todos';
 import { TodoListService } from 'src/services/todo-list-service';
 
 /**

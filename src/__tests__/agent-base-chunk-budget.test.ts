@@ -6,7 +6,7 @@ import {
   resolveDescriptionLimit,
   resolveEntityDescriptionLimit,
   type ChunkContextTightening,
-} from 'src/services/agent-base/chunk-budget';
+} from 'src/services/agent-base/chunk/chunk-budget';
 
 /**
  * 翻译块按整个响应的字节预算收口：先放上下文、剩下的装段落，放不下时先裁段落，

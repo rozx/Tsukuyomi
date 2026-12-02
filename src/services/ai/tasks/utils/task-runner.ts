@@ -1,5 +1,5 @@
 import type { TodoParagraphInput } from 'src/services/todo-list-service';
-import { loadStoredTranslations } from 'src/services/agent-base/task-progress';
+import { loadStoredTranslations } from 'src/services/agent-base/tasks/task-progress';
 import type { ExecutionLanguages } from 'src/models/locale';
 import { detectRepeatingCharacters } from 'src/services/ai/degradation-detector';
 import { ToolRegistry } from 'src/services/ai/tools/tool-registry';

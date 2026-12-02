@@ -7,7 +7,7 @@ import {
   getUiLocale,
   readAppContext,
   readOpenContext,
-} from 'src/services/agent-base/app-context';
+} from 'src/services/agent-base/app/app-context';
 import { useBooksStore } from 'src/stores/books';
 import { useContextStore } from 'src/stores/context';
 import { useSettingsStore } from 'src/stores/settings';

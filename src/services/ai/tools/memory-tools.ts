@@ -1,4 +1,4 @@
-import { parseLimit, parseNonNegativeInt } from 'src/services/agent-base/tool-args';
+import { parseLimit, parseNonNegativeInt } from 'src/services/agent-base/tooling/tool-args';
 import { toolErrorJson, caughtToolErrorJson, checkedToolBookContext } from './tool-feedback';
 import {
   deleteMemory,
@@ -7,15 +7,15 @@ import {
   saveMemory,
   searchMemories,
   type MemorySaveResult,
-} from 'src/services/agent-base/memories';
-import { catalogTool } from 'src/services/agent-base/tool-catalog';
-import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
+} from 'src/services/agent-base/worldbuilding/memories';
+import { catalogTool } from 'src/services/agent-base/tooling/tool-catalog';
+import { describeTool, toolDefinition } from 'src/services/agent-base/tooling/tool-descriptions';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import type { AppLocale } from 'src/models/locale';
 import { parseToolArgs, type ToolDefinition, type ToolContext } from './types';
 
 /**
- * 记忆工具。排序分页、检索、校验与写入都在基底（agent-base/memories），与外部 Agent 的
+ * 记忆工具。排序分页、检索、校验与写入都在基底（agent-base/worldbuilding/memories），与外部 Agent 的
  * list_memories / search_memories / upsert_memory / delete_memories 共用；这里只解析参数、
  * 保留站内的默认值（每页 20 条、按最后访问时间排序、搜索套用相关度阈值且必须给查询）、
  * 上报操作并把结果写成工具 JSON。

@@ -1,13 +1,13 @@
 import './setup';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
-import { importEntities, writeEntity } from 'src/services/agent-base/entities';
+import { importEntities, writeEntity } from 'src/services/agent-base/worldbuilding/entities';
 import {
   restoreDeletedEntity,
   restoreEntitySnapshots,
   revertEntityImport,
   revertEntityUpdate,
-} from 'src/services/agent-base/entity-restore';
+} from 'src/services/agent-base/worldbuilding/entity-restore';
 import { BookService } from 'src/services/book-service';
 import { CharacterSettingService } from 'src/services/character-setting-service';
 import { TerminologyService } from 'src/services/terminology-service';

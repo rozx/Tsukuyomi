@@ -5,7 +5,7 @@ import { agentText } from 'src/i18n/translate';
  */
 
 import type { TodoItem } from 'src/services/todo-list-service';
-import { listTodos } from 'src/services/agent-base/todos';
+import { listTodos } from 'src/services/agent-base/tasks/todos';
 
 /**
  * 获取待办事项的系统提示词片段

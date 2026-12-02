@@ -1,7 +1,7 @@
 import {
   describeImportTool,
   finalizeToolDefinition,
-} from 'src/services/agent-base/tool-descriptions';
+} from 'src/services/agent-base/tooling/tool-descriptions';
 import { importStructureTools } from './import-structure-tools';
 
 import { importPatternSchema, importSourceFilterSchema } from './import-pattern-schema';

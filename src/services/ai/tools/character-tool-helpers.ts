@@ -1,13 +1,13 @@
 import type { AppLocale } from 'src/models/locale';
 import type { CharacterSetting } from 'src/models/novel';
-import { describeCharacter } from 'src/services/agent-base/entities';
+import { describeCharacter } from 'src/services/agent-base/worldbuilding/entities';
 import { LocalizedError } from 'src/utils/localized-error';
 import type { ToolContext } from './types';
 
 /**
  * 将 `CharacterSetting` 序列化为工具返回给 AI 的扁平 JSON 结构。
  * 所有 character* 工具的响应都使用这同一套字段命名（snake_case）；
- * 目标语言的译名与别名由基底（agent-base/entities）选取。
+ * 目标语言的译名与别名由基底（agent-base/worldbuilding/entities）选取。
  */
 export function serializeCharacterForTool(char: CharacterSetting, language: AppLocale = 'zh-CN') {
   const view = describeCharacter(char, language);

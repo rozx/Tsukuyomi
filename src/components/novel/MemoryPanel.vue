@@ -20,8 +20,12 @@ import AppMessage from 'src/components/common/AppMessage.vue';
 import type { Novel } from 'src/models/novel';
 import type { Memory } from 'src/models/memory';
 import { MemoryService } from 'src/services/memory-service';
-import { deleteMemory, importMemories, saveMemory } from 'src/services/agent-base/memories';
-import type { MemorySaveResult } from 'src/services/agent-base/memories';
+import {
+  deleteMemory,
+  importMemories,
+  saveMemory,
+} from 'src/services/agent-base/worldbuilding/memories';
+import type { MemorySaveResult } from 'src/services/agent-base/worldbuilding/memories';
 import { memoryIssueMessageKey } from 'src/composables/book-details/manual-entity-edits';
 import { LocalizedError } from 'src/utils/localized-error';
 import { SettingsService } from 'src/services/settings-service';

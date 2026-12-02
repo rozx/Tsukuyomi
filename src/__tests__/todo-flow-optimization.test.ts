@@ -2,7 +2,7 @@ import './setup';
 import { describe, test, expect, beforeEach } from 'bun:test';
 import { TodoWorkflow } from 'src/services/ai/tasks/utils/todo-workflow';
 import { TodoListService } from 'src/services/todo-list-service';
-import { markTodosWorking } from 'src/services/agent-base/todos';
+import { markTodosWorking } from 'src/services/agent-base/tasks/todos';
 import {
   describeTaskFlow,
   getValidTransitionsForTaskType,

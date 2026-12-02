@@ -6,7 +6,7 @@ import {
   findTranslationReviewBlocker,
   loadStoredTranslations,
   loadSubmissionParagraphs,
-} from 'src/services/agent-base/task-progress';
+} from 'src/services/agent-base/tasks/task-progress';
 import { BookService } from 'src/services/book-service';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 

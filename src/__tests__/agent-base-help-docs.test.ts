@@ -1,6 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HelpContent, HelpDocument } from 'src/models/help';
-import { listHelpDocs, readHelpDoc, resolveHelpDocTarget } from 'src/services/agent-base/help-docs';
+import {
+  listHelpDocs,
+  readHelpDoc,
+  resolveHelpDocTarget,
+} from 'src/services/agent-base/app/help-docs';
 import { HelpService } from 'src/services/help-service';
 import { LocalizedError } from 'src/utils/localized-error';
 

@@ -4,7 +4,7 @@ import {
   MAX_REVIEW_HINTS,
   reviewChapterSubmission,
   reviewSubmittedTranslations,
-} from 'src/services/agent-base/translation-checks';
+} from 'src/services/agent-base/translation/translation-checks';
 import * as textMatcher from 'src/utils/text-matcher';
 
 function term(name: string, translation: string): Terminology {

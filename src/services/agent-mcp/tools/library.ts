@@ -1,14 +1,14 @@
-import { moveBookChapters } from 'src/services/agent-base/chapters';
-import { readMoveChaptersRequest } from 'src/services/agent-base/move-chapters';
-import type { MoveChaptersFailureCode } from 'src/services/agent-base/move-chapters';
+import { moveBookChapters } from 'src/services/agent-base/chapters/chapters';
+import { readMoveChaptersRequest } from 'src/services/agent-base/chapters/move-chapters';
+import type { MoveChaptersFailureCode } from 'src/services/agent-base/chapters/move-chapters';
 import {
   countChaptersInVolumes,
   formatTitle,
   planBookInfoUpdate,
   saveBookInfo,
   type BookInfoField,
-} from 'src/services/agent-base/book-info';
-import type { ChapterProgressMap } from 'src/services/agent-base/chapter-progress';
+} from 'src/services/agent-base/library/book-info';
+import type { ChapterProgressMap } from 'src/services/agent-base/chapters/chapter-progress';
 import {
   addChaptersToBook,
   createBookWithChapters,
@@ -17,7 +17,7 @@ import {
   listLibraryBooks,
   listRecentBooksWithProgress,
   type ChapterDraft,
-} from 'src/services/agent-base/library';
+} from 'src/services/agent-base/library/library';
 import { withBuiltinGuidance } from './shared-descriptions';
 import type { AppLocale } from 'src/models/locale';
 import { isAppLocale } from 'src/models/locale';
@@ -34,7 +34,7 @@ import {
   parseLimit,
   parseNonNegativeInt,
   readTrimmedString,
-} from 'src/services/agent-base/tool-args';
+} from 'src/services/agent-base/tooling/tool-args';
 import { importBookFromUrlTool } from './url-import';
 import {
   formatBookProgress,
@@ -497,7 +497,7 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
     execute: async (args, ctx) => {
       const bookRes = resolveBookFromArgs(args, ctx);
       if (!bookRes.ok) return bookRes.error;
-      // 字段的规范化与写入在基底（agent-base/book-info），与站内的 update_book_info 共用
+      // 字段的规范化与写入在基底（agent-base/library/book-info），与站内的 update_book_info 共用
       const plan = planBookInfoUpdate({
         author: args.author,
         description: args.description,

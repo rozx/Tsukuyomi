@@ -7,7 +7,7 @@ import {
   findChapterRelatedMemories,
   findParagraphRelatedMemories,
   paragraphMemoryKeywords,
-} from 'src/services/agent-base/related-memories';
+} from 'src/services/agent-base/worldbuilding/related-memories';
 import { MemoryService } from 'src/services/memory-service';
 
 /**

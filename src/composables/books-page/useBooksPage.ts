@@ -13,8 +13,11 @@ import {
   createSaveNewBookHandler,
   saveBookFormChanges,
 } from 'src/composables/shared/useBookImportActions';
-import { setBookStarred } from 'src/services/agent-base/book-info';
-import { deleteBook as deleteLibraryBook, restoreDeletedBook } from 'src/services/agent-base/library';
+import { setBookStarred } from 'src/services/agent-base/library/book-info';
+import {
+  deleteBook as deleteLibraryBook,
+  restoreDeletedBook,
+} from 'src/services/agent-base/library/library';
 import { useBookUpdateCheck } from 'src/composables/books-page/useBookUpdateCheck';
 import { CoverService } from 'src/services/cover-service';
 import { MemoryService } from 'src/services/memory-service';

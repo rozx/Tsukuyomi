@@ -1,47 +1,47 @@
-import { updateChapterTitle } from 'src/services/agent-base/book-info';
-import { countChapterProgress } from 'src/services/agent-base/chapter-progress';
-import { selectChapterParagraphs } from 'src/services/agent-base/chapters';
+import { updateChapterTitle } from 'src/services/agent-base/library/book-info';
+import { countChapterProgress } from 'src/services/agent-base/chapters/chapter-progress';
+import { selectChapterParagraphs } from 'src/services/agent-base/chapters/chapters';
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, CharacterSetting, Novel, Paragraph, Terminology } from 'src/models/novel';
 import type { AgentMcpWriteMode } from 'src/models/settings';
 import {
   resolveRuntimeTaskChunkSize,
   resolveTaskChunkSize,
-} from 'src/services/agent-base/chunk-formatter';
+} from 'src/services/agent-base/chunk/chunk-formatter';
 import {
   collectChunkCandidates,
   describeChunkContinuation,
   takeChunkWithinLimits,
   type ChunkMode,
-} from 'src/services/agent-base/chunk-selection';
+} from 'src/services/agent-base/chunk/chunk-selection';
 import {
   clipDescription,
   fitChunkToByteBudget,
   resolveEntityDescriptionLimit,
   type ChunkContextSize,
   type ChunkContextTightening,
-} from 'src/services/agent-base/chunk-budget';
-import { resolveSpecialInstructionsForTask } from 'src/services/agent-base/special-instructions';
+} from 'src/services/agent-base/chunk/chunk-budget';
+import { resolveSpecialInstructionsForTask } from 'src/services/agent-base/worldbuilding/special-instructions';
 import type {
   SubmissionFailure,
   SubmissionValidationResult,
-} from 'src/services/agent-base/translation-submission';
+} from 'src/services/agent-base/translation/translation-submission';
 import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';
 import { titleOriginal } from 'src/services/localization/title-edit';
 import {
   collectChunkReferences,
   type ChapterOpening,
   type ChunkReferences,
-} from 'src/services/agent-base/chunk-briefing';
+} from 'src/services/agent-base/chunk/chunk-briefing';
 import {
   collectChunkEntities,
   type ChapterTitleRef,
   type ChunkEntities,
   type ContinuityParagraph,
   type PreviousChapterTail,
-} from 'src/services/agent-base/chunk-context';
-import type { RepeatedPassage } from 'src/services/agent-base/repeated-passages';
-import type { TranslationStyleHints } from 'src/services/agent-base/translation-style';
+} from 'src/services/agent-base/chunk/chunk-context';
+import type { RepeatedPassage } from 'src/services/agent-base/chunk/repeated-passages';
+import type { TranslationStyleHints } from 'src/services/agent-base/chunk/translation-style';
 import { buildExternalTranslationModelId } from 'src/utils/translation-model-label';
 import {
   agentMcpError,
@@ -61,9 +61,9 @@ import {
   parseLimit,
   parseNonNegativeInt,
   readTrimmedString,
-} from 'src/services/agent-base/tool-args';
-import { loadChapterParagraphs } from 'src/services/agent-base/book-access';
-import { submitChapterTranslations } from 'src/services/agent-base/translation-write';
+} from 'src/services/agent-base/tooling/tool-args';
+import { loadChapterParagraphs } from 'src/services/agent-base/library/book-access';
+import { submitChapterTranslations } from 'src/services/agent-base/translation/translation-write';
 
 /**
  * 一块默认最多多少段。字符预算（书籍的分块大小）是按站内翻译定的，短段落多的章节一块能有
@@ -86,7 +86,7 @@ const DEFAULT_CHUNK_CHARACTER_LIMIT = 4000;
  * 存成文件，Agent 要多一轮读取；中日文每字 3 字节，正文之外还有角色、术语、记忆和上一章末尾，
  * 只按段数或原文字数都控制不住。先放上下文，剩下的空间再装段落：第一块自然少几段，
  * compact 的续块与短段落多的章节能多装。怎么按这个预算裁短段落、收紧上下文在基底
- * （agent-base/chunk-budget）：并入章末零头时可超出 5%（默认 9450 字节），只剩几段零头时
+ * （agent-base/chunk/chunk-budget）：并入章末零头时可超出 5%（默认 9450 字节），只剩几段零头时
  * 放宽到 12%（默认 10080 字节），都仍低于 10 KiB。
  */
 const DEFAULT_RESPONSE_BYTE_BUDGET = 9000;
@@ -606,7 +606,7 @@ async function buildTranslationChunk(args: Record<string, unknown>, ctx: AgentMc
     entitiesOf: memoizeChunkEntities(book, [references.chunkText, references.entities]),
   };
 
-  // 再按整个响应的字节预算收口：裁短段落、收紧上下文的做法在基底（agent-base/chunk-budget），
+  // 再按整个响应的字节预算收口：裁短段落、收紧上下文的做法在基底（agent-base/chunk/chunk-budget），
   // 这里只给预算的数字、组装响应并量出 JSON 的字节数
   return fitChunkToByteBudget({
     quota,
@@ -694,7 +694,7 @@ async function executeSubmitTranslations(
     typeof args.model_label === 'string' ? args.model_label : undefined,
   );
 
-  // 校验、写入、写入后的机械校验与标题的先后都在基底（agent-base/translation-write）。
+  // 校验、写入、写入后的机械校验与标题的先后都在基底（agent-base/translation/translation-write）。
   // 这个工具只用两边共有的校验（条目写法、段落 ID、批内重复）加原文前缀；
   // 丢引号、长度这些站内才拦截或提醒的规则不打开，机械校验只作为警告返回
   const submission = await submitChapterTranslations(
@@ -920,7 +920,7 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
 
       const includeHistory = args.include_history === true;
       const allParagraphs = await loadChapterParagraphs(chapter);
-      // 哪些段落符合条件、取哪一页、下一次从哪里读在基底（agent-base/chapters）
+      // 哪些段落符合条件、取哪一页、下一次从哪里读在基底（agent-base/chapters/chapters）
       const selection = selectChapterParagraphs(allParagraphs, targetLanguage, {
         startIndex: parseNonNegativeInt(args.start_index, 0),
         limit: parseLimit(args.limit, 50, 200),
@@ -998,7 +998,7 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
         typeof args.model_label === 'string' ? args.model_label : undefined,
       );
 
-      // 标题的写入在基底（agent-base/book-info），与站内的 update_chapter_title 共用
+      // 标题的写入在基底（agent-base/library/book-info），与站内的 update_chapter_title 共用
       const { current } = await updateChapterTitle(
         book.id,
         chapter,

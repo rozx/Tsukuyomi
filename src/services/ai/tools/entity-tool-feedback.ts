@@ -1,8 +1,8 @@
-import type { EntityKind, EntityWriteIssue } from 'src/services/agent-base/entities';
+import type { EntityKind, EntityWriteIssue } from 'src/services/agent-base/worldbuilding/entities';
 import { LocalizedError } from 'src/utils/localized-error';
 
 /**
- * 把基底（agent-base/entities）校验 / 查找没通过的原因写成站内工具的错误：
+ * 把基底（agent-base/worldbuilding/entities）校验 / 查找没通过的原因写成站内工具的错误：
  * 错误码与说明沿用各工具原有的写法，由工具调用方统一包装成错误 JSON。
  */
 export function entityIssueError(

@@ -5,7 +5,7 @@ import {
   findChapterInBook,
   loadChapterWithContent,
   refreshBookWithChapter,
-} from 'src/services/agent-base/book-access';
+} from 'src/services/agent-base/library/book-access';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { useBooksStore } from 'src/stores/books';
 

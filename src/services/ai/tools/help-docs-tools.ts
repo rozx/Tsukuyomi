@@ -1,11 +1,15 @@
 import { validToolQuery, toolErrorJson, caughtToolErrorJson } from './tool-feedback';
-import { catalogTool } from 'src/services/agent-base/tool-catalog';
-import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
+import { catalogTool } from 'src/services/agent-base/tooling/tool-catalog';
+import { describeTool, toolDefinition } from 'src/services/agent-base/tooling/tool-descriptions';
 import type { ToolDefinition, ToolContext } from './types';
 import type { AppLocale } from 'src/models/locale';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
-import { listHelpDocs, readHelpDoc, resolveHelpDocTarget } from 'src/services/agent-base/help-docs';
-import { searchHelpDocs } from 'src/services/agent-base/help-search';
+import {
+  listHelpDocs,
+  readHelpDoc,
+  resolveHelpDocTarget,
+} from 'src/services/agent-base/app/help-docs';
+import { searchHelpDocs } from 'src/services/agent-base/app/help-search';
 
 function helpHandler(
   handler: (
@@ -33,7 +37,7 @@ export const helpDocsTools: ToolDefinition[] = [
       // 只有空白的查询没有可搜的词，共用搜索会把它当作「不过滤」而返回全部文档
       if (!validToolQuery(query, 'HelpDocs') || !query.trim())
         return toolErrorJson('HELP_QUERY_REQUIRED', 'helpFeedback.queryRequired');
-      // 搜索与外部 Agent 的工具共用 agent-base/help-search；站内保留按标题找更新日志的能力
+      // 搜索与外部 Agent 的工具共用 agent-base/app/help-search；站内保留按标题找更新日志的能力
       const hits = await searchHelpDocs(locale, query, {
         fuzzy: args.fuzzy === true,
         includeReleaseNotes: true,
@@ -115,7 +119,7 @@ export const helpDocsTools: ToolDefinition[] = [
     handler: helpHandler(async ({ doc_id, section_id }, { onAction }, locale) => {
       if (typeof doc_id !== 'string' || !doc_id)
         return toolErrorJson('HELP_DOC_ID_REQUIRED', 'helpFeedback.docIdRequired');
-      // 文档与节的确认在基底（agent-base/help-docs）；界面怎么打开由导航动作决定
+      // 文档与节的确认在基底（agent-base/app/help-docs）；界面怎么打开由导航动作决定
       const target = await resolveHelpDocTarget(
         doc_id,
         typeof section_id === 'string' && section_id ? section_id : undefined,

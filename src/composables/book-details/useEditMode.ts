@@ -2,7 +2,7 @@ import { ref, computed, watch, type Ref } from 'vue';
 import { useSettingsStore } from 'src/stores/settings';
 import { translateText } from 'src/i18n/translate';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
-import { replaceChapterOriginalText } from 'src/services/agent-base/chapters';
+import { replaceChapterOriginalText } from 'src/services/agent-base/chapters/chapters';
 import type { Chapter, Novel, Paragraph } from 'src/models/novel';
 
 export type EditMode = 'original' | 'translation' | 'preview';

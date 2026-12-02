@@ -4,7 +4,7 @@ import { terminologyTools } from 'src/services/ai/tools/terminology-tools';
 import { characterTools } from 'src/services/ai/tools/character-tools';
 import { bookTools } from 'src/services/ai/tools/book-tools';
 import { paragraphTools } from 'src/services/ai/tools/paragraph-tools';
-import * as MemoriesModule from 'src/services/agent-base/memories';
+import * as MemoriesModule from 'src/services/agent-base/worldbuilding/memories';
 import { MemoryService } from 'src/services/memory-service';
 // 使用 spyOn 替代 mock.module，避免全局污染 BookService 模块缓存
 import { BookService } from 'src/services/book-service';

@@ -1,7 +1,7 @@
 import { agentText, translateText } from 'src/i18n/translate';
 import type { AppLocale } from 'src/models/locale';
-import type { ChapterOpening } from 'src/services/agent-base/chunk-briefing';
-import { REPEAT_LOOKBACK_CHAPTERS } from 'src/services/agent-base/repeated-passages';
+import type { ChapterOpening } from 'src/services/agent-base/chunk/chunk-briefing';
+import { REPEAT_LOOKBACK_CHAPTERS } from 'src/services/agent-base/chunk/repeated-passages';
 
 /**
  * 指南基底 · 翻译参考各项「是什么、怎么用」的说明，只写一份：站内翻译把它当作提示词里各小节的标题，

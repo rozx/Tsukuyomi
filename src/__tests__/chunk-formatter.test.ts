@@ -7,7 +7,7 @@ import {
   resolveRuntimeTaskChunkSize,
   buildChunks,
   buildFormattedChunks,
-} from 'src/services/agent-base/chunk-formatter';
+} from 'src/services/agent-base/chunk/chunk-formatter';
 import type { Paragraph } from 'src/models/novel';
 
 describe('chunk-formatter', () => {

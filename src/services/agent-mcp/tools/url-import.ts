@@ -1,14 +1,17 @@
 import type { AppLocale } from 'src/models/locale';
 import { isAppLocale } from 'src/models/locale';
-import { countChaptersInVolumes } from 'src/services/agent-base/book-info';
-import { readTrimmedString } from 'src/services/agent-base/tool-args';
-import { importBookFromUrl, type FailedChapterFetch } from 'src/services/agent-base/url-import';
+import { countChaptersInVolumes } from 'src/services/agent-base/library/book-info';
+import { readTrimmedString } from 'src/services/agent-base/tooling/tool-args';
+import {
+  importBookFromUrl,
+  type FailedChapterFetch,
+} from 'src/services/agent-base/library/url-import';
 import { agentMcpError, type AgentMcpToolSpec } from '../types';
 import { describeChapters, sharedParameter } from './helpers';
 
 /**
  * import_book_from_url：抓目录、建书或并入已有的书、分批抓正文都在基底
- *（agent-base/url-import），这里只解析参数、把结果与失败原因写成响应。
+ *（agent-base/library/url-import），这里只解析参数、把结果与失败原因写成响应。
  */
 
 const DEFAULT_IMPORT_MAX_CHAPTERS = 20;

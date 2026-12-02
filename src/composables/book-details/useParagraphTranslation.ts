@@ -9,7 +9,7 @@ import {
   selectTranslationVersion,
   updateTranslationVersion,
   type TranslationVersionFailure,
-} from 'src/services/agent-base/translation-versions';
+} from 'src/services/agent-base/translation/translation-versions';
 import type { Chapter, Novel, Paragraph, Volume } from 'src/models/novel';
 
 export function useParagraphTranslation(

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { ALL_AGENT_MCP_TOOLS } from 'src/services/agent-mcp';
 import { SHARED_TOOL_GUIDANCE } from 'src/services/agent-mcp/tools/shared-descriptions';
-import { describeTool } from 'src/services/agent-base/tool-descriptions';
+import { describeTool } from 'src/services/agent-base/tooling/tool-descriptions';
 import messages from 'src/i18n';
 
 const externalTool = (name: string) => ALL_AGENT_MCP_TOOLS.find((tool) => tool.name === name)!;

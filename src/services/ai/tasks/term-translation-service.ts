@@ -31,7 +31,7 @@ import {
   buildTermTranslationUserPrompt,
   buildTermTranslationRetryPrompt,
 } from './prompts';
-import { findBookEntitiesInText } from 'src/services/agent-base/chunk-context';
+import { findBookEntitiesInText } from 'src/services/agent-base/chunk/chunk-context';
 import { getErrorMessage } from 'src/utils/error-message';
 import type { CharacterSetting, Terminology } from 'src/models/novel';
 

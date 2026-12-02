@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { fuzzyMatchIndexes, matchByKeywords } from 'src/services/agent-base/keyword-match';
+import { fuzzyMatchIndexes, matchByKeywords } from 'src/services/agent-base/tooling/keyword-match';
 
 interface Entry {
   id: string;

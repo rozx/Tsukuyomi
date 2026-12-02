@@ -4,7 +4,7 @@ import {
   checkChapterSearchAvailability,
   queryRelevantChapters,
   resolveChapterSearchLimit,
-} from 'src/services/agent-base/chapter-search';
+} from 'src/services/agent-base/chapters/chapter-search';
 import { ChapterEmbeddingService } from 'src/services/chapter-embedding-service';
 import { EmbeddingService } from 'src/services/embedding-service';
 import { useSettingsStore } from 'src/stores/settings';

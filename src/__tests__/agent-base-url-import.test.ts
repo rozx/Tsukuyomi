@@ -1,8 +1,8 @@
 import './setup';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Chapter, Novel } from 'src/models/novel';
-import { createBookWithChapters } from 'src/services/agent-base/library';
-import { importBookFromUrl } from 'src/services/agent-base/url-import';
+import { createBookWithChapters } from 'src/services/agent-base/library/library';
+import { importBookFromUrl } from 'src/services/agent-base/library/url-import';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { titleOriginal } from 'src/services/localization/title-edit';
 import { NovelScraperFactory, type NovelScraper } from 'src/services/scraper';

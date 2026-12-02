@@ -1,4 +1,4 @@
-import { describeImportTool } from 'src/services/agent-base/tool-descriptions';
+import { describeImportTool } from 'src/services/agent-base/tooling/tool-descriptions';
 export const importPatternSchema = {
   type: 'object',
   properties: {

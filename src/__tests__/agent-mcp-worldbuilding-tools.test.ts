@@ -53,7 +53,7 @@ describe('AgentMcp worldbuilding tools', () => {
   });
 
   it('新增术语、角色、记忆的工具说明取自站内工具的同一份说明', async () => {
-    const { describeTool } = await import('src/services/agent-base/tool-descriptions');
+    const { describeTool } = await import('src/services/agent-base/tooling/tool-descriptions');
     const tool = (name: string) => agentMcpWorldbuildingTools.find((entry) => entry.name === name)!;
     const itemProps = (name: string, key: string) =>
       (

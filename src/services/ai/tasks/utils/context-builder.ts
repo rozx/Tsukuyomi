@@ -2,21 +2,21 @@ import {
   findChapterInBook,
   getLibraryBook,
   loadChapterParagraphs,
-} from 'src/services/agent-base/book-access';
+} from 'src/services/agent-base/library/book-access';
 import {
   isOriginalTextValidatedForBook,
   readBookBrief,
-} from 'src/services/agent-base/task-execution';
-import { isAskUserSkippedForBook } from 'src/services/agent-base/user-questions';
-import { findFirstNonEmptyParagraphId } from 'src/services/agent-base/task-progress';
-import { resolveSpecialInstructionsForTask } from 'src/services/agent-base/special-instructions';
+} from 'src/services/agent-base/tasks/task-execution';
+import { isAskUserSkippedForBook } from 'src/services/agent-base/tasks/user-questions';
+import { findFirstNonEmptyParagraphId } from 'src/services/agent-base/tasks/task-progress';
+import { resolveSpecialInstructionsForTask } from 'src/services/agent-base/worldbuilding/special-instructions';
 import {
   buildChapterSemanticQuery,
   formatMemoryContext,
   publishLastScoreBreakdowns,
   selectRecentMemoriesWithinBudget,
   selectRelevantMemoriesForChunk,
-} from 'src/services/agent-base/chunk-memories';
+} from 'src/services/agent-base/chunk/chunk-memories';
 import type { AppLocale } from 'src/models/locale';
 import { agentText } from 'src/i18n/translate';
 import { getNameTranslation } from 'src/services/localization/selection';
@@ -38,12 +38,12 @@ import {
   collectChapterOpening,
   collectChunkBriefing,
   type ChunkBriefing,
-} from 'src/services/agent-base/chunk-briefing';
+} from 'src/services/agent-base/chunk/chunk-briefing';
 import {
   chunkReferenceNote,
   type ChunkReferenceId,
 } from 'src/services/agent-base/guide/reference-notes';
-import type { TranslationStyleHints } from 'src/services/agent-base/translation-style';
+import type { TranslationStyleHints } from 'src/services/agent-base/chunk/translation-style';
 
 /**
  * 获取章节第一个“非空”段落的 ID（用于判断任务是否从章节中间开始）
@@ -149,7 +149,7 @@ export function buildPreviousChapterSection(
 
 /**
  * 与上一章的衔接：开译一章的参考（翻译基底的 ChapterOpening）里站内提示词用到的部分。
- * 各项的含义见 agent-base/chunk-briefing。
+ * 各项的含义见 agent-base/chunk/chunk-briefing。
  */
 export interface PreviousChapterContinuity {
   recentTitles: Array<{ original: string; translation: string }>;
@@ -163,7 +163,7 @@ const PREVIOUS_CHAPTER_TAIL_COUNT = 3;
 
 /**
  * 读取与上一章的衔接，供前一章节 section 使用。数据取自翻译基底
- * （agent-base/chunk-briefing 的 collectChapterOpening），与外部 Agent 翻译块第一块给的是同一份。
+ * （agent-base/chunk/chunk-briefing 的 collectChapterOpening），与外部 Agent 翻译块第一块给的是同一份。
  */
 export async function loadPreviousChapterContinuity(
   book: Novel,
@@ -482,7 +482,7 @@ async function buildCurrentChunkContext(
   const book = getLibraryBook(bookId);
   if (!book) return '';
 
-  // 参考项取自翻译基底，与外部 Agent 的翻译块是同一份（agent-base/chunk-briefing）
+  // 参考项取自翻译基底，与外部 Agent 的翻译块是同一份（agent-base/chunk/chunk-briefing）
   const location = await locateChunk(book, chapterId, paragraphIds);
   const { entities, repeatedPassages } = await collectChunkBriefing({
     book,

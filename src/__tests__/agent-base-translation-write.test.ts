@@ -1,11 +1,11 @@
 import './setup';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Novel, Paragraph } from 'src/models/novel';
-import { buildTranslationEdit } from 'src/services/agent-base/translation-edit';
+import { buildTranslationEdit } from 'src/services/agent-base/translation/translation-edit';
 import {
   saveParagraphTranslations,
   submitChapterTranslations,
-} from 'src/services/agent-base/translation-write';
+} from 'src/services/agent-base/translation/translation-write';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';
 import { useBooksStore } from 'src/stores/books';

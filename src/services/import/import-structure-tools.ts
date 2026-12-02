@@ -1,4 +1,4 @@
-import { describeImportTool } from 'src/services/agent-base/tool-descriptions';
+import { describeImportTool } from 'src/services/agent-base/tooling/tool-descriptions';
 import type { AITool } from 'src/services/ai/types/ai-service';
 import { importPatternSchema } from './import-pattern-schema';
 

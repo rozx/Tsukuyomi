@@ -4,7 +4,7 @@ import { computed, createApp } from 'vue';
 import type { App } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import { useChapterManagement } from '../composables/book-details/useChapterManagement';
-import { formatTitle } from '../services/agent-base/book-info';
+import { formatTitle } from '../services/agent-base/library/book-info';
 import type { Chapter, Novel, Volume } from '../models/novel';
 import { useSettingsStore } from '../stores/settings';
 import { useBooksStore } from '../stores/books';

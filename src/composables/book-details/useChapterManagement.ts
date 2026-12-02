@@ -8,13 +8,13 @@ import {
   undoTitleEdit,
   updateVolumeTitle,
   type ChapterDetailsChange,
-} from 'src/services/agent-base/book-info';
+} from 'src/services/agent-base/library/book-info';
 import {
   addVolumeToBook,
   removeChapterFromBook,
   removeVolumeFromBook,
-} from 'src/services/agent-base/chapters';
-import { addChaptersToBook } from 'src/services/agent-base/library';
+} from 'src/services/agent-base/chapters/chapters';
+import { addChaptersToBook } from 'src/services/agent-base/library/library';
 import { titleOriginal } from 'src/services/localization/title-edit';
 import type { AppLocale } from 'src/models/locale';
 import type { MessageKey } from 'src/i18n/types';

@@ -1,16 +1,16 @@
 import { agentText } from 'src/i18n/translate';
 import type { Chapter, Novel } from 'src/models/novel';
 import { findChapterById } from 'src/utils/novel-utils';
-import { loadStoredBook } from 'src/services/agent-base/book-access';
+import { loadStoredBook } from 'src/services/agent-base/library/book-access';
 import { caughtToolErrorJson, toolErrorJson } from './tool-feedback';
-import { catalogTool } from 'src/services/agent-base/tool-catalog';
+import { catalogTool } from 'src/services/agent-base/tooling/tool-catalog';
 import {
   INSTRUCTION_TASKS,
   planInstructionsUpdate,
   readInstructions,
   saveInstructions,
   type InstructionTask,
-} from 'src/services/agent-base/special-instructions';
+} from 'src/services/agent-base/worldbuilding/special-instructions';
 import { parseToolArgs, type ToolDefinition } from './types';
 
 /**
@@ -128,7 +128,7 @@ export const specialInstructionTools: ToolDefinition[] = [
       if ('error' in loaded) return loaded.error;
       const { book } = loaded;
       try {
-        // 合并与写入都在基底（agent-base/special-instructions），与外部 Agent 的同名工具共用
+        // 合并与写入都在基底（agent-base/worldbuilding/special-instructions），与外部 Agent 的同名工具共用
         let chapter: Chapter | undefined;
         if (params.scope === 'chapter') {
           const found = findChapter(book, params.chapterId!);

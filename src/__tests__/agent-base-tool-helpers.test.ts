@@ -5,15 +5,15 @@ import {
   findChapterInBook,
   loadChapterParagraphs,
   refreshBookKeepingOpenChapter,
-} from 'src/services/agent-base/book-access';
+} from 'src/services/agent-base/library/book-access';
 import {
   findToolArgumentIssue,
   paginate,
   parseLimit,
   parseNonNegativeInt,
   readTrimmedString,
-} from 'src/services/agent-base/tool-args';
-import { buildTranslationEdit } from 'src/services/agent-base/translation-edit';
+} from 'src/services/agent-base/tooling/tool-args';
+import { buildTranslationEdit } from 'src/services/agent-base/translation/translation-edit';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { useBooksStore } from 'src/stores/books';
 import { useContextStore } from 'src/stores/context';

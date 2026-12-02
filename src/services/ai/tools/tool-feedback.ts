@@ -1,4 +1,4 @@
-import { findRelatedMemories } from 'src/services/agent-base/memories';
+import { findRelatedMemories } from 'src/services/agent-base/worldbuilding/memories';
 import type { AppLocale } from 'src/models/locale';
 import type { ToolContext } from './types';
 export function fuzzyMatches<T>(matches: T[], max: number, name: string) {
@@ -31,7 +31,7 @@ export function checkedToolBookContext(
     : { error: toolErrorJson('BOOK_ID_REQUIRED', 'aiEntityFeedback.bookRequired') };
 }
 import type { AgentMessageKey } from 'src/i18n/types';
-import { listIncompleteTodos } from 'src/services/agent-base/todos';
+import { listIncompleteTodos } from 'src/services/agent-base/tasks/todos';
 import { AGENT_LOCALE, agentText, translateText } from 'src/i18n/translate';
 import { agentErrorMessage, LocalizedError, localizedErrorCode } from 'src/utils/localized-error';
 

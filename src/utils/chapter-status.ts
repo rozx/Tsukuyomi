@@ -7,11 +7,11 @@
  * 的时机、缓存策略不同）。
  */
 
-import type { ChapterProgress } from 'src/services/agent-base/chapter-progress';
+import type { ChapterProgress } from 'src/services/agent-base/chapters/chapter-progress';
 
 export type ChapterStatus = 'done' | 'inProgress' | 'pending';
 
-/** 状态只看总段数与已译段数：基底给出的章节进度（agent-base/chapter-progress）带着这两项 */
+/** 状态只看总段数与已译段数：基底给出的章节进度（agent-base/chapters/chapter-progress）带着这两项 */
 type ProgressByChapter = ReadonlyMap<string, Pick<ChapterProgress, 'total' | 'translated'>>;
 
 export function getChapterStatus(

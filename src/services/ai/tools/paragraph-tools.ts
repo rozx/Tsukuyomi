@@ -1,11 +1,11 @@
-import { getLibraryBook } from 'src/services/agent-base/book-access';
+import { getLibraryBook } from 'src/services/agent-base/library/book-access';
 import {
   locateParagraph,
   locateParagraphHits,
   measureParagraphPosition,
   readParagraphNeighbours,
   type ParagraphLocation,
-} from 'src/services/agent-base/paragraphs';
+} from 'src/services/agent-base/chapters/paragraphs';
 import {
   addTranslationVersion,
   listTranslationVersions,
@@ -13,31 +13,31 @@ import {
   selectTranslationVersion,
   updateTranslationVersion,
   type TranslationVersionFailure,
-} from 'src/services/agent-base/translation-versions';
-import { parseLimit } from 'src/services/agent-base/tool-args';
+} from 'src/services/agent-base/translation/translation-versions';
+import { parseLimit } from 'src/services/agent-base/tooling/tool-args';
 import { agentText } from 'src/i18n/translate';
 import type { AgentMessageKey } from 'src/i18n/types';
 import { AgentError, LocalizedError } from 'src/utils/localized-error';
 import { toolErrorJson } from './tool-feedback';
-import { catalogTool } from 'src/services/agent-base/tool-catalog';
-import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
-import { describeTool } from 'src/services/agent-base/tool-descriptions';
+import { catalogTool } from 'src/services/agent-base/tooling/tool-catalog';
+import { toolDefinition } from 'src/services/agent-base/tooling/tool-descriptions';
+import { describeTool } from 'src/services/agent-base/tooling/tool-descriptions';
 import type { AppLocale } from 'src/models/locale';
 import { getLanguageTranslation } from 'src/services/localization/selection';
 import { getChapterDisplayTitle } from 'src/utils/novel-utils';
 import {
   resolveChapterScope,
   searchBookParagraphs,
-} from 'src/services/agent-base/paragraph-search';
+} from 'src/services/agent-base/chapters/paragraph-search';
 import {
   applyTranslationReplacements,
   planTranslationReplacements,
-} from 'src/services/agent-base/translation-replace';
+} from 'src/services/agent-base/translation/translation-replace';
 import type { Translation, Chapter, Novel, Paragraph } from 'src/models/novel';
 import type { ToolDefinition, ToolHandler, ActionInfo, ToolContext } from './types';
-import { findRelatedMemories } from 'src/services/agent-base/memories';
-import { findParagraphRelatedMemories } from 'src/services/agent-base/related-memories';
-import { formatTitle } from 'src/services/agent-base/book-info';
+import { findRelatedMemories } from 'src/services/agent-base/worldbuilding/memories';
+import { findParagraphRelatedMemories } from 'src/services/agent-base/worldbuilding/related-memories';
+import { formatTitle } from 'src/services/agent-base/library/book-info';
 
 /**
  * 将段落索引转换为展示索引（从 1 开始）
@@ -905,7 +905,7 @@ export const paragraphTools: ToolDefinition[] = [
         );
       }
 
-      // 定位段落、校验版本与写入都在基底（agent-base/translation-versions）
+      // 定位段落、校验版本与写入都在基底（agent-base/translation/translation-versions）
       const resolvedBookId = requireBookId(bookId);
       const result = await updateTranslationVersion(resolvedBookId, language, {
         paragraphId: paragraph_id,

@@ -13,7 +13,7 @@ import {
   removeVolumeFromBook,
   replaceChapterOriginalText,
   selectChapterParagraphs,
-} from 'src/services/agent-base/chapters';
+} from 'src/services/agent-base/chapters/chapters';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { BookService } from 'src/services/book-service';
 import { useBooksStore } from 'src/stores/books';

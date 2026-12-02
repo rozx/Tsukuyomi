@@ -1,11 +1,11 @@
-import { checkBatchSize, checkSubmissionPhase } from 'src/services/agent-base/task-state';
-import { reviewChapterSubmission } from 'src/services/agent-base/translation-checks';
+import { checkBatchSize, checkSubmissionPhase } from 'src/services/agent-base/tasks/task-state';
+import { reviewChapterSubmission } from 'src/services/agent-base/translation/translation-checks';
 import { agentErrorMessage, localizedErrorCode } from 'src/utils/localized-error';
-import { catalogTool } from 'src/services/agent-base/tool-catalog';
+import { catalogTool } from 'src/services/agent-base/tooling/tool-catalog';
 import {
   loadSubmissionParagraphs,
   type SubmissionParagraphs,
-} from 'src/services/agent-base/task-progress';
+} from 'src/services/agent-base/tasks/task-progress';
 import { agentText, translateText } from 'src/i18n/translate';
 import { incompleteTodoReminder } from './tool-feedback';
 import type { ToolDefinition, ToolContext } from './types';
@@ -16,7 +16,7 @@ import {
   type SubmissionFailure,
   type SubmissionValidationResult,
   type SubmissionWarning,
-} from 'src/services/agent-base/translation-submission';
+} from 'src/services/agent-base/translation/translation-submission';
 
 // ============ Types ============
 
@@ -261,7 +261,7 @@ function validateTaskStatus(
   taskId: string | undefined,
   messages: BatchMessages,
 ): { valid: boolean; error?: string; errorCode?: string; currentStatus?: string | undefined } {
-  // 译文只能在 working 与 review 阶段提交：判断在基底（agent-base/task-state）
+  // 译文只能在 working 与 review 阶段提交：判断在基底（agent-base/tasks/task-state）
   const phase = checkSubmissionPhase(aiProcessingStore, taskId);
   if (phase.ok) return { valid: true, currentStatus: phase.status };
   switch (phase.reason) {
@@ -293,7 +293,7 @@ function validateTaskStatus(
 
 /**
  * 批次大小：空批次与超过上限的批次拒绝；落在容差或「剩余段落翻倍」范围内时给出警告。
- * 上限怎么算在基底（agent-base/task-state 的 checkBatchSize）。
+ * 上限怎么算在基底（agent-base/tasks/task-state 的 checkBatchSize）。
  */
 function validateBatchSize(
   paragraphs: unknown,

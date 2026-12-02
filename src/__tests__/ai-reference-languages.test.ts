@@ -5,7 +5,7 @@ import {
   buildSingleParagraphDefaultContext,
   buildIndependentChunkPrompt,
 } from '../services/ai/tasks/utils/context-builder';
-import { buildChapterSemanticQuery } from 'src/services/agent-base/chunk-memories';
+import { buildChapterSemanticQuery } from 'src/services/agent-base/chunk/chunk-memories';
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
 import { setNameTranslation } from '../services/localization/selection';
 import type { CharacterSetting, Terminology } from '../models/novel';

@@ -7,7 +7,7 @@ import {
   getVolumeDisplayTitle,
   hasParagraphTranslation,
 } from '../utils/novel-utils';
-import { countChapterProgress } from '../services/agent-base/chapter-progress';
+import { countChapterProgress } from '../services/agent-base/chapters/chapter-progress';
 
 const makeBook = (targetLanguage: NonNullable<Novel['targetLanguage']>): Novel => ({
   id: 'b',

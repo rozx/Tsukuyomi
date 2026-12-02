@@ -9,7 +9,7 @@ import {
   FirecrawlTargetError,
 } from 'src/services/firecrawl/firecrawl-errors';
 import { webSearchTools } from 'src/services/ai/tools/web-search-tools';
-import { searchWeb } from 'src/services/agent-base/web-search';
+import { searchWeb } from 'src/services/agent-base/app/web-search';
 
 let tavilyKey: string | undefined;
 let fallbackEnabled: boolean;

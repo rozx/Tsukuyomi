@@ -1,10 +1,10 @@
 import { agentText, translateText } from 'src/i18n/translate';
 import { agentErrorMessage } from 'src/utils/localized-error';
-import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
+import { describeTool, toolDefinition } from 'src/services/agent-base/tooling/tool-descriptions';
 import {
   findTranslationReviewBlocker,
   type ReviewBlocker,
-} from 'src/services/agent-base/task-progress';
+} from 'src/services/agent-base/tasks/task-progress';
 import { incompleteTodoReminder } from './tool-feedback';
 import type { ToolDefinition, ToolContext } from './types';
 import {
@@ -12,11 +12,11 @@ import {
   type TaskStatus,
   type TaskTransitionRejection,
 } from 'src/services/agent-base/guide/task-flow';
-import { requestTaskStatusChange } from 'src/services/agent-base/task-state';
+import { requestTaskStatusChange } from 'src/services/agent-base/tasks/task-state';
 
 /**
  * 任务状态工具。阶段之间能不能切换（状态机）、进入复核前的完整性检查、写入任务阶段都在基底
- * （agent-base/guide/task-flow、agent-base/task-state、agent-base/task-progress），
+ * （agent-base/guide/task-flow、agent-base/tasks/task-state、agent-base/tasks/task-progress），
  * 这里只读参数、把结论写成说明、上报操作。
  */
 

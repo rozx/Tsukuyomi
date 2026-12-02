@@ -1,5 +1,5 @@
 import { LocalizedError } from 'src/utils/localized-error';
-import { getLibraryBook } from 'src/services/agent-base/book-access';
+import { getLibraryBook } from 'src/services/agent-base/library/book-access';
 import type { Novel } from 'src/models/novel';
 
 /**

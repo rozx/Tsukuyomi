@@ -5,20 +5,20 @@ import {
   searchEntities,
   writeEntity,
   type EntityPatchInput,
-} from 'src/services/agent-base/entities';
-import { catalogTool } from 'src/services/agent-base/tool-catalog';
-import { describeTool, toolDefinition } from 'src/services/agent-base/tool-descriptions';
+} from 'src/services/agent-base/worldbuilding/entities';
+import { catalogTool } from 'src/services/agent-base/tooling/tool-catalog';
+import { describeTool, toolDefinition } from 'src/services/agent-base/tooling/tool-descriptions';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import { LocalizedError } from 'src/utils/localized-error';
 import { requireValidKeywords, resolveBookSync } from './chapter-scope-helpers';
 import { characterEditContext, serializeCharacterForTool } from './character-tool-helpers';
 import { entityIssueError } from './entity-tool-feedback';
-import { findRelatedMemories } from 'src/services/agent-base/memories';
+import { findRelatedMemories } from 'src/services/agent-base/worldbuilding/memories';
 import { bookToolContext, fuzzyMatches, relatedMemoriesField } from './tool-feedback';
 import { parseToolArgs, type ToolDefinition, type ToolContext } from './types';
 
 /**
- * 角色工具。校验、查找、筛选与写入都在基底（agent-base/entities），与外部 Agent 的
+ * 角色工具。校验、查找、筛选与写入都在基底（agent-base/worldbuilding/entities），与外部 Agent 的
  * upsert_characters / list_characters / delete_characters 共用；这里只解析参数、
  * 上报操作（供撤销）并把结果写成工具 JSON。
  */

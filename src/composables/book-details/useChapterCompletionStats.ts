@@ -4,7 +4,7 @@ import type { AppLocale } from 'src/models/locale';
 import {
   countChapterProgress,
   countStoredChaptersProgress,
-} from 'src/services/agent-base/chapter-progress';
+} from 'src/services/agent-base/chapters/chapter-progress';
 import { useTaskQueueStore } from 'src/stores/task-queue';
 
 type Loader = (chapterIds: string[]) => Promise<Map<string, Paragraph[] | undefined>>;

@@ -3,8 +3,11 @@ import './setup';
 import { ToolRegistry } from '../services/ai/tools/tool-registry';
 import type { AITool } from '../services/ai/types/ai-service';
 import type { ToolDefinition } from '../services/ai/tools/types';
-import { describeTool, finalizeToolDefinition } from 'src/services/agent-base/tool-descriptions';
-import { parameterSource } from 'src/services/agent-base/tool-catalog';
+import {
+  describeTool,
+  finalizeToolDefinition,
+} from 'src/services/agent-base/tooling/tool-descriptions';
+import { parameterSource } from 'src/services/agent-base/tooling/tool-catalog';
 import messages from 'src/i18n';
 import { getImportTools, importTools } from '../services/import/import-tool-definitions';
 import { agentText } from '../i18n/translate';
