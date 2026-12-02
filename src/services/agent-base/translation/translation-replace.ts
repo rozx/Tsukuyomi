@@ -113,6 +113,36 @@ export function containsKeyword(text: string, keyword: string, rule: KeywordMatc
   return buildWholeWordPattern(keyword, rule, rule.caseSensitive ? 'u' : 'iu').test(text);
 }
 
+/** 一段文字里的一处：起止位置（不含 end） */
+export interface TextRange {
+  start: number;
+  end: number;
+}
+
+/**
+ * keyword 在 text 里出现的各处，从前到后、不重叠。整词匹配时只是关键词本身，不含前后的边界字符；
+ * 放宽标点时命中的片段可以与关键词不等长。查找标出的位置与替换会动的片段都由这里得出。
+ */
+export function findKeywordRanges(
+  text: string,
+  keyword: string,
+  rule: KeywordMatchRule,
+): TextRange[] {
+  if (!text || !keyword) return [];
+  if (matchesAsSubstring(keyword, rule)) {
+    const pattern = new RegExp(keywordSource(keyword, rule), rule.caseSensitive ? 'g' : 'gi');
+    return Array.from(text.matchAll(pattern), (found) => ({
+      start: found.index,
+      end: found.index + found[0].length,
+    }));
+  }
+  const pattern = buildWholeWordPattern(keyword, rule, rule.caseSensitive ? 'gu' : 'giu');
+  return Array.from(text.matchAll(pattern), (found) => ({
+    start: found.index + found[1]!.length,
+    end: found.index + found[0].length - found[2]!.length,
+  }));
+}
+
 /** 把 text 里出现的 keyword 全部换成 replacement（按字面，不解释 $ 占位符），并给出换了几处 */
 export function replaceKeyword(
   text: string,
@@ -120,22 +150,14 @@ export function replaceKeyword(
   replacement: string,
   rule: KeywordMatchRule,
 ): { text: string; count: number } {
-  if (!text || !keyword) return { text, count: 0 };
-  let count = 0;
-  if (matchesAsSubstring(keyword, rule)) {
-    const pattern = new RegExp(keywordSource(keyword, rule), rule.caseSensitive ? 'g' : 'gi');
-    const replaced = text.replace(pattern, () => {
-      count += 1;
-      return replacement;
-    });
-    return { text: replaced, count };
+  const ranges = findKeywordRanges(text, keyword, rule);
+  let replaced = '';
+  let cursor = 0;
+  for (const { start, end } of ranges) {
+    replaced += text.slice(cursor, start) + replacement;
+    cursor = end;
   }
-  const pattern = buildWholeWordPattern(keyword, rule, rule.caseSensitive ? 'gu' : 'giu');
-  const replaced = text.replace(pattern, (_match, before: string, after: string) => {
-    count += 1;
-    return `${before}${replacement}${after}`;
-  });
-  return { text: replaced, count };
+  return { text: replaced + text.slice(cursor), count: ranges.length };
 }
 
 /** 续传位置：下一次从哪一章的哪一段开始 */

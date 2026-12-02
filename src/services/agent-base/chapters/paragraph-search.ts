@@ -14,8 +14,9 @@ import {
 import { matchTextsByRegexWithDeadline } from './regex-worker-matcher';
 import {
   containsKeyword,
-  replaceKeyword,
+  findKeywordRanges,
   type KeywordMatchRule,
+  type TextRange,
 } from '../translation/translation-replace';
 
 /**
@@ -167,7 +168,7 @@ function effectiveKeywords(match: KeywordMatcher): string[] {
   );
 }
 
-/** 子串怎么算出现与译文替换是同一个函数（containsKeyword / replaceKeyword）：查到的就是替换会动的 */
+/** 子串怎么算出现与译文替换是同一套函数（containsKeyword / findKeywordRanges）：查到的就是替换会动的 */
 function substringRule(match: ParagraphMatcher): KeywordMatchRule {
   return {
     match: 'substring',
@@ -309,60 +310,6 @@ export function searchLoadedParagraphs(
   );
 }
 
-/** 一段文字里的一处：起止位置（不含 end） */
-export interface TextRange {
-  start: number;
-  end: number;
-}
-
-/** 文字里没有出现的一个字符：替换时用它标出命中的位置 */
-function unusedMarker(text: string): string {
-  // 私用区的字符正文里几乎不会有；真有的话换下一个
-  for (let code = 0xe000; ; code += 1) {
-    const marker = String.fromCharCode(code);
-    if (!text.includes(marker)) return marker;
-  }
-}
-
-/**
- * 一个关键词在 text 里出现的各处，从前到后、不重叠。位置由 replaceKeyword 反推：把每处命中
- * 换成一个标记，标记之间剩下的就是没命中的文字——标出的与替换会动的因此是同一批片段。
- */
-function keywordRanges(text: string, keyword: string, rule: KeywordMatchRule): TextRange[] {
-  const marker = unusedMarker(text);
-  const marked = replaceKeyword(text, keyword, marker, rule);
-  if (marked.count === 0) return [];
-  /** 各处命中之前、之间、之后没被换掉的文字 */
-  const gaps = marked.text.split(marker);
-  const matchedLength = text.length - gaps.reduce((sum, gap) => sum + gap.length, 0);
-  // 命中的文字不会比关键词短（同一标点的各种写法至少一个字符），总长刚好是「处数 × 关键词长度」
-  // 时每处都与关键词等长；放宽标点后长短不一（省略号对连着的句点）时逐处确定结尾
-  const sameLength = matchedLength === marked.count * keyword.length;
-
-  const ranges: TextRange[] = [];
-  let start = gaps[0]!.length;
-  for (let next = 1; next < gaps.length; next += 1) {
-    let end = start + keyword.length;
-    if (!sameLength) {
-      // 这处命中在哪里结束：从那里往后的文字单独做一遍替换，应当正好是整段替换后剩下的部分
-      const rest = gaps.slice(next).join(marker);
-      end = start + 1;
-      while (
-        end < text.length &&
-        !(
-          text.startsWith(gaps[next]!, end) &&
-          replaceKeyword(text.slice(end), keyword, marker, rule).text === rest
-        )
-      ) {
-        end += 1;
-      }
-    }
-    ranges.push({ start, end });
-    start = end + gaps[next]!.length;
-  }
-  return ranges;
-}
-
 /**
  * 一段文字里命中关键词的各处（起止位置，从前到后；多个关键词的命中合在一起，重叠的并成一段）。
  * 匹配方式与选项和 searchLoadedParagraphs 是同一套：它在这段文字里查得到，这里就标得出；
@@ -372,7 +319,7 @@ export function findKeywordMatchRanges(text: string, match: KeywordMatcher): Tex
   if (!text || match.fuzzy) return [];
   const rule = substringRule(match);
   const found = effectiveKeywords(match)
-    .flatMap((keyword) => keywordRanges(text, keyword, rule))
+    .flatMap((keyword) => findKeywordRanges(text, keyword, rule))
     .sort((a, b) => a.start - b.start || a.end - b.end);
   const merged: TextRange[] = [];
   for (const range of found) {

@@ -4,6 +4,7 @@ import type { Chapter, Novel, Paragraph } from 'src/models/novel';
 import {
   applyTranslationReplacements,
   containsKeyword,
+  findKeywordRanges,
   planTranslationReplacements,
   replaceKeyword,
   type TranslationReplacementQuery,
@@ -163,6 +164,78 @@ describe('译文批量替换（站内工具与外部工具共用）', () => {
       expect(replaceKeyword('你好,世界', '好，世', 'x', strict)).toEqual({
         text: '你好,世界',
         count: 0,
+      });
+    });
+
+    describe('出现在哪里（查找标出的与替换会动的是同一批片段）', () => {
+      const loose = { match: 'substring', caseSensitive: false, equivalentSymbols: true } as const;
+      const at = (...args: Parameters<typeof findKeywordRanges>) =>
+        findKeywordRanges(...args).map(({ start, end }) => [start, end]);
+
+      it('子串：从前到后、不重叠；大小写按规则', () => {
+        expect(at('Moon and moon', 'moon', SUBSTRING)).toEqual([[9, 13]]);
+        expect(at('Moon and moon', 'moon', { match: 'substring', caseSensitive: false })).toEqual([
+          [0, 4],
+          [9, 13],
+        ]);
+        expect(at('aaaaa', 'aa', SUBSTRING)).toEqual([
+          [0, 2],
+          [2, 4],
+        ]);
+        expect(at('1+1=2 (ok)', '(ok)', SUBSTRING)).toEqual([[6, 10]]);
+      });
+
+      it('没有出现、空文字、空关键词：没有位置', () => {
+        expect(at('没有', '月光石', SUBSTRING)).toEqual([]);
+        expect(at('', '月光石', SUBSTRING)).toEqual([]);
+        expect(at('月光石', '', SUBSTRING)).toEqual([]);
+      });
+
+      it('整词：只标出关键词本身，不含前后的边界字符；长词里的一部分不算', () => {
+        expect(at('testing a test, Test!', 'test', WHOLE_WORD)).toEqual([
+          [10, 14],
+          [16, 20],
+        ]);
+        expect(at('这是test文本', 'test', WHOLE_WORD)).toEqual([[2, 6]]);
+        expect(at('大姐。大姐来了，是大姐', '大姐', WHOLE_WORD)).toEqual([
+          [0, 2],
+          [3, 5],
+          [9, 11],
+        ]);
+      });
+
+      it('放宽标点：命中的片段可以与关键词不等长', () => {
+        expect(at('等等......走…', '…', loose)).toEqual([
+          [2, 8],
+          [9, 10],
+        ]);
+        expect(at('你好,世界。你好，世界.', '好，世', loose)).toEqual([
+          [1, 4],
+          [7, 10],
+        ]);
+      });
+
+      it('替换就是把这些位置换成替换内容', () => {
+        const cases: Array<Parameters<typeof findKeywordRanges>> = [
+          ['testing a test, Test! test test', 'test', WHOLE_WORD],
+          ['Moon and moon and MOON', 'moon', { match: 'substring', caseSensitive: false }],
+          ['等等......走…。。。', '…', loose],
+          ['月光石与月光石', '月光石', SUBSTRING],
+          ['e\u0301! e\u0301', 'e\u0301', WHOLE_WORD],
+        ];
+        for (const [text, keyword, rule] of cases) {
+          const ranges = findKeywordRanges(text, keyword, rule);
+          let spliced = '';
+          let cursor = 0;
+          for (const { start, end } of ranges) {
+            spliced += `${text.slice(cursor, start)}【】`;
+            cursor = end;
+          }
+          expect(replaceKeyword(text, keyword, '【】', rule)).toEqual({
+            text: spliced + text.slice(cursor),
+            count: ranges.length,
+          });
+        }
       });
     });
   });
