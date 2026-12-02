@@ -5,7 +5,7 @@ import { createAgentMcpKernel } from 'src/services/agent-mcp/kernel';
 import { agentMcpLibraryTools } from 'src/services/agent-mcp/tools/library';
 import { bookTools } from 'src/services/ai/tools/book-tools';
 import { ToolRegistry } from 'src/services/ai/tools/tool-registry';
-import { describeTool } from 'src/services/ai/tools/tool-localization';
+import { describeTool } from 'src/services/agent-base/tooling/tool-descriptions';
 import { captureExecutionLanguages } from 'src/services/ai/tasks/utils/execution-languages';
 import type { ActionInfo } from 'src/services/ai/tools/types';
 import { useBooksStore } from 'src/stores/books';

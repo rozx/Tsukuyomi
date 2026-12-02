@@ -4,7 +4,6 @@ import { useChapterDragDrop } from '../composables/book-details/useChapterDragDr
 import type { Novel, Chapter, Volume } from '../models/novel';
 import { generateShortId } from '../utils/id-generator';
 import * as BooksStore from '../stores/books';
-import { ChapterService } from '../services/chapter-service';
 import * as useToastHistory from '../composables/useToastHistory';
 import { useSettingsStore } from '../stores/settings';
 
@@ -73,11 +72,11 @@ const mockUseToastWithHistory = mock(() => ({
   removeAllGroups: mockToastRemoveAllGroups,
 }));
 
-const mockMoveChapter = mock((): Volume[] => []);
-const mockBooksStoreUpdateBook = mock(() => Promise.resolve());
-const mockUseBooksStore = mock(() => ({
-  updateBook: mockBooksStoreUpdateBook,
-}));
+// 移动经由基底的 moveBookChapters：它从书库读这本书，再把新的卷章结构写回书库
+let libraryBook: Novel | undefined;
+const mockBooksStoreUpdateBook = mock((_id: string, _updates: Partial<Novel>) => Promise.resolve());
+const layoutOf = (volumes: Volume[] | undefined) =>
+  (volumes ?? []).map((volume) => [volume.id, (volume.chapters ?? []).map((ch) => ch.id)]);
 
 // Helper function to create test chapter
 function createTestChapter(id: string, title: string): Chapter {
@@ -109,12 +108,12 @@ describe('useChapterDragDrop', () => {
     // 断言简中撤销标签；英文见本文件「英文界面」用例
     await useSettingsStore().setUiLocale('zh-CN');
     mockToastAdd.mockClear();
-    mockMoveChapter.mockClear();
     mockBooksStoreUpdateBook.mockClear();
+    libraryBook = undefined;
     spyOn(BooksStore, 'useBooksStore').mockReturnValue({
       updateBook: mockBooksStoreUpdateBook,
+      getBookById: (id: string) => (libraryBook?.id === id ? libraryBook : undefined),
     } as any);
-    spyOn(ChapterService, 'moveChapter').mockImplementation(mockMoveChapter);
     spyOn(useToastHistory, 'useToastWithHistory').mockImplementation(mockUseToastWithHistory);
   });
 
@@ -226,15 +225,7 @@ describe('useChapterDragDrop', () => {
       chapters: [],
     };
     const book = ref<Novel | undefined>(createTestNovel([volume1, volume2]));
-
-    const updatedVolumes: Volume[] = [
-      volume1,
-      {
-        ...volume2,
-        chapters: [chapter],
-      },
-    ];
-    mockMoveChapter.mockReturnValueOnce(updatedVolumes);
+    libraryBook = book.value;
 
     const saveState = mock(() => {});
     const { handleDragStart, handleDrop, draggedChapter } = useChapterDragDrop(book, saveState);
@@ -256,8 +247,13 @@ describe('useChapterDragDrop', () => {
     const preventDefaultMock = dropEvent.preventDefault;
     expect(preventDefaultMock).toHaveBeenCalled();
     expect(saveState).toHaveBeenCalledWith('移动章节');
-    expect(mockMoveChapter).toHaveBeenCalledWith(book.value, 'chapter-1', 'volume-2', 0);
-    expect(mockBooksStoreUpdateBook).toHaveBeenCalled();
+    expect(mockBooksStoreUpdateBook).toHaveBeenCalledTimes(1);
+    const [bookId, updates] = mockBooksStoreUpdateBook.mock.calls[0]!;
+    expect(bookId).toBe('novel-1');
+    expect(layoutOf(updates.volumes)).toEqual([
+      ['volume-1', []],
+      ['volume-2', ['chapter-1']],
+    ]);
     expect(mockToastAdd).toHaveBeenCalledTimes(1);
     expect(draggedChapter.value).toBeNull();
   });
@@ -271,10 +267,10 @@ describe('useChapterDragDrop', () => {
         original: 'Volume 1',
         translation: { id: generateShortId(), translation: '', aiModelId: '' },
       },
-      chapters: [chapter],
+      chapters: [chapter, createTestChapter('chapter-2', 'Chapter 2')],
     };
     const book = ref<Novel | undefined>(createTestNovel([volume1]));
-    mockMoveChapter.mockReturnValueOnce([volume1]);
+    libraryBook = book.value;
     const saveState = mock(() => {});
     const { handleDragStart, handleDrop } = useChapterDragDrop(book, saveState);
     handleDragStart(
@@ -285,8 +281,11 @@ describe('useChapterDragDrop', () => {
       'volume-1',
       0,
     );
-    await handleDrop(createMockDragEvent('drop'), 'volume-1', 0);
+    await handleDrop(createMockDragEvent('drop'), 'volume-1', 1);
     expect(saveState).toHaveBeenCalledWith('Move chapter');
+    expect(layoutOf(mockBooksStoreUpdateBook.mock.calls[0]![1].volumes)).toEqual([
+      ['volume-1', ['chapter-2', 'chapter-1']],
+    ]);
     expect(mockToastAdd).toHaveBeenCalledWith(
       expect.objectContaining({ summary: 'Moved', detail: 'Reordered chapter “Chapter 1”' }),
     );
@@ -304,7 +303,70 @@ describe('useChapterDragDrop', () => {
     // eslint-disable-next-line @typescript-eslint/unbound-method
     const preventDefaultMock = dropEvent.preventDefault;
     expect(preventDefaultMock).toHaveBeenCalled();
-    expect(mockMoveChapter).not.toHaveBeenCalled();
     expect(mockBooksStoreUpdateBook).not.toHaveBeenCalled();
+  });
+
+  it('放回原处：不写入，也不提示「已移动」', async () => {
+    const chapter = createTestChapter('chapter-1', 'Chapter 1');
+    const volume1: Volume = {
+      id: 'volume-1',
+      title: {
+        original: 'Volume 1',
+        translation: { id: generateShortId(), translation: '', aiModelId: '' },
+      },
+      chapters: [chapter, createTestChapter('chapter-2', 'Chapter 2')],
+    };
+    const book = ref<Novel | undefined>(createTestNovel([volume1]));
+    libraryBook = book.value;
+    const saveState = mock(() => {});
+    const { handleDragStart, handleDrop, draggedChapter } = useChapterDragDrop(book, saveState);
+    handleDragStart(
+      createMockDragEvent('dragstart', {
+        dataTransfer: { effectAllowed: 'move', setData: mock(() => {}) },
+      }),
+      chapter,
+      'volume-1',
+      0,
+    );
+    await handleDrop(createMockDragEvent('drop'), 'volume-1', 0);
+    expect(mockBooksStoreUpdateBook).not.toHaveBeenCalled();
+    expect(mockToastAdd).not.toHaveBeenCalled();
+    // 没有改动就不留撤销点（否则多出一条撤销不了任何东西的记录，还会清掉重做）
+    expect(saveState).not.toHaveBeenCalled();
+    expect(draggedChapter.value).toBeNull();
+  });
+
+  it('目标卷已经不在：不写入，提示没有完成', async () => {
+    const chapter = createTestChapter('chapter-1', 'Chapter 1');
+    const volume1: Volume = {
+      id: 'volume-1',
+      title: {
+        original: 'Volume 1',
+        translation: { id: generateShortId(), translation: '', aiModelId: '' },
+      },
+      chapters: [chapter],
+    };
+    const book = ref<Novel | undefined>(createTestNovel([volume1]));
+    libraryBook = book.value;
+    const saveState = mock(() => {});
+    const { handleDragStart, handleDrop } = useChapterDragDrop(book, saveState);
+    handleDragStart(
+      createMockDragEvent('dragstart', {
+        dataTransfer: { effectAllowed: 'move', setData: mock(() => {}) },
+      }),
+      chapter,
+      'volume-1',
+      0,
+    );
+    await handleDrop(createMockDragEvent('drop'), 'volume-gone', 0);
+    expect(mockBooksStoreUpdateBook).not.toHaveBeenCalled();
+    expect(saveState).not.toHaveBeenCalled();
+    expect(mockToastAdd).toHaveBeenCalledWith(
+      expect.objectContaining({
+        severity: 'error',
+        summary: '操作没有完成',
+        detail: '这一卷已经不存在',
+      }),
+    );
   });
 });

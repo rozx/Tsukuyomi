@@ -3,8 +3,6 @@ export default {
     QUOTE_OPEN: '开引号 {symbol}（可用: {accepted}）',
     QUOTE_CLOSE: '闭引号 {symbol}（可用: {accepted}）',
     ASCII_QUOTE_PAIR: 'ASCII 双引号必须成对',
-    CORRECTION_PREFIX_MISSING:
-      '段落 {originalId} 存在拼写纠错候选 {candidateId}（编辑距离 {distance}），但 original_text_prefix 为空，无法验证纠错。请提供 original_text_prefix 以启用自动纠正。',
 
     ID_NOTE: '请确保每个段落都包含有效的 paragraph_id（从 chunk 中 [ID: xxx] 获取）。',
     NOTE_SEPARATOR: '；',
@@ -63,7 +61,6 @@ export default {
     COUNT_REMAINING: ' 等 {count} 个段落',
     UNSET: '未设置',
     UNKNOWN_ERROR: '未知错误',
-    INVALID_ID: '无效的段落标识',
     PROCESSED: '成功处理 {count} 个段落',
   },
 };

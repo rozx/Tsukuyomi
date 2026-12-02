@@ -76,7 +76,7 @@ describe('AI 执行反馈语言', () => {
         requests.push(request);
         const task = useAIProcessingStore().activeTasks.at(-1)!;
         for (const todo of TodoListService.getTodosByTaskId(task.id))
-          if (todo.status !== 'done') TodoListService.markTodoAsDone(todo.id);
+          if (todo.status !== 'done') TodoListService.updateTodo(todo.id, { status: 'done' });
         if (turn === 1) {
           await useSettingsStore().setUiLocale('zh-CN');
           await books.updateBook('fixture-book', { targetLanguage: 'zh-TW' });

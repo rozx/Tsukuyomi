@@ -41,7 +41,7 @@ The panel contains:
 
 ### Manually {#book-details-memory-section-6}
 
-Choose Add memory, enter a required summary and content, then Save.
+Choose Add memory, enter a required summary and content, then Save. Leading and trailing spaces in both are removed on save.
 
 Provide enough detail, keep one concept per record, and aim for roughly 200–500 characters where appropriate.
 
@@ -87,7 +87,7 @@ Export the current memories as JSON.
 
 ### Import {#book-details-memory-section-13}
 
-Choose a memory JSON file. Imported and existing records are merged.
+Choose a memory JSON file. Imported and existing records are merged. Entries without a summary or content are skipped and counted in the result message. Entries with identical content in one file create a single memory.
 
 ## Delete memories {#book-details-memory-section-14}
 

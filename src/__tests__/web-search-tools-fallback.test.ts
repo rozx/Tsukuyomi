@@ -8,7 +8,8 @@ import {
   FirecrawlRateLimitError,
   FirecrawlTargetError,
 } from 'src/services/firecrawl/firecrawl-errors';
-import { searchWeb, webSearchTools } from 'src/services/ai/tools/web-search-tools';
+import { webSearchTools } from 'src/services/ai/tools/web-search-tools';
+import { searchWeb } from 'src/services/agent-base/app/web-search';
 
 let tavilyKey: string | undefined;
 let fallbackEnabled: boolean;
@@ -40,6 +41,12 @@ function tavilyError(status: number | undefined) {
 const FIRECRAWL_RESULTS = [
   { title: '理不尽な孫の手', url: 'https://ja.wikipedia.org/wiki/x', snippet: '作家' },
 ];
+
+/** 经由 search_web 工具搜索：失败说明的句子由工具写出（基底的 searchWeb 只给错误码与说明身份） */
+async function searchWebTool(query: string) {
+  const tool = webSearchTools.find((t) => t.definition.function.name === 'search_web')!;
+  return JSON.parse(await tool.handler({ query }, {} as never)) as Record<string, string>;
+}
 
 async function fetchWebpageTool(url: string) {
   const tool = webSearchTools.find((t) => t.definition.function.name === 'fetch_webpage')!;
@@ -102,14 +109,14 @@ describe('search_web 提供方顺序', () => {
     vi.spyOn(FirecrawlClient, 'search').mockResolvedValue(FIRECRAWL_RESULTS);
     const result = await searchWeb('q');
     expect(post).not.toHaveBeenCalled();
-    expect(result.provider).toBe('firecrawl');
+    expect(result).toMatchObject({ provider: 'firecrawl' });
     expect('answer' in result).toBe(false);
   });
 
   it('无 Tavily Key、回退关闭：未配置错误', async () => {
     tavilyKey = undefined;
     fallbackEnabled = false;
-    const result = await searchWeb('q');
+    const result = await searchWebTool('q');
     expect(result.success).toBe(false);
     expect(result.error).toContain('未配置');
   });
@@ -130,7 +137,7 @@ describe('Firecrawl 失败信息', () => {
 
   it('keyless 日限额：提示可配置 Firecrawl 或 Tavily Key', async () => {
     vi.spyOn(FirecrawlClient, 'search').mockRejectedValue(new FirecrawlQuotaError(true));
-    const result = await searchWeb('q');
+    const result = await searchWebTool('q');
     expect(result.success).toBe(false);
     expect(result.message).toContain('每日');
     expect(result.message).toContain('Firecrawl');
@@ -139,12 +146,12 @@ describe('Firecrawl 失败信息', () => {
 
   it('有 Key 额度耗尽：提示检查额度', async () => {
     vi.spyOn(FirecrawlClient, 'search').mockRejectedValue(new FirecrawlQuotaError(false));
-    expect((await searchWeb('q')).message).toContain('检查额度');
+    expect((await searchWebTool('q')).message).toContain('检查额度');
   });
 
   it('限速：提示稍后重试', async () => {
     vi.spyOn(FirecrawlClient, 'search').mockRejectedValue(new FirecrawlRateLimitError());
-    expect((await searchWeb('q')).message).toContain('稍后');
+    expect((await searchWebTool('q')).message).toContain('稍后');
   });
 });
 

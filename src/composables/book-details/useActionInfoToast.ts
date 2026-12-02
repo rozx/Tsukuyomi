@@ -1,9 +1,7 @@
 import { restoreEntityAction } from 'src/services/ai/tools/entity-action-restore';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import type { ToastMessageWithHistoryOptions } from 'src/composables/useToastHistory';
-import { useBooksStore } from 'src/stores/books';
-import { TerminologyService } from 'src/services/terminology-service';
-import { CharacterSettingService } from 'src/services/character-setting-service';
+import { undoEntityCreate } from './manual-entity-edits';
 import type { ActionInfo } from 'src/services/ai/tools/types';
 import type { Terminology, CharacterSetting, Novel } from 'src/models/novel';
 import type { Ref } from 'vue';
@@ -14,39 +12,17 @@ import { translateText } from 'src/i18n/translate';
 import { entityTypeLabel } from 'src/utils/action-info-utils';
 import { entityNameTranslation } from 'src/utils/action-info/named-entity-details';
 
+/** 撤销 AI 新建的术语 / 角色：经由基底把它删掉 */
+async function revertCreate(bookId: string, action: ToastableAction): Promise<void> {
+  const data = action.data as Terminology | CharacterSetting;
+  await undoEntityCreate(action.entity, bookId, data.id);
+}
+
 /**
  * 统计唯一的操作数量（按实体类型分组）
  * @param actions 操作数组
  * @returns 包含术语和角色操作数量的对象
  */
-async function revertCreate(bookId: string, action: ActionInfo): Promise<void> {
-  const data = action.data as Terminology | CharacterSetting;
-  if (action.entity === 'term') {
-    await TerminologyService.deleteTerminology(bookId, data.id);
-  } else {
-    await CharacterSettingService.deleteCharacterSetting(bookId, data.id);
-  }
-}
-
-async function restorePreviousEntity(
-  bookId: string,
-  action: ActionInfo,
-  booksStore: ReturnType<typeof useBooksStore>,
-  operationId: string,
-): Promise<void> {
-  if (action.type === 'update' && action.execution) {
-    await restoreEntityAction(action, bookId, operationId);
-    await booksStore.refreshBookFromStorage(bookId);
-    return;
-  }
-  await booksStore.restoreEntity(
-    bookId,
-    action.entity === 'term' ? 'term' : 'character',
-    action.previousData as Terminology | CharacterSetting,
-    operationId,
-  );
-}
-
 export function countUniqueActions(actions: ActionInfo[]): { terms: number; characters: number } {
   const termKeys = new Set<string>();
   const characterKeys = new Set<string>();
@@ -153,7 +129,11 @@ function buildActionToastMessages(
  */
 export function buildActionInfoToastMessage(
   action: ActionInfo,
-  fallback: { bookId?: string | undefined; targetLanguage?: AppLocale | undefined; uiLocale: AppLocale },
+  fallback: {
+    bookId?: string | undefined;
+    targetLanguage?: AppLocale | undefined;
+    uiLocale: AppLocale;
+  },
   options: {
     severity?: 'info' | 'success' | 'warn' | 'error';
     life?: number;
@@ -177,7 +157,8 @@ export function buildActionInfoToastMessage(
             if (toastable.type === 'create') {
               await revertCreate(bookId, toastable);
             } else if (toastable.previousData) {
-              await restorePreviousEntity(bookId, toastable, useBooksStore(), operationId);
+              // 更新只把那次改过的字段改回去，删除把整条恢复回来；基底写入之后会刷新书库
+              await restoreEntityAction(toastable, bookId, operationId);
             }
           };
         })()

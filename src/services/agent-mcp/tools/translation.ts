@@ -1,52 +1,47 @@
-import { fuzzyMatchIndexes } from 'src/services/library-query/keyword-match';
+import { updateChapterTitle } from 'src/services/agent-base/library/book-info';
+import { countChapterProgress } from 'src/services/agent-base/chapters/chapter-progress';
+import { selectChapterParagraphs } from 'src/services/agent-base/chapters/chapters';
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, CharacterSetting, Novel, Paragraph, Terminology } from 'src/models/novel';
 import type { AgentMcpWriteMode } from 'src/models/settings';
 import {
-  buildChunks,
   resolveRuntimeTaskChunkSize,
   resolveTaskChunkSize,
-} from 'src/services/ai/tasks/utils/chunk-formatter';
+} from 'src/services/agent-base/chunk/chunk-formatter';
 import {
-  buildChapterSemanticQuery,
-  resolveSpecialInstructionsForTask,
-  selectRelevantMemoriesForChunk,
-} from 'src/services/ai/tasks/utils/context-builder';
+  collectChunkCandidates,
+  describeChunkContinuation,
+  takeChunkWithinLimits,
+  type ChunkMode,
+} from 'src/services/agent-base/chunk/chunk-selection';
 import {
-  MAX_PARAGRAPH_ID_EDIT_DISTANCE,
-  checkOriginalTextPrefix,
-  findBestParagraphIdMatch,
-} from 'src/services/ai/tools/translation-batch-validation';
-import type { ParagraphTranslationEdit } from 'src/services/localization/paragraph-edit';
+  clipDescription,
+  fitChunkToByteBudget,
+  resolveEntityDescriptionLimit,
+  type ChunkContextSize,
+  type ChunkContextTightening,
+} from 'src/services/agent-base/chunk/chunk-budget';
+import { resolveSpecialInstructionsForTask } from 'src/services/agent-base/worldbuilding/special-instructions';
+import type {
+  SubmissionFailure,
+  SubmissionValidationResult,
+} from 'src/services/agent-base/translation/translation-submission';
 import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';
 import { titleOriginal } from 'src/services/localization/title-edit';
-import { useBooksStore } from 'src/stores/books';
-import { generateShortId } from 'src/utils/id-generator';
+import {
+  collectChunkReferences,
+  type ChapterOpening,
+  type ChunkReferences,
+} from 'src/services/agent-base/chunk/chunk-briefing';
 import {
   collectChunkEntities,
-  collectPreviousChapterTail,
-  collectRecentChapterTitles,
-  collectSimilarChapterTitles,
-  collectTranslatedBefore,
-  listChaptersBefore,
   type ChapterTitleRef,
   type ChunkEntities,
   type ContinuityParagraph,
   type PreviousChapterTail,
-} from 'src/services/library-query/chunk-context';
-import {
-  findRepeatedPassages,
-  type RepeatedPassage,
-} from 'src/services/library-query/repeated-passages';
-import {
-  reviewSubmittedTranslations,
-  type SubmittedTranslation,
-} from 'src/services/library-query/translation-checks';
-import {
-  collectTranslationStyleHints,
-  type TranslationStyleHints,
-} from 'src/services/library-query/translation-style';
-import { isEmptyParagraph } from 'src/utils/text-utils';
+} from 'src/services/agent-base/chunk/chunk-context';
+import type { RepeatedPassage } from 'src/services/agent-base/chunk/repeated-passages';
+import type { TranslationStyleHints } from 'src/services/agent-base/chunk/translation-style';
 import { buildExternalTranslationModelId } from 'src/utils/translation-model-label';
 import {
   agentMcpError,
@@ -55,15 +50,20 @@ import {
   type AgentMcpToolSpec,
 } from '../types';
 import {
+  BOOK_ID_PROPERTY,
   formatCharacterSummary,
   formatTermSummary,
   FUZZY_PROPERTY,
-  loadChapterParagraphs,
+  resolveBookAndChapterFromArgs,
+  sharedParameter,
+} from './helpers';
+import {
   parseLimit,
   parseNonNegativeInt,
   readTrimmedString,
-  resolveBookAndChapterFromArgs,
-} from './helpers';
+} from 'src/services/agent-base/tooling/tool-args';
+import { loadChapterParagraphs } from 'src/services/agent-base/library/book-access';
+import { submitChapterTranslations } from 'src/services/agent-base/translation/translation-write';
 
 /**
  * 一块默认最多多少段。字符预算（书籍的分块大小）是按站内翻译定的，短段落多的章节一块能有
@@ -85,185 +85,23 @@ const DEFAULT_CHUNK_CHARACTER_LIMIT = 4000;
  * 整个响应（JSON 的 UTF-8 字节数）默认的预算。Antigravity 等客户端把超过 10 KiB 的工具结果
  * 存成文件，Agent 要多一轮读取；中日文每字 3 字节，正文之外还有角色、术语、记忆和上一章末尾，
  * 只按段数或原文字数都控制不住。先放上下文，剩下的空间再装段落：第一块自然少几段，
- * compact 的续块与短段落多的章节能多装。
+ * compact 的续块与短段落多的章节能多装。怎么按这个预算裁短段落、收紧上下文在基底
+ * （agent-base/chunk/chunk-budget）：并入章末零头时可超出 5%（默认 9450 字节），只剩几段零头时
+ * 放宽到 12%（默认 10080 字节），都仍低于 10 KiB。
  */
 const DEFAULT_RESPONSE_BYTE_BUDGET = 9000;
 const MIN_RESPONSE_BYTE_BUDGET = 2000;
 const MAX_RESPONSE_BYTE_BUDGET = 1_000_000;
-/** 并入章末尾巴时允许超出字节预算的比例（默认 9450 字节，仍低于 10 KiB） */
-const TAIL_BYTE_RATIO = 1.05;
-/**
- * 这一块之后只会剩下几段零头时（不超过 TINY_TAIL_PARAGRAPHS 段，按段数配额折算），
- * 允许超出字节预算的比例放宽到这个值：默认 10080 字节，仍低于 10 KiB。
- * 倒数第二块贴近预算时，5% 的余量装不下三五句话，Agent 就要为它们多跑一轮取块与提交。
- */
-const TINY_TAIL_BYTE_RATIO = 1.12;
-const TINY_TAIL_PARAGRAPHS = 8;
-/**
- * 上下文（段落之外的全部内容）挤得这一块装不下本来能装的段落时，上下文最多占字节预算的这个比例。
- * 上下文先放、段落后放：上一章末尾是几段长段落、记忆又带出七八条时，上下文自己就能占满预算，
- * 首块只剩三五段正文（实测 9000 字节的预算只装了 5 段）。超出时按体积从大到小收紧
- * 上一章末尾、记忆、前文衔接与设定说明，并在 context_trimmed 里说明省掉了什么。
- */
-const CONTEXT_BYTE_RATIO = 0.55;
-/** 收紧上下文时记忆至少留这么多条（排在前面的最相关） */
-const MIN_KEPT_MEMORIES = 2;
-/** 收紧上下文时说明的合计额度最少降到这么多字 */
-const MIN_TIGHTENED_DESCRIPTION_BUDGET = 150;
-/** 收紧上下文最多走这么多步：每步去掉一段衔接、一条记忆，或把说明的额度减半 */
-const MAX_TIGHTEN_STEPS = 24;
 /** 翻译块里带上最近多少章的标题：对齐标题格式三条就够，站内翻译不受响应大小限制仍带 5 条 */
 const CHUNK_RECENT_TITLE_COUNT = 3;
 
 const utf8 = new TextEncoder();
 const jsonByteLength = (value: unknown): number => utf8.encode(JSON.stringify(value)).length;
 
-/**
- * 去掉空白、标点与符号后不超过这么多个字的段落算极短段落（「えっ？」「……」、弹幕式的短行），
- * 按半段计入段数上限：它们几乎不占响应和提交的体积，按整段算会让一章拆成很多块。
- */
-const SHORT_PARAGRAPH_TEXT_LENGTH = 8;
-const SHORT_PARAGRAPH_WEIGHT = 0.5;
-const NON_CONTENT = /[\s\p{P}\p{S}]/gu;
-
-/**
- * 这一块之后只剩很少几段时并入这一块，省掉一轮只有十来段的「取块 → 提交」。
- * 剩下的段数（按段数配额折算）不超过段数上限的四分之一、并入后合计不超过字符预算的
- * 1.25 倍时才并入；并入后整个响应的字节数另由 buildTranslationChunk 检查（TAIL_BYTE_RATIO）。
- */
-const TAIL_PARAGRAPH_RATIO = 0.25;
-const TAIL_CHARACTER_RATIO = 1.25;
-
-function paragraphWeight(paragraph: Paragraph): number {
-  const length = Array.from(paragraph.text.replace(NON_CONTENT, '')).length;
-  return length <= SHORT_PARAGRAPH_TEXT_LENGTH ? SHORT_PARAGRAPH_WEIGHT : 1;
-}
-
-const totalWeight = (paragraphs: readonly Paragraph[]) =>
-  paragraphs.reduce((sum, p) => sum + paragraphWeight(p), 0);
-
-const totalLength = (paragraphs: readonly Paragraph[]) =>
-  paragraphs.reduce((sum, p) => sum + p.text.length, 0);
-
-/** 按顺序取到段数配额用完为止；第一段总会取到（配额至少为 1，每段最多计 1） */
-function takeWithinParagraphQuota(paragraphs: readonly Paragraph[], quota: number): Paragraph[] {
-  const taken: Paragraph[] = [];
-  let used = 0;
-  for (const paragraph of paragraphs) {
-    const weight = paragraphWeight(paragraph);
-    if (used + weight > quota) break;
-    used += weight;
-    taken.push(paragraph);
-  }
-  return taken;
-}
-
-function absorbShortTail(
-  chunk: Paragraph[],
-  candidates: readonly Paragraph[],
-  maxParagraphs: number,
-  chunkSize: number,
-): Paragraph[] {
-  // 这一块是候选段落的开头一段，其后的就是剩下的
-  const tail = candidates.slice(chunk.length);
-  if (tail.length === 0 || totalWeight(tail) > Math.floor(maxParagraphs * TAIL_PARAGRAPH_RATIO)) {
-    return chunk;
-  }
-  return totalLength(chunk) + totalLength(tail) <= chunkSize * TAIL_CHARACTER_RATIO
-    ? [...chunk, ...tail]
-    : chunk;
-}
-
 interface FailedBatchItem {
   paragraph_id: string;
   error_code: string;
   error: string;
-}
-
-async function persistChapterTitleTranslation(
-  bookId: string,
-  chapter: Chapter,
-  targetLanguage: AppLocale,
-  titleTranslation: string,
-  externalModelId: string,
-  keepChapterLoaded: boolean,
-): Promise<void> {
-  const booksStore = useBooksStore();
-  await booksStore.editTitle(
-    bookId,
-    targetLanguage,
-    {
-      kind: 'chapter',
-      id: chapter.id,
-      expectedOriginal: titleOriginal(chapter.title),
-      translation: titleTranslation,
-      aiModelId: externalModelId,
-    },
-    targetLanguage,
-  );
-  if (keepChapterLoaded) {
-    await booksStore.refreshBookFromStorage(bookId, chapter.id);
-  }
-}
-
-function isTranslatedForLanguage(paragraph: Paragraph, language: AppLocale): boolean {
-  const tr = getLanguageTranslation(paragraph, language);
-  return Boolean(tr && tr.translation.trim().length > 0);
-}
-
-function countChapterProgress(paragraphs: readonly Paragraph[], language: AppLocale) {
-  let total = 0;
-  let translated = 0;
-  let firstUntranslatedIndex: number | null = null;
-  for (let i = 0; i < paragraphs.length; i++) {
-    const p = paragraphs[i]!;
-    if (isEmptyParagraph(p.text)) continue;
-    total += 1;
-    if (isTranslatedForLanguage(p, language)) {
-      translated += 1;
-    } else if (firstUntranslatedIndex === null) {
-      firstUntranslatedIndex = i;
-    }
-  }
-  return {
-    total,
-    translated,
-    remainingUntranslated: total - translated,
-    firstUntranslatedIndex,
-  };
-}
-
-function collectCandidateParagraphs(
-  allParagraphs: readonly Paragraph[],
-  cursor: number,
-  mode: 'untranslated' | 'all',
-  targetLanguage: AppLocale,
-): { candidates: Paragraph[]; indexById: Map<string, number> } {
-  const indexById = new Map<string, number>();
-  const candidates: Paragraph[] = [];
-  for (let i = cursor; i < allParagraphs.length; i++) {
-    const p = allParagraphs[i]!;
-    if (isEmptyParagraph(p.text)) continue;
-    if (mode === 'untranslated' && isTranslatedForLanguage(p, targetLanguage)) continue;
-    indexById.set(p.id, i);
-    candidates.push(p);
-  }
-  return { candidates, indexById };
-}
-
-function findNextCursor(
-  allParagraphs: readonly Paragraph[],
-  lastOriginalIdx: number,
-  mode: 'untranslated' | 'all',
-  targetLanguage: AppLocale,
-): number | null {
-  for (let i = lastOriginalIdx + 1; i < allParagraphs.length; i++) {
-    const p = allParagraphs[i]!;
-    if (isEmptyParagraph(p.text)) continue;
-    if (mode === 'untranslated' && isTranslatedForLanguage(p, targetLanguage)) continue;
-    return i;
-  }
-  return null;
 }
 
 function getChapterTitleTranslation(chapter: Chapter, language: AppLocale): string {
@@ -281,39 +119,21 @@ const CHUNK_DESCRIPTION_BUDGET = 600;
 /** 条目再多，每条说明也至少保留这么多字 */
 const MIN_CHUNK_DESCRIPTION_LIMIT = 40;
 
-/**
- * 每条说明的截短长度：短说明照常带全，剩下的预算由长说明平分，
- * 结果限制在 MIN_CHUNK_DESCRIPTION_LIMIT..CHUNK_DESCRIPTION_LIMIT 之间。
- */
-function resolveDescriptionLimit(descriptions: readonly string[], budget: number): number {
-  const lengths = descriptions.map((d) => Array.from(d).length).sort((a, b) => a - b);
-  let remaining = budget;
-  for (let i = 0; i < lengths.length; i++) {
-    const share = remaining / (lengths.length - i);
-    const length = lengths[i]!;
-    if (length > share) {
-      return Math.max(
-        MIN_CHUNK_DESCRIPTION_LIMIT,
-        Math.min(CHUNK_DESCRIPTION_LIMIT, Math.floor(share)),
-      );
-    }
-    remaining -= length;
-  }
-  return CHUNK_DESCRIPTION_LIMIT;
-}
+/** 说明的额度：每条的上下限是固定的，合计的额度在收紧上下文时会变小（基底的 chunk-budget） */
+const descriptionLimits = (budget: number) => ({
+  budget,
+  max: CHUNK_DESCRIPTION_LIMIT,
+  min: MIN_CHUNK_DESCRIPTION_LIMIT,
+});
 
 /** 说明过长时只留开头并标明；全文可用 list_terms / list_characters 读取 */
-function clipDescription<T extends { description: string }>(
+function clipSummaryDescription<T extends { description: string }>(
   summary: T,
   limit: number,
 ): T & { description_truncated?: true } {
-  const chars = Array.from(summary.description);
-  if (chars.length <= limit) return summary;
-  return {
-    ...summary,
-    description: `${chars.slice(0, limit).join('')}…`,
-    description_truncated: true,
-  };
+  const clipped = clipDescription(summary.description, limit);
+  if (!clipped.truncated) return summary;
+  return { ...summary, description: `${clipped.text}…`, description_truncated: true };
 }
 
 /** 说明的截短长度；null 表示不带说明（compact，或 include_descriptions: false） */
@@ -324,7 +144,7 @@ function formatChunkTerm(term: Terminology, language: AppLocale, limit: Descript
   const full = formatTermSummary(term, language);
   return limit === null
     ? { id: full.id, name: full.name, translation: full.translation }
-    : clipDescription(full, limit);
+    : clipSummaryDescription(full, limit);
 }
 
 /**
@@ -337,7 +157,7 @@ function formatChunkCharacter(
   limit: DescriptionLimit,
 ) {
   const full = formatCharacterSummary(char, language);
-  if (limit !== null) return clipDescription(full, limit);
+  if (limit !== null) return clipSummaryDescription(full, limit);
   const { description: _description, ...rest } = full;
   return rest;
 }
@@ -392,165 +212,57 @@ function compactChunkPayload<T extends Record<string, unknown>>(payload: T): Par
   return result as Partial<T>;
 }
 
-function resolveBatchItemId(
-  rawId: string,
-  paragraphById: Map<string, Paragraph>,
-  allowedIds: Set<string>,
-  warnings: string[],
-): { ok: true; id: string } | { ok: false; failure: FailedBatchItem } {
-  if (paragraphById.has(rawId)) return { ok: true, id: rawId };
-  const match = findBestParagraphIdMatch(rawId, allowedIds, MAX_PARAGRAPH_ID_EDIT_DISTANCE);
-  if (match.type === 'matched') {
-    warnings.push(`Corrected paragraph_id "${rawId}" -> "${match.matchedId}"`);
-    return { ok: true, id: match.matchedId };
-  }
-  if (match.type === 'ambiguous') {
-    return {
-      ok: false,
-      failure: {
-        paragraph_id: rawId,
-        error_code: 'AMBIGUOUS_PARAGRAPH_ID',
-        error: `Ambiguous paragraph_id "${rawId}", candidates: ${match.candidateIds.join(', ')}`,
-      },
-    };
-  }
-  return {
-    ok: false,
-    failure: {
-      paragraph_id: rawId,
-      error_code: 'INVALID_PARAGRAPH_ID',
-      error: `Paragraph not found in chapter: ${rawId}`,
-    },
-  };
-}
-
-/** 按写入方式生成一条译文修改：追加为新版本并选用，或就地修改当前选用的版本 */
-export function buildEditForParagraph(
-  targetParagraph: Paragraph,
-  translatedText: string,
-  writeMode: AgentMcpWriteMode,
-  targetLanguage: AppLocale,
-  externalModelId: string,
-): ParagraphTranslationEdit {
-  const currentSelected = getLanguageTranslation(targetParagraph, targetLanguage);
-  if (writeMode === 'overwrite' && currentSelected) {
-    return {
-      type: 'update',
-      paragraphId: targetParagraph.id,
-      originalText: targetParagraph.text,
-      translationId: currentSelected.id,
-      text: translatedText,
-    };
-  }
-  return {
-    type: 'append',
-    paragraphId: targetParagraph.id,
-    originalText: targetParagraph.text,
-    translation: {
-      id: generateShortId(),
-      translation: translatedText,
-      aiModelId: externalModelId,
-      language: targetLanguage,
-    },
-    selectNew: true,
-  };
-}
-
-function parseSingleSubmissionItem(
-  raw: unknown,
-  index: number,
-  options: {
-    paragraphById: Map<string, Paragraph>;
-    allowedIds: Set<string>;
-    seenIds: Set<string>;
-    enablePrefixValidation: boolean;
-    writeMode: AgentMcpWriteMode;
-    targetLanguage: AppLocale;
-    externalModelId: string;
-    warnings: string[];
-  },
-): { edit?: ParagraphTranslationEdit; failure?: FailedBatchItem } {
-  if (!raw || typeof raw !== 'object') {
-    return {
-      failure: {
-        paragraph_id: `#${index}`,
-        error_code: 'EMPTY_PARAGRAPH_ITEM',
-        error: 'Paragraph item must be an object.',
-      },
-    };
-  }
-  const rec = raw as Record<string, unknown>;
-  const rawId = readTrimmedString(rec.paragraph_id);
-  const translatedText = typeof rec.translated_text === 'string' ? rec.translated_text : '';
-  if (!rawId) {
-    return {
-      failure: {
-        paragraph_id: `#${index}`,
-        error_code: 'MISSING_PARAGRAPH_ID',
-        error: 'paragraph_id is required.',
-      },
-    };
-  }
-  if (!translatedText.trim()) {
-    return {
-      failure: {
-        paragraph_id: rawId,
-        error_code: 'MISSING_TRANSLATION',
-        error: 'translated_text must be non-empty.',
-      },
-    };
-  }
-
-  const resolved = resolveBatchItemId(
-    rawId,
-    options.paragraphById,
-    options.allowedIds,
-    options.warnings,
-  );
-  if (!resolved.ok) return { failure: resolved.failure };
-  if (options.seenIds.has(resolved.id)) {
-    return {
-      failure: {
-        paragraph_id: resolved.id,
-        error_code: 'DUPLICATE_PARAGRAPHS',
-        error: `Duplicate paragraph_id in batch: ${resolved.id}`,
-      },
-    };
-  }
-  options.seenIds.add(resolved.id);
-
-  const targetParagraph = options.paragraphById.get(resolved.id)!;
-  if (options.enablePrefixValidation) {
-    const prefix = readTrimmedString(rec.original_text_prefix);
-    const prefixCheck = checkOriginalTextPrefix(prefix, targetParagraph.text.trim());
-    if (prefixCheck.warning) {
-      options.warnings.push(
-        `Paragraph ${resolved.id}: original_text_prefix exceeds recommended length (${prefixCheck.warning.limit}).`,
+/** 基底给出的失败代码与数据 → failed_items 的一项（错误代码与文字是这个工具自己的） */
+function describeSubmissionFailure(failure: SubmissionFailure): FailedBatchItem {
+  const label = failure.id ?? `#${failure.index}`;
+  const item = (error: string, errorCode: string = failure.code): FailedBatchItem => ({
+    paragraph_id: label,
+    error_code: errorCode,
+    error,
+  });
+  switch (failure.code) {
+    case 'EMPTY_PARAGRAPH_ITEM':
+      return item('Paragraph item must be an object.');
+    case 'MISSING_PARAGRAPH_ID':
+      return item('paragraph_id is required.');
+    case 'MISSING_TRANSLATION':
+      return item('translated_text must be non-empty.');
+    case 'AMBIGUOUS_PARAGRAPH_ID':
+      return item(
+        `Ambiguous paragraph_id "${label}", candidates: ${failure.candidateIds.join(', ')}`,
       );
-    }
-    if (prefixCheck.failure) {
-      return {
-        failure: {
-          paragraph_id: resolved.id,
-          error_code: prefixCheck.failure.errorCode,
-          error: `Original text prefix validation failed (${prefixCheck.failure.errorCode}) for paragraph ${resolved.id}.`,
-        },
-      };
-    }
+    case 'PARAGRAPH_NOT_FOUND':
+    case 'PARAGRAPH_OUT_OF_RANGE':
+      return item(`Paragraph not found in chapter: ${label}`, 'INVALID_PARAGRAPH_ID');
+    case 'DUPLICATE_PARAGRAPHS':
+      return item(`Duplicate paragraph_id in batch: ${label}`);
+    case 'MISSING_ORIGINAL_TEXT_PREFIX':
+    case 'ORIGINAL_TEXT_PREFIX_TOO_SHORT':
+    case 'ORIGINAL_TEXT_PREFIX_MISMATCH':
+      return item(
+        `Original text prefix validation failed (${failure.code}) for paragraph ${label}.`,
+      );
+    default:
+      // 这个工具没有打开的规则（空段落、丢引号）：打开时至少给出代码
+      return item(`Paragraph ${label} was rejected (${failure.code}).`);
   }
-
-  return {
-    edit: buildEditForParagraph(
-      targetParagraph,
-      translatedText,
-      options.writeMode,
-      options.targetLanguage,
-      options.externalModelId,
-    ),
-  };
 }
 
-type ChunkMode = 'untranslated' | 'all';
+/** 纠正过的段落 ID 与过长的前缀 → warnings，按条目在批次里的先后 */
+function describeSubmissionWarnings(validation: SubmissionValidationResult): string[] {
+  const notices = validation.corrections.map((correction) => ({
+    index: correction.index,
+    text: `Corrected paragraph_id "${correction.from}" -> "${correction.to}"`,
+  }));
+  for (const warning of validation.warnings) {
+    if (warning.code !== 'ORIGINAL_TEXT_PREFIX_TOO_LONG') continue;
+    notices.push({
+      index: warning.index,
+      text: `Paragraph ${warning.id}: original_text_prefix exceeds recommended length (${warning.limit}).`,
+    });
+  }
+  return notices.sort((a, b) => a.index - b.index).map((notice) => notice.text);
+}
 
 interface ChunkOptions {
   mode: ChunkMode;
@@ -607,18 +319,6 @@ interface ChunkContext {
   repeatedPassages: RepeatedPassage[];
 }
 
-/** 上下文收紧了多少（见 CONTEXT_BYTE_RATIO）；都为初始值时表示没有收紧 */
-interface ContextTightening {
-  /** 上一章末尾去掉了前面几段 */
-  tailDropped: number;
-  /** 本章前文的衔接去掉了前面几段 */
-  contextBeforeDropped: number;
-  /** 记忆去掉了排在后面的几条 */
-  memoriesDropped: number;
-  /** 说明合计最多带多少字 */
-  descriptionBudget: number;
-}
-
 interface ChunkState {
   book: Novel;
   language: AppLocale;
@@ -628,13 +328,16 @@ interface ChunkState {
   progress: ReturnType<typeof countChapterProgress>;
   basePayload: Record<string, unknown>;
   context: ChunkContext;
-  tightening: ContextTightening;
   /** 一段原文命中的术语与角色；裁短、收紧上下文时同一段文字会反复组装，匹配只做一次 */
   entitiesOf: (chunkText: string) => ChunkEntities;
 }
 
-function memoizeChunkEntities(book: Novel): ChunkState['entitiesOf'] {
-  const cache = new Map<string, ChunkEntities>();
+function memoizeChunkEntities(
+  book: Novel,
+  /** 已经匹配过的一段文字及其结果 */
+  seed: readonly [chunkText: string, entities: ChunkEntities],
+): ChunkState['entitiesOf'] {
+  const cache = new Map<string, ChunkEntities>([seed]);
   return (chunkText) => {
     let entities = cache.get(chunkText);
     if (!entities) {
@@ -679,8 +382,7 @@ const formatTitleRef = (title: ChapterTitleRef) => ({
 });
 
 /** 收紧上下文时省掉了什么；没有收紧时返回 null */
-function describeTightening(state: ChunkState) {
-  const { tightening } = state;
+function describeTightening(tightening: Readonly<ChunkContextTightening>) {
   const trimmed = {
     ...(tightening.tailDropped > 0
       ? { previous_chapter_tail_omitted: tightening.tailDropped }
@@ -697,17 +399,13 @@ function describeTightening(state: ChunkState) {
 }
 
 /** 本块命中的术语与角色，以及说明的截短长度 */
-function formatChunkEntities(state: ChunkState, chunkText: string) {
+function formatChunkEntities(state: ChunkState, chunkText: string, descriptionBudget: number) {
   const { language } = state;
-  const { terms, characters, nearTerms, nearCharacters, sharedNameOnly } =
-    state.entitiesOf(chunkText);
-  // 说明的额度只分给确定命中的条目；只靠共用的姓或别名带出来的角色在场与否并不确定，不带说明
-  const certain = characters.filter((char) => !sharedNameOnly.has(char.id));
+  const entities = state.entitiesOf(chunkText);
+  const { terms, characters, nearTerms, nearCharacters, sharedNameOnly } = entities;
+  // 每条说明带多长由基底按额度分配；只靠共用的姓或别名带出来的角色不带说明，也不占额度
   const limit: DescriptionLimit = state.options.includeDescriptions
-    ? resolveDescriptionLimit(
-        [...terms, ...certain].map((entity) => entity.description ?? ''),
-        state.tightening.descriptionBudget,
-      )
+    ? resolveEntityDescriptionLimit(entities, descriptionLimits(descriptionBudget))
     : null;
   return {
     matched_terms: terms.map((term) => formatChunkTerm(term, language, limit)),
@@ -731,26 +429,34 @@ function formatChunkEntities(state: ChunkState, chunkText: string) {
   };
 }
 
-/** 按选定的段落组装响应；compact 时去掉续块里重复和为空的字段 */
-function assembleChunk(state: ChunkState, selected: readonly Paragraph[]): Record<string, unknown> {
-  const { options, progress, context, tightening } = state;
-  const trimmed = describeTightening(state);
-  const lastIndex = state.indexById.get(selected[selected.length - 1]!.id) ?? 0;
-  const nextInOrder = findNextCursor(state.allParagraphs, lastIndex, options.mode, state.language);
+/** 按选定的段落与上下文收紧的程度组装响应；compact 时去掉续块里重复和为空的字段 */
+function assembleChunk(
+  state: ChunkState,
+  selected: readonly Paragraph[],
+  tightening: Readonly<ChunkContextTightening>,
+): Record<string, unknown> {
+  const { options, progress, context } = state;
+  const trimmed = describeTightening(tightening);
+  // 之后还有没有下一块、从哪里续取，由基底按取法决定
+  const continuation = describeChunkContinuation(state.allParagraphs, selected, state.language, {
+    mode: options.mode,
+    progress,
+    indexById: state.indexById,
+  });
   const selectedIds = new Set(selected.map((p) => p.id));
   const payload = {
     ...state.basePayload,
     completed: false,
-    // 这一块之后是否还有下一块：all 模式看章末，untranslated 模式看本块之外是否还有未译段落
-    has_more:
-      options.mode === 'all'
-        ? nextInOrder !== null
-        : progress.remainingUntranslated > selected.length,
+    has_more: continuation.hasMore,
     paragraphs: selected.map((p) => formatChunkParagraph(p, state)),
     context_before: context.contextBefore.slice(tightening.contextBeforeDropped),
     previous_chapter_tail: formatPreviousTail(context.previousTail, tightening.tailDropped),
     ...(context.styleHints ? { style_hints: context.styleHints } : {}),
-    ...formatChunkEntities(state, selected.map((p) => p.text).join('\n')),
+    ...formatChunkEntities(
+      state,
+      selected.map((p) => p.text).join('\n'),
+      tightening.descriptionBudget,
+    ),
     repeated_passages: context.repeatedPassages
       .filter((passage) => selectedIds.has(passage.paragraphId))
       .map((passage) => ({
@@ -762,63 +468,9 @@ function assembleChunk(state: ChunkState, selected: readonly Paragraph[]): Recor
       })),
     memories: context.memories.slice(0, context.memories.length - tightening.memoriesDropped),
     ...(trimmed ? { context_trimmed: trimmed } : {}),
-    // untranslated 模式返回当前最早未翻索引，确保即使调用方直接透传该游标也不会跳过本块中提交失败的段落
-    next_cursor: options.mode === 'untranslated' ? progress.firstUntranslatedIndex : nextInOrder,
+    next_cursor: continuation.nextCursor,
   };
   return options.compact ? compactChunkPayload(payload) : payload;
-}
-
-/** 裁短后再试着多装段落时，最多重新组装这么多次：每次都要重新匹配术语与角色 */
-const MAX_REFIT_PROBES = 4;
-
-/**
- * 响应超出字节预算时裁短这一块。先按裁短前的体积保守地装一遍（fitParagraphsToBudget），
- * 这一遍一定放得下；但段落之外的体积是按整块命中的术语、角色算的，后文才出场的角色
- * 会白白占掉首块的预算（实测只用到预算的三分之一）。所以再在「已经放得下的段数」与
- * 「整块」之间折半试探，按实际带出的设定找到放得下的最多段数。
- */
-function fitChunkToBudget(
-  state: ChunkState,
-  fullPayload: Record<string, unknown>,
-  quota: readonly Paragraph[],
-  /** 整块（quota）本身是否已知放不下 */
-  quotaOverflows: boolean,
-): Record<string, unknown> {
-  const { byteBudget } = state.options;
-  let fits = fitParagraphsToBudget(state, fullPayload, quota).length;
-  let best = assembleChunk(state, quota.slice(0, fits));
-  let ceiling = quotaOverflows ? quota.length - 1 : quota.length;
-  for (let probe = 0; probe < MAX_REFIT_PROBES && fits < ceiling; probe++) {
-    const count = Math.ceil((fits + ceiling) / 2);
-    const payload = assembleChunk(state, quota.slice(0, count));
-    if (jsonByteLength(payload) <= byteBudget) {
-      fits = count;
-      best = payload;
-    } else {
-      ceiling = count - 1;
-    }
-  }
-  return best;
-}
-
-/**
- * 段落之外的部分放不下时，从这一块的开头起按字节装段落，直到装满预算（至少一段）。
- * 段落之外的体积按裁短前算：裁短后命中的术语、角色只会更少，实际只会更小。
- */
-function fitParagraphsToBudget(
-  state: ChunkState,
-  fullPayload: Record<string, unknown>,
-  paragraphs: readonly Paragraph[],
-): Paragraph[] {
-  let used = jsonByteLength(fullPayload) - jsonByteLength(fullPayload.paragraphs) + 2;
-  const kept: Paragraph[] = [];
-  for (const paragraph of paragraphs) {
-    const size = jsonByteLength(formatChunkParagraph(paragraph, state)) + (kept.length > 0 ? 1 : 0);
-    if (kept.length > 0 && used + size > state.options.byteBudget) break;
-    used += size;
-    kept.push(paragraph);
-  }
-  return kept;
 }
 
 const utf8Length = (text: string) => utf8.encode(text).length;
@@ -833,205 +485,50 @@ function descriptionBytes(entries: unknown): number {
   );
 }
 
-/** 上下文里可以收紧的部分：现在占多少字节，以及收紧一步的做法（已经到底时为 null） */
-function tighteningSteps(state: ChunkState, payload: Record<string, unknown>) {
-  const { tightening, context, options } = state;
+/** 响应里可以收紧的各部分现在占多少字节（基底收紧上下文时按它挑体积最大的一部分） */
+function measureChunkContext(payload: Record<string, unknown>): ChunkContextSize {
   const tail = (payload.previous_chapter_tail as { paragraphs?: unknown[] } | null | undefined)
     ?.paragraphs;
-  const contextBefore = Array.isArray(payload.context_before) ? payload.context_before : [];
-  const memories = Array.isArray(payload.memories) ? payload.memories : [];
-  return [
-    {
-      bytes: tail ? jsonByteLength(tail) : 0,
-      apply: tail && tail.length > 1 ? () => (tightening.tailDropped += 1) : null,
-    },
-    {
-      bytes: jsonByteLength(contextBefore),
-      apply: contextBefore.length > 1 ? () => (tightening.contextBeforeDropped += 1) : null,
-    },
-    {
-      bytes: jsonByteLength(memories),
-      apply:
-        context.memories.length - tightening.memoriesDropped > MIN_KEPT_MEMORIES
-          ? () => (tightening.memoriesDropped += 1)
-          : null,
-    },
-    {
-      bytes: descriptionBytes(payload.matched_terms) + descriptionBytes(payload.matched_characters),
-      apply:
-        options.includeDescriptions &&
-        tightening.descriptionBudget > MIN_TIGHTENED_DESCRIPTION_BUDGET
-          ? () =>
-              (tightening.descriptionBudget = Math.max(
-                MIN_TIGHTENED_DESCRIPTION_BUDGET,
-                Math.floor(tightening.descriptionBudget / 2),
-              ))
-          : null,
-    },
-  ];
-}
-
-/**
- * 这一块被字节预算裁短、而上下文占了预算的一大半时，收紧上下文（见 CONTEXT_BYTE_RATIO）。
- * 每一步收紧当前体积最大、还能再收的那一部分：上一章末尾与本章前文去掉离得最远的一段（至少留一段），
- * 记忆去掉排在最后的一条（至少留 MIN_KEPT_MEMORIES 条），说明的额度减半。
- * 特殊指令、命中条目的译法与说话风格、标点统计、标题参考不动。
- * @returns 是否收紧了什么；收紧之后调用方应当重新装段落
- */
-function tightenContext(state: ChunkState, selected: readonly Paragraph[]): boolean {
-  const cap = Math.floor(state.options.byteBudget * CONTEXT_BYTE_RATIO);
-  let tightened = false;
-  for (let step = 0; step < MAX_TIGHTEN_STEPS; step++) {
-    const payload = assembleChunk(state, selected);
-    if (jsonByteLength(payload) - jsonByteLength(payload.paragraphs) <= cap) break;
-    const next = tighteningSteps(state, payload)
-      .filter((part) => part.apply !== null && part.bytes > 0)
-      .sort((a, b) => b.bytes - a.bytes)[0];
-    if (!next?.apply) break;
-    next.apply();
-    tightened = true;
-  }
-  return tightened;
-}
-
-async function loadChunkContext(
-  book: Novel,
-  chapter: Chapter,
-  language: AppLocale,
-  options: ChunkOptions,
-  allParagraphs: Paragraph[],
-  chunk: readonly Paragraph[],
-  firstIndex: number,
-  entitiesOf: ChunkState['entitiesOf'],
-): Promise<ChunkContext> {
-  const previousChapters = listChaptersBefore(book, chapter.id);
-  const chunkText = chunk.map((p) => p.text).join('\n');
-  // 与站内翻译用同一套匹配（姓名拆分、注音归一化），并且只把本块命中的术语和角色交给记忆打分：
-  // 关键词得分是「命中数 ÷ 传入的实体数」，传全书的设定会把得分稀释到阈值以下
-  const { terms, characters } = entitiesOf(chunkText);
-  const selectedMemories = await selectRelevantMemoriesForChunk(
-    book.id,
-    chunkText,
-    terms,
-    characters,
-    buildChapterSemanticQuery(chapter, language),
-    language,
-  );
-  const contextBefore = collectTranslatedBefore(
-    allParagraphs,
-    firstIndex,
-    options.contextBeforeCount,
-    language,
-  );
   return {
-    contextBefore,
-    previousTail:
-      contextBefore.length === 0
-        ? await collectPreviousChapterTail(
-            previousChapters[previousChapters.length - 1],
-            options.contextBeforeCount,
-            language,
-          )
-        : null,
-    // 书籍没写标点约定时，Agent 靠它对齐前文的写法；续块已经看过，不再重复统计
-    styleHints: options.compact
-      ? null
-      : await collectTranslationStyleHints(allParagraphs, previousChapters, language),
-    memories: selectedMemories.memories.map((m) => ({
+    previousTail: tail ? jsonByteLength(tail) : 0,
+    contextBefore: jsonByteLength(
+      Array.isArray(payload.context_before) ? payload.context_before : [],
+    ),
+    memories: jsonByteLength(Array.isArray(payload.memories) ? payload.memories : []),
+    descriptions:
+      descriptionBytes(payload.matched_terms) + descriptionBytes(payload.matched_characters),
+  };
+}
+
+/** 这一块的上下文在响应里用到的部分；参考项取自翻译基底（collectChunkReferences） */
+function presentChunkContext(references: ChunkReferences): ChunkContext {
+  return {
+    contextBefore: references.contextBefore,
+    previousTail: references.opening.previousTail,
+    // 书籍没写标点约定时，Agent 靠它对齐前文的写法
+    styleHints: references.opening.styleHints,
+    memories: references.memories.map((m) => ({
       id: m.id,
       summary: m.summary,
       content: m.content,
     })),
     // 回忆、首尾呼应、前后篇里原样重复的句子：带上前文的译法，紧邻的 context_before 看不到它们
-    repeatedPassages: await findRepeatedPassages({
-      targets: chunk,
-      currentChapter: chapter,
-      currentParagraphs: allParagraphs,
-      beforeIndex: firstIndex,
-      previousChapters,
-      language,
-    }),
+    repeatedPassages: references.repeatedPassages,
   };
-}
-
-/** 从游标起的候选段落；untranslated 模式下游标之后没有、章节前部仍有未译段时回绕到最早的未译段 */
-function collectChunkCandidates(
-  allParagraphs: readonly Paragraph[],
-  options: ChunkOptions,
-  progress: ReturnType<typeof countChapterProgress>,
-  language: AppLocale,
-) {
-  const found = collectCandidateParagraphs(allParagraphs, options.cursor, options.mode, language);
-  // 绝不在还有未翻/失败段时误报 completed: true
-  if (
-    found.candidates.length === 0 &&
-    options.mode === 'untranslated' &&
-    progress.remainingUntranslated > 0 &&
-    progress.firstUntranslatedIndex !== null
-  ) {
-    return collectCandidateParagraphs(
-      allParagraphs,
-      progress.firstUntranslatedIndex,
-      options.mode,
-      language,
-    );
-  }
-  return found;
 }
 
 /**
  * 对齐标题格式用的参考（不带章节 ID）：最近几章的标题；本章标题是间章、番外这类
  * 最近几章里没有的形式时，另给之前同一形式的已译标题（没有时省略该字段）。
  */
-function formatTitleReferences(book: Novel, chapter: Chapter, language: AppLocale) {
-  const previous = listChaptersBefore(book, chapter.id);
-  const recent = collectRecentChapterTitles(previous, language, CHUNK_RECENT_TITLE_COUNT);
-  const similar = collectSimilarChapterTitles(
-    previous,
-    titleOriginal(chapter.title),
-    recent,
-    language,
-  );
+function formatTitleReferences(opening: ChapterOpening) {
   return {
-    recent_chapter_titles: recent.map(formatTitleRef),
-    ...(similar.length > 0 ? { similar_chapter_titles: similar.map(formatTitleRef) } : {}),
+    recent_chapter_titles: opening.recentTitles.map(formatTitleRef),
+    ...(opening.similarTitles.length > 0
+      ? { similar_chapter_titles: opening.similarTitles.map(formatTitleRef) }
+      : {}),
   };
 }
-
-/**
- * 按整个响应的字节预算从候选里选出这一块：并入章末尾巴时可略微超出，超出更多就不并入并裁短
- * （只剩几段零头时除外）。
- * @param quota 按段数配额与字符预算取出的一块
- * @param upper quota 加上可以并入的章末尾巴
- * @param reachesEnd upper 是否已经到了本次候选的末尾
- */
-function selectWithinByteBudget(
-  state: ChunkState,
-  quota: readonly Paragraph[],
-  upper: readonly Paragraph[],
-  reachesEnd: boolean,
-): Record<string, unknown> {
-  const { byteBudget } = state.options;
-  const full = assembleChunk(state, upper);
-  const limit = upper.length > quota.length ? Math.floor(byteBudget * TAIL_BYTE_RATIO) : byteBudget;
-  const fullBytes = jsonByteLength(full);
-  if (fullBytes <= limit) return full;
-  const fitted = fitChunkToBudget(state, full, quota, upper.length === quota.length);
-  // 裁短后这一章只剩几段零头：宁可略微超出预算一次给完
-  const leftover = upper.slice(paragraphCount(fitted));
-  if (
-    reachesEnd &&
-    leftover.length > 0 &&
-    totalWeight(leftover) <= TINY_TAIL_PARAGRAPHS &&
-    fullBytes <= Math.floor(byteBudget * TINY_TAIL_BYTE_RATIO)
-  ) {
-    return full;
-  }
-  return fitted;
-}
-
-const paragraphCount = (payload: Record<string, unknown>): number =>
-  Array.isArray(payload.paragraphs) ? payload.paragraphs.length : 0;
 
 async function buildTranslationChunk(args: Record<string, unknown>, ctx: AgentMcpExecutionContext) {
   const resolved = resolveBookAndChapterFromArgs(args, ctx);
@@ -1041,13 +538,28 @@ async function buildTranslationChunk(args: Record<string, unknown>, ctx: AgentMc
 
   const allParagraphs = await loadChapterParagraphs(chapter);
   const progress = countChapterProgress(allParagraphs, targetLanguage);
+  // 从游标起哪些段落可以取（含 untranslated 的回绕）在基底
   const { candidates, indexById } = collectChunkCandidates(
     allParagraphs,
+    targetLanguage,
     options,
     progress,
-    targetLanguage,
   );
 
+  // 先按段数配额与字符预算取出最大的一块（含并入的章末尾巴，取法在基底），上下文按它算一次
+  const { quota, upper } = takeChunkWithinLimits(candidates, options);
+  // 这一块带哪些参考（衔接取本章前文还是上一章末尾、续块不重复给什么、相关的记忆）在基底；
+  // 续块（compact）与没有可处理的段落时该省的部分也由它决定
+  const references = await collectChunkReferences({
+    book,
+    chapter,
+    chapterParagraphs: allParagraphs,
+    language: targetLanguage,
+    targets: upper,
+    continuityCount: options.contextBeforeCount,
+    recentTitleCount: CHUNK_RECENT_TITLE_COUNT,
+    followUp: options.compact,
+  });
   const basePayload = {
     book_id: book.id,
     chapter_id: chapter.id,
@@ -1060,7 +572,7 @@ async function buildTranslationChunk(args: Record<string, unknown>, ctx: AgentMc
     chapter_total_count: progress.total,
     chapter_translated_count: progress.translated,
     remaining_untranslated_count: progress.remainingUntranslated,
-    ...(options.compact ? {} : formatTitleReferences(book, chapter, targetLanguage)),
+    ...(options.compact ? {} : formatTitleReferences(references.opening)),
   };
 
   if (candidates.length === 0) {
@@ -1082,16 +594,6 @@ async function buildTranslationChunk(args: Record<string, unknown>, ctx: AgentMc
     return options.compact ? compactChunkPayload(done) : done;
   }
 
-  // 先按段数配额与字符预算取出最大的一块（含并入的章末尾巴），上下文按它算一次
-  const candidateMap = new Map(candidates.map((p) => [p.id, p]));
-  const quota = takeWithinParagraphQuota(
-    buildChunks(candidates, options.chunkSize, (p) => p.text)[0]!
-      .paragraphIds.map((id) => candidateMap.get(id))
-      .filter((p): p is Paragraph => Boolean(p)),
-    options.maxParagraphs,
-  );
-  const upper = absorbShortTail(quota, candidates, options.maxParagraphs, options.chunkSize);
-  const entitiesOf = memoizeChunkEntities(book);
   const state: ChunkState = {
     book,
     language: targetLanguage,
@@ -1100,34 +602,32 @@ async function buildTranslationChunk(args: Record<string, unknown>, ctx: AgentMc
     indexById,
     progress,
     basePayload,
-    context: await loadChunkContext(
-      book,
-      chapter,
-      targetLanguage,
-      options,
-      allParagraphs,
-      upper,
-      indexById.get(upper[0]!.id) ?? 0,
-      entitiesOf,
-    ),
-    tightening: {
-      tailDropped: 0,
-      contextBeforeDropped: 0,
-      memoriesDropped: 0,
-      descriptionBudget: CHUNK_DESCRIPTION_BUDGET,
-    },
-    entitiesOf,
+    context: presentChunkContext(references),
+    entitiesOf: memoizeChunkEntities(book, [references.chunkText, references.entities]),
   };
 
-  // 再按整个响应的字节预算收口
-  const reachesEnd = upper.length === candidates.length;
-  const chunk = selectWithinByteBudget(state, quota, upper, reachesEnd);
-  // 被字节预算裁短、上下文又占了预算的一大半：收紧上下文后重新装段落
-  const fitted = paragraphCount(chunk);
-  if (fitted < upper.length && tightenContext(state, upper.slice(0, fitted))) {
-    return selectWithinByteBudget(state, quota, upper, reachesEnd);
-  }
-  return chunk;
+  // 再按整个响应的字节预算收口：裁短段落、收紧上下文的做法在基底（agent-base/chunk/chunk-budget），
+  // 这里只给预算的数字、组装响应并量出 JSON 的字节数
+  return fitChunkToByteBudget({
+    quota,
+    upper,
+    reachesEnd: upper.length === candidates.length,
+    byteBudget: options.byteBudget,
+    context: {
+      previousTail: state.context.previousTail?.paragraphs.length ?? 0,
+      contextBefore: state.context.contextBefore.length,
+      memories: state.context.memories.length,
+      descriptionsIncluded: options.includeDescriptions,
+      descriptionBudget: CHUNK_DESCRIPTION_BUDGET,
+    },
+    assemble: (selected, tightening) => assembleChunk(state, selected, tightening),
+    measure: (payload) => ({
+      total: jsonByteLength(payload),
+      paragraphs: jsonByteLength(payload.paragraphs),
+    }),
+    measureContext: measureChunkContext,
+    measureParagraph: (paragraph) => jsonByteLength(formatChunkParagraph(paragraph, state)),
+  }).response;
 }
 
 /**
@@ -1174,56 +674,6 @@ async function attachNextChunk(
   return { ...result, next_chunk: null, next_chunk_omitted_reason: 'UNAVAILABLE' };
 }
 
-/**
- * 本章里这次提交之外的已译段落少于这么多时，机械校验看引号写法再参照上一章：
- * 新章节的第一块还没有本章的译文可比。
- */
-const QUOTE_REFERENCE_MIN_PARAGRAPHS = 20;
-
-/** 一条写入对应的译文：追加的新版本，或就地改写后的文字 */
-function submittedText(edit: ParagraphTranslationEdit): string {
-  if (edit.type === 'append') return edit.translation.translation;
-  return edit.type === 'update' ? edit.text : '';
-}
-
-/**
- * 写入之后对这次提交的译文做机械校验（符号、引号、破折号、译名、残留假名），结果作为警告返回。
- * 只是提醒：译文已经保存，校验出错也不能让提交看起来失败。
- */
-async function reviewSubmission(
-  book: Novel,
-  chapter: Chapter,
-  language: AppLocale,
-  edits: readonly ParagraphTranslationEdit[],
-  updatedParagraphs: readonly Paragraph[],
-): Promise<string[]> {
-  try {
-    const batch: SubmittedTranslation[] = edits.map((edit) => ({
-      id: edit.paragraphId,
-      original: edit.originalText,
-      translation: submittedText(edit),
-    }));
-    const submittedIds = new Set(batch.map((item) => item.id));
-    const reference = updatedParagraphs.filter(
-      (paragraph) =>
-        !submittedIds.has(paragraph.id) && isTranslatedForLanguage(paragraph, language),
-    );
-    if (reference.length < QUOTE_REFERENCE_MIN_PARAGRAPHS) {
-      const previous = listChaptersBefore(book, chapter.id).at(-1);
-      if (previous) reference.push(...(await loadChapterParagraphs(previous)));
-    }
-    return reviewSubmittedTranslations(batch, {
-      referenceParagraphs: reference,
-      language,
-      terms: book.terminologies ?? [],
-      characters: book.characterSettings ?? [],
-    });
-  } catch (error) {
-    console.warn('[agent-mcp] 提交后的机械校验失败', error);
-    return [];
-  }
-}
-
 async function executeSubmitTranslations(
   args: Record<string, unknown>,
   ctx: AgentMcpExecutionContext,
@@ -1244,69 +694,34 @@ async function executeSubmitTranslations(
     typeof args.model_label === 'string' ? args.model_label : undefined,
   );
 
-  const allParagraphs = await loadChapterParagraphs(chapter);
-  const paragraphById = new Map(allParagraphs.map((p) => [p.id, p]));
-  const allowedIds = new Set(paragraphById.keys());
-  const seenIds = new Set<string>();
-  const failedItems: FailedBatchItem[] = [];
-  const warnings: string[] = [];
-  const edits: ParagraphTranslationEdit[] = [];
-
-  for (let i = 0; i < args.paragraphs.length; i++) {
-    const parsed = parseSingleSubmissionItem(args.paragraphs[i], i, {
-      paragraphById,
-      allowedIds,
-      seenIds,
-      enablePrefixValidation: book.enableOriginalTextValidation === true,
-      writeMode,
-      targetLanguage,
-      externalModelId,
-      warnings,
-    });
-    if (parsed.failure) failedItems.push(parsed.failure);
-    if (parsed.edit) edits.push(parsed.edit);
-  }
-
-  const booksStore = useBooksStore();
-  let updatedParagraphs = allParagraphs;
-  if (edits.length > 0) {
-    updatedParagraphs = await booksStore.editParagraphTranslations(
-      book.id,
-      chapter.id,
-      targetLanguage,
-      edits,
-      targetLanguage,
-    );
-    warnings.push(
-      ...(await reviewSubmission(book, chapter, targetLanguage, edits, updatedParagraphs)),
-    );
-  }
-
-  let chapterTitleUpdated = false;
-  const titleTranslation = readTrimmedString(args.chapter_title_translation);
-  if (titleTranslation) {
-    await persistChapterTitleTranslation(
-      book.id,
-      chapter,
-      targetLanguage,
-      titleTranslation,
-      externalModelId,
-      true,
-    );
-    chapterTitleUpdated = true;
-  }
-
-  const progress = countChapterProgress(updatedParagraphs, targetLanguage);
+  // 校验、写入、写入后的机械校验与标题的先后都在基底（agent-base/translation/translation-write）。
+  // 这个工具只用两边共有的校验（条目写法、段落 ID、批内重复）加原文前缀；
+  // 丢引号、长度这些站内才拦截或提醒的规则不打开，机械校验只作为警告返回
+  const submission = await submitChapterTranslations(
+    book,
+    chapter,
+    targetLanguage,
+    args.paragraphs,
+    {
+      validation: { prefixValidation: book.enableOriginalTextValidation === true },
+      mode: writeMode,
+      modelId: externalModelId,
+      titleTranslation: readTrimmedString(args.chapter_title_translation),
+      expectedBookLanguage: targetLanguage,
+    },
+  );
+  const { validation, progress } = submission;
+  const failedItems = validation.failed.map(describeSubmissionFailure);
   const result = {
     book_id: book.id,
     chapter_id: chapter.id,
     target_language: targetLanguage,
     write_mode: writeMode,
     model_id: externalModelId,
-    saved_count: edits.length,
+    saved_count: submission.savedCount,
     failed_items: failedItems,
-    warnings,
-    chapter_title_updated: chapterTitleUpdated,
+    warnings: [...describeSubmissionWarnings(validation), ...submission.reviewNotes],
+    chapter_title_updated: submission.titleUpdated,
     chapter_total_count: progress.total,
     chapter_translated_count: progress.translated,
     remaining_untranslated_count: progress.remainingUntranslated,
@@ -1329,11 +744,8 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: {
-          type: 'string',
-          description: 'Target book ID (optional if a book is currently open).',
-        },
-        chapter_id: { type: 'string', description: 'Target chapter ID.' },
+        book_id: BOOK_ID_PROPERTY,
+        chapter_id: sharedParameter('shared.chapter_id'),
         mode: {
           type: 'string',
           enum: ['untranslated', 'all'],
@@ -1397,24 +809,23 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: {
-          type: 'string',
-          description: 'Target book ID (optional if a book is currently open).',
-        },
-        chapter_id: { type: 'string', description: 'Target chapter ID.' },
+        book_id: BOOK_ID_PROPERTY,
+        chapter_id: sharedParameter('shared.chapter_id'),
         paragraphs: {
           type: 'array',
           description: 'Translated paragraph items.',
           items: {
             type: 'object',
             properties: {
-              paragraph_id: { type: 'string' },
-              translated_text: { type: 'string' },
-              original_text_prefix: {
-                type: 'string',
-                description:
-                  'Required when book.enableOriginalTextValidation is true (leading 3-20 chars of original paragraph).',
-              },
+              paragraph_id: sharedParameter('add_translation_batch.paragraphs.paragraph_id'),
+              translated_text: sharedParameter('add_translation_batch.paragraphs.translated_text'),
+              original_text_prefix: sharedParameter(
+                'add_translation_batch.paragraphs.original_text_prefix',
+                {
+                  variant: 'enabled',
+                  note: 'Required when book.enableOriginalTextValidation is true; optional otherwise.',
+                },
+              ),
             },
             required: ['paragraph_id', 'translated_text'],
           },
@@ -1471,20 +882,15 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: {
-          type: 'string',
-          description: 'Target book ID (optional if a book is currently open).',
-        },
-        chapter_id: { type: 'string', description: 'Target chapter ID.' },
-        start_index: {
-          type: 'number',
-          description:
-            'Starting paragraph index (default 0); pass next_start_index to continue. Ignored when from_end is true.',
-        },
-        limit: {
-          type: 'number',
-          description: 'Maximum paragraphs to return (default 50, max 200).',
-        },
+        book_id: BOOK_ID_PROPERTY,
+        chapter_id: sharedParameter('get_chapter_info.chapter_id'),
+        // 站内 get_chapter_info 叫 offset（默认每页 30 段），是同一个参数
+        start_index: sharedParameter('get_chapter_info.offset', {
+          note: 'Pass next_start_index to continue. Ignored when from_end is true.',
+        }),
+        limit: sharedParameter('get_chapter_info.limit', {
+          values: { limitDefault: 50, limitMax: 200 },
+        }),
         keyword: {
           type: 'string',
           description: 'Optional case-insensitive substring filter on original or translation.',
@@ -1512,55 +918,27 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
       if (!resolved.ok) return resolved.error;
       const { book, chapter, targetLanguage } = resolved;
 
-      const limit = parseLimit(args.limit, 50, 200);
-      const keyword = readTrimmedString(args.keyword).toLowerCase();
       const includeHistory = args.include_history === true;
-      const skipEmpty = args.skip_empty === true;
-      const fromEnd = args.from_end === true;
-      const startIndex = fromEnd ? 0 : parseNonNegativeInt(args.start_index, 0);
-
       const allParagraphs = await loadChapterParagraphs(chapter);
-      // 模糊过滤一次算出命中的段落；精确过滤逐段判断
-      const fuzzyHits =
-        keyword && args.fuzzy === true
-          ? new Set(
-              fuzzyMatchIndexes(
-                allParagraphs,
-                (p) => [p.text, getLanguageTranslation(p, targetLanguage)?.translation ?? ''],
-                keyword,
-              ),
-            )
-          : null;
-      // 先找出范围内符合条件的段落序号，再按方向截取
-      const candidates: number[] = [];
-      for (let i = startIndex; i < allParagraphs.length; i++) {
-        const p = allParagraphs[i]!;
-        if (skipEmpty && isEmptyParagraph(p.text)) continue;
-        if (fuzzyHits) {
-          if (!fuzzyHits.has(i)) continue;
-        } else if (keyword) {
-          const translation = getLanguageTranslation(p, targetLanguage)?.translation ?? '';
-          if (
-            !p.text.toLowerCase().includes(keyword) &&
-            !translation.toLowerCase().includes(keyword)
-          )
-            continue;
-        }
-        candidates.push(i);
-      }
-      const selected = fromEnd ? candidates.slice(-limit) : candidates.slice(0, limit);
-      const hasMore = candidates.length > selected.length;
+      // 哪些段落符合条件、取哪一页、下一次从哪里读在基底（agent-base/chapters/chapters）
+      const selection = selectChapterParagraphs(allParagraphs, targetLanguage, {
+        startIndex: parseNonNegativeInt(args.start_index, 0),
+        limit: parseLimit(args.limit, 50, 200),
+        keyword: readTrimmedString(args.keyword),
+        fuzzy: args.fuzzy === true,
+        skipEmpty: args.skip_empty === true,
+        fromEnd: args.from_end === true,
+      });
 
       return {
         book_id: book.id,
         chapter_id: chapter.id,
         target_language: targetLanguage,
         total_paragraphs: allParagraphs.length,
-        paragraphs: selected.map((i) => {
-          const p = allParagraphs[i]!;
+        paragraphs: selection.entries.map(({ index, paragraph: p }) => {
           const current = getLanguageTranslation(p, targetLanguage);
           return {
-            index: i,
+            index,
             id: p.id,
             text: p.text,
             selected_translation: current
@@ -1582,9 +960,9 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
               : {}),
           };
         }),
-        has_more: hasMore,
+        has_more: selection.hasMore,
         // 向后读时给出下一次的起点；从末尾读时更早的内容用 start_index 自行指定
-        next_start_index: hasMore && !fromEnd ? selected[selected.length - 1]! + 1 : null,
+        next_start_index: selection.nextStartIndex,
       };
     },
   },
@@ -1599,11 +977,8 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: {
-          type: 'string',
-          description: 'Target book ID (optional if a book is currently open).',
-        },
-        chapter_id: { type: 'string', description: 'Target chapter ID.' },
+        book_id: BOOK_ID_PROPERTY,
+        chapter_id: sharedParameter('update_chapter_title.chapter_id'),
         title_translation: { type: 'string', description: 'Translated chapter title.' },
         model_label: { type: 'string', description: 'Optional external model/agent label.' },
       },
@@ -1623,20 +998,20 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
         typeof args.model_label === 'string' ? args.model_label : undefined,
       );
 
-      await persistChapterTitleTranslation(
+      // 标题的写入在基底（agent-base/library/book-info），与站内的 update_chapter_title 共用
+      const { current } = await updateChapterTitle(
         book.id,
         chapter,
         targetLanguage,
-        titleTranslation,
-        externalModelId,
-        false,
+        { translation: titleTranslation },
+        { aiModelId: externalModelId, expectedBookLanguage: targetLanguage },
       );
 
       return {
         book_id: book.id,
         chapter_id: chapter.id,
-        title_original: titleOriginal(chapter.title),
-        title_translation: titleTranslation,
+        title_original: current.original,
+        title_translation: current.translation,
         model_id: externalModelId,
       };
     },

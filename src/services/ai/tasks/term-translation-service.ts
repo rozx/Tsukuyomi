@@ -31,9 +31,7 @@ import {
   buildTermTranslationUserPrompt,
   buildTermTranslationRetryPrompt,
 } from './prompts';
-import { BookService } from 'src/services/book-service';
-import { useBooksStore } from 'src/stores/books';
-import { findUniqueCharactersInText, findUniqueTermsInText } from 'src/utils/text-matcher';
+import { findBookEntitiesInText } from 'src/services/agent-base/chunk/chunk-context';
 import { getErrorMessage } from 'src/utils/error-message';
 import type { CharacterSetting, Terminology } from 'src/models/novel';
 
@@ -215,15 +213,12 @@ async function buildRelatedContextInfo(
     return '';
   }
 
-  const booksStore = useBooksStore();
-  const novel =
-    booksStore.books.find((b) => b.id === bookId) || (await BookService.getBookById(bookId, false));
-  if (!novel) {
+  const found = await findBookEntitiesInText(bookId, trimmedText);
+  if (!found) {
     return '';
   }
 
-  const foundTerms = findUniqueTermsInText(trimmedText, novel.terminologies || []);
-  const foundCharacters = findUniqueCharactersInText(trimmedText, novel.characterSettings || []);
+  const { terms: foundTerms, characters: foundCharacters } = found;
   if (foundTerms.length === 0 && foundCharacters.length === 0) {
     return '';
   }

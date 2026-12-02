@@ -1,20 +1,27 @@
 import { ref } from 'vue';
 import type { Ref } from 'vue';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
-import { useBooksStore } from 'src/stores/books';
-import { ChapterService } from 'src/services/chapter-service';
+import { moveBookChapters } from 'src/services/agent-base/chapters/chapters';
 import { getChapterDisplayTitle } from 'src/utils';
 import type { Chapter, Novel } from 'src/models/novel';
 import { useSettingsStore } from 'src/stores/settings';
 import { translateText } from 'src/i18n/translate';
 import type { MessageKey } from 'src/i18n/types';
+import type { MoveChaptersFailureCode } from 'src/services/agent-base/chapters/move-chapters';
+
+/** 基底没有完成移动时的说明 */
+export function moveIssueKey(code: MoveChaptersFailureCode): MessageKey {
+  if (code === 'BOOK_NOT_FOUND') return 'readerUi.bookMissing';
+  if (code === 'VOLUME_NOT_FOUND') return 'readerUi.volumeMissing';
+  if (code === 'CHAPTER_NOT_FOUND') return 'readerUi.chapterMissing';
+  return 'readerUi.moveRejected';
+}
 
 export function useChapterDragDrop(
   book: Ref<Novel | undefined>,
   saveState?: (description?: string) => void,
 ) {
   const toast = useToastWithHistory();
-  const booksStore = useBooksStore();
   const settings = useSettingsStore();
   const text = (key: MessageKey, values?: Record<string, string | number>) =>
     translateText(settings.uiLocale, key, values);
@@ -64,33 +71,39 @@ export function useChapterDragDrop(
 
     const { chapter, sourceVolumeId } = draggedChapter.value;
 
-    // 保存状态用于撤销
-    saveState?.(text('bookUi.details.moveChapterState'));
-
-    const updatedVolumes = ChapterService.moveChapter(
-      book.value,
-      chapter.id,
-      targetVolumeId,
-      targetIndex,
+    // 与 Agent 的 move_chapters 用同一个操作；没有给序号时放到卷尾。
+    // 撤销点只在确实要写入时记：放回原处或移动不成时不留撤销不了任何东西的记录
+    const moved = await moveBookChapters(
+      book.value.id,
+      {
+        chapterIds: [chapter.id],
+        targetVolumeId,
+        ...(targetIndex !== undefined && targetIndex !== null ? { targetIndex } : {}),
+      },
+      { beforeWrite: () => saveState?.(text('bookUi.details.moveChapterState')) },
     );
 
-    // 更新书籍
-    await booksStore.updateBook(book.value.id, {
-      volumes: updatedVolumes,
-      lastEdited: new Date(),
-    });
-
-    toast.add({
-      severity: 'success',
-      summary: text('bookUi.details.moved'),
-      detail: text(
-        sourceVolumeId === targetVolumeId
-          ? 'bookUi.details.chapterReordered'
-          : 'bookUi.details.chapterMovedVolume',
-        { title: getChapterDisplayTitle(chapter, book.value) },
-      ),
-      life: 3000,
-    });
+    if (!moved.ok) {
+      toast.add({
+        severity: 'error',
+        summary: text('readerUi.structureChangeFailed'),
+        detail: text(moveIssueKey(moved.code)),
+        life: 3000,
+      });
+    } else if (!moved.unchanged) {
+      // 放回原处时没有改动，也就不提示「已移动」
+      toast.add({
+        severity: 'success',
+        summary: text('bookUi.details.moved'),
+        detail: text(
+          sourceVolumeId === targetVolumeId
+            ? 'bookUi.details.chapterReordered'
+            : 'bookUi.details.chapterMovedVolume',
+          { title: getChapterDisplayTitle(chapter, book.value) },
+        ),
+        life: 3000,
+      });
+    }
 
     // 重置拖拽状态
     draggedChapter.value = null;

@@ -3,12 +3,14 @@ import './setup';
 import {
   getRelatedMemoriesForChunk,
   getRelatedMemoriesForChunkLegacy,
+} from 'src/services/ai/tasks/utils/context-builder';
+import {
   clearChunkEmbeddingCache,
   clearLastScoreBreakdowns,
   getLastScoreBreakdowns,
   selectRelevantMemoriesForChunk,
   buildChapterSemanticQuery,
-} from 'src/services/ai/tasks/utils/context-builder';
+} from 'src/services/agent-base/chunk/chunk-memories';
 import { MemoryService } from 'src/services/memory-service';
 import { EmbeddingService } from 'src/services/embedding-service';
 import { MEMORY_EMBEDDING_VERSION } from 'src/utils/memory-embedding-lookup';

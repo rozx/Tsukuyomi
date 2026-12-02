@@ -210,8 +210,8 @@ describe('TodoListTools', () => {
     test('应该能够过滤出未完成的待办事项', async () => {
       const todo1 = TodoListService.createTodo('Todo 1', taskId);
       TodoListService.createTodo('Todo 2', taskId);
-      TodoListService.markTodoAsWorking(todo1.id);
-      TodoListService.markTodoAsDone(todo1.id);
+      TodoListService.updateTodo(todo1.id, { status: 'working' });
+      TodoListService.updateTodo(todo1.id, { status: 'done' });
 
       const tool = todoListTools.find((t) => t.definition.function.name === 'list_todos');
       const result = await tool!.handler({ filter: 'active' }, context);
@@ -225,8 +225,8 @@ describe('TodoListTools', () => {
     test('应该能够过滤出已完成的待办事项', async () => {
       const todo1 = TodoListService.createTodo('Todo 1', taskId);
       TodoListService.createTodo('Todo 2', taskId);
-      TodoListService.markTodoAsWorking(todo1.id);
-      TodoListService.markTodoAsDone(todo1.id);
+      TodoListService.updateTodo(todo1.id, { status: 'working' });
+      TodoListService.updateTodo(todo1.id, { status: 'done' });
 
       const tool = todoListTools.find((t) => t.definition.function.name === 'list_todos');
       const result = await tool!.handler({ filter: 'completed' }, context);
@@ -407,7 +407,7 @@ describe('TodoListTools', () => {
   describe('mark_todo_done', () => {
     test('应该能够将 working 中的待办事项标记为完成', async () => {
       const todo = TodoListService.createTodo('Test todo', taskId);
-      TodoListService.markTodoAsWorking(todo.id);
+      TodoListService.updateTodo(todo.id, { status: 'working' });
 
       const tool = todoListTools.find((t) => t.definition.function.name === 'mark_todo_done');
       const result = await tool!.handler({ id: todo.id }, context);
@@ -474,6 +474,57 @@ describe('TodoListTools', () => {
     });
   });
 
+  describe('基底把关的规则写成原有的说明', () => {
+    const tool = (name: string) => todoListTools.find((t) => t.definition.function.name === name)!;
+    const failure = async (run: () => unknown) => {
+      try {
+        await run();
+      } catch (error) {
+        return error as Error & { code?: string };
+      }
+      throw new Error('应当抛出错误');
+    };
+
+    test('mark_todo_working：已完成的待办不能再标记为进行中，其余照常', async () => {
+      const done = TodoListService.createTodo('已完成', taskId);
+      const pending = TodoListService.createTodo('待处理', taskId);
+      TodoListService.updateTodo(done.id, { status: 'done' });
+
+      const parsed = JSON.parse(
+        (await tool('mark_todo_working').handler(
+          { ids: [done.id, pending.id] },
+          context,
+        )) as string,
+      );
+      expect(parsed.count).toBe(1);
+      expect(parsed.errors).toEqual([`${done.id}: 该待办已完成，无法重新标记为进行中`]);
+      expect(TodoListService.getTodoById(done.id)?.status).toBe('done');
+
+      const error = await failure(() =>
+        tool('mark_todo_working').handler({ id: done.id }, context),
+      );
+      expect(error.code).toBe('TODO_TRANSITION_FAILED');
+      expect(error.message).toContain(`${done.id}: 该待办已完成，无法重新标记为进行中`);
+    });
+
+    test('update_todos：内容改成空白时报内容不能为空，不写入', async () => {
+      const todo = TodoListService.createTodo('原内容', taskId);
+
+      const single = await failure(() =>
+        tool('update_todos').handler({ id: todo.id, text: '   ' }, context),
+      );
+      expect(single.code).toBe('TODO_CONTENT_REQUIRED');
+      expect(single.message).toBe('待办事项内容不能为空');
+
+      const batch = await failure(() =>
+        tool('update_todos').handler({ items: [{ id: todo.id, text: '' }] }, context),
+      );
+      expect(batch.code).toBe('TODO_BATCH_UPDATE_FAILED');
+      expect(batch.message).toContain(`更新待办事项 "${todo.id}" 失败: 待办事项内容不能为空`);
+      expect(TodoListService.getTodoById(todo.id)?.text).toBe('原内容');
+    });
+  });
+
   describe('delete_todo', () => {
     test('应该能够删除待办事项', async () => {
       const todo = TodoListService.createTodo('Test todo', taskId);
@@ -507,7 +558,7 @@ describe('TodoListTools', () => {
     test('mark_todo_done 完成当前项后应自动把下一个 pending 标记为 working', async () => {
       const a = TodoListService.createTodo('Todo A', taskId);
       const b = TodoListService.createTodo('Todo B', taskId);
-      TodoListService.markTodoAsWorking(a.id);
+      TodoListService.updateTodo(a.id, { status: 'working' });
 
       const result = await getTool('mark_todo_done').handler({ id: a.id }, context);
       const parsed = JSON.parse(result);
@@ -522,7 +573,7 @@ describe('TodoListTools', () => {
       const a = TodoListService.createTodo('Todo A', taskId);
       const b = TodoListService.createTodo('Todo B', taskId);
       const c = TodoListService.createTodo('Todo C', taskId);
-      TodoListService.markTodoAsWorking(b.id);
+      TodoListService.updateTodo(b.id, { status: 'working' });
 
       const result = await getTool('mark_todo_done').handler({ id: a.id }, context);
       const parsed = JSON.parse(result);
@@ -545,7 +596,7 @@ describe('TodoListTools', () => {
     test('delete_todo 删除 working 项后应自动推进下一项', async () => {
       const a = TodoListService.createTodo('Todo A', taskId);
       const b = TodoListService.createTodo('Todo B', taskId);
-      TodoListService.markTodoAsWorking(a.id);
+      TodoListService.updateTodo(a.id, { status: 'working' });
 
       const result = await getTool('delete_todo').handler({ id: a.id }, context);
       const parsed = JSON.parse(result);
@@ -557,7 +608,7 @@ describe('TodoListTools', () => {
     test('update_todos 把唯一 working 项标记为 done 后应自动推进', async () => {
       const a = TodoListService.createTodo('Todo A', taskId);
       const b = TodoListService.createTodo('Todo B', taskId);
-      TodoListService.markTodoAsWorking(a.id);
+      TodoListService.updateTodo(a.id, { status: 'working' });
 
       await getTool('update_todos').handler({ id: a.id, status: 'done' }, context);
 
@@ -581,7 +632,7 @@ describe('TodoListTools', () => {
     test('自动推进时应触发 onAction update 回调', async () => {
       const a = TodoListService.createTodo('Todo A', taskId);
       const b = TodoListService.createTodo('Todo B', taskId);
-      TodoListService.markTodoAsWorking(a.id);
+      TodoListService.updateTodo(a.id, { status: 'working' });
 
       const actions: Array<{ type: string; data: { id: string; status?: string } }> = [];
       const contextWithAction: ToolContext = {

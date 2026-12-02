@@ -40,7 +40,6 @@ const mockUseAIProcessingStore = mock(() => ({
 
 const mockUpdateChapter = mock((): Volume[] => []);
 const mockGetChapterContentForUpdate = mock(() => []);
-const mockAddParagraphTranslation = mock(() => []);
 
 // Helper functions
 function createTestParagraph(id: string, text: string, hasTranslation = false): Paragraph {
@@ -119,7 +118,6 @@ describe('useChapterTranslation', () => {
     mockBooksStoreUpdateBook.mockClear();
     mockUpdateChapter.mockClear();
     mockGetChapterContentForUpdate.mockClear();
-    mockAddParagraphTranslation.mockClear();
     updateSelectedChapterWithContent.mockClear();
     handleActionInfoToast.mockClear();
     countUniqueActions.mockClear();
@@ -140,9 +138,6 @@ describe('useChapterTranslation', () => {
     spyOn(ChapterService, 'updateChapter').mockImplementation(mockUpdateChapter);
     spyOn(ChapterService, 'getChapterContentForUpdate').mockImplementation(
       mockGetChapterContentForUpdate,
-    );
-    spyOn(ChapterService, 'addParagraphTranslation').mockImplementation(
-      mockAddParagraphTranslation,
     );
   });
 

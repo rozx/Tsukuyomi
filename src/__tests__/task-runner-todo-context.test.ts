@@ -85,7 +85,7 @@ describe('task-runner 待办清单上下文', () => {
       }
       // mark_todo_done：真正翻转 storage 里的待办状态，让清单快照逐轮变化
       const args = JSON.parse(toolCall.function.arguments || '{}') as { id?: string };
-      if (args.id) TodoListService.markTodoAsDone(args.id);
+      if (args.id) TodoListService.updateTodo(args.id, { status: 'done' });
       return Promise.resolve({ content: JSON.stringify({ success: true }) } as any);
     });
 
@@ -173,7 +173,7 @@ describe('task-runner 待办清单上下文', () => {
         } as any);
       }
       const args = JSON.parse(toolCall.function.arguments || '{}') as { ids?: string[] };
-      for (const id of args.ids ?? []) TodoListService.markTodoAsDone(id);
+      for (const id of args.ids ?? []) TodoListService.updateTodo(id, { status: 'done' });
       return Promise.resolve({ content: JSON.stringify({ success: true }) } as any);
     });
 

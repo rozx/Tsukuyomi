@@ -1,5 +1,5 @@
 import './setup';
-import { getPhaseChecklist } from 'src/services/ai/tasks/utils/todo-workflow';
+import { getPhaseChecklist } from 'src/services/agent-base/guide/checklists';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useSettingsStore } from 'src/stores/settings';
 import { useBooksStore } from 'src/stores/books';

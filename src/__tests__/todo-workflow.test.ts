@@ -177,7 +177,7 @@ describe('TodoWorkflow', () => {
 
     test('任务已有 working 待办时生成新待办不应再提升', () => {
       const adHoc = TodoListService.createTodo('进行中的自定义待办', taskId);
-      TodoListService.markTodoAsWorking(adHoc.id);
+      TodoListService.updateTodo(adHoc.id, { status: 'working' });
 
       const workflow = new TodoWorkflow('translation', taskId);
       const todos = workflow.generateForState('planning');
@@ -190,7 +190,7 @@ describe('TodoWorkflow', () => {
     test('working 状态的动态待办第一条也应自动标记为 working', () => {
       const workflow = new TodoWorkflow('translation', taskId);
       const planningTodos = workflow.generateForState('planning');
-      planningTodos.forEach((t) => TodoListService.markTodoAsDone(t.id));
+      planningTodos.forEach((t) => TodoListService.updateTodo(t.id, { status: 'done' }));
 
       const todos = workflow.generateForState('working', {
         paragraphIds: ['abc12345'],
@@ -212,8 +212,8 @@ describe('TodoWorkflow', () => {
       const todos = workflow.generateForState('planning');
 
       todos.forEach((t) => {
-        TodoListService.markTodoAsWorking(t.id);
-        TodoListService.markTodoAsDone(t.id);
+        TodoListService.updateTodo(t.id, { status: 'working' });
+        TodoListService.updateTodo(t.id, { status: 'done' });
       });
       const gate = workflow.checkGate('planning');
 
@@ -225,10 +225,10 @@ describe('TodoWorkflow', () => {
       const workflow = new TodoWorkflow('translation', taskId);
       const todos = workflow.generateForState('planning');
 
-      TodoListService.markTodoAsWorking(todos[0]!.id);
-      TodoListService.markTodoAsDone(todos[0]!.id);
-      TodoListService.markTodoAsWorking(todos[1]!.id);
-      TodoListService.markTodoAsDone(todos[1]!.id);
+      TodoListService.updateTodo(todos[0]!.id, { status: 'working' });
+      TodoListService.updateTodo(todos[0]!.id, { status: 'done' });
+      TodoListService.updateTodo(todos[1]!.id, { status: 'working' });
+      TodoListService.updateTodo(todos[1]!.id, { status: 'done' });
       const gate = workflow.checkGate('planning');
 
       expect(gate.allowed).toBe(false);
@@ -240,8 +240,8 @@ describe('TodoWorkflow', () => {
       const todos = workflow.generateForState('planning');
 
       todos.forEach((t) => {
-        TodoListService.markTodoAsWorking(t.id);
-        TodoListService.markTodoAsDone(t.id);
+        TodoListService.updateTodo(t.id, { status: 'working' });
+        TodoListService.updateTodo(t.id, { status: 'done' });
       });
 
       // 创建一个 ad-hoc 待办（没有 predefined 标记）
@@ -264,9 +264,9 @@ describe('TodoWorkflow', () => {
       const workflow = new TodoWorkflow('translation', taskId);
       const todos = workflow.generateForState('planning');
 
-      TodoListService.markTodoAsWorking(todos[0]!.id);
-      TodoListService.markTodoAsDone(todos[0]!.id);
-      TodoListService.markTodoAsWorking(todos[1]!.id);
+      TodoListService.updateTodo(todos[0]!.id, { status: 'working' });
+      TodoListService.updateTodo(todos[0]!.id, { status: 'done' });
+      TodoListService.updateTodo(todos[1]!.id, { status: 'working' });
 
       const block = workflow.buildTodoContextBlock('planning');
 
@@ -283,8 +283,8 @@ describe('TodoWorkflow', () => {
       const todos = workflow.generateForState('planning');
 
       todos.forEach((t) => {
-        TodoListService.markTodoAsWorking(t.id);
-        TodoListService.markTodoAsDone(t.id);
+        TodoListService.updateTodo(t.id, { status: 'working' });
+        TodoListService.updateTodo(t.id, { status: 'done' });
       });
 
       const block = workflow.buildTodoContextBlock('planning');
@@ -319,7 +319,7 @@ describe('TodoWorkflow', () => {
       });
       const r0 = workflow0.generateForState('review');
       [...p0, ...w0, ...r0].forEach((t) => {
-        TodoListService.markTodoAsDone(t.id);
+        TodoListService.updateTodo(t.id, { status: 'done' });
       });
 
       // chunk-1 启动
@@ -356,8 +356,8 @@ describe('TodoWorkflow', () => {
         chunkIndex: 0,
       });
       w0.forEach((t) => {
-        TodoListService.markTodoAsWorking(t.id);
-        TodoListService.markTodoAsDone(t.id);
+        TodoListService.updateTodo(t.id, { status: 'working' });
+        TodoListService.updateTodo(t.id, { status: 'done' });
       });
 
       // chunk-1 创建自己的 working 待办，尚未完成
@@ -383,8 +383,8 @@ describe('TodoWorkflow', () => {
         chunkIndex: 0,
       });
       w0.forEach((t) => {
-        TodoListService.markTodoAsWorking(t.id);
-        TodoListService.markTodoAsDone(t.id);
+        TodoListService.updateTodo(t.id, { status: 'working' });
+        TodoListService.updateTodo(t.id, { status: 'done' });
       });
       const chunk0TodoId = w0[0]!.id;
 
@@ -410,8 +410,8 @@ describe('TodoWorkflow', () => {
       const workflow0 = new TodoWorkflow('translation', taskId, 0);
       const p0 = workflow0.generateForState('planning');
       p0.forEach((t) => {
-        TodoListService.markTodoAsWorking(t.id);
-        TodoListService.markTodoAsDone(t.id);
+        TodoListService.updateTodo(t.id, { status: 'working' });
+        TodoListService.updateTodo(t.id, { status: 'done' });
       });
 
       // chunk-1 调用 planning，应生成当前 chunk 自己的待办

@@ -113,6 +113,27 @@ describe('useChapterTranslation - 整章翻译按批落盘', () => {
     expect(content?.[1]?.translations[0]?.translation).toBe('Second result');
   });
 
+  it('每批结果落盘只刷新一次书库：写入本身已刷新，整章与单段入口都不再读第二遍', async () => {
+    const { service, books, loaded } = await setup();
+    const refresh = vi.spyOn(books, 'refreshBookFromStorage');
+    const refreshesPerBatch: number[] = [];
+    vi.spyOn(TranslationService, 'translate').mockImplementation(
+      async (paragraphs, _model, options) => {
+        const before = refresh.mock.calls.length;
+        await options?.onParagraphTranslation?.([
+          { id: paragraphs[0]!.id, translation: `Result ${refreshesPerBatch.length}` },
+        ]);
+        refreshesPerBatch.push(refresh.mock.calls.length - before);
+        return result;
+      },
+    );
+    await waitForQueueItem(service.translateAllParagraphs());
+    await service.retranslateParagraph('22222222');
+    expect(refreshesPerBatch).toEqual([1, 1]);
+    // 少读一遍之后，阅读页拿到的仍是写入之后的正文
+    expect(loaded.value?.content?.[1]?.translations.at(-1)?.translation).toBe('Result 1');
+  });
+
   it('翻译中途抛出时，已完成批次在异常发生前落盘', async () => {
     const { service } = await setup();
     let persistedBeforeAbort = false;

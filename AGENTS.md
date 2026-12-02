@@ -110,12 +110,14 @@ abstract fetchNovel(url: string): Promise<Novel>;
 
 src/
 ├── models/        # 数据结构定义 (纯 TypeScript，无依赖)
-├── services/      # 业务逻辑 (不依赖 Vue/Pinia)
+├── services/      # 业务逻辑 (不依赖 Vue；Pinia store 只有 agent-base 可以读写，ESLint 强制)
 │   ├── ai/        # AI 子系统
 │   │   ├── core/        # 基础 AI 服务
 │   │   ├── providers/   # AI 提供商 (OpenAI/Gemini)
 │   │   ├── tasks/       # AI 任务 (translate/polish/proofread/explain/assistant)
 │   │   └── tools/       # 30+ AI 工具定义 (function calling)
+│   ├── agent-base/  # 站内 Agent 与外部 Agent（MCP）共用的基底（含 guide/ 指南基底）
+│   ├── agent-mcp/   # 外部 Agent（MCP）的工具、指南与通道
 │   └── scraper/   # 小说网站爬虫 (ncode/kakuyomu/syosetu 等)
 ├── composables/   # Vue Composition API 封装
 ├── stores/        # Pinia 状态管理 (12 个 store)
@@ -128,6 +130,8 @@ src/
 ├── types/         # 全局类型定义
 └── __tests__/     # 测试文件 (70+ 测试文件)
 ```
+
+**Agent 基底规则**: `services/agent-base` 是所有 Agent 工具的标准：站内工具（`services/ai/tools`）与外部工具（`services/agent-mcp/tools`）的逻辑都写在基底，不论是否两边都有；工具文件只做参数解析、默认值、结果呈现与通道机制，不直接使用数据服务与 store，两边互不导入（ESLint 强制）。界面上的手动操作、站内任务管线与导入 Agent 也调用基底的同一批函数。基底按领域分目录（`library` / `chapters` / `translation` / `chunk` / `worldbuilding` / `tasks` / `app` / `tooling`），两边都有的工具参数取自 `tooling/tool-catalog`；翻译规则、阶段清单、参考说明这类指南内容在 `agent-base/guide`。详见 CLAUDE.md「Agent 基底规则」。
 
 **核心 Services**: `book-service`, `chapter-service`, `chapter-content-service`, `memory-service`, `memory-scoring`, `memory-evidence`, `embedding-service`, `embedding-queue`, `terminology-service`, `sync-data-service`
 

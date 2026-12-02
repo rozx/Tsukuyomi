@@ -1,110 +1,69 @@
+import { moveBookChapters } from 'src/services/agent-base/chapters/chapters';
+import { readMoveChaptersRequest } from 'src/services/agent-base/chapters/move-chapters';
+import type { MoveChaptersFailureCode } from 'src/services/agent-base/chapters/move-chapters';
 import {
-  moveChapters,
-  moveChaptersParameters,
-  readMoveChaptersRequest,
-  type MoveChaptersFailureCode,
-} from 'src/services/library-structure/move-chapters';
-import { describeTool } from 'src/services/ai/tools/tool-localization';
+  countChaptersInVolumes,
+  formatTitle,
+  planBookInfoUpdate,
+  saveBookInfo,
+  type BookInfoField,
+} from 'src/services/agent-base/library/book-info';
+import type { ChapterProgressMap } from 'src/services/agent-base/chapters/chapter-progress';
+import {
+  addChaptersToBook,
+  createBookWithChapters,
+  deleteBook,
+  describeBookOutline,
+  listLibraryBooks,
+  listRecentBooksWithProgress,
+  type ChapterDraft,
+} from 'src/services/agent-base/library/library';
 import { withBuiltinGuidance } from './shared-descriptions';
-import { v4 } from 'uuid';
 import type { AppLocale } from 'src/models/locale';
 import { isAppLocale } from 'src/models/locale';
-import type { Chapter, Novel, Volume } from 'src/models/novel';
-import { getNameTranslation } from 'src/services/localization/selection';
+import type { Novel, Volume } from 'src/models/novel';
 import { titleOriginal } from 'src/services/localization/title-edit';
-import { useBooksStore } from 'src/stores/books';
-import { generateShortId } from 'src/utils/id-generator';
+import { listBookChapters } from 'src/utils/book-chapters';
 import { agentMcpError, type AgentMcpToolSpec } from '../types';
+import {
+  BOOK_ID_PROPERTY,
+  resolveBookFromArgs,
+  sharedParameter,
+  sharedParameters,
+} from './helpers';
 import {
   parseLimit,
   parseNonNegativeInt,
-  readStringList,
   readTrimmedString,
-  resolveBookFromArgs,
-} from './helpers';
-import {
-  countChaptersInVolumes,
-  createEmptyVolume,
-  linesToParagraphs,
-  readSourceUrl,
-  textToParagraphs,
-} from './library-helpers';
+} from 'src/services/agent-base/tooling/tool-args';
 import { importBookFromUrlTool } from './url-import';
 import {
-  countChapterStats,
+  formatBookProgress,
   formatChapterCreatedAt,
-  isUnfinishedChapter,
-  summarizeBookProgress,
+  formatChapterStat,
+  LATEST_CHAPTER_COUNT,
   summarizeVolumeProgress,
-  type ChapterStats,
 } from './chapter-progress';
-
-interface ChapterInput {
-  title: string;
-  text?: string;
-  paragraphs?: string[];
-  web_url?: string;
-}
-
-function formatTitle(
-  title: Volume['title'] | Chapter['title'],
-  language: AppLocale,
-): { original: string; translation: string } {
-  if (typeof title === 'string') {
-    return { original: title, translation: '' };
-  }
-  return {
-    original: title.original,
-    translation: getNameTranslation(title, language)?.translation ?? '',
-  };
-}
 
 const INVALID_WEB_URL_MESSAGE = 'web_url must be an http or https URL.';
 
-/** 解析章节列表；格式不对时返回 null，章节的 web_url 不是 http(s) 网址时返回 'invalid_url' */
-function parseChapterInputs(raw: unknown): ChapterInput[] | null | 'invalid_url' {
-  if (!Array.isArray(raw) || raw.length === 0) return null;
-  const result: ChapterInput[] = [];
-  for (const item of raw) {
-    if (!item || typeof item !== 'object') return null;
-    const rec = item as Record<string, unknown>;
-    const title = readTrimmedString(rec.title);
-    if (!title) return null;
-    // 空字符串是空行，与站内导入一样保留
-    const paragraphs = Array.isArray(rec.paragraphs)
-      ? rec.paragraphs.filter((p): p is string => typeof p === 'string')
-      : undefined;
-    const text = typeof rec.text === 'string' ? rec.text : undefined;
-    if (!paragraphs && text === undefined) return null;
-    const webUrl = readSourceUrl(rec.web_url);
-    if (!webUrl.ok) return 'invalid_url';
-    result.push({
-      title,
-      ...(text !== undefined ? { text } : {}),
-      ...(paragraphs ? { paragraphs } : {}),
-      ...(webUrl.url ? { web_url: webUrl.url } : {}),
-    });
-  }
-  return result;
-}
-
-function buildChapterEntity(input: ChapterInput, now: Date): Chapter {
-  const content =
-    input.paragraphs && input.paragraphs.length > 0
-      ? linesToParagraphs(input.paragraphs)
-      : textToParagraphs(input.text ?? '');
-  return {
-    id: generateShortId(),
-    title: {
-      original: input.title,
-      translation: { id: generateShortId(), translation: '', aiModelId: '' },
-    },
-    ...(input.web_url ? { webUrl: input.web_url } : {}),
-    content,
-    contentLoaded: true,
-    createdAt: now,
-    lastEdited: now,
-  };
+/**
+ * 读出章节列表参数。只按参数名取值：标题与正文是否齐全、web_url 是否是 http(s) 网址
+ * 由基底在写入前检查。不是数组时当作一章都没有，不是对象的项当作没有标题的章节。
+ */
+function readChapterDrafts(raw: unknown): ChapterDraft[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.map((item: unknown) => {
+    const rec = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+    return {
+      title: readTrimmedString(rec.title),
+      ...(typeof rec.text === 'string' ? { text: rec.text } : {}),
+      ...(Array.isArray(rec.paragraphs)
+        ? { paragraphs: rec.paragraphs.filter((p): p is string => typeof p === 'string') }
+        : {}),
+      webUrl: readTrimmedString(rec.web_url),
+    };
+  });
 }
 
 const MOVE_CHAPTERS_ERRORS: Record<MoveChaptersFailureCode, string> = {
@@ -121,42 +80,13 @@ const MOVE_CHAPTERS_ERRORS: Record<MoveChaptersFailureCode, string> = {
     'The chapters come from different volumes: say where they go with target_volume_id, before_chapter_id, after_chapter_id or new_volume_title.',
 };
 
-/**
- * 决定 get_book 要列出哪些章节：可限定某一卷、从第一个没译完的章节开始、只取末尾若干章、
- * 只取开头若干章，或完全不列。返回按卷章顺序的章节 ID，以及是否因 limit 截断。
- */
-function selectListedChapters(
-  volumes: readonly Volume[],
-  options: {
-    volumeId: string;
-    recentCount: number;
-    limit: number;
-    includeChapters: boolean;
-    /** 从第一个没译完的章节开始时用来判断进度 */
-    fromFirstUnfinished: ChapterStats | null;
-  },
-): { ids: Set<string>; truncated: boolean } {
-  if (!options.includeChapters) return { ids: new Set(), truncated: false };
-  let ids = volumes
-    .filter((vol) => !options.volumeId || vol.id === options.volumeId)
-    .flatMap((vol) => (vol.chapters ?? []).map((ch) => ch.id));
-  const progress = options.fromFirstUnfinished;
-  if (progress) {
-    const start = ids.findIndex((id) => isUnfinishedChapter(progress.get(id)));
-    ids = start >= 0 ? ids.slice(start) : [];
-  }
-  if (options.recentCount > 0) ids = ids.slice(-options.recentCount);
-  const truncated = options.limit > 0 && ids.length > options.limit;
-  return { ids: new Set(truncated ? ids.slice(0, options.limit) : ids), truncated };
-}
-
 /** get_book 的卷列表：每卷的概览与进度，以及选中要列出的章节 */
 function formatBookVolumes(
   volumes: readonly Volume[],
   language: AppLocale,
   options: {
     listed: ReadonlySet<string>;
-    stats: ChapterStats | null;
+    stats: ChapterProgressMap | null;
     includeUrls: boolean;
     includeDates: boolean;
     includeChapters: boolean;
@@ -179,12 +109,13 @@ function formatBookVolumes(
               .map((ch) => {
                 const chTitle = formatTitle(ch.title, language);
                 const createdAt = options.includeDates ? formatChapterCreatedAt(ch) : undefined;
+                const progress = stats?.get(ch.id);
                 return {
                   id: ch.id,
                   title_original: chTitle.original,
                   title_translation: chTitle.translation,
                   ...(createdAt ? { created_at: createdAt } : {}),
-                  ...(stats?.get(ch.id) ?? {}),
+                  ...(progress ? formatChapterStat(progress) : {}),
                   ...(options.includeUrls && ch.webUrl ? { web_url: ch.webUrl } : {}),
                 };
               }),
@@ -194,36 +125,13 @@ function formatBookVolumes(
   });
 }
 
-/**
- * 从参数里取出要修改的书籍信息。只包含调用方传入的字段；
- * 空字符串或空数组表示清空该字段。
- */
-function buildBookInfoPatch(args: Record<string, unknown>): {
-  updates: Partial<Novel>;
-  updatedFields: string[];
-} {
-  const updates: Partial<Novel> = {};
-  const updatedFields: string[] = [];
-  if (typeof args.author === 'string') {
-    updates.author = args.author.trim() || undefined;
-    updatedFields.push('author');
-  }
-  if (typeof args.description === 'string') {
-    updates.description = args.description.trim() || undefined;
-    updatedFields.push('description');
-  }
-  if (Array.isArray(args.tags)) {
-    const tags = readStringList(args.tags);
-    updates.tags = tags.length > 0 ? tags : undefined;
-    updatedFields.push('tags');
-  }
-  if (Array.isArray(args.alternate_titles)) {
-    const titles = readStringList(args.alternate_titles);
-    updates.alternateTitles = titles.length > 0 ? titles : undefined;
-    updatedFields.push('alternate_titles');
-  }
-  return { updates, updatedFields };
-}
+/** update_book 响应的 updated_fields 里各字段的名字 */
+const BOOK_INFO_FIELD_NAMES: Record<BookInfoField, string> = {
+  author: 'author',
+  description: 'description',
+  tags: 'tags',
+  alternateTitles: 'alternate_titles',
+};
 
 /**
  * list_books 带进度时默认只列出最近编辑的这么多本：统计要读每一章的正文，书库大时全部统计一遍
@@ -233,33 +141,28 @@ function buildBookInfoPatch(args: Record<string, unknown>): {
 const DEFAULT_PROGRESS_BOOK_LIMIT = 10;
 const MAX_PROGRESS_BOOK_LIMIT = 50;
 
-function lastEditedTime(book: Novel): number {
-  const time = new Date(book.lastEdited).getTime();
-  return Number.isFinite(time) ? time : 0;
-}
-
 const formatLastEdited = (book: Novel): string =>
   book.lastEdited?.toISOString?.() ?? String(book.lastEdited);
 
 /**
- * 最近编辑的若干本书各自的翻译进度（只读本地数据，不联网），最近编辑的在前。
+ * 最近编辑的若干本书各自的翻译进度，最近编辑的在前。
  * 条目只留认出这本书和看进度需要的字段，标签、作者等用不带进度的 list_books 看。
  */
-async function listRecentBooksWithProgress(books: readonly Novel[], limit: number) {
-  const recent = [...books].sort((a, b) => lastEditedTime(b) - lastEditedTime(a)).slice(0, limit);
-  const listed = [];
-  for (const book of recent) {
-    const targetLanguage = book.targetLanguage ?? 'zh-CN';
-    listed.push({
+async function listRecentBooksProgress(limit: number) {
+  const { books, omittedCount } = await listRecentBooksWithProgress(limit, {
+    latestCount: LATEST_CHAPTER_COUNT,
+  });
+  return {
+    books: books.map(({ book, targetLanguage, progress }) => ({
       id: book.id,
       title: book.title,
       target_language: targetLanguage,
       chapter_count: countChaptersInVolumes(book.volumes),
       last_edited: formatLastEdited(book),
-      progress: await summarizeBookProgress(book, targetLanguage),
-    });
-  }
-  return { books: listed, progress_omitted_count: books.length - listed.length };
+      progress: formatBookProgress(progress),
+    })),
+    progress_omitted_count: omittedCount,
+  };
 }
 
 export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
@@ -287,15 +190,13 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
       },
     },
     execute: async (args) => {
-      const { books } = useBooksStore();
       if (args.include_progress === true) {
-        return listRecentBooksWithProgress(
-          books,
+        return listRecentBooksProgress(
           parseLimit(args.progress_limit, DEFAULT_PROGRESS_BOOK_LIMIT, MAX_PROGRESS_BOOK_LIMIT),
         );
       }
       return {
-        books: books.map((book) => ({
+        books: listLibraryBooks().map((book) => ({
           id: book.id,
           title: book.title,
           author: book.author ?? '',
@@ -322,10 +223,7 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: {
-          type: 'string',
-          description: 'Target book ID (optional if a book is currently open).',
-        },
+        book_id: BOOK_ID_PROPERTY,
         volume_id: {
           type: 'string',
           description: 'Only list the chapters of this volume (other volumes are summarized).',
@@ -374,41 +272,29 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
       const bookRes = resolveBookFromArgs(args, ctx);
       if (!bookRes.ok) return bookRes.error;
       const { book, targetLanguage } = bookRes;
-      const volumes = book.volumes ?? [];
 
       const volumeId = readTrimmedString(args.volume_id);
-      if (volumeId && !volumes.some((vol) => vol.id === volumeId)) {
-        return agentMcpError('VOLUME_NOT_FOUND', `Volume not found: ${volumeId}`);
-      }
-      const includeStats = args.include_chapter_stats !== false;
-      const fromFirstUntranslated = args.from_first_untranslated === true;
-      const includeUrls = args.include_urls === true;
-      // 进度统计要读正文：分批读取，长篇不必一章一章单独读。
-      // 各卷的进度按整卷统计，所以即使只列出部分章节也要读全书；
-      // 从第一个没译完的章节开始列时，定位本身也要用到进度
-      const progress =
-        includeStats || fromFirstUntranslated
-          ? await countChapterStats(
-              volumes.flatMap((vol) => vol.chapters ?? []),
-              targetLanguage,
-            )
-          : null;
-      const stats = includeStats ? progress : null;
       const limit = parseNonNegativeInt(args.limit, 0);
-      const listed = selectListedChapters(volumes, {
+      const includeChapters = args.include_chapters !== false;
+      // 列出哪些章节、要不要读正文统计进度由基底决定
+      const outline = await describeBookOutline(book, targetLanguage, {
         volumeId,
         recentCount: parseNonNegativeInt(args.recent_chapters, 0),
         limit,
-        includeChapters: args.include_chapters !== false,
-        fromFirstUnfinished: fromFirstUntranslated ? progress : null,
+        includeChapters,
+        includeStats: args.include_chapter_stats !== false,
+        fromFirstUnfinished: args.from_first_untranslated === true,
       });
+      if (!outline.ok) {
+        return agentMcpError('VOLUME_NOT_FOUND', `Volume not found: ${volumeId}`);
+      }
 
-      const formattedVolumes = formatBookVolumes(volumes, targetLanguage, {
-        listed: listed.ids,
-        stats,
-        includeUrls,
+      const formattedVolumes = formatBookVolumes(outline.volumes, targetLanguage, {
+        listed: outline.listedChapterIds,
+        stats: outline.progress,
+        includeUrls: args.include_urls === true,
         includeDates: args.include_dates === true,
-        includeChapters: args.include_chapters !== false,
+        includeChapters,
       });
 
       return {
@@ -422,9 +308,9 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
         enable_original_text_validation: Boolean(book.enableOriginalTextValidation),
         translation_chunk_size: book.translationChunkSize ?? null,
         volume_count: formattedVolumes.length,
-        chapter_count: countChaptersInVolumes(volumes),
-        returned_chapter_count: listed.ids.size,
-        ...(limit > 0 ? { has_more_chapters: listed.truncated } : {}),
+        chapter_count: countChaptersInVolumes(outline.volumes),
+        returned_chapter_count: outline.listedChapterIds.size,
+        ...(limit > 0 ? { has_more_chapters: outline.truncated } : {}),
         volumes: formattedVolumes,
       };
     },
@@ -444,11 +330,7 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
         author: { type: 'string', description: 'Author name.' },
         description: { type: 'string', description: 'Book synopsis.' },
         tags: { type: 'array', items: { type: 'string' }, description: 'Optional tags.' },
-        target_language: {
-          type: 'string',
-          enum: ['zh-CN', 'zh-TW', 'en-US'],
-          description: 'Target translation language (default zh-CN).',
-        },
+        target_language: sharedParameter('shared.target_language'),
         web_url: { type: 'string', description: 'Optional source URL (http or https).' },
         volume_title: {
           type: 'string',
@@ -472,62 +354,37 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
       required: ['title'],
     },
     execute: async (args) => {
-      const title = readTrimmedString(args.title);
-      if (!title) {
-        return agentMcpError('INVALID_ARGS', 'Book title must be a non-empty string.');
-      }
-      const webUrl = readSourceUrl(args.web_url);
-      if (!webUrl.ok) return agentMcpError('INVALID_ARGS', INVALID_WEB_URL_MESSAGE);
-
       const rawLang = typeof args.target_language === 'string' ? args.target_language : 'zh-CN';
       const targetLanguage: AppLocale = isAppLocale(rawLang) ? rawLang : 'zh-CN';
-      const now = new Date();
-      const volumes: Volume[] = [];
-
-      if (args.chapters !== undefined) {
-        const parsed = parseChapterInputs(args.chapters);
-        if (parsed === 'invalid_url') return agentMcpError('INVALID_ARGS', INVALID_WEB_URL_MESSAGE);
-        if (!parsed) {
-          return agentMcpError(
-            'INVALID_ARGS',
-            'Each chapter must include a non-empty title and either text or paragraphs.',
-          );
-        }
-        volumes.push(
-          createEmptyVolume(
-            readTrimmedString(args.volume_title),
-            parsed.map((ch) => buildChapterEntity(ch, now)),
-          ),
+      const created = await createBookWithChapters({
+        title: readTrimmedString(args.title),
+        author: readTrimmedString(args.author),
+        description: readTrimmedString(args.description),
+        ...(Array.isArray(args.tags) ? { tags: args.tags as unknown[] } : {}),
+        targetLanguage,
+        webUrl: readTrimmedString(args.web_url),
+        ...(args.chapters !== undefined ? { chapters: readChapterDrafts(args.chapters) } : {}),
+        volumeTitle: readTrimmedString(args.volume_title),
+      });
+      if (!created.ok) {
+        return agentMcpError(
+          'INVALID_ARGS',
+          {
+            TITLE_REQUIRED: 'Book title must be a non-empty string.',
+            INVALID_WEB_URL: INVALID_WEB_URL_MESSAGE,
+            INVALID_CHAPTERS:
+              'Each chapter must include a non-empty title and either text or paragraphs.',
+          }[created.reason],
         );
       }
 
-      const book: Novel = {
-        id: v4(),
-        title,
-        author: readTrimmedString(args.author) || undefined,
-        description: readTrimmedString(args.description) || undefined,
-        tags: Array.isArray(args.tags)
-          ? args.tags
-              .filter((t): t is string => typeof t === 'string' && t.trim().length > 0)
-              .map((t) => t.trim())
-          : undefined,
-        webUrl: webUrl.url ? [webUrl.url] : undefined,
-        targetLanguage,
-        volumes,
-        terminologies: [],
-        characterSettings: [],
-        createdAt: now,
-        lastEdited: now,
-      };
-
-      await useBooksStore().addBook(book);
-
+      const { book } = created;
       return {
         book_id: book.id,
         title: book.title,
         target_language: targetLanguage,
-        volume_count: volumes.length,
-        chapter_count: countChaptersInVolumes(volumes),
+        volume_count: book.volumes?.length ?? 0,
+        chapter_count: countChaptersInVolumes(book.volumes),
       };
     },
   },
@@ -543,10 +400,7 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: {
-          type: 'string',
-          description: 'Target book ID (optional if a book is currently open).',
-        },
+        book_id: BOOK_ID_PROPERTY,
         volume_id: {
           type: 'string',
           description: 'Existing volume ID to append chapters to.',
@@ -586,55 +440,29 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
       const bookRes = resolveBookFromArgs(args, ctx);
       if (!bookRes.ok) return bookRes.error;
 
-      const parsedChapters = parseChapterInputs(args.chapters);
-      if (parsedChapters === 'invalid_url') {
-        return agentMcpError('INVALID_ARGS', INVALID_WEB_URL_MESSAGE);
-      }
-      if (!parsedChapters) {
+      const { book } = bookRes;
+      const added = await addChaptersToBook(book, {
+        chapters: readChapterDrafts(args.chapters),
+        volumeId: readTrimmedString(args.volume_id),
+        volumeTitle: readTrimmedString(args.volume_title),
+      });
+      if (!added.ok) {
+        if (added.reason === 'VOLUME_NOT_FOUND') {
+          return agentMcpError('VOLUME_NOT_FOUND', `Volume not found: ${added.volumeId}`);
+        }
         return agentMcpError(
           'INVALID_ARGS',
-          'chapters must be a non-empty array where each item has title and text or paragraphs.',
+          added.reason === 'INVALID_WEB_URL'
+            ? INVALID_WEB_URL_MESSAGE
+            : 'chapters must be a non-empty array where each item has title and text or paragraphs.',
         );
       }
 
-      const { book } = bookRes;
-      const now = new Date();
-      const newChapters = parsedChapters.map((ch) => buildChapterEntity(ch, now));
-      const existingVolumes: Volume[] = (book.volumes ?? []).map((v) => ({
-        ...v,
-        chapters: [...(v.chapters ?? [])],
-      }));
-
-      const requestedVolumeId = readTrimmedString(args.volume_id);
-      const requestedVolumeTitle = readTrimmedString(args.volume_title);
-
-      let targetVolume: Volume | undefined;
-      if (requestedVolumeId) {
-        targetVolume = existingVolumes.find((v) => v.id === requestedVolumeId);
-        if (!targetVolume) {
-          return agentMcpError('VOLUME_NOT_FOUND', `Volume not found: ${requestedVolumeId}`);
-        }
-      } else if (requestedVolumeTitle) {
-        targetVolume = existingVolumes.find((v) => titleOriginal(v.title) === requestedVolumeTitle);
-        if (!targetVolume) {
-          targetVolume = createEmptyVolume(requestedVolumeTitle);
-          existingVolumes.push(targetVolume);
-        }
-      } else if (existingVolumes.length > 0) {
-        targetVolume = existingVolumes[existingVolumes.length - 1];
-      } else {
-        targetVolume = createEmptyVolume();
-        existingVolumes.push(targetVolume);
-      }
-
-      targetVolume!.chapters = [...(targetVolume!.chapters ?? []), ...newChapters];
-      await useBooksStore().updateBook(book.id, { volumes: existingVolumes });
-
       return {
         book_id: book.id,
-        volume_id: targetVolume!.id,
-        added_count: newChapters.length,
-        chapters: newChapters.map((ch) => ({
+        volume_id: added.volumeId,
+        added_count: added.chapters.length,
+        chapters: added.chapters.map((ch) => ({
           chapter_id: ch.id,
           title: titleOriginal(ch.title),
           paragraph_count: ch.content?.length ?? 0,
@@ -656,42 +484,39 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: {
-          type: 'string',
-          description: 'Target book ID (optional if a book is currently open).',
-        },
-        author: { type: 'string', description: 'Author name.' },
-        description: { type: 'string', description: 'Book synopsis.' },
-        tags: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Full list of tags (replaces the existing tags).',
-        },
-        alternate_titles: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Full list of alternate titles (replaces the existing list).',
-        },
+        book_id: BOOK_ID_PROPERTY,
+        author: sharedParameter('update_book_info.author'),
+        description: sharedParameter('update_book_info.description'),
+        tags: sharedParameter('update_book_info.tags', {
+          note: 'Give the full list: it replaces the existing tags (an empty array clears them).',
+        }),
+        alternate_titles: sharedParameter('update_book_info.alternate_titles', {
+          note: 'Give the full list: it replaces the existing one (an empty array clears it).',
+        }),
       },
     },
     execute: async (args, ctx) => {
       const bookRes = resolveBookFromArgs(args, ctx);
       if (!bookRes.ok) return bookRes.error;
-      const { updates, updatedFields } = buildBookInfoPatch(args);
-      if (updatedFields.length === 0) {
+      // 字段的规范化与写入在基底（agent-base/library/book-info），与站内的 update_book_info 共用
+      const plan = planBookInfoUpdate({
+        author: args.author,
+        description: args.description,
+        tags: args.tags,
+        alternateTitles: args.alternate_titles,
+      });
+      if (plan.fields.length === 0) {
         return agentMcpError(
           'INVALID_ARGS',
           'Provide at least one of author, description, tags, or alternate_titles.',
         );
       }
 
-      const booksStore = useBooksStore();
-      await booksStore.updateBook(bookRes.book.id, updates);
-      const updated = booksStore.getBookById(bookRes.book.id) ?? bookRes.book;
+      const { book: updated } = await saveBookInfo(bookRes.book, plan);
       return {
         book_id: updated.id,
         title: updated.title,
-        updated_fields: updatedFields,
+        updated_fields: plan.fields.map((field) => BOOK_INFO_FIELD_NAMES[field]),
         author: updated.author ?? '',
         description: updated.description ?? '',
         tags: updated.tags ?? [],
@@ -714,20 +539,15 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: {
-          type: 'string',
-          description: 'Target book ID (optional if a book is currently open).',
-        },
-        ...moveChaptersParameters((name) =>
-          describeTool(`move_chapters.parameters.properties.${name}`),
-        ),
+        book_id: BOOK_ID_PROPERTY,
+        ...sharedParameters('move_chapters'),
       },
       required: ['chapter_ids'],
     },
     execute: async (args, ctx) => {
       const bookRes = resolveBookFromArgs(args, ctx);
       if (!bookRes.ok) return bookRes.error;
-      const result = await moveChapters(bookRes.book.id, readMoveChaptersRequest(args));
+      const result = await moveBookChapters(bookRes.book.id, readMoveChaptersRequest(args));
       if (!result.ok) {
         return agentMcpError(
           result.code,
@@ -735,11 +555,9 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
           result.id !== undefined ? { id: result.id } : undefined,
         );
       }
-      const book = useBooksStore().getBookById(bookRes.book.id) ?? bookRes.book;
+      const book = result.book ?? bookRes.book;
       const titles = new Map(
-        (book.volumes ?? []).flatMap((vol) =>
-          (vol.chapters ?? []).map((ch) => [ch.id, titleOriginal(ch.title)] as const),
-        ),
+        listBookChapters(book).map((ch) => [ch.id, titleOriginal(ch.title)] as const),
       );
       return {
         book_id: book.id,
@@ -783,17 +601,14 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
           'book_id must be provided explicitly for delete_book.',
         );
       }
-      const booksStore = useBooksStore();
-      const book = booksStore.getBookById(bookId);
-      if (!book) {
+      const deleted = await deleteBook(bookId);
+      if (!deleted.ok) {
         return agentMcpError('BOOK_NOT_FOUND', `Book not found: ${bookId}`);
       }
-      const title = book.title;
-      await booksStore.deleteBook(bookId);
       return {
         deleted: true,
         book_id: bookId,
-        title,
+        title: deleted.title,
       };
     },
   },

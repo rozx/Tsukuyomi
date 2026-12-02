@@ -1,60 +1,46 @@
+import { parseLimit, parseNonNegativeInt } from 'src/services/agent-base/tooling/tool-args';
 import { toolErrorJson, caughtToolErrorJson, checkedToolBookContext } from './tool-feedback';
-import { toolDefinition } from './tool-localization';
+import {
+  deleteMemory,
+  getMemory,
+  listMemories,
+  saveMemory,
+  searchMemories,
+  type MemorySaveResult,
+} from 'src/services/agent-base/worldbuilding/memories';
+import { catalogTool } from 'src/services/agent-base/tooling/tool-catalog';
+import { describeTool, toolDefinition } from 'src/services/agent-base/tooling/tool-descriptions';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
-import { LocalizedError } from 'src/utils/localized-error';
-import { describeTool } from './tool-localization';
-import { MemoryService } from 'src/services/memory-service';
-import type { Memory } from 'src/models/memory';
+import type { AppLocale } from 'src/models/locale';
 import { parseToolArgs, type ToolDefinition, type ToolContext } from './types';
 
 /**
- * 校验 memory_id 并获取对应 Memory；未提供 ID 或记录不存在时抛错
- *
- * 由 get_memory / update_memory / delete_memory 共用的前置校验，
- * 抛出的错误会被调用方的 try/catch 统一包装成 error JSON。
+ * 记忆工具。排序分页、检索、校验与写入都在基底（agent-base/worldbuilding/memories），与外部 Agent 的
+ * list_memories / search_memories / upsert_memory / delete_memories 共用；这里只解析参数、
+ * 保留站内的默认值（每页 20 条、按最后访问时间排序、搜索套用相关度阈值且必须给查询）、
+ * 上报操作并把结果写成工具 JSON。
  */
-async function requireMemoryById(bookId: string, memoryId: string | undefined): Promise<Memory> {
-  if (!memoryId) {
-    throw new LocalizedError('MEMORY_ID_REQUIRED', 'aiEntityFeedback.memoryIdRequired');
-  }
-  const memory = await MemoryService.getMemory(bookId, memoryId);
-  if (!memory) {
-    throw new LocalizedError('MEMORY_NOT_FOUND', 'aiEntityFeedback.memoryMissing', {
-      id: memoryId,
-    });
-  }
-  return memory;
-}
 
-/**
- * 从 args 中提取并校验 content / summary 字段
- *
- * 由 create_memory / update_memory 共用的前置校验，非空时返回 trim 后的值，
- * 否则返回统一的错误 JSON 字符串（由调用方直接返回给工具链）。
- */
-function parseContentSummary(
-  args: Record<string, unknown>,
-): { content: string; summary: string } | { error: string } {
-  const { content, summary } = args as { content?: string; summary?: string };
-  if (!content?.trim()) {
-    return {
-      error: toolErrorJson('MEMORY_CONTENT_REQUIRED', 'aiEntityFeedback.memoryContentRequired'),
-    };
-  }
-  if (!summary?.trim()) {
-    return {
-      error: toolErrorJson('MEMORY_SUMMARY_REQUIRED', 'aiEntityFeedback.memorySummaryRequired'),
-    };
-  }
-  return { content: content.trim(), summary: summary.trim() };
-}
+/** 搜索最多返回的条数，与翻译时每块注入的记忆条数一致 */
+const SEARCH_LIMIT = 8;
 
-/**
- * 工具共用：校验 bookId 并从 args 中提取 memory_id
- *
- * update_memory / delete_memory 等按 memory_id 操作的 handler 共用前置样板：
- * 若 bookId 为空则返回统一的错误 JSON 字符串，否则返回 bookId / memoryId。
- */
+type MemoryIssue = Extract<MemorySaveResult, { ok: false }>['reason'];
+
+/** 把基底校验 / 查找没通过的原因写成站内工具的错误 JSON */
+function memoryIssueJson(reason: MemoryIssue, memoryId: unknown): string {
+  switch (reason) {
+    case 'CONTENT_REQUIRED':
+      return toolErrorJson('MEMORY_CONTENT_REQUIRED', 'aiEntityFeedback.memoryContentRequired');
+    case 'SUMMARY_REQUIRED':
+      return toolErrorJson('MEMORY_SUMMARY_REQUIRED', 'aiEntityFeedback.memorySummaryRequired');
+    case 'ID_REQUIRED':
+      return toolErrorJson('MEMORY_ID_REQUIRED', 'aiEntityFeedback.memoryIdRequired');
+    case 'NOT_FOUND':
+      return toolErrorJson('MEMORY_NOT_FOUND', 'aiEntityFeedback.memoryMissing', {
+        id: typeof memoryId === 'string' ? memoryId : '',
+      });
+  }
+}
 
 function createListMemoriesHandler(toolName: 'list_memories') {
   return async (args: Record<string, unknown>, context: ToolContext) => {
@@ -76,22 +62,17 @@ function createListMemoriesHandler(toolName: 'list_memories') {
       include_content = false,
     } = parsedArgs;
 
-    const validOffset = Math.max(0, Math.floor(Number(offset) || 0));
-    const validLimit = Math.min(Math.max(1, Math.floor(Number(limit) || 20)), 100);
+    const validOffset = parseNonNegativeInt(offset, 0);
+    const validLimit = parseLimit(limit, 20, 100);
     const validSortBy = sort_by === 'createdAt' ? 'createdAt' : 'lastAccessedAt';
     const includeContent = Boolean(include_content);
 
     try {
-      const allMemories = await MemoryService.getAllMemories(bookId);
-
-      const sorted = [...allMemories].sort((a, b) =>
-        validSortBy === 'createdAt'
-          ? b.createdAt - a.createdAt
-          : b.lastAccessedAt - a.lastAccessedAt,
-      );
-
-      const total = sorted.length;
-      const page = sorted.slice(validOffset, validOffset + validLimit);
+      const { memories: page, total } = await listMemories(bookId, {
+        sortBy: validSortBy,
+        offset: validOffset,
+        limit: validLimit,
+      });
 
       if (onAction) {
         onAction({
@@ -132,10 +113,11 @@ function createListMemoriesHandler(toolName: 'list_memories') {
   };
 }
 
-function memoryIdHandler(
+/** 搜索与写入类工具共用的前置：确认有 bookId，带上执行语言与参数里的 memory_id */
+function memoryHandler(
   handler: (
     args: Record<string, unknown>,
-    context: ToolContext & { bookId: string; memory_id: string },
+    context: ToolContext & { bookId: string; language: AppLocale; memory_id: string },
   ) => Promise<string>,
 ): ToolDefinition['handler'] {
   return (args, context) => {
@@ -147,31 +129,11 @@ function memoryIdHandler(
 
 export const memoryTools: ToolDefinition[] = [
   {
-    definition: toolDefinition('list_memories', {
-      type: 'object',
-      properties: {
-        offset: {
-          type: 'number',
-          description: describeTool('list_memories.parameters.properties.offset'),
-          minimum: 0,
-        },
-        limit: {
-          type: 'number',
-          description: describeTool('list_memories.parameters.properties.limit'),
-          minimum: 1,
-          maximum: 100,
-        },
-        sort_by: {
-          type: 'string',
-          enum: ['createdAt', 'lastAccessedAt'],
-          description: describeTool('list_memories.parameters.properties.sort_by'),
-        },
-        include_content: {
-          type: 'boolean',
-          description: describeTool('list_memories.parameters.properties.include_content'),
-        },
+    definition: catalogTool('list_memories', {
+      params: {
+        offset: { range: { minimum: 0 } },
+        limit: { range: { minimum: 1, maximum: 100 }, limits: { default: 20, suggested: 50 } },
       },
-      required: [],
     }),
     handler: createListMemoriesHandler('list_memories'),
   },
@@ -195,7 +157,9 @@ export const memoryTools: ToolDefinition[] = [
       const { memory_id } = parsedArgs;
 
       try {
-        const memory = await requireMemoryById(bookId, memory_id);
+        if (!memory_id) return memoryIssueJson('ID_REQUIRED', memory_id);
+        const memory = await getMemory(bookId, memory_id);
+        if (!memory) return memoryIssueJson('NOT_FOUND', memory_id);
 
         // 报告读取操作
         if (onAction) {
@@ -225,34 +189,27 @@ export const memoryTools: ToolDefinition[] = [
     },
   },
   {
-    definition: toolDefinition('search_memories', {
-      type: 'object',
-      properties: {
-        query: {
-          type: 'string',
-          description: describeTool('search_memories.parameters.properties.query'),
-        },
-      },
-      required: ['query'],
-    }),
-    handler: async (args, context) => {
-      const checked = checkedToolBookContext(context);
-      if ('error' in checked) return checked.error;
-      const { bookId, onAction, language } = checked;
-      const { query } = args as { query: string };
-      if (!query || typeof query !== 'string' || !query.trim()) {
-        return toolErrorJson('MEMORY_QUERY_REQUIRED', 'aiEntityFeedback.memoryQueryRequired');
-      }
-
+    definition: catalogTool('search_memories'),
+    handler: memoryHandler(async (args, { bookId, onAction, language }) => {
       try {
-        const memories = await MemoryService.searchMemories(bookId, query.trim(), language);
+        // 只返回足够相关的记忆（与翻译时注入记忆同一条准入线），必须给查询
+        const result = await searchMemories(bookId, args.query, {
+          limit: SEARCH_LIMIT,
+          language,
+          ranked: false,
+          emptyQuery: 'reject',
+        });
+        if (!result.ok) {
+          return toolErrorJson('MEMORY_QUERY_REQUIRED', 'aiEntityFeedback.memoryQueryRequired');
+        }
+        const memories = result.hits.map((hit) => hit.memory);
 
         if (onAction) {
           onAction({
             type: 'read',
             entity: 'memory',
             data: {
-              query: query.trim(),
+              query: result.query,
               tool_name: 'search_memories',
               found_memory_ids: memories.map((m) => m.id),
             },
@@ -277,35 +234,19 @@ export const memoryTools: ToolDefinition[] = [
           'aiEntityFeedback.memorySearchFailed',
         );
       }
-    },
+    }),
   },
   {
-    definition: toolDefinition('create_memory', {
-      type: 'object',
-      properties: {
-        content: {
-          type: 'string',
-          description: describeTool('create_memory.parameters.properties.content'),
-        },
-        summary: {
-          type: 'string',
-          description: describeTool('create_memory.parameters.properties.summary'),
-        },
-      },
-      required: ['content', 'summary'],
-    }),
-    handler: async (args, context) => {
-      const checked = checkedToolBookContext(context);
-      if ('error' in checked) return checked.error;
-      const { bookId, onAction, language } = checked;
-      const parsed = parseContentSummary(args);
-      if ('error' in parsed) {
-        return parsed.error;
-      }
-      const { content, summary } = parsed;
-
+    definition: catalogTool('create_memory'),
+    handler: memoryHandler(async (args, { bookId, onAction }) => {
       try {
-        const memory = await MemoryService.createMemory(bookId, content, summary);
+        const result = await saveMemory(
+          bookId,
+          { content: args.content, summary: args.summary },
+          { mode: 'create' },
+        );
+        if (!result.ok) return memoryIssueJson(result.reason, undefined);
+        const { memory } = result;
 
         // 报告创建操作
         if (onAction) {
@@ -335,37 +276,20 @@ export const memoryTools: ToolDefinition[] = [
           'aiEntityFeedback.memoryCreateFailed',
         );
       }
-    },
+    }),
   },
   {
-    definition: toolDefinition('update_memory', {
-      type: 'object',
-      properties: {
-        memory_id: {
-          type: 'string',
-          description: describeTool('update_memory.parameters.properties.memory_id'),
-        },
-        content: {
-          type: 'string',
-          description: describeTool('update_memory.parameters.properties.content'),
-        },
-        summary: {
-          type: 'string',
-          description: describeTool('update_memory.parameters.properties.summary'),
-        },
-      },
-      required: ['memory_id', 'content', 'summary'],
-    }),
-    handler: memoryIdHandler(async (args, { bookId, onAction, memory_id }) => {
-      const parsed = parseContentSummary(args);
-      if ('error' in parsed) return parsed.error;
-      const { content, summary } = parsed;
-
+    definition: catalogTool('update_memory'),
+    handler: memoryHandler(async (args, { bookId, onAction, memory_id }) => {
       try {
-        // 在更新前获取 Memory 信息，以便在 action 中显示
-        const oldMemory = await requireMemoryById(bookId, memory_id);
-
-        const memory = await MemoryService.updateMemory(bookId, memory_id, content, summary);
+        // 先校验内容与摘要，再按 ID 找到原记忆；previous 用于在 action 中显示
+        const result = await saveMemory(
+          bookId,
+          { id: memory_id, content: args.content, summary: args.summary },
+          { mode: 'update' },
+        );
+        if (!result.ok) return memoryIssueJson(result.reason, memory_id);
+        const { memory } = result;
 
         // 报告更新操作
         if (onAction) {
@@ -376,7 +300,7 @@ export const memoryTools: ToolDefinition[] = [
               id: memory_id,
               summary: memory.summary,
             },
-            previousData: oldMemory,
+            ...(result.previous ? { previousData: result.previous } : {}),
           });
         }
 
@@ -400,22 +324,14 @@ export const memoryTools: ToolDefinition[] = [
     }),
   },
   {
-    definition: toolDefinition('delete_memory', {
-      type: 'object',
-      properties: {
-        memory_id: {
-          type: 'string',
-          description: describeTool('delete_memory.parameters.properties.memory_id'),
-        },
-      },
-      required: ['memory_id'],
-    }),
-    handler: memoryIdHandler(async (args, { bookId, onAction, memory_id }) => {
+    definition: catalogTool('delete_memory'),
+    handler: memoryHandler(async (args, { bookId, onAction, memory_id }) => {
       try {
-        // 在删除前获取 Memory 信息，以便在 action 中显示
-        const memory = await requireMemoryById(bookId, memory_id);
-
-        await MemoryService.deleteMemory(bookId, memory_id);
+        if (!memory_id) return memoryIssueJson('ID_REQUIRED', memory_id);
+        // previous 是删之前的记忆，用于在 action 中显示
+        const result = await deleteMemory(bookId, memory_id);
+        if (!result.ok) return memoryIssueJson(result.reason, memory_id);
+        const memory = result.previous;
 
         // 报告删除操作
         if (onAction) {

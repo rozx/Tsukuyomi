@@ -21,7 +21,7 @@ describe('todo 执行语言和结构化预览', () => {
     expect(todos[0]!.uiLocale).toBe('en-US');
     expect(todos[0]!.paragraphInputs).toEqual(input);
     expect(workflow.checkGate('working').allowed).toBe(false);
-    TodoListService.markTodoAsDone(todos[0]!.id);
+    TodoListService.updateTodo(todos[0]!.id, { status: 'done' });
     expect(workflow.checkGate('working').allowed).toBe(true);
     const restored = new TodoWorkflow(
       'translation',

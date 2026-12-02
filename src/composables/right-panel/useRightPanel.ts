@@ -18,7 +18,7 @@ import {
 } from 'src/stores/chat-sessions';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { getAssetUrl } from 'src/utils';
-import { ChapterService } from 'src/services/chapter-service';
+import { findChapterInBook } from 'src/services/agent-base/library/book-access';
 import { TodoListService, type TodoItem } from 'src/services/todo-list-service';
 import { measureAssistantContext } from 'src/utils/ai-context-utils';
 import { AssistantService } from 'src/services/ai/tasks/assistant-service';
@@ -202,11 +202,8 @@ export function useRightPanel() {
     if (!currentBookId) return undefined;
     const book = booksStore.getBookById(currentBookId);
     if (!book) return undefined;
-    const chapterResult = ChapterService.findChapterById(book, chapterId);
-    if (chapterResult && chapterResult.chapter) {
-      return getChapterDisplayTitle(chapterResult.chapter, book, language);
-    }
-    return undefined;
+    const chapter = findChapterInBook(book, chapterId);
+    return chapter ? getChapterDisplayTitle(chapter, book, language) : undefined;
   };
 
   const chatSummarizer = {

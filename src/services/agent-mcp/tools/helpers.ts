@@ -1,53 +1,28 @@
-import { translateText } from 'src/i18n/translate';
+import { findChapterInBook, getLibraryBook } from 'src/services/agent-base/library/book-access';
 import type { AppLocale } from 'src/models/locale';
-import type { Chapter, CharacterSetting, Novel, Paragraph, Terminology } from 'src/models/novel';
-import { ChapterContentService } from 'src/services/chapter-content-service';
-import { getNameTranslation } from 'src/services/localization/selection';
+import type { Chapter, CharacterSetting, Novel, Terminology } from 'src/models/novel';
+import { describeCharacter, describeTerm } from 'src/services/agent-base/worldbuilding/entities';
+import { catalogParameter, catalogParameters } from 'src/services/agent-base/tooling/tool-catalog';
+import type {
+  ToolFieldsOptions,
+  ToolOperation,
+  ToolParameterOptions,
+  ToolParameterRef,
+  ToolParameterSchema,
+} from 'src/services/agent-base/tooling/tool-catalog';
 import { titleOriginal } from 'src/services/localization/title-edit';
-import { useBooksStore } from 'src/stores/books';
-import { useContextStore } from 'src/stores/context';
-import { useSettingsStore } from 'src/stores/settings';
+import { walkBookChapters } from 'src/utils/book-chapters';
 import { agentMcpError, type AgentMcpExecutionContext, type AgentMcpToolError } from '../types';
 
-export function resolveDefaultVolumeTitle(): string {
-  return translateText(useSettingsStore().uiLocale, 'aiImportErrors.defaultVolume');
-}
-
-export async function loadChapterParagraphs(chapter: Chapter): Promise<Paragraph[]> {
-  if (chapter.content !== undefined) return chapter.content;
-  return (await ChapterContentService.loadChapterContent(chapter.id)) ?? [];
-}
-
-export function findChapterInBook(book: Novel, chapterId: string): Chapter | null {
-  for (const vol of book.volumes ?? []) {
-    for (const ch of vol.chapters ?? []) {
-      if (ch.id === chapterId) return ch;
-    }
-  }
-  return null;
-}
-
-/**
- * 从存储重新读取一本书并更新书库（批量写入之后刷新界面用）。
- * 用户正打开这本书的某一章时保持该章正文已加载。
- */
-export async function refreshBookKeepingOpenChapter(bookId: string): Promise<Novel | undefined> {
-  const contextStore = useContextStore();
-  const openChapterId =
-    contextStore.currentBookId === bookId ? contextStore.currentChapterId : null;
-  return useBooksStore().refreshBookFromStorage(bookId, openChapterId ?? undefined);
-}
-
-/** 按卷章顺序列出符合条件的章节的 ID、所在卷、标题与来源网址 */
 export function describeChapters(book: Novel, include: (chapter: Chapter) => boolean) {
-  return (book.volumes ?? []).flatMap((volume) =>
-    (volume.chapters ?? []).filter(include).map((chapter) => ({
+  return Array.from(walkBookChapters(book))
+    .filter(({ chapter }) => include(chapter))
+    .map(({ chapter, volume }) => ({
       chapter_id: chapter.id,
       volume_id: volume.id,
       title_original: titleOriginal(chapter.title),
       ...(chapter.webUrl ? { url: chapter.webUrl } : {}),
-    })),
-  );
+    }));
 }
 
 export function resolveBookFromArgs(
@@ -57,7 +32,7 @@ export function resolveBookFromArgs(
   const resolved = ctx.resolveBookId(args.book_id as string | undefined);
   if (!resolved.ok) return { ok: false, error: resolved.error };
 
-  const book = useBooksStore().getBookById(resolved.bookId);
+  const book = getLibraryBook(resolved.bookId);
   if (!book) {
     return {
       ok: false,
@@ -95,87 +70,52 @@ export function resolveBookAndChapterFromArgs(
   };
 }
 
-export function readTrimmedString(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-export function parseNonNegativeInt(value: unknown, fallback: number): number {
-  if (value === undefined || value === null) return fallback;
-  const num = Number(value);
-  if (!Number.isFinite(num) || num < 0) return fallback;
-  return Math.trunc(num);
-}
-
-/** 读取条数上限：缺省或非法时用默认值，并限制在 1..max 之间 */
-export function parseLimit(value: unknown, fallback: number, max: number): number {
-  return Math.min(max, Math.max(1, parseNonNegativeInt(value, fallback)));
-}
-
 /**
- * 按 limit / offset 参数分页。defaultLimit 为 null 表示不传 limit 时返回全部。
- * 返回的 total 是分页前的总数，next_offset 在没有更多时为 null。
+ * 取用工具目录（agent-base/tooling/tool-catalog）里的参数：类型、取值与说明和站内工具是同一份定义，
+ * 说明里的工具名与参数写法换成外部的。只对外部成立的补充用 note 接在后面。
  */
-export function paginate<T>(
-  items: readonly T[],
-  args: Record<string, unknown>,
-  options: { defaultLimit: number | null; maxLimit: number },
-): { page: T[]; total: number; has_more: boolean; next_offset: number | null } {
-  const offset = parseNonNegativeInt(args.offset, 0);
-  const limit =
-    args.limit === undefined && options.defaultLimit === null
-      ? items.length
-      : parseLimit(args.limit, options.defaultLimit ?? options.maxLimit, options.maxLimit);
-  const page = items.slice(offset, offset + limit);
-  const hasMore = offset + page.length < items.length;
-  return {
-    page,
-    total: items.length,
-    has_more: hasMore,
-    next_offset: hasMore ? offset + page.length : null,
-  };
+export function sharedParameter(
+  ref: ToolParameterRef,
+  options: Omit<ToolParameterOptions, 'audience'> = {},
+): ToolParameterSchema {
+  return catalogParameter(ref, { ...options, audience: 'external' });
 }
 
-/** 各搜索工具共用的 fuzzy 参数说明 */
-export const FUZZY_PROPERTY = {
-  type: 'boolean',
-  description:
-    'Fuzzy matching (default false = exact substring). When true, text that differs slightly from the query also matches: about one differing character per 4 characters of query, so typos and variant spellings are found. Queries shorter than 4 characters still need an exact match.',
-};
-
-/** 读取字符串数组参数：去掉首尾空白、空项与重复项 */
-export function readStringList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  const items = value
-    .filter((item): item is string => typeof item === 'string')
-    .map((item) => item.trim())
-    .filter((item) => item.length > 0);
-  return [...new Set(items)];
+/** 取用工具目录里一道工序的全部参数（外部工具与站内工具参数相同时用） */
+export function sharedParameters(
+  operation: ToolOperation,
+  options: ToolFieldsOptions = {},
+): Record<string, ToolParameterSchema> {
+  return catalogParameters(operation, { ...options, audience: 'external' }).properties;
 }
 
-export function readOptionalTrimmedString(value: unknown): string | undefined {
-  return typeof value === 'string' ? value.trim() : undefined;
-}
+/** 各工具共用的 book_id 参数 */
+export const BOOK_ID_PROPERTY = sharedParameter('shared.book_id');
 
+/** 各搜索工具共用的 fuzzy 参数 */
+export const FUZZY_PROPERTY = sharedParameter('shared.fuzzy');
+
+/** 术语的外部输出格式；目标语言的译名由基底（agent-base/worldbuilding/entities）选取 */
 export function formatTermSummary(term: Terminology, language: AppLocale) {
+  const view = describeTerm(term, language);
   return {
-    id: term.id,
-    name: term.name,
-    translation: getNameTranslation(term, language)?.translation ?? '',
-    description: term.description ?? '',
+    id: view.id,
+    name: view.name,
+    translation: view.translation,
+    description: view.description ?? '',
   };
 }
 
+/** 角色的外部输出格式；目标语言的译名与别名由基底（agent-base/worldbuilding/entities）选取 */
 export function formatCharacterSummary(char: CharacterSetting, language: AppLocale) {
+  const view = describeCharacter(char, language);
   return {
-    id: char.id,
-    name: char.name,
-    translation: getNameTranslation(char, language)?.translation ?? '',
-    sex: char.sex ?? null,
-    description: char.description ?? '',
-    speaking_style: char.speakingStyle ?? '',
-    aliases: (char.aliases ?? []).map((alias) => ({
-      name: alias.name,
-      translation: getNameTranslation(alias, language)?.translation ?? '',
-    })),
+    id: view.id,
+    name: view.name,
+    translation: view.translation,
+    sex: view.sex ?? null,
+    description: view.description ?? '',
+    speaking_style: view.speakingStyle ?? '',
+    aliases: view.aliases.map((alias) => ({ name: alias.name, translation: alias.translation })),
   };
 }

@@ -2,7 +2,8 @@ import type { AITool } from 'src/services/ai/types/ai-service';
 import type { AppLocale, ExecutionLanguages } from 'src/models/locale';
 import { AGENT_LOCALE, agentText } from 'src/i18n/translate';
 import { captureExecutionLanguages } from '../utils/execution-languages';
-import { aiLanguageName, assistantPersona } from './language';
+import { assistantPersona } from './language';
+import { aiLanguageName } from 'src/services/agent-base/guide/language';
 import { getToolScopeRules, hasQueryChapterTool } from './common';
 
 const DEFAULT_LANGUAGES = captureExecutionLanguages('zh-CN');

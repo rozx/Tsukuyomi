@@ -201,7 +201,7 @@ describe('任务门禁语言', () => {
       languages: captureExecutionLanguages('en-US'),
       generateText: () => {
         for (const todo of TodoListService.getTodosByTaskId(taskId))
-          if (todo.status !== 'done') TodoListService.markTodoAsDone(todo.id);
+          if (todo.status !== 'done') TodoListService.updateTodo(todo.id, { status: 'done' });
         turn++;
         if (turn === 3 || turn === 4)
           return Promise.resolve({ text: 'Review the existing results' });

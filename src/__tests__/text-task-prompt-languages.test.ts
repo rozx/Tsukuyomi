@@ -11,7 +11,7 @@ import type { Paragraph } from '../models/novel';
 import type { AppLocale } from '../models/locale';
 import { APP_LOCALES } from '../models/locale';
 import { agentText } from '../i18n/translate';
-import { aiLanguageName } from '../services/ai/tasks/prompts/language';
+import { aiLanguageName } from 'src/services/agent-base/guide/language';
 import type { AIServiceConfig, TextGenerationRequest } from '../services/ai/types/ai-service';
 import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
 

@@ -19,13 +19,22 @@ import AppMessage from 'src/components/common/AppMessage.vue';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { useFilePicker } from 'src/composables/dialogs/useFilePicker';
 import { useToolbarExpand } from 'src/composables/useToolbarExpand';
+import {
+  MANUAL_ENTITY_WRITE,
+  entityIssueMessageKey,
+  undoEntityCreate,
+} from 'src/composables/book-details/manual-entity-edits';
+import { useEntityFileImport } from 'src/composables/book-details/useEntityFileImport';
 import { TerminologyService } from 'src/services/terminology-service';
-import { BookService } from 'src/services/book-service';
+import {
+  deleteEntities,
+  deleteEntity,
+  writeEntity,
+} from 'src/services/agent-base/worldbuilding/entities';
+import type { EntityWriteIssue } from 'src/services/agent-base/worldbuilding/entities';
+import { restoreEntitySnapshots } from 'src/services/agent-base/worldbuilding/entity-restore';
 import { getNameTranslation } from 'src/services/localization/selection';
 import { hasDuplicateEntityNames } from 'src/services/localization/entity-identity';
-import { useBooksStore } from 'src/stores/books';
-import { cloneDeep } from 'lodash';
-import co from 'co';
 import { v4 } from 'uuid';
 
 const props = defineProps<{
@@ -122,92 +131,94 @@ const openEditDialog = (terminology: (typeof terminologies.value)[number]) => {
   showEditDialog.value = true;
 };
 
-// 构造新增术语载荷（仅在字段非空时写入，避免覆盖 AI 自动填充）
-const buildAddTermData = (data: {
-  name: string;
-  translation: string;
-  description: string;
-}): { name: string; translation?: string; description?: string } => {
-  const termData: { name: string; translation?: string; description?: string } = {
-    name: data.name.trim(),
-  };
-  if (data.translation.trim()) {
-    termData.translation = data.translation.trim();
-  }
-  if (data.description.trim()) {
-    termData.description = data.description.trim();
-  }
-  return termData;
-};
-
-// 构造更新字段（仅当与现有值不同时才写入）
+// 构造更新字段（仅当与现有值不同时才写入）；去空白与校验由基底完成
 const buildTermUpdates = (
   data: { name: string; translation: string; description: string },
   existing: Terminology,
 ): { name?: string; translation?: string; description?: string } => {
   const updates: { name?: string; translation?: string; description?: string } = {};
   if (data.name.trim() !== existing.name) {
-    updates.name = data.name.trim();
+    updates.name = data.name;
   }
   if (
     data.translation.trim() !==
     (getNameTranslation(existing, props.book?.targetLanguage ?? 'zh-CN')?.translation ?? '')
   ) {
-    updates.translation = data.translation.trim();
+    updates.translation = data.translation;
   }
   if (data.description.trim() !== (existing.description || '')) {
-    updates.description = data.description.trim();
+    updates.description = data.description;
   }
   return updates;
 };
 
-// 新增术语分支
-const addTerm = async (data: {
-  name: string;
-  translation: string;
-  description: string;
-}): Promise<void> => {
-  const termData = buildAddTermData(data);
-  const newTerm = await TerminologyService.addTerminology(props.book!.id, termData);
+// 基底没通过校验 / 没找到条目时的提示
+const showSaveIssue = (issue: EntityWriteIssue): void => {
+  toast.add({
+    severity: 'error',
+    summary: t('panelUi.saveFailed'),
+    detail: t(entityIssueMessageKey('term', issue) ?? 'panelUi.unknownTermSave'),
+    life: 3000,
+  });
+};
+
+// 新增术语分支：翻译和描述可以留空，由 AI 在翻译时填充
+const addTerm = async (
+  book: Novel,
+  data: { name: string; translation: string; description: string },
+): Promise<void> => {
+  const bookId = book.id;
+  const result = await writeEntity(
+    'term',
+    bookId,
+    book.targetLanguage ?? 'zh-CN',
+    { input: data },
+    { mode: 'create', ...MANUAL_ENTITY_WRITE },
+  );
+  if (!result.ok) {
+    showSaveIssue(result.issue);
+    return;
+  }
+  const termId = result.entity.id;
 
   toast.add({
     severity: 'success',
     summary: t('panelUi.saved'),
-    detail: t('panelUi.termAdded', { name: data.name.trim() }),
+    detail: t('panelUi.termAdded', { name: result.entity.name }),
     life: 3000,
-    onRevert: () => TerminologyService.deleteTerminology(props.book!.id, newTerm.id),
+    onRevert: () => undoEntityCreate('term', bookId, termId),
   });
 
   showAddDialog.value = false;
 };
 
 // 更新现有术语分支
-const updateTerm = async (data: {
-  name: string;
-  translation: string;
-  description: string;
-}): Promise<void> => {
-  if (!selectedTerminology.value) return;
-  const oldTermSnapshot = cloneDeep(selectedTerminology.value);
-  const restoreBookId = props.book!.id;
+const updateTerm = async (
+  book: Novel,
+  existing: Terminology,
+  data: { name: string; translation: string; description: string },
+): Promise<void> => {
+  const bookId = book.id;
   const restoreOperationId = v4();
-  const updates = buildTermUpdates(data, selectedTerminology.value);
-
-  await TerminologyService.updateTerminology(props.book!.id, selectedTerminology.value.id, updates);
+  const result = await writeEntity(
+    'term',
+    bookId,
+    book.targetLanguage ?? 'zh-CN',
+    { id: existing.id, input: buildTermUpdates(data, existing) },
+    { mode: 'update', ...MANUAL_ENTITY_WRITE },
+  );
+  if (!result.ok) {
+    showSaveIssue(result.issue);
+    return;
+  }
+  const snapshots = result.previous ? [result.previous] : [];
 
   toast.add({
     severity: 'success',
     summary: t('panelUi.saved'),
-    detail: t('panelUi.termUpdated', { name: data.name.trim() }),
+    detail: t('panelUi.termUpdated', { name: result.entity.name }),
     life: 3000,
-    onRevert: async () => {
-      await useBooksStore().restoreEntity(
-        restoreBookId,
-        'term',
-        oldTermSnapshot,
-        restoreOperationId,
-      );
-    },
+    onRevert: () => restoreEntitySnapshots(bookId, 'term', snapshots, restoreOperationId),
   });
 
   showEditDialog.value = false;
@@ -226,24 +237,13 @@ const handleSave = async (data: { name: string; translation: string; description
     return;
   }
 
-  // 验证必填字段
-  if (!data.name.trim()) {
-    toast.add({
-      severity: 'error',
-      summary: t('panelUi.saveFailed'),
-      detail: t('panelUi.termNameRequired'),
-      life: 3000,
-    });
-    return;
-  }
-
   isSaving.value = true;
 
   try {
     if (showAddDialog.value) {
-      await addTerm(data);
+      await addTerm(props.book, data);
     } else if (showEditDialog.value && selectedTerminology.value) {
-      await updateTerm(data);
+      await updateTerm(props.book, selectedTerminology.value, data);
     }
   } catch (error) {
     console.error('保存术语失败:', error);
@@ -278,28 +278,29 @@ const confirmDeleteTerm = async () => {
   isDeleting.value = true;
 
   try {
-    // 保存要删除的术语数据用于撤销
-    const termToRestore = props.book?.terminologies?.find((t) => t.id === terminology.id);
-    const termSnapshot = termToRestore ? cloneDeep(termToRestore) : null;
     const restoreBookId = props.book.id;
     const restoreOperationId = v4();
 
-    await TerminologyService.deleteTerminology(props.book.id, terminology.id);
+    const result = await deleteEntity('term', restoreBookId, terminology.id);
+    if (!result.ok) {
+      toast.add({
+        severity: 'error',
+        summary: t('panelUi.deleteFailed'),
+        detail: t('panelUi.termMissing'),
+        life: 3000,
+      });
+      return;
+    }
+    // 删除之前的副本用于撤销
+    const termSnapshot = result.previous;
 
     toast.add({
       severity: 'success',
       summary: t('panelUi.deleted'),
       detail: t('panelUi.termDeleted', { name: terminology.name }),
       life: 3000,
-      onRevert: async () => {
-        if (termSnapshot)
-          await useBooksStore().restoreEntity(
-            restoreBookId,
-            'term',
-            termSnapshot,
-            restoreOperationId,
-          );
-      },
+      onRevert: () =>
+        restoreEntitySnapshots(restoreBookId, 'term', [termSnapshot], restoreOperationId),
     });
 
     showDeleteConfirm.value = false;
@@ -387,9 +388,6 @@ const handleBulkDelete = () => {
   const restoreBookId = props.book.id;
   const restoreOperationId = v4();
   const idsToDelete = Array.from(selectedTermIds.value);
-  const termsSnapshot = cloneDeep(
-    props.book.terminologies?.filter((term) => selectedTermIds.value.has(term.id)) ?? [],
-  );
   confirm.require({
     group: 'terminology',
     get message() {
@@ -416,54 +414,33 @@ const handleBulkDelete = () => {
       severity: 'danger',
     },
     accept: () => {
-      void co(function* () {
-        const deletedIds = new Set<string>();
+      void (async () => {
+        // 一条删不掉不影响其余的；删掉的条目带回删除之前的副本用于撤销
+        const { deleted, failedIds } = await deleteEntities('term', restoreBookId, idsToDelete);
 
-        let successCount = 0;
-        let failCount = 0;
-
-        for (const id of idsToDelete) {
-          try {
-            yield TerminologyService.deleteTerminology(restoreBookId, id);
-            deletedIds.add(id);
-            successCount++;
-          } catch (error) {
-            console.error('删除术语失败:', error);
-            failCount++;
-          }
-        }
-
-        if (successCount > 0) {
+        if (deleted.length > 0) {
           toast.add({
             severity: 'success',
             summary: t('panelUi.bulkDeleted'),
-            detail: t('panelUi.deletedTerms', { count: successCount }),
+            detail: t('panelUi.deletedTerms', { count: deleted.length }),
             life: 3000,
-            onRevert: async () => {
-              for (const term of termsSnapshot.filter((item) => deletedIds.has(item.id))) {
-                await useBooksStore().restoreEntity(
-                  restoreBookId,
-                  'term',
-                  term,
-                  `${restoreOperationId}:${term.id}`,
-                );
-              }
-            },
+            onRevert: () =>
+              restoreEntitySnapshots(restoreBookId, 'term', deleted, restoreOperationId),
           });
         }
 
-        if (failCount > 0) {
+        if (failedIds.length > 0) {
           toast.add({
             severity: 'warn',
             summary: t('panelUi.partialDeleteFailed'),
-            detail: t('panelUi.failedTerms', { count: failCount }),
+            detail: t('panelUi.failedTerms', { count: failedIds.length }),
             life: 3000,
           });
         }
 
         selectedTermIds.value.clear();
         bulkActionMode.value = false;
-      });
+      })();
     },
   });
 };
@@ -502,111 +479,19 @@ const handleExport = () => {
   }
 };
 
-// 导入术语的撤销快照（仅记录被更新条目的可恢复字段）
-type UpdatedTermSnapshot = Terminology;
-
-interface TermsImportResult {
-  revertOperationId: string;
-  addedCount: number;
-  updatedCount: number;
-  addedTermIds: string[];
-  updatedTermsSnapshot: UpdatedTermSnapshot[];
-}
-
-// 整次导入保留文件的语言归属，并按稳定身份做差异写入。
-const executeTermsImport = async (
-  bookId: string,
-  importedTerminologies: Terminology[],
-): Promise<TermsImportResult> => {
-  const result = await BookService.importEntities(bookId, 'term', importedTerminologies);
-  await useBooksStore().refreshBookFromStorage(bookId);
-  return {
-    addedCount: result.addedIds.length,
-    updatedCount: result.updatedBefore.length,
-    addedTermIds: result.addedIds,
-    updatedTermsSnapshot: result.updatedBefore,
-    revertOperationId: v4(),
-  };
-};
-
-// 撤销导入：删除新增条目，恢复被更新条目的快照字段
-const revertTermsImport = async (bookId: string, result: TermsImportResult): Promise<void> => {
-  for (const id of result.addedTermIds) {
-    const book = useBooksStore().getBookById(bookId);
-    if (!book) throw new Error('BOOK_MISSING');
-    if (book.terminologies?.some((item) => item.id === id))
-      await TerminologyService.deleteTerminology(bookId, id);
-  }
-  for (const snapshot of result.updatedTermsSnapshot) {
-    await useBooksStore().restoreEntity(
-      bookId,
-      'term',
-      snapshot,
-      `${result.revertOperationId}:${snapshot.id}`,
-    );
-  }
-};
-
-// 处理文件选择
-const handleFileSelect = createFileSelectHandler(async (file) => {
-  try {
-    const importedTerminologies = await TerminologyService.importTerminologiesFromFile(file);
-
-    if (importedTerminologies.length === 0) {
-      toast.add({
-        severity: 'warn',
-        summary: t('panelUi.importFailed'),
-        detail: t('panelUi.noImportTerms'),
-        life: 3000,
-      });
-      return;
-    }
-
-    if (!props.book) {
-      toast.add({
-        severity: 'error',
-        summary: t('panelUi.importFailed'),
-        detail: t('panelUi.noBook'),
-        life: 3000,
-      });
-      return;
-    }
-
-    const result = await executeTermsImport(props.book.id, importedTerminologies);
-
-    // 与 CharacterSettingPanel 的导入成功 toast 结构高度相似（onRevert 前序步骤一致），
-    // 但后续恢复更新逻辑各自维护不同字段集合，强行抽公共回调反而更复杂，保留两处实现。
-    toast.add({
-      severity: 'success',
-      summary: t('panelUi.imported'),
-      // fallow-ignore-next-line code-duplication
-      detail: t('panelUi.importedTerms', {
-        count: importedTerminologies.length,
-        added: result.addedCount,
-        updated: result.updatedCount,
-      }),
-      life: 3000,
-      onRevert: async () => {
-        if (!props.book) return;
-        const booksStore = useBooksStore();
-        const book = booksStore.getBookById(props.book.id);
-        if (!book) return;
-        await revertTermsImport(book.id, result);
-      },
-    });
-  } catch (error) {
-    toast.add({
-      severity: 'error',
-      summary: t('panelUi.importFailed'),
-      detail: localizedErrorMessage(
-        error,
-        resolveAppLocale(locale.value),
-        'panelUi.unknownTermImport',
-      ),
-      life: 5000,
-    });
-  }
-});
+// 处理文件选择：读文件之后的写入与撤销经由基底
+const handleFileSelect = createFileSelectHandler(
+  useEntityFileImport({
+    kind: 'term',
+    book: () => props.book,
+    readFile: (file) => TerminologyService.importTerminologiesFromFile(file),
+    text: {
+      empty: 'panelUi.noImportTerms',
+      imported: 'panelUi.importedTerms',
+      unknown: 'panelUi.unknownTermImport',
+    },
+  }),
+);
 </script>
 
 <template>

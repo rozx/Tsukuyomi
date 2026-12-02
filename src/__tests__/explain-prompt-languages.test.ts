@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import './setup';
 import { ExplainService } from '../services/ai/tasks/explain-service';
 import { agentText } from '../i18n/translate';
-import { aiLanguageName } from '../services/ai/tasks/prompts/language';
+import { aiLanguageName } from 'src/services/agent-base/guide/language';
 import { APP_LOCALES } from '../models/locale';
 
 describe('解释输入语言', () => {

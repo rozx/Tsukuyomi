@@ -5,7 +5,7 @@ import type { Paragraph, ScoreBreakdown } from 'src/models/novel';
 import type { ActionInfo } from 'src/services/ai/tools/types';
 import type { ToastCallback } from 'src/services/ai/tools/toast-helper';
 import type { AIProcessingStore } from './utils/task-types';
-import { getLastScoreBreakdowns } from 'src/services/ai/tasks/utils/context-builder';
+import { getLastScoreBreakdowns } from 'src/services/agent-base/chunk/chunk-memories';
 import {
   pickTextTaskOptions,
   processTextTask,

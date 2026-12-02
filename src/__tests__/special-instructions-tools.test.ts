@@ -128,7 +128,9 @@ describe('update_special_instructions', () => {
       mode: 'replace',
       instructions: '',
     });
-    expect(chapter().translationInstructions).toBe('');
+    // 清除后不留空字符串（与外部 Agent 的同名工具一致，都由基底写入）
+    expect(chapter().translationInstructions ?? '').toBe('');
+    expect(chapter().translationInstructions).toBeFalsy();
   });
 
   it('参数非法时返回错误且不写入', async () => {

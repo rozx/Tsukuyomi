@@ -56,7 +56,7 @@ Available options:
 
 Choose **Add book** to open the form.
 
-Fields include title (required), alternate titles, author, description, tags, cover, website URL, and volume/chapter structure. Book instructions for translation, polishing, and proofreading are set in the book's Translation settings.
+Fields include title (required), alternate titles, author, description, tags, cover, website URL, and volume/chapter structure. Leading and trailing spaces in the title, tags, and alternate titles are removed on save, and duplicate tags or alternate titles are kept once. Website URLs must be full http or https addresses. Book instructions for translation, polishing, and proofreading are set in the book's Translation settings.
 
 The target language is the interface language when the new book is actually saved. Website and AI imports follow the same rule. Change it later in the book's translation settings; switching the interface does not change existing books.
 

@@ -1,36 +1,33 @@
+import {
+  findChapterInBook,
+  getLibraryBook,
+  loadChapterParagraphs,
+} from 'src/services/agent-base/library/book-access';
+import {
+  isOriginalTextValidatedForBook,
+  readBookBrief,
+} from 'src/services/agent-base/tasks/task-execution';
+import { isAskUserSkippedForBook } from 'src/services/agent-base/tasks/user-questions';
+import { findFirstNonEmptyParagraphId } from 'src/services/agent-base/tasks/task-progress';
+import { resolveSpecialInstructionsForTask } from 'src/services/agent-base/worldbuilding/special-instructions';
+import {
+  buildChapterSemanticQuery,
+  formatMemoryContext,
+  publishLastScoreBreakdowns,
+  selectRecentMemoriesWithinBudget,
+  selectRelevantMemoriesForChunk,
+} from 'src/services/agent-base/chunk/chunk-memories';
 import type { AppLocale } from 'src/models/locale';
 import { agentText } from 'src/i18n/translate';
 import { getNameTranslation } from 'src/services/localization/selection';
-import type {
-  Paragraph,
-  CharacterSetting,
-  Terminology,
-  ScoreBreakdown,
-  Novel,
-  Chapter,
-} from 'src/models/novel';
+import type { Paragraph, CharacterSetting, Terminology, Novel } from 'src/models/novel';
 import { getSelectedTranslation } from 'src/utils/text-utils';
-import { ChapterContentService } from 'src/services/chapter-content-service';
-import { MemoryService } from 'src/services/memory-service';
-import type { Memory } from 'src/models/memory';
-import {
-  scoreMemoriesBatch,
-  selectByBudget,
-  selectMemoriesWithinBudget,
-  DEFAULT_CHAR_BUDGET,
-  HARD_ITEM_CAP,
-  DEFAULT_MIN_SCORE,
-  type ScoredMemory,
-} from 'src/services/memory-scoring';
-import { EmbeddingService } from 'src/services/embedding-service';
-import { useSettingsStore } from 'src/stores/settings';
 import { type TaskType, MAX_DESC_LEN } from './task-types';
 import { taskPromptLabel } from '../prompts/runner';
 import type { ExecutionLanguages } from 'src/models/locale';
 import { captureExecutionLanguages } from './execution-languages';
 import { getPostToolCallReminder } from './todo-helper';
 import { getCurrentStatusInfo } from '../prompts/common';
-import { useBooksStore } from 'src/stores/books';
 import {
   findNearTermsInText,
   findUniqueCharactersInText,
@@ -38,15 +35,15 @@ import {
   type NearNameMatch,
 } from 'src/utils/text-matcher';
 import {
-  collectChunkEntities,
-  collectPreviousChapterTail,
-  collectRecentChapterTitles,
-  listChaptersBefore,
-} from 'src/services/library-query/chunk-context';
-import { splitTextForRecallQuery } from 'src/utils/embedding-text-segments';
-import type { RecallEntity } from 'src/services/memory-evidence';
-import { MEMORY_EMBEDDING_VERSION } from 'src/utils/memory-embedding-lookup';
-import { isLocalEmbeddingEffectivelyEnabled } from 'src/utils/local-embedding';
+  collectChapterOpening,
+  collectChunkBriefing,
+  type ChunkBriefing,
+} from 'src/services/agent-base/chunk/chunk-briefing';
+import {
+  chunkReferenceNote,
+  type ChunkReferenceId,
+} from 'src/services/agent-base/guide/reference-notes';
+import type { TranslationStyleHints } from 'src/services/agent-base/chunk/translation-style';
 
 /**
  * 获取章节第一个“非空”段落的 ID（用于判断任务是否从章节中间开始）
@@ -59,8 +56,7 @@ export async function getChapterFirstNonEmptyParagraphId(
 ): Promise<string | undefined> {
   if (!chapterId) return undefined;
   try {
-    const chapterContent = await ChapterContentService.loadChapterContent(chapterId);
-    return chapterContent?.find((p) => !!p?.text?.trim())?.id;
+    return await findFirstNonEmptyParagraphId(chapterId);
   } catch (e) {
     console.warn(
       `[${logLabel}] ⚠️ 无法获取章节首段信息（chapterId: ${chapterId}）`,
@@ -124,57 +120,74 @@ export function buildPreviousChapterSection(
 ): string {
   if (!title) return '';
   const lines = [agentText('aiContext.previousTitle') + ': ' + title];
-  if (continuity && continuity.recentTitles.length > 0) {
-    lines.push(agentText('aiContext.recentTitles') + ':');
-    for (const recent of continuity.recentTitles) {
-      lines.push('  - ' + recent.original + ' → ' + recent.translation);
+  const titleLines = (id: ChunkReferenceId, titles: PreviousChapterContinuity['recentTitles']) => {
+    if (titles.length === 0) return;
+    lines.push(chunkReferenceNote(id) + ':');
+    for (const entry of titles) lines.push('  - ' + entry.original + ' → ' + entry.translation);
+  };
+  if (continuity) {
+    titleLines('recentTitles', continuity.recentTitles);
+    titleLines('similarTitles', continuity.similarTitles);
+    if (continuity.tail.length > 0) {
+      lines.push(chunkReferenceNote('previousTail') + ':');
+      for (const paragraph of continuity.tail) {
+        lines.push(
+          '  ' + agentText('aiContext.original') + ': ' + paragraph.original,
+          '  ' + agentText('aiContext.translation') + ': ' + paragraph.translation,
+        );
+      }
     }
-  }
-  if (continuity && continuity.tail.length > 0) {
-    lines.push(agentText('aiContext.previousTail') + ':');
-    for (const paragraph of continuity.tail) {
+    if (continuity.styleHints) {
       lines.push(
-        '  ' + agentText('aiContext.original') + ': ' + paragraph.original,
-        '  ' + agentText('aiContext.translation') + ': ' + paragraph.translation,
+        chunkReferenceNote('styleHints') + ':',
+        '  ' + JSON.stringify(continuity.styleHints),
       );
     }
   }
   return '\n\n[' + agentText('aiContext.previous') + ']\n' + lines.join('\n') + '\n';
 }
 
-/** 与上一章的衔接：最近几章的标题译名，以及上一章末尾的已译段落 */
+/**
+ * 与上一章的衔接：开译一章的参考（翻译基底的 ChapterOpening）里站内提示词用到的部分。
+ * 各项的含义见 agent-base/chunk/chunk-briefing。
+ */
 export interface PreviousChapterContinuity {
   recentTitles: Array<{ original: string; translation: string }>;
+  similarTitles: Array<{ original: string; translation: string }>;
   tail: Array<{ original: string; translation: string }>;
+  styleHints: TranslationStyleHints | null;
 }
 
 /** 前一章节 section 里带上多少段上一章末尾的已译段落 */
 const PREVIOUS_CHAPTER_TAIL_COUNT = 3;
 
 /**
- * 读取与上一章的衔接，供前一章节 section 使用。与外部 Agent 的翻译块共用
- * library-query/chunk-context：语气、标点习惯、章末固定用语与标题格式由此延续到新的一章。
+ * 读取与上一章的衔接，供前一章节 section 使用。数据取自翻译基底
+ * （agent-base/chunk/chunk-briefing 的 collectChapterOpening），与外部 Agent 翻译块第一块给的是同一份。
  */
 export async function loadPreviousChapterContinuity(
   book: Novel,
   chapterId: string,
   targetLanguage: AppLocale,
 ): Promise<PreviousChapterContinuity> {
-  const previous = listChaptersBefore(book, chapterId);
-  const tail = await collectPreviousChapterTail(
-    previous[previous.length - 1],
-    PREVIOUS_CHAPTER_TAIL_COUNT,
-    targetLanguage,
-  );
+  const chapter = findChapterInBook(book, chapterId);
+  if (!chapter) return { recentTitles: [], similarTitles: [], tail: [], styleHints: null };
+  const opening = await collectChapterOpening({
+    book,
+    chapter,
+    chapterParagraphs: await loadChapterParagraphs(chapter),
+    language: targetLanguage,
+    tailCount: PREVIOUS_CHAPTER_TAIL_COUNT,
+  });
+  const titlePair = (title: { original: string; translation: string }) => ({
+    original: title.original,
+    translation: title.translation,
+  });
   return {
-    recentTitles: collectRecentChapterTitles(previous, targetLanguage).map((title) => ({
-      original: title.original,
-      translation: title.translation,
-    })),
-    tail: (tail?.paragraphs ?? []).map((paragraph) => ({
-      original: paragraph.original,
-      translation: paragraph.translation,
-    })),
+    recentTitles: opening.recentTitles.map(titlePair),
+    similarTitles: opening.similarTitles.map(titlePair),
+    tail: (opening.previousTail?.paragraphs ?? []).map(titlePair),
+    styleHints: opening.styleHints,
   };
 }
 
@@ -232,15 +245,14 @@ export function buildBookContextSectionFromBook(book: {
 }
 
 /**
- * 获取书籍上下文信息（从 store 获取；必要时回退到 BookService）
+ * 获取书籍上下文信息（书籍资料经由基底读取）
  * @param bookId 书籍 ID
  */
 export async function buildBookContextSection(bookId?: string): Promise<string> {
   if (!bookId) return '';
 
   try {
-    const { GlobalConfig } = await import('src/services/global-config-cache');
-    const source = await GlobalConfig.getBookContextSource(bookId);
+    const source = await readBookBrief(bookId);
     if (source) {
       return buildBookContextSectionFromBook(source);
     }
@@ -255,14 +267,13 @@ export async function buildBookContextSection(bookId?: string): Promise<string> 
 }
 
 /**
- * 获取书籍级配置：是否跳过 ask_user（优先 store，必要时回退 BookService）
+ * 获取书籍级配置：是否跳过 ask_user（经由基底读取）
  */
 export async function isSkipAskUserEnabled(bookId?: string): Promise<boolean> {
   if (!bookId) return false;
 
   try {
-    const { GlobalConfig } = await import('src/services/global-config-cache');
-    return await GlobalConfig.isSkipAskUserEnabledForBook(bookId);
+    return await isAskUserSkippedForBook(bookId);
   } catch (e) {
     console.warn(
       `[isSkipAskUserEnabled] ⚠️ 获取书籍设置失败（书籍ID: ${bookId}）`,
@@ -281,9 +292,7 @@ export function isOriginalTextValidationEnabled(bookId?: string): boolean {
   if (!bookId) return false;
 
   try {
-    const booksStore = useBooksStore();
-    const book = booksStore.getBookById(bookId);
-    return book?.enableOriginalTextValidation === true;
+    return isOriginalTextValidatedForBook(bookId);
   } catch (e) {
     console.warn(
       `[isOriginalTextValidationEnabled] ⚠️ 获取书籍设置失败（书籍ID: ${bookId}）`,
@@ -301,46 +310,6 @@ export function buildPostOutputPrompt(_taskType: TaskType, taskId?: string): str
   return agentText('aiWorkflow.postOutput', { reminder });
 }
 
-/**
- * 遗留 LRU 实现:纯粹的"最近访问时间"兜底。
- * 保留作为新打分路径出错或无可用数据时的 fallback。
- */
-function memoryContextPrefix(): string {
-  return (
-    '\n\n' +
-    agentText('aiContext.heading', {
-      label: agentText('aiContext.memories'),
-    }) +
-    '\n'
-  );
-}
-
-function formatMemoryLine(memory: Memory): string {
-  return `  - [${memory.id}] ${memory.summary}`;
-}
-
-function memoryContextCost(memory: Memory): number {
-  return formatMemoryLine(memory).length + 1;
-}
-
-function memoryContentBudget(charBudget: number): number {
-  // 每条按尾随换行计费，实际 join 最后一条没有换行，补回一个字符。
-  return Math.max(0, charBudget - memoryContextPrefix().length + 1);
-}
-
-function budgetFallbackMemories(memories: Memory[]): Memory[] {
-  return selectMemoriesWithinBudget(
-    memories,
-    memoryContentBudget(readMemoryInjectionBudget().charBudget),
-    HARD_ITEM_CAP,
-    memoryContextCost,
-  );
-}
-
-function formatMemoryContext(memories: Memory[]): string {
-  return memories.length ? memoryContextPrefix() + memories.map(formatMemoryLine).join('\n') : '';
-}
-
 export async function getRelatedMemoriesForChunkLegacy(
   bookId: string,
   chunkText: string,
@@ -348,268 +317,10 @@ export async function getRelatedMemoriesForChunkLegacy(
 ): Promise<string> {
   if (!bookId || !chunkText) return '';
   try {
-    const recentMemories = await MemoryService.getRecentMemories(
-      bookId,
-      maxMemories,
-      'lastAccessedAt',
-      false,
-    );
-    if (recentMemories.length === 0) return '';
-    return formatMemoryContext(budgetFallbackMemories(recentMemories));
+    return formatMemoryContext(await selectRecentMemoriesWithinBudget(bookId, maxMemories));
   } catch (error) {
     console.warn('Failed to get related memories (legacy fallback):', error);
     return '';
-  }
-}
-
-// ============================================================================
-// 混合相关性打分路径 — 任务级 chunk embedding 缓存 + 选中记忆的 breakdown 旁路
-// ============================================================================
-
-/**
- * 查询向量统一由 EmbeddingService 缓存，自动注入、工具查询与预览共享分段结果。
- * 此入口用于显式清理查询缓存和生产评分旁路。
- */
-const MEMORY_QUERY_EMBED_BATCH_SIZE = 8;
-
-export function clearChunkEmbeddingCache(): void {
-  EmbeddingService.clearQueryCache();
-  lastScoreBreakdownsByBook.clear();
-}
-
-/**
- * 最近一次打分得到的 breakdown 列表(按 bookId 索引)。
- * translation-service 在分块构造 Translation 时可从此读取,不影响其他调用方。
- * 采用"最后写入覆盖"语义,因为同一时刻一个 bookId 只有一个任务在跑。
- */
-const lastScoreBreakdownsByBook = new Map<string, Record<string, ScoreBreakdown>>();
-
-export function getLastScoreBreakdowns(bookId: string): Record<string, ScoreBreakdown> | undefined {
-  return lastScoreBreakdownsByBook.get(bookId);
-}
-
-export function clearLastScoreBreakdowns(bookId?: string): void {
-  if (bookId) {
-    lastScoreBreakdownsByBook.delete(bookId);
-  } else {
-    lastScoreBreakdownsByBook.clear();
-  }
-}
-
-/**
- * 尝试计算查询文本的分段语义向量：切成召回用的小段分别编码。
- * - 语义检索未启用 / service 未就绪 → 返回空数组(调用方只按字面证据打分)
- * - 命中缓存直接返回
- */
-async function computeChunkEmbeddings(chunkText: string): Promise<Float32Array[]> {
-  // 读取用户设置
-  let enableSemantic = true;
-  try {
-    const settings = useSettingsStore();
-    enableSemantic =
-      isLocalEmbeddingEffectivelyEnabled(settings.settings.enableLocalEmbedding) &&
-      settings.settings.memoryInjection?.enableSemantic !== false;
-  } catch {
-    enableSemantic = false;
-  }
-  if (!enableSemantic) return [];
-  if (!EmbeddingService.isReady()) return [];
-
-  try {
-    const segments = [...new Set(splitTextForRecallQuery(chunkText))];
-    const vectors: Float32Array[] = [];
-    for (let index = 0; index < segments.length; index += MEMORY_QUERY_EMBED_BATCH_SIZE) {
-      const batch = segments.slice(index, index + MEMORY_QUERY_EMBED_BATCH_SIZE);
-      const batchVectors = await EmbeddingService.embedBatch(batch, 'query');
-      for (const vector of batchVectors) {
-        if (vector) vectors.push(vector);
-      }
-    }
-    return vectors;
-  } catch (error) {
-    console.warn('[context-builder] 计算 chunk embeddings 失败:', error);
-    return [];
-  }
-}
-
-/**
- * 选择结果:UI 预览(`refreshReferencedMemories`)和翻译注入(`getRelatedMemoriesForChunk`)
- * 共享此结构,保证两边显示/注入的记忆集合严格一致。
- */
-export interface SelectedMemories {
-  memories: Memory[];
-  breakdowns: Record<string, ScoreBreakdown>;
-  fromFallback: boolean;
-  totalMemoryCount: number;
-}
-
-/**
- * 构建章节级查询上下文。原文和已有译文都会送入 embedding 模型，以增强跨语言标题语义；
- * 同一文本也作为低权重关键词辅助信号，但在语义模式下不能单独触发召回。
- */
-export function buildChapterSemanticQuery(
-  chapter: Chapter | undefined,
-  targetLanguage: AppLocale = 'zh-CN',
-): string | undefined {
-  if (!chapter?.title) return undefined;
-  if (typeof chapter.title === 'string') return chapter.title.trim() || undefined;
-
-  const titles = [
-    chapter.title.original,
-    getNameTranslation(chapter.title, targetLanguage)?.translation,
-  ]
-    .map((title) => title?.trim())
-    .filter((title): title is string => Boolean(title));
-  const uniqueTitles = [...new Set(titles)];
-  return uniqueTitles.length > 0 ? uniqueTitles.join('\n') : undefined;
-}
-
-/**
- * 本块命中的术语与角色，整理成打分用的条目：原名加上译名、别名及别名的译名。
- * 同一个条目的各种写法算一次命中，不重复计分。
- */
-function buildChunkEntities(
-  terms: Terminology[] | undefined,
-  characters: CharacterSetting[] | undefined,
-  targetLanguage: AppLocale,
-): RecallEntity[] {
-  const translationOf = (
-    entity: Terminology | CharacterSetting | CharacterSetting['aliases'][number],
-  ) => getNameTranslation(entity, targetLanguage)?.translation;
-  const toEntity = (name: string, alternates: Array<string | undefined>): RecallEntity => ({
-    name,
-    alternates: alternates.filter((form): form is string => Boolean(form)),
-  });
-  const out: RecallEntity[] = [];
-  for (const term of terms ?? []) {
-    if (term.name) out.push(toEntity(term.name, [translationOf(term)]));
-  }
-  for (const character of characters ?? []) {
-    if (!character.name) continue;
-    const aliases = character.aliases ?? [];
-    out.push(
-      toEntity(character.name, [
-        translationOf(character),
-        ...aliases.flatMap((alias) => [alias.name, translationOf(alias)]),
-      ]),
-    );
-  }
-  return out;
-}
-
-function readMemoryInjectionBudget(): { charBudget: number; minScore: number } {
-  let charBudget = DEFAULT_CHAR_BUDGET;
-  let minScore = DEFAULT_MIN_SCORE;
-  try {
-    const settings = useSettingsStore();
-    const cfg = settings.settings?.memoryInjection;
-    if (cfg?.charBudget && cfg.charBudget > 0) charBudget = cfg.charBudget;
-    if (typeof cfg?.minScoreThreshold === 'number') minScore = cfg.minScoreThreshold;
-  } catch {
-    /* 保持默认 */
-  }
-  return { charBudget, minScore };
-}
-
-function collectBreakdownsForMemories(
-  memories: Memory[],
-  scored: ScoredMemory[],
-): Record<string, ScoreBreakdown> {
-  const breakdowns: Record<string, ScoreBreakdown> = {};
-  const scoredById = new Map(scored.map((s) => [s.memory.id, s.breakdown]));
-  for (const mem of memories) {
-    const bd = scoredById.get(mem.id);
-    if (bd) breakdowns[mem.id] = bd;
-  }
-  return breakdowns;
-}
-
-/**
- * 核心打分 + 选择逻辑(不负责格式化)。
- *
- * 1. 拉全量记忆(60s TTL 缓存)
- * 2. 本块命中的术语与角色整理成条目(字面证据)，原文切成小段计算语义向量(语义证据)
- * 3. 批量打分 → 相关度阈值 → 条数上限 → 字符预算填充
- * 4. 严格返回通过相关性门槛的记忆；不按访问时间凑数
- *
- * 纯选择入口；生产评分旁路仅由实际注入入口发布，预览不修改执行数据。
- */
-async function selectMemoriesByScore(
-  bookId: string,
-  chunkText: string,
-  existingTerms?: Terminology[],
-  existingCharacters?: CharacterSetting[],
-  semanticQueryContext?: string,
-  targetLanguage: AppLocale = 'zh-CN',
-): Promise<SelectedMemories> {
-  const empty: SelectedMemories = {
-    memories: [],
-    breakdowns: {},
-    fromFallback: false,
-    totalMemoryCount: 0,
-  };
-  if (!bookId || !chunkText) return empty;
-
-  const chunkEntities = buildChunkEntities(existingTerms, existingCharacters, targetLanguage);
-  const allMemories = await MemoryService.getAllBookMemories(bookId);
-  if (allMemories.length === 0) return empty;
-  const semanticContextEmbeddings = semanticQueryContext?.trim()
-    ? await computeChunkEmbeddings(semanticQueryContext)
-    : [];
-  const contentEmbeddings = await computeChunkEmbeddings(chunkText);
-  const chunkEmbeddings = [...semanticContextEmbeddings, ...contentEmbeddings];
-  const scored: ScoredMemory[] = scoreMemoriesBatch(allMemories, {
-    chunkEntities,
-    rawQuery: semanticQueryContext,
-    chunkText,
-    chunkEmbeddings: chunkEmbeddings.length > 0 ? chunkEmbeddings : undefined,
-    now: Date.now(),
-    expectedModelVersion: chunkEmbeddings.length > 0 ? MEMORY_EMBEDDING_VERSION : undefined,
-  });
-
-  const { charBudget, minScore } = readMemoryInjectionBudget();
-  const memories = selectByBudget(
-    scored,
-    memoryContentBudget(charBudget),
-    HARD_ITEM_CAP,
-    minScore,
-    undefined,
-    memoryContextCost,
-  );
-  const breakdowns = collectBreakdownsForMemories(memories, scored);
-
-  return {
-    memories,
-    breakdowns,
-    fromFallback: false,
-    totalMemoryCount: allMemories.length,
-  };
-}
-
-/** 预览与实际注入共用的只读选择入口，评分失败统一回退最近记忆。 */
-export async function selectRelevantMemoriesForChunk(
-  bookId: string,
-  chunkText: string,
-  existingTerms?: Terminology[],
-  existingCharacters?: CharacterSetting[],
-  semanticQueryContext?: string,
-  targetLanguage: AppLocale = 'zh-CN',
-): Promise<SelectedMemories> {
-  try {
-    return await selectMemoriesByScore(
-      bookId,
-      chunkText,
-      existingTerms,
-      existingCharacters,
-      semanticQueryContext,
-      targetLanguage,
-    );
-  } catch (error) {
-    console.warn('[context-builder] 混合相关性打分失败,退回最近记忆:', error);
-    const memories = budgetFallbackMemories(
-      await MemoryService.getRecentMemories(bookId, 15, 'lastAccessedAt', false),
-    );
-    return { memories, breakdowns: {}, fromFallback: true, totalMemoryCount: memories.length };
   }
 }
 
@@ -642,7 +353,7 @@ export async function getRelatedMemoriesForChunk(
         targetLanguage,
       );
 
-    lastScoreBreakdownsByBook.set(bookId, breakdowns);
+    publishLastScoreBreakdowns(bookId, breakdowns);
     if (memories.length === 0) return '';
 
     const logLines = memories.map((m) => {
@@ -659,7 +370,7 @@ export async function getRelatedMemoriesForChunk(
 
     return formatMemoryContext(memories);
   } catch (error) {
-    lastScoreBreakdownsByBook.set(bookId, {});
+    publishLastScoreBreakdowns(bookId, {});
     console.warn('[context-builder] 混合相关性打分失败,退回 legacy LRU:', error);
     return getRelatedMemoriesForChunkLegacy(bookId, chunkText, 15);
   }
@@ -704,13 +415,55 @@ function formatNearMatch(
  * 精确匹配找不到它们；单独列为「可能相关」，由模型自行确认是否同一个词。
  */
 function buildNearMatchSection(
-  labelKey: 'aiContext.possibleTerms' | 'aiContext.possibleCharacters',
+  noteId: 'possibleTerms' | 'possibleCharacters',
   matches: ReadonlyArray<NearNameMatch<Terminology | CharacterSetting>>,
   languages: ExecutionLanguages,
 ): string {
   if (matches.length === 0) return '';
   const list = matches.map((match) => formatNearMatch(match, languages)).join('、');
-  return '**' + agentText(labelKey) + '**: ' + list;
+  return '**' + chunkReferenceNote(noteId) + '**: ' + list;
+}
+
+/**
+ * 只靠与别的角色共用的写法（同姓、相同的称呼）带出的角色：在场与否并不确定，
+ * 只给名称、译名与命中的写法，不带设定说明。
+ */
+function buildAmbiguousCharactersSection(
+  entities: ChunkBriefing['entities'],
+  languages: ExecutionLanguages,
+): string {
+  const list = entities.characters.flatMap((character) => {
+    const sharedNames = entities.sharedNameOnly.get(character.id);
+    if (!sharedNames) return [];
+    const translation = getNameTranslation(character, languages.targetLanguage)?.translation ?? '';
+    return [`${character.name} → ${translation}（${sharedNames.join('、')}）`];
+  });
+  return list.length > 0
+    ? '**' + chunkReferenceNote('ambiguousCharacters') + '**: ' + list.join('、')
+    : '';
+}
+
+/** 本块里与前文同文的段落和当时的译法 */
+function buildRepeatedPassagesSection(passages: ChunkBriefing['repeatedPassages']): string {
+  if (passages.length === 0) return '';
+  const lines = passages.map(
+    (passage) => `  - [ID: ${passage.paragraphId}] ${passage.translation}`,
+  );
+  return '\n\n**' + chunkReferenceNote('repeatedPassages') + '**:\n' + lines.join('\n') + '\n';
+}
+
+/** 这一块在哪一章、是哪些段落；章节或段落找不到时为 undefined */
+async function locateChunk(
+  book: Novel,
+  chapterId: string | undefined,
+  paragraphIds: readonly string[] | undefined,
+) {
+  const chapter = chapterId ? (findChapterInBook(book, chapterId) ?? undefined) : undefined;
+  if (!chapter || !paragraphIds || paragraphIds.length === 0) return undefined;
+  const chapterParagraphs = await loadChapterParagraphs(chapter);
+  const wanted = new Set(paragraphIds);
+  const targets = chapterParagraphs.filter((paragraph) => wanted.has(paragraph.id));
+  return targets.length > 0 ? { chapter, chapterParagraphs, targets } : undefined;
 }
 
 /**
@@ -722,27 +475,36 @@ async function buildCurrentChunkContext(
   chunkText: string,
   chapterId?: string,
   languages: ExecutionLanguages = captureExecutionLanguages('zh-CN'),
+  paragraphIds?: readonly string[],
 ): Promise<string> {
   if (!bookId || !chunkText) return '';
 
-  const booksStore = useBooksStore();
-  const book = booksStore.getBookById(bookId);
+  const book = getLibraryBook(bookId);
   if (!book) return '';
 
-  // 与外部 Agent 的翻译块共用同一套匹配（library-query/chunk-context）
-  const { terms, characters, nearTerms, nearCharacters } = collectChunkEntities(book, chunkText);
-  const chapter = chapterId
-    ? book.volumes
-        ?.flatMap((volume) => volume.chapters ?? [])
-        .find((candidate) => candidate.id === chapterId)
-    : undefined;
+  // 参考项取自翻译基底，与外部 Agent 的翻译块是同一份（agent-base/chunk/chunk-briefing）
+  const location = await locateChunk(book, chapterId, paragraphIds);
+  const { entities, repeatedPassages } = await collectChunkBriefing({
+    book,
+    language: languages.targetLanguage,
+    chunkText,
+    ...(location ? { location } : {}),
+  });
+  const { terms, characters, nearTerms, nearCharacters, sharedNameOnly } = entities;
+  const chapter =
+    location?.chapter ??
+    (chapterId ? (findChapterInBook(book, chapterId) ?? undefined) : undefined);
   const semanticQueryContext = buildChapterSemanticQuery(chapter, languages.targetLanguage);
 
   const contextParts = [
     buildChunkTermsSection(terms, languages),
-    buildChunkCharactersSection(characters, languages),
-    buildNearMatchSection('aiContext.possibleTerms', nearTerms, languages),
-    buildNearMatchSection('aiContext.possibleCharacters', nearCharacters, languages),
+    buildChunkCharactersSection(
+      characters.filter((character) => !sharedNameOnly.has(character.id)),
+      languages,
+    ),
+    buildAmbiguousCharactersSection(entities, languages),
+    buildNearMatchSection('possibleTerms', nearTerms, languages),
+    buildNearMatchSection('possibleCharacters', nearCharacters, languages),
   ].filter(Boolean);
 
   let currentChunkContext = '';
@@ -758,6 +520,8 @@ async function buildCurrentChunkContext(
       agentText('aiContext.fresh') +
       '\n';
   }
+
+  currentChunkContext += buildRepeatedPassagesSection(repeatedPassages);
 
   // 获取相关记忆（传入已提取的 terms 和 characters，避免重复计算）
   const memoryContext = await getRelatedMemoriesForChunk(
@@ -856,6 +620,7 @@ function buildSubsequentChunkPrompt(p: SubsequentChunkPromptParams): string {
  * @param bookId 书籍 ID（可选，用于提取当前 chunk 中的术语和角色）
  * @param hasPreviousParagraphs 当前 chunk 的起始段落之前是否还有本章节的段落（可选）
  * @param firstParagraphId 当前 chunk 的第一个段落 ID（可选）
+ * @param paragraphIds 当前 chunk 的段落 ID（可选，用于找出与前文同文的段落）
  * @returns 独立的 chunk 提示
  */
 export async function buildIndependentChunkPrompt(
@@ -871,6 +636,7 @@ export async function buildIndependentChunkPrompt(
   hasPreviousParagraphs?: boolean,
   firstParagraphId?: string,
   languages: ExecutionLanguages = captureExecutionLanguages('zh-CN'),
+  paragraphIds?: readonly string[],
 ): Promise<string> {
   const taskLabel = taskPromptLabel(taskType);
 
@@ -882,6 +648,7 @@ export async function buildIndependentChunkPrompt(
     chunkText,
     chapterId,
     languages,
+    paragraphIds,
   );
 
   const startContextHint = buildStartContextHint(
@@ -935,39 +702,6 @@ export function buildSpecialInstructionsSection(specialInstructions?: string): s
 }
 
 /**
- * 在书籍的 volumes 中按 chapterId 查找章节
- */
-function findChapterInBook(book: Novel, chapterId: string): Chapter | undefined {
-  for (const volume of book.volumes || []) {
-    const foundChapter = volume.chapters?.find((c) => c.id === chapterId);
-    if (foundChapter) {
-      return foundChapter;
-    }
-  }
-  return undefined;
-}
-
-/**
- * 根据任务类型解析特殊指令（章节级别覆盖书籍级别）
- */
-export function resolveSpecialInstructionsForTask(
-  book: Novel,
-  chapter: Chapter | undefined,
-  taskType: TaskType,
-): string | undefined {
-  switch (taskType) {
-    case 'translation':
-      return chapter?.translationInstructions || book.translationInstructions;
-    case 'polish':
-      return chapter?.polishInstructions || book.polishInstructions;
-    case 'proofreading':
-      return chapter?.proofreadingInstructions || book.proofreadingInstructions;
-    default:
-      return undefined;
-  }
-}
-
-/**
  * 获取特殊指令（书籍级别或章节级别）
  * @param bookId 书籍 ID
  * @param chapterId 章节 ID
@@ -984,15 +718,13 @@ export function getSpecialInstructions(
   }
 
   try {
-    // 动态导入 store 以避免循环依赖
-    const booksStore = useBooksStore();
-    const book = booksStore.getBookById(bookId);
+    const book = getLibraryBook(bookId);
 
     if (!book) {
       return undefined;
     }
 
-    const chapter = chapterId ? findChapterInBook(book, chapterId) : undefined;
+    const chapter = chapterId ? (findChapterInBook(book, chapterId) ?? undefined) : undefined;
     return resolveSpecialInstructionsForTask(book, chapter, taskType);
   } catch (e) {
     console.warn(
@@ -1125,8 +857,7 @@ function buildCharactersContextPart(
   languages: ExecutionLanguages,
 ): string {
   if (!bookId) return '';
-  const booksStore = useBooksStore();
-  const book = booksStore.getBookById(bookId);
+  const book = getLibraryBook(bookId);
   if (!book) return '';
   // 用全章段落文本匹配角色
   const allText = allChapterParagraphs.map((p) => p.text).join('\n');
@@ -1144,8 +875,7 @@ function buildTermsContextPart(
   languages: ExecutionLanguages,
 ): string {
   if (!bookId) return '';
-  const booksStore = useBooksStore();
-  const book = booksStore.getBookById(bookId);
+  const book = getLibraryBook(bookId);
   const currentParagraph = allChapterParagraphs.find((p) => p.id === currentParagraphId);
   if (!book || !currentParagraph?.text) return '';
   const terms = findUniqueTermsInText(currentParagraph.text, book.terminologies || []);
@@ -1163,7 +893,7 @@ function buildTermsContextPart(
       (getNameTranslation(term, languages.targetLanguage)?.translation ?? '') +
       (term.description ? ': ' + term.description : ''),
   );
-  const nearSection = buildNearMatchSection('aiContext.possibleTerms', nearTerms, languages);
+  const nearSection = buildNearMatchSection('possibleTerms', nearTerms, languages);
   if (nearSection) lines.push(nearSection);
   return (
     '\n\n' +

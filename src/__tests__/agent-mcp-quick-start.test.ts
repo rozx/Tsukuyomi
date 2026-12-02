@@ -5,7 +5,7 @@ import { ALL_AGENT_MCP_TOOLS } from 'src/services/agent-mcp';
 import { WEBMCP_RELAY_PACKAGE } from 'src/services/agent-mcp/client-config';
 import { buildAgentQuickStartGuide } from 'src/services/agent-mcp/agent-quick-start';
 import { translateText } from 'src/i18n/translate';
-import { getPhaseChecklist } from 'src/services/ai/tasks/utils/todo-workflow';
+import { getPhaseChecklist } from 'src/services/agent-base/guide/checklists';
 import { renderWorkflowSteps, type AgentWorkflowId } from 'src/services/agent-mcp/workflows';
 
 const DESKTOP = {
@@ -209,7 +209,7 @@ describe('buildAgentQuickStartGuide', () => {
     // 复核时修正自己刚提交的草稿：就地改写，不多留一个版本
     expect(translate).toMatch(/复核[^\n]*write_mode[^\n]*"overwrite"/);
     // 复核时留意常犯的错：原文没有的引号与破折号、给性别不明的角色用了「他」「她」
-    expect(translate).toMatch(/复核[^\n]*原文没有的“”或——[^\n]*性别不明/);
+    expect(translate).toMatch(/原文没有的引号与破折号[^\n]*性别不明/);
     // 开始或换章时先说明在做什么，不让用户干等
     expect(guide).toMatch(/换到下一章时用一句话说明/);
     // 连续翻译多章时不能省略复核
@@ -289,7 +289,7 @@ describe('buildAgentQuickStartGuide', () => {
     expect(guide).toMatch(/update_special_instructions[^\n]*每次取翻译块都会带上[^\n]*可能取不到/);
     // 特殊指令只放格式、文风与长期偏好：需要全书统一的高频词进术语表（按块带出），不往指令里堆词表
     expect(guide).not.toMatch(/特殊指令[^\n]*常用词/);
-    expect(guide).toMatch(/多种常见译法[^\n]*全书统一[^\n]*术语/);
+    expect(guide).toMatch(/无歧义的日常词不建术语；有多种常见译法、需要全书统一的词/);
     expect(guide).toMatch(/翻译决定[^\n]*upsert_memory/);
     // 更新设定按补丁：只传要改的字段，补别名不覆盖已有的
     expect(guide).toMatch(/upsert_characters[^\n]*省略的字段保留原值[^\n]*append_aliases/);
@@ -319,13 +319,14 @@ describe('buildAgentQuickStartGuide', () => {
   it('复核时把查前文才确定的称呼、口吻回写到设定；没有本地嵌入时先浏览全部记忆摘要', () => {
     for (const guide of [desktopGuide(), webGuide()]) {
       // 查过前文才确定的东西说明设定里缺了它
-      expect(guide).toMatch(/靠 search_paragraphs 查前文才确定的称呼、口吻/);
+      expect(guide).toMatch(/靠查前文才确定的称呼、口吻/);
       expect(guide).toContain('speaking_style');
-      expect(guide).toMatch(/带敬称的称呼记进记忆，不加进角色别名/);
+      // 带敬称的称呼不进别名：由共用的敬语规则规定
+      expect(guide).toMatch(/严禁自动将带敬语姓名添加为角色别名/);
       // 记忆只按关键词带出时，开翻前先看一遍摘要
       expect(guide).toMatch(/local_embedding_enabled: false 时.*list_memories/);
     }
-    expect(desktopGuide('en-US')).toMatch(/had to confirm with search_paragraphs/);
+    expect(desktopGuide('en-US')).toMatch(/had to confirm by searching earlier text/);
     expect(desktopGuide('en-US')).toMatch(/local_embedding_enabled: false.*list_memories/);
     expect(desktopGuide('zh-TW')).toMatch(/local_embedding_enabled: false 時.*list_memories/);
   });
@@ -369,9 +370,12 @@ describe('buildAgentQuickStartGuide', () => {
       expect(translate).not.toContain('add_translation_batch');
       expect(review[1]).toContain('submit_translations');
     }
-    // 站内的待办文字不变
+    // 站内的待办是同一句话，只有工具名不同
     expect(getPhaseChecklist('review', 'zh-CN')[1]).toBe(
-      '修正发现的问题段落（直接使用 add_translation_batch 提交修正）',
+      getPhaseChecklist('review', 'zh-CN', 'external')[1]!.replace(
+        'submit_translations',
+        'add_translation_batch',
+      ),
     );
   });
 

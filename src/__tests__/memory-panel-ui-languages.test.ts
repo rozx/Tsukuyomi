@@ -62,6 +62,10 @@ describe('记忆面板和详情界面语言', () => {
     const content = dialog.querySelector<HTMLTextAreaElement>('textarea')!;
     content.value = '用户待保存正文';
     content.dispatchEvent(new Event('input', { bubbles: true }));
+    // 摘要为空时基底在写入之前就会拒绝；这里要验证的是存储层出错时的表现
+    const summary = dialog.querySelector<HTMLInputElement>('input')!;
+    summary.value = '用户摘要';
+    summary.dispatchEvent(new Event('input', { bubbles: true }));
     await nextTick();
     const save = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(
       (b) => b.textContent?.trim() === 'Save',
@@ -72,7 +76,7 @@ describe('记忆面板和详情界面语言', () => {
         expect.objectContaining({ summary: 'Could not save', detail: 'Original storage detail' }),
       ),
     );
-    expect(failure).toHaveBeenCalledWith('b', '用户待保存正文', '');
+    expect(failure).toHaveBeenCalledWith('b', '用户待保存正文', '用户摘要');
     expect(content.value).toBe('用户待保存正文');
     expect(save.disabled).toBe(false);
   });

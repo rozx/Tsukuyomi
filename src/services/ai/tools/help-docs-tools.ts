@@ -1,11 +1,15 @@
 import { validToolQuery, toolErrorJson, caughtToolErrorJson } from './tool-feedback';
-import { describeTool, stringToolParameter, toolDefinition } from './tool-localization';
+import { catalogTool } from 'src/services/agent-base/tooling/tool-catalog';
+import { describeTool, toolDefinition } from 'src/services/agent-base/tooling/tool-descriptions';
 import type { ToolDefinition, ToolContext } from './types';
 import type { AppLocale } from 'src/models/locale';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
-import { HelpService, resolveHelpSection } from 'src/services/help-service';
-import { searchHelpDocs } from 'src/services/library-query/help-search';
-import { LocalizedError } from 'src/utils/localized-error';
+import {
+  listHelpDocs,
+  readHelpDoc,
+  resolveHelpDocTarget,
+} from 'src/services/agent-base/app/help-docs';
+import { searchHelpDocs } from 'src/services/agent-base/app/help-search';
 
 function helpHandler(
   handler: (
@@ -24,44 +28,16 @@ function helpHandler(
     }
   };
 }
-async function resolveDoc(id: unknown, locale: AppLocale) {
-  if (typeof id !== 'string' || !id)
-    throw new LocalizedError(
-      'HELP_DOC_ID_REQUIRED',
-      'helpFeedback.docIdRequired',
-      {},
-      AGENT_LOCALE,
-    );
-  const doc = (await HelpService.getIndex(locale)).find((entry) => entry.id === id);
-  if (!doc)
-    throw new LocalizedError(
-      'HELP_DOCUMENT_NOT_FOUND',
-      'helpFeedback.notFound',
-      { id },
-      AGENT_LOCALE,
-    );
-  return doc;
-}
 
 export const helpDocsTools: ToolDefinition[] = [
   {
-    definition: toolDefinition('search_help_docs', {
-      type: 'object',
-      properties: {
-        query: stringToolParameter('search_help_docs.parameters.properties.query'),
-        fuzzy: {
-          type: 'boolean',
-          description: describeTool('search_help_docs.parameters.properties.fuzzy'),
-        },
-      },
-      required: ['query'],
-    }),
+    definition: catalogTool('search_help_docs'),
     handler: helpHandler(async (args, { onAction }, locale) => {
       const { query } = args;
       // 只有空白的查询没有可搜的词，共用搜索会把它当作「不过滤」而返回全部文档
       if (!validToolQuery(query, 'HelpDocs') || !query.trim())
         return toolErrorJson('HELP_QUERY_REQUIRED', 'helpFeedback.queryRequired');
-      // 搜索与外部 Agent 的工具共用 library-query/help-search；站内保留按标题找更新日志的能力
+      // 搜索与外部 Agent 的工具共用 agent-base/app/help-search；站内保留按标题找更新日志的能力
       const hits = await searchHelpDocs(locale, query, {
         fuzzy: args.fuzzy === true,
         includeReleaseNotes: true,
@@ -94,20 +70,14 @@ export const helpDocsTools: ToolDefinition[] = [
     }),
   },
   {
-    definition: toolDefinition('get_help_doc', {
-      type: 'object',
-      properties: {
-        doc_id: {
-          type: 'string',
-          description: describeTool('get_help_doc.parameters.properties.doc_id'),
-        },
-      },
-      required: ['doc_id'],
-    }),
+    definition: catalogTool('get_help_doc'),
     handler: helpHandler(async ({ doc_id }, { onAction }, locale) => {
       if (typeof doc_id !== 'string' || !doc_id)
         return toolErrorJson('HELP_DOC_ID_REQUIRED', 'helpFeedback.docIdRequired');
-      const { doc, markdown, headings } = await HelpService.getDocument(doc_id, locale);
+      const content = await readHelpDoc(doc_id, locale);
+      if (!content)
+        return toolErrorJson('HELP_DOCUMENT_NOT_FOUND', 'helpFeedback.notFound', { id: doc_id });
+      const { doc, markdown, headings } = content;
       onAction?.({
         type: 'read',
         entity: 'help_doc',
@@ -147,11 +117,17 @@ export const helpDocsTools: ToolDefinition[] = [
       required: ['doc_id'],
     }),
     handler: helpHandler(async ({ doc_id, section_id }, { onAction }, locale) => {
-      const doc = await resolveDoc(doc_id, locale);
-      const section =
-        typeof section_id === 'string' && section_id
-          ? resolveHelpSection(doc, section_id)
-          : undefined;
+      if (typeof doc_id !== 'string' || !doc_id)
+        return toolErrorJson('HELP_DOC_ID_REQUIRED', 'helpFeedback.docIdRequired');
+      // 文档与节的确认在基底（agent-base/app/help-docs）；界面怎么打开由导航动作决定
+      const target = await resolveHelpDocTarget(
+        doc_id,
+        typeof section_id === 'string' && section_id ? section_id : undefined,
+        locale,
+      );
+      if (!target)
+        return toolErrorJson('HELP_DOCUMENT_NOT_FOUND', 'helpFeedback.notFound', { id: doc_id });
+      const { doc, section } = target;
       onAction?.({
         type: 'navigate',
         entity: 'help_doc',
@@ -179,7 +155,7 @@ export const helpDocsTools: ToolDefinition[] = [
   {
     definition: toolDefinition('list_help_docs', { type: 'object', properties: {}, required: [] }),
     handler: helpHandler(async (_args, { onAction }, locale) => {
-      const docs = await HelpService.getIndex(locale);
+      const docs = await listHelpDocs(locale, { includeReleaseNotes: true });
       const categories: Record<
         string,
         Array<{ id: string; title: string; description: string }>

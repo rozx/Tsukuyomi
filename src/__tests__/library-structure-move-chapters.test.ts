@@ -2,7 +2,7 @@ import './setup';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Chapter, Novel, Volume } from 'src/models/novel';
 import { ChapterContentService } from 'src/services/chapter-content-service';
-import { moveChapters, planChapterMove } from 'src/services/library-structure/move-chapters';
+import { moveChapters, planChapterMove } from 'src/services/agent-base/chapters/move-chapters';
 import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';
 
@@ -55,6 +55,58 @@ describe('移动章节（站内工具与外部工具共用）', () => {
     // 不指定位置时放到卷尾
     const end = planChapterMove(book, { chapterIds: ['a'] });
     expect(end.ok && layout(end.volumes)[0]).toEqual(['v1', ['b', 'c', 'a']]);
+  });
+
+  it('按序号定位（界面的拖拽与上移下移）：序号按取出要移动的章节之后的目标卷算', () => {
+    const book = createBook();
+    // 同一卷内把 a 下移一位：取出 a 之后是 [b, c]，放到序号 1
+    const down = planChapterMove(book, { chapterIds: ['a'], targetVolumeId: 'v1', targetIndex: 1 });
+    expect(down.ok && layout(down.volumes)[0]).toEqual(['v1', ['b', 'a', 'c']]);
+    expect(down.ok && down.moved).toEqual([
+      { chapterId: 'a', fromVolumeId: 'v1', toVolumeId: 'v1', index: 1 },
+    ]);
+    // 拖到另一卷的开头
+    const other = planChapterMove(book, {
+      chapterIds: ['b'],
+      targetVolumeId: 'v2',
+      targetIndex: 0,
+    });
+    expect(other.ok && layout(other.volumes)).toEqual([
+      ['v1', ['a', 'c']],
+      ['v2', ['b', 'd', 'e']],
+    ]);
+    // 序号超出范围时停在卷尾，负数停在卷首
+    const beyond = planChapterMove(book, {
+      chapterIds: ['a'],
+      targetVolumeId: 'v2',
+      targetIndex: 99,
+    });
+    expect(beyond.ok && layout(beyond.volumes)[1]).toEqual(['v2', ['d', 'e', 'a']]);
+    const negative = planChapterMove(book, {
+      chapterIds: ['c'],
+      targetVolumeId: 'v1',
+      targetIndex: -3,
+    });
+    expect(negative.ok && layout(negative.volumes)[0]).toEqual(['v1', ['c', 'a', 'b']]);
+    // 放回原处：没有变化
+    const same = planChapterMove(book, { chapterIds: ['b'], targetVolumeId: 'v1', targetIndex: 1 });
+    expect(same.ok && same.unchanged).toBe(true);
+  });
+
+  it('按序号定位必须给目标卷，且不能与 before / after 同时给', () => {
+    const book = createBook();
+    expect(planChapterMove(book, { chapterIds: ['a'], targetIndex: 1 })).toEqual({
+      ok: false,
+      code: 'TARGET_REQUIRED',
+    });
+    expect(
+      planChapterMove(book, {
+        chapterIds: ['a'],
+        targetVolumeId: 'v1',
+        targetIndex: 1,
+        beforeChapterId: 'c',
+      }),
+    ).toEqual({ ok: false, code: 'TARGET_CONFLICT' });
   });
 
   it('移到另一卷：可指定目标卷或以目标卷里的章节定位，多章按给出的顺序整体移动', () => {

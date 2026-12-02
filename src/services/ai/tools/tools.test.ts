@@ -53,8 +53,9 @@ vi.mock('src/utils/novel-utils', () => ({
   getChapterContentText: jest.fn(() => ''),
 }));
 
-vi.mock('./memory-helper', () => ({
-  searchRelatedMemoriesHybrid: jest.fn(() => []),
+vi.mock('src/services/agent-base/worldbuilding/memories', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
+  findRelatedMemories: jest.fn(() => []),
 }));
 
 describe('AI Tools Tests', () => {

@@ -4,35 +4,6 @@ import { getNameTranslation, getLanguageTranslation } from 'src/services/localiz
 import type { AppLocale } from 'src/models/locale';
 
 /**
- * 通过章节 ID 查找章节及其在小说中的位置。
- *
- * 纯函数，不做任何 IO。供 chapter-service 与 full-text-index-service
- * 等共享，避免双方为此互相 import 形成循环依赖。
- */
-export function findChapterById(
-  novel: Novel | null | undefined,
-  chapterId: string,
-): { chapter: Chapter; volume: Volume; volumeIndex: number; chapterIndex: number } | null {
-  if (!novel || !novel.volumes || !chapterId) {
-    return null;
-  }
-
-  for (let vIndex = 0; vIndex < novel.volumes.length; vIndex++) {
-    const volume = novel.volumes[vIndex];
-    if (volume && volume.chapters) {
-      for (let cIndex = 0; cIndex < volume.chapters.length; cIndex++) {
-        const chapter = volume.chapters[cIndex];
-        if (chapter && chapter.id === chapterId) {
-          return { chapter, volume, volumeIndex: vIndex, chapterIndex: cIndex };
-        }
-      }
-    }
-  }
-
-  return null;
-}
-
-/**
  * 获取卷的显示标题（优先使用翻译，否则使用原文）
  * @param volume 卷对象
  * @returns 显示标题
@@ -360,24 +331,6 @@ export function getCharacterNameVariants(name: string): string[] {
   }
 
   return Array.from(variants);
-}
-
-/**
- * 统计章节段落的翻译进度：忽略纯空白段落，返回有实际文本的段落总数 + 已有翻译的段落数。
- */
-export function getChapterTranslationStats(
-  paragraphs: Paragraph[] | null | undefined,
-  targetLanguage: AppLocale = 'zh-CN',
-): {
-  total: number;
-  translated: number;
-} {
-  const paras = paragraphs || [];
-  const nonEmpty = paras.filter((p) => (p.text ?? '').trim().length > 0);
-  return {
-    total: nonEmpty.length,
-    translated: nonEmpty.filter((p) => hasParagraphTranslation(p, targetLanguage)).length,
-  };
 }
 
 /**

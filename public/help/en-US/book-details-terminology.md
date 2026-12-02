@@ -38,7 +38,7 @@ It contains an add/batch/import/export/search toolbar, term cards, and an edit d
 3. Enter required source name, translation, and optional description.
 4. Save.
 
-Use exact source spelling, a consistent translation, and explanatory details such as pronunciation or meaning.
+Use exact source spelling, a consistent translation, and explanatory details such as pronunciation or meaning. Leading and trailing spaces in the name and description are removed on save. Translation may be left empty for AI to fill later, but it cannot consist only of spaces.
 
 ### Translate a name {#book-details-terminology-section-7}
 
@@ -89,7 +89,7 @@ Choose a JSON or TXT file containing JSON:
 1. Full exported term array.
 2. A simple object such as `{"source term": "translation", "another term": "another translation"}`.
 
-Imported and existing terms are merged.
+Imported and existing terms are merged. If any entry has an empty name, the whole file is rejected with a message.
 
 ## Search {#book-details-terminology-section-17}
 
@@ -136,6 +136,7 @@ Avoid conflicts:
 - Use one consistent name per source within each target.
 - Avoid identical translations for distinct source terms where confusing.
 - Explain similar terms in descriptions.
+- Term names must be unique. Creating a term with, or renaming one to, a name that already exists is rejected with an error. Leading and trailing spaces are ignored, so " A " and "A" are the same name.
 - Since v0.13.0, term names cannot equal a character's main name or alias in the same book. Create/edit rejects collisions.
 
 ### Priorities {#book-details-terminology-section-25}

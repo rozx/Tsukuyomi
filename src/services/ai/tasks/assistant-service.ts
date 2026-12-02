@@ -18,9 +18,8 @@ import { ToolRegistry } from '../tools/tool-registry';
 import type { ActionInfo } from '../tools/types';
 import type { ToastCallback } from '../tools/toast-helper';
 import type { AIProcessingStore } from './utils/task-types';
-import { useContextStore } from 'src/stores/context';
-import { useSettingsStore } from 'src/stores/settings';
-import { useBooksStore } from 'src/stores/books';
+import { readOpenContext, type OpenContext } from 'src/services/agent-base/app/app-context';
+import { resolveCurrentLanguages } from 'src/services/agent-base/tasks/task-execution';
 import type { ExecutionLanguages } from 'src/models/locale';
 import { captureExecutionLanguages } from './utils/execution-languages';
 import { getTodosSystemPrompt } from './utils/todo-helper';
@@ -501,7 +500,7 @@ export class AssistantService {
   }
 
   private static composeSystemPrompt(
-    context: ReturnType<typeof useContextStore>['getContext'],
+    context: OpenContext,
     tools: AITool[],
     taskId: string | undefined,
     sessionId: string | undefined,
@@ -708,11 +707,8 @@ export class AssistantService {
    * 上下文用量统计也以此构建提示词，保证统计与真实请求一致。
    */
   static currentLanguages(bookId: string | null): ExecutionLanguages {
-    const uiLocale = useSettingsStore().uiLocale;
-    return captureExecutionLanguages(
-      uiLocale,
-      bookId ? (useBooksStore().getBookById(bookId)?.targetLanguage ?? 'zh-CN') : uiLocale,
-    );
+    const { uiLocale, targetLanguage } = resolveCurrentLanguages(bookId);
+    return captureExecutionLanguages(uiLocale, targetLanguage);
   }
 
   static async chat(
@@ -720,7 +716,7 @@ export class AssistantService {
     userMessage: string,
     options: AssistantServiceOptions = {},
   ): Promise<AssistantResult> {
-    const context = options.execution?.context ?? useContextStore().getContext;
+    const context = options.execution?.context ?? readOpenContext();
     const requested =
       options.execution?.languages ??
       options.languages ??
@@ -747,7 +743,7 @@ export class AssistantService {
     model: AIModel,
     userMessage: string,
     options: ResolvedAssistantOptions,
-    bookContext: ReturnType<typeof useContextStore>['getContext'],
+    bookContext: OpenContext,
     tools: AITool[],
   ): Promise<AssistantResult> {
     const { taskId, taskAbortSignal } = await this.prepareTaskAndSignal(model, options);

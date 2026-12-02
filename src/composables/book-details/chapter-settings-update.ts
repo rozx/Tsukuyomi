@@ -1,10 +1,9 @@
 import type { Novel } from 'src/models/novel';
 import type { AppLocale } from 'src/models/locale';
-import { isAppLocale } from 'src/models/locale';
 import {
   DEFAULT_TASK_CHUNK_SIZE,
   resolveTaskChunkSize,
-} from 'src/services/ai/tasks/utils/chunk-formatter';
+} from 'src/services/agent-base/chunk/chunk-formatter';
 
 /** 书籍级三类任务特殊指令（翻译设置面板维护，作用于全书）。 */
 export type BookInstructions = {
@@ -124,39 +123,4 @@ export function hasChapterInstructionPayload(data: ChapterSettingsFormData): boo
     data.polishInstructions !== undefined ||
     data.proofreadingInstructions !== undefined
   );
-}
-
-/**
- * 按字段存在性构造书籍级 partial update：payload 未携带的字段绝不写入，
- * 防止「仅章节指令」保存把书籍级设置静默重置为默认值。
- */
-export function buildNovelSettingsUpdate(data: ChapterSettingsFormData): Partial<Novel> {
-  const updates: Partial<Novel> = {};
-  if (data.targetLanguage !== undefined) {
-    if (!isAppLocale(data.targetLanguage)) throw new Error('INVALID_LOCALE');
-    updates.targetLanguage = data.targetLanguage;
-  }
-  if (data.preserveIndents !== undefined) updates.preserveIndents = data.preserveIndents;
-  if (data.normalizeSymbolsOnDisplay !== undefined) {
-    updates.normalizeSymbolsOnDisplay = data.normalizeSymbolsOnDisplay;
-  }
-  if (data.normalizeTitleOnDisplay !== undefined) {
-    updates.normalizeTitleOnDisplay = data.normalizeTitleOnDisplay;
-  }
-  if (data.translationChunkSize !== undefined) {
-    updates.translationChunkSize = resolveTaskChunkSize(data.translationChunkSize);
-  }
-  if (data.skipAskUser !== undefined) updates.skipAskUser = data.skipAskUser;
-  if (data.enableOriginalTextValidation !== undefined) {
-    updates.enableOriginalTextValidation = data.enableOriginalTextValidation;
-  }
-  if (data.taskModelOverrides !== undefined) {
-    updates.taskModelOverrides = data.taskModelOverrides;
-  }
-  if (data.bookInstructions !== undefined) {
-    updates.translationInstructions = data.bookInstructions.translation;
-    updates.polishInstructions = data.bookInstructions.polish;
-    updates.proofreadingInstructions = data.bookInstructions.proofreading;
-  }
-  return updates;
 }

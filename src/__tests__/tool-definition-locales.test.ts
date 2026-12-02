@@ -3,7 +3,12 @@ import './setup';
 import { ToolRegistry } from '../services/ai/tools/tool-registry';
 import type { AITool } from '../services/ai/types/ai-service';
 import type { ToolDefinition } from '../services/ai/tools/types';
-import { finalizeToolDefinition } from '../services/ai/tools/tool-localization';
+import {
+  describeTool,
+  finalizeToolDefinition,
+} from 'src/services/agent-base/tooling/tool-descriptions';
+import { parameterSource } from 'src/services/agent-base/tooling/tool-catalog';
+import messages from 'src/i18n';
 import { getImportTools, importTools } from '../services/import/import-tool-definitions';
 import { agentText } from '../i18n/translate';
 import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
@@ -79,5 +84,40 @@ describe('工具声明为简中单源且协议不可变', () => {
       expect(Object.isFrozen(finalized.function)).toBe(true);
       expect(finalized.function.description.trim().length).toBeGreaterThan(0);
     }
+  });
+  it('定稿原样保留声明处取好的说明，每条说明都出自简中资源或工具目录', () => {
+    // 不需要填值的说明原文（站内写法）；需要填值的参数一律经工具目录取用
+    const resourceTexts = new Set<string>();
+    for (const key of Object.keys(messages['zh-CN'].aiTools)) {
+      try {
+        resourceTexts.add(describeTool(key.replaceAll('__', '.')));
+      } catch (error) {
+        expect(String(error)).toMatch(/MISSING_TOOL_DESCRIPTION_VALUE/);
+      }
+    }
+    const definitions = (
+      ToolRegistry as unknown as { getAllToolDefinitions(): ToolDefinition[] }
+    ).getAllToolDefinitions();
+    let checked = 0;
+    const visit = (node: unknown, finalized: unknown, path: string) => {
+      if (!node || typeof node !== 'object') return;
+      for (const [key, value] of Object.entries(node)) {
+        const counterpart = (finalized as Record<string, unknown>)[key];
+        if (key === 'description' && typeof value === 'string') {
+          expect(counterpart, path).toBe(value);
+          expect(parameterSource(node) !== undefined || resourceTexts.has(value), path).toBe(true);
+          checked++;
+        } else visit(value, counterpart, `${path}.${key}`);
+      }
+    };
+    for (const { definition } of definitions) {
+      const name = definition.function.name;
+      visit(definition.function, finalizeToolDefinition(definition).function, name);
+    }
+    expect(checked).toBeGreaterThan(240);
+    // 空的说明不放行
+    const blank = structuredClone(definitions[0]!.definition);
+    blank.function.description = ' ';
+    expect(() => finalizeToolDefinition(blank)).toThrow(/MISSING_TOOL_DESCRIPTION/);
   });
 });

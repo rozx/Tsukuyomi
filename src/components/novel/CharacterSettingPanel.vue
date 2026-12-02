@@ -16,14 +16,18 @@ import AppMessage from 'src/components/common/AppMessage.vue';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { useFilePicker } from 'src/composables/dialogs/useFilePicker';
 import { useToolbarExpand } from 'src/composables/useToolbarExpand';
+import {
+  MANUAL_ENTITY_WRITE,
+  entityIssueMessageKey,
+  undoEntityCreate,
+} from 'src/composables/book-details/manual-entity-edits';
+import { useEntityFileImport } from 'src/composables/book-details/useEntityFileImport';
 import { CharacterSettingService } from 'src/services/character-setting-service';
-import { BookService } from 'src/services/book-service';
+import { deleteEntity, writeEntity } from 'src/services/agent-base/worldbuilding/entities';
+import { restoreEntitySnapshots } from 'src/services/agent-base/worldbuilding/entity-restore';
 import { getNameTranslation } from 'src/services/localization/selection';
 import { hasDuplicateEntityNames } from 'src/services/localization/entity-identity';
-import { useBooksStore } from 'src/stores/books';
-import type { Novel, Alias, CharacterSetting } from 'src/models/novel';
-import { cloneDeep } from 'lodash';
-import co from 'co';
+import type { Novel, Alias } from 'src/models/novel';
 import { v4 } from 'uuid';
 
 const props = defineProps<{
@@ -136,7 +140,10 @@ const openEditDialog = (character: (typeof characterSettings.value)[0]) => {
   showDialog.value = true;
 };
 
-// 处理保存
+const saveFailedSummary = (editingId: string | undefined) =>
+  editingId ? t('panelUi.updateFailed') : t('panelUi.addFailed');
+
+// 处理保存：去空白、校验（名称、翻译、性别、别名）与写入都由基底完成
 const handleSave = async (data: {
   name: string;
   sex?: 'male' | 'female' | 'other' | undefined;
@@ -147,64 +154,57 @@ const handleSave = async (data: {
 }) => {
   if (!props.book) return;
 
-  if (!data.name.trim()) {
-    toast.add({
-      severity: 'warn',
-      summary: t('panelUi.validationFailed'),
-      detail: t('panelUi.characterNameRequired'),
-      life: 3000,
-    });
-    return;
-  }
-
+  const bookId = props.book.id;
+  const editingId = selectedCharacter.value?.id;
   isSaving.value = true;
 
   try {
-    if (selectedCharacter.value) {
-      // 更新
-      const charId = selectedCharacter.value.id;
-      const originalChar = props.book.characterSettings?.find((c) => c.id === charId);
-      // 深拷贝保留原始数据用于撤销
-      const previousCharData = originalChar ? cloneDeep(originalChar) : null;
-      const restoreBookId = props.book.id;
-      const restoreOperationId = v4();
+    const result = await writeEntity(
+      'character',
+      bookId,
+      props.book.targetLanguage ?? 'zh-CN',
+      { id: editingId, input: data },
+      { mode: editingId ? 'update' : 'create', ...MANUAL_ENTITY_WRITE },
+    );
+    if (!result.ok) {
+      const messageKey = entityIssueMessageKey('character', result.issue);
+      // 填写的内容不合规是校验提示；条目已不存在等其余情况按保存失败提示
+      const invalidInput = messageKey !== null && result.issue !== 'ID_NOT_FOUND';
+      toast.add({
+        severity: invalidInput ? 'warn' : 'error',
+        summary: invalidInput ? t('panelUi.validationFailed') : saveFailedSummary(editingId),
+        detail: t(messageKey ?? 'panelUi.unknownError'),
+        life: invalidInput ? 3000 : 5000,
+      });
+      return;
+    }
+    const { entity, previous } = result;
 
-      await CharacterSettingService.updateCharacterSetting(
-        props.book.id,
-        selectedCharacter.value.id,
-        data,
-      );
+    if (result.action === 'updated') {
+      // 更新之前的副本用于撤销
+      const snapshots = previous ? [previous] : [];
+      const restoreOperationId = v4();
       toast.add({
         severity: 'success',
         summary: t('panelUi.updated'),
-        detail: t('panelUi.characterUpdated', { name: data.name }),
+        detail: t('panelUi.characterUpdated', { name: entity.name }),
         life: 3000,
-        onRevert: async () => {
-          if (previousCharData)
-            await useBooksStore().restoreEntity(
-              restoreBookId,
-              'character',
-              previousCharData,
-              restoreOperationId,
-            );
-        },
+        onRevert: () => restoreEntitySnapshots(bookId, 'character', snapshots, restoreOperationId),
       });
     } else {
-      // 添加
-      const newChar = await CharacterSettingService.addCharacterSetting(props.book.id, data);
       toast.add({
         severity: 'success',
         summary: t('panelUi.added'),
-        detail: t('panelUi.characterAdded', { name: data.name }),
+        detail: t('panelUi.characterAdded', { name: entity.name }),
         life: 3000,
-        onRevert: () => CharacterSettingService.deleteCharacterSetting(props.book!.id, newChar.id),
+        onRevert: () => undoEntityCreate('character', bookId, entity.id),
       });
     }
     showDialog.value = false;
   } catch (error) {
     toast.add({
       severity: 'error',
-      summary: selectedCharacter.value ? t('panelUi.updateFailed') : t('panelUi.addFailed'),
+      summary: saveFailedSummary(editingId),
       detail: localizedErrorMessage(error, resolveAppLocale(locale.value), 'panelUi.unknownError'),
       life: 5000,
     });
@@ -228,26 +228,29 @@ const confirmDeleteCharacter = async () => {
   isDeleting.value = true;
 
   try {
-    // 保存要删除的角色数据用于撤销
-    const charToRestore = cloneDeep(character._original) as CharacterSetting;
     const restoreBookId = props.book.id;
     const restoreOperationId = v4();
 
-    await CharacterSettingService.deleteCharacterSetting(props.book.id, character.id);
+    const result = await deleteEntity('character', restoreBookId, character.id);
+    if (!result.ok) {
+      toast.add({
+        severity: 'error',
+        summary: t('panelUi.deleteFailed'),
+        detail: t('panelUi.characterMissing'),
+        life: 5000,
+      });
+      return;
+    }
+    // 删除之前的副本用于撤销
+    const charToRestore = result.previous;
 
     toast.add({
       severity: 'success',
       summary: t('panelUi.deleted'),
       detail: t('panelUi.characterDeleted', { name: character.name }),
       life: 3000,
-      onRevert: async () => {
-        await useBooksStore().restoreEntity(
-          restoreBookId,
-          'character',
-          charToRestore,
-          restoreOperationId,
-        );
-      },
+      onRevert: () =>
+        restoreEntitySnapshots(restoreBookId, 'character', [charToRestore], restoreOperationId),
     });
 
     showDeleteConfirm.value = false;
@@ -304,110 +307,19 @@ const handleExport = () => {
   }
 };
 
-// 导入角色的撤销快照（仅记录被更新条目的可恢复字段）
-type UpdatedCharSnapshot = CharacterSetting;
-
-interface CharsImportResult {
-  revertOperationId: string;
-  addedCount: number;
-  updatedCount: number;
-  addedCharIds: string[];
-  updatedCharsSnapshot: UpdatedCharSnapshot[];
-}
-
-const executeCharsImport = async (
-  bookId: string,
-  importedCharacters: CharacterSetting[],
-): Promise<CharsImportResult> => {
-  const result = await BookService.importEntities(bookId, 'character', importedCharacters);
-  await useBooksStore().refreshBookFromStorage(bookId);
-  return {
-    addedCount: result.addedIds.length,
-    updatedCount: result.updatedBefore.length,
-    addedCharIds: result.addedIds,
-    updatedCharsSnapshot: result.updatedBefore,
-    revertOperationId: v4(),
-  };
-};
-
-// 撤销导入：删除新增条目，恢复被更新条目的快照字段
-const revertCharsImport = async (bookId: string, result: CharsImportResult): Promise<void> => {
-  for (const id of result.addedCharIds) {
-    const book = useBooksStore().getBookById(bookId);
-    if (!book) throw new Error('BOOK_MISSING');
-    if (book.characterSettings?.some((item) => item.id === id))
-      await CharacterSettingService.deleteCharacterSetting(bookId, id);
-  }
-  for (const snapshot of result.updatedCharsSnapshot) {
-    await useBooksStore().restoreEntity(
-      bookId,
-      'character',
-      snapshot,
-      `${result.revertOperationId}:${snapshot.id}`,
-    );
-  }
-};
-
-// 处理文件选择
-const handleFileSelect = createFileSelectHandler(async (file) => {
-  try {
-    const importedCharacters = await CharacterSettingService.importCharacterSettingsFromFile(file);
-
-    if (importedCharacters.length === 0) {
-      toast.add({
-        severity: 'warn',
-        summary: t('panelUi.importFailed'),
-        detail: t('panelUi.noImportCharacters'),
-        life: 3000,
-      });
-      return;
-    }
-
-    if (!props.book) {
-      toast.add({
-        severity: 'error',
-        summary: t('panelUi.importFailed'),
-        detail: t('panelUi.noBook'),
-        life: 3000,
-      });
-      return;
-    }
-
-    const result = await executeCharsImport(props.book.id, importedCharacters);
-
-    // 与 TerminologyPanel 的导入成功 toast 结构高度相似（onRevert 前序步骤一致），
-    // 但后续恢复更新逻辑各自维护不同字段集合，强行抽公共回调反而更复杂，保留两处实现。
-    toast.add({
-      severity: 'success',
-      summary: t('panelUi.imported'),
-      // fallow-ignore-next-line code-duplication
-      detail: t('panelUi.importedCharacters', {
-        count: importedCharacters.length,
-        added: result.addedCount,
-        updated: result.updatedCount,
-      }),
-      life: 3000,
-      onRevert: async () => {
-        if (!props.book) return;
-        const booksStore = useBooksStore();
-        const book = booksStore.getBookById(props.book.id);
-        if (!book) return;
-        await revertCharsImport(book.id, result);
-      },
-    });
-  } catch (error) {
-    toast.add({
-      severity: 'error',
-      summary: t('panelUi.importFailed'),
-      detail: localizedErrorMessage(
-        error,
-        resolveAppLocale(locale.value),
-        'panelUi.unknownCharacterImport',
-      ),
-      life: 5000,
-    });
-  }
-});
+// 处理文件选择：读文件之后的写入与撤销经由基底
+const handleFileSelect = createFileSelectHandler(
+  useEntityFileImport({
+    kind: 'character',
+    book: () => props.book,
+    readFile: (file) => CharacterSettingService.importCharacterSettingsFromFile(file),
+    text: {
+      empty: 'panelUi.noImportCharacters',
+      imported: 'panelUi.importedCharacters',
+      unknown: 'panelUi.unknownCharacterImport',
+    },
+  }),
+);
 </script>
 
 <template>

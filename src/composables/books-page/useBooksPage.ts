@@ -8,7 +8,16 @@ import { useSettingsStore } from 'src/stores/settings';
 import { useContextStore } from 'src/stores/context';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { useNovelCharCount } from 'src/composables/useNovelCharCount';
-import { createSaveNewBookHandler } from 'src/composables/shared/useBookImportActions';
+import {
+  bookFormIssueKey,
+  createSaveNewBookHandler,
+  saveBookFormChanges,
+} from 'src/composables/shared/useBookImportActions';
+import { setBookStarred } from 'src/services/agent-base/library/book-info';
+import {
+  deleteBook as deleteLibraryBook,
+  restoreDeletedBook,
+} from 'src/services/agent-base/library/library';
 import { useBookUpdateCheck } from 'src/composables/books-page/useBookUpdateCheck';
 import { CoverService } from 'src/services/cover-service';
 import { MemoryService } from 'src/services/memory-service';
@@ -17,7 +26,6 @@ import { SettingsService } from 'src/services/settings-service';
 import type { Novel } from 'src/models/novel';
 import { getTotalChapters as utilGetTotalChapters } from 'src/utils';
 import { useLibraryFormatting } from 'src/composables/shared/useLibraryFormatting';
-import { buildNovelRevertUpdates, buildNovelUpdatesFromFormData } from 'src/utils/novel-form';
 import { isConfirmationTextMatch } from 'src/utils/text-utils';
 import { cloneDeep } from 'lodash';
 import { localizedErrorMessage } from 'src/utils/localized-error';
@@ -358,7 +366,7 @@ function createBooksPageContext() {
         life: 3000,
         onRevert: async () => {
           for (const id of idsToDelete) {
-            await booksStore.deleteBook(id);
+            await deleteLibraryBook(id);
           }
         },
       });
@@ -435,18 +443,22 @@ function createBooksPageContext() {
     isDeletingBook.value = true;
     try {
       const bookToRestore = cloneDeep(bookToDelete.value);
-      await booksStore.deleteBook(bookToDelete.value.id);
+      const deleted = await deleteLibraryBook(bookToDelete.value.id);
 
       showDeleteConfirm.value = false;
       deleteConfirmInput.value = '';
       bookToDelete.value = null;
+      // 书已经不在书库里（别处先删掉了）：没有删除可言，也没有可撤销的内容
+      if (!deleted.ok) return;
 
       toast.add({
         severity: 'success',
         summary: t('libraryUi.deleteSuccess'),
         detail: t('libraryUi.deletedBook', { title: bookTitle }),
         life: 3000,
-        onRevert: () => booksStore.addBook(bookToRestore),
+        onRevert: async () => {
+          await restoreDeletedBook(bookToRestore);
+        },
       });
     } finally {
       isDeletingBook.value = false;
@@ -491,7 +503,7 @@ function createBooksPageContext() {
 
   const toggleStar = async (book: Novel) => {
     const isStarred = book.starred || false;
-    await booksStore.updateBook(book.id, { starred: !isStarred });
+    if (!(await setBookStarred(book.id, !isStarred))) return;
     toast.add({
       severity: 'success',
       summary: isStarred ? t('libraryUi.favoriteRemoved') : t('libraryUi.favoriteAdded'),
@@ -508,7 +520,6 @@ function createBooksPageContext() {
 
   const saveNewBook = createSaveNewBookHandler({
     getUiLocale: () => settingsStore.uiLocale,
-    booksStore,
     coverHistoryStore,
     toast,
     onAfterImport: () => {
@@ -518,19 +529,26 @@ function createBooksPageContext() {
 
   const saveEditedBook = async (formData: Partial<Novel>): Promise<void> => {
     if (!selectedBook.value) return;
-    const updates = buildNovelUpdatesFromFormData(formData);
-    const oldBook = cloneDeep(selectedBook.value);
-    const revertUpdates = buildNovelRevertUpdates(oldBook, updates);
-    await booksStore.updateBook(selectedBook.value.id, updates);
+    // 表单打开时拿到的是书的副本；写入与撤销以书库里的这本书为准
+    const book = booksStore.getBookById(selectedBook.value.id) ?? selectedBook.value;
+    const saved = await saveBookFormChanges(book, formData);
+    if (!saved.ok) {
+      toast.add({
+        severity: 'error',
+        summary: t('bookDialogUi.saveFailed'),
+        detail: t(bookFormIssueKey(saved.reason)),
+        life: 3000,
+      });
+      return;
+    }
     showEditDialog.value = false;
-    const bookTitle = updates.title || selectedBook.value.title;
     selectedBook.value = null;
     toast.add({
       severity: 'success',
       summary: t('libraryUi.updateSuccess'),
-      detail: t('libraryUi.updatedBook', { title: bookTitle }),
+      detail: t('libraryUi.updatedBook', { title: saved.title }),
       life: 3000,
-      onRevert: () => booksStore.updateBook(oldBook.id, revertUpdates),
+      onRevert: saved.revert,
     });
   };
 

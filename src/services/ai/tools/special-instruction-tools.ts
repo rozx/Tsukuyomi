@@ -1,10 +1,16 @@
 import { agentText } from 'src/i18n/translate';
-import { BookService } from 'src/services/book-service';
-import { ChapterService } from 'src/services/chapter-service';
-import { useBooksStore } from 'src/stores/books';
 import type { Chapter, Novel } from 'src/models/novel';
+import { findChapterById } from 'src/utils/book-chapters';
+import { loadStoredBook } from 'src/services/agent-base/library/book-access';
 import { caughtToolErrorJson, toolErrorJson } from './tool-feedback';
-import { describeTool, toolDefinition } from './tool-localization';
+import { catalogTool } from 'src/services/agent-base/tooling/tool-catalog';
+import {
+  INSTRUCTION_TASKS,
+  planInstructionsUpdate,
+  readInstructions,
+  saveInstructions,
+  type InstructionTask,
+} from 'src/services/agent-base/worldbuilding/special-instructions';
 import { parseToolArgs, type ToolDefinition } from './types';
 
 /**
@@ -12,37 +18,9 @@ import { parseToolArgs, type ToolDefinition } from './types';
  * 仅提供给聊天助手：用户发现译法问题时，助手把纠正规则写进指令，影响后续任务。
  */
 
-const INSTRUCTION_TASKS = ['translation', 'polish', 'proofreading'] as const;
-type InstructionTask = (typeof INSTRUCTION_TASKS)[number];
-
-const INSTRUCTION_FIELDS = {
-  translation: 'translationInstructions',
-  polish: 'polishInstructions',
-  proofreading: 'proofreadingInstructions',
-} as const satisfies Record<InstructionTask, keyof Novel & keyof Chapter>;
-
-type InstructionHolder = Partial<
-  Record<(typeof INSTRUCTION_FIELDS)[InstructionTask], string | undefined>
->;
-
-function readInstructions(holder: InstructionHolder): Record<InstructionTask, string> {
-  return {
-    translation: holder.translationInstructions ?? '',
-    polish: holder.polishInstructions ?? '',
-    proofreading: holder.proofreadingInstructions ?? '',
-  };
-}
-
-/** append 模式按行追加，原指令为空时不留多余换行；外部 Agent 的同名工具共用这条规则 */
-export function mergeInstructions(previous: string, addition: string, mode: 'append' | 'replace') {
-  const next = addition.trim();
-  if (mode === 'replace' || !previous.trim()) return next;
-  return `${previous.trimEnd()}\n${next}`;
-}
-
 async function loadBook(bookId: string | undefined) {
   if (!bookId) return { error: toolErrorJson('BOOK_ID_REQUIRED', 'aiEntityFeedback.bookRequired') };
-  const book = await BookService.getBookById(bookId);
+  const book = await loadStoredBook(bookId);
   if (!book) {
     return {
       error: toolErrorJson('BOOK_NOT_FOUND', 'aiEntityFeedback.bookMissing', { id: bookId }),
@@ -52,7 +30,7 @@ async function loadBook(bookId: string | undefined) {
 }
 
 function findChapter(book: Novel, chapterId: string) {
-  const found = ChapterService.findChapterById(book, chapterId);
+  const found = findChapterById(book, chapterId);
   if (found) return { chapter: found.chapter };
   return {
     error: toolErrorJson('CHAPTER_NOT_FOUND', 'aiEntityFeedback.chapterMissing', {
@@ -107,16 +85,7 @@ function validateUpdateArgs(args: UpdateArgs):
 
 export const specialInstructionTools: ToolDefinition[] = [
   {
-    definition: toolDefinition('get_special_instructions', {
-      type: 'object',
-      properties: {
-        chapter_id: {
-          type: 'string',
-          description: describeTool('get_special_instructions.parameters.properties.chapter_id'),
-        },
-      },
-      required: [],
-    }),
+    definition: catalogTool('get_special_instructions'),
     handler: async (args, { bookId, onAction }) => {
       const { chapter_id } = parseToolArgs<{ chapter_id?: string }>(args);
       const loaded = await loadBook(bookId);
@@ -149,36 +118,8 @@ export const specialInstructionTools: ToolDefinition[] = [
     },
   },
   {
-    definition: toolDefinition('update_special_instructions', {
-      type: 'object',
-      properties: {
-        scope: {
-          type: 'string',
-          enum: ['book', 'chapter'],
-          description: describeTool('update_special_instructions.parameters.properties.scope'),
-        },
-        chapter_id: {
-          type: 'string',
-          description: describeTool('update_special_instructions.parameters.properties.chapter_id'),
-        },
-        task: {
-          type: 'string',
-          enum: [...INSTRUCTION_TASKS],
-          description: describeTool('update_special_instructions.parameters.properties.task'),
-        },
-        mode: {
-          type: 'string',
-          enum: ['append', 'replace'],
-          description: describeTool('update_special_instructions.parameters.properties.mode'),
-        },
-        instructions: {
-          type: 'string',
-          description: describeTool(
-            'update_special_instructions.parameters.properties.instructions',
-          ),
-        },
-      },
-      required: ['scope', 'task', 'instructions'],
+    definition: catalogTool('update_special_instructions', {
+      params: { mode: { values: { defaultMode: 'append' } } },
     }),
     handler: async (args, { bookId, onAction }) => {
       const params = validateUpdateArgs(parseToolArgs<UpdateArgs>(args));
@@ -186,23 +127,25 @@ export const specialInstructionTools: ToolDefinition[] = [
       const loaded = await loadBook(bookId);
       if ('error' in loaded) return loaded.error;
       const { book } = loaded;
-      const field = INSTRUCTION_FIELDS[params.task];
       try {
-        const booksStore = useBooksStore();
-        let previous: string;
-        let next: string;
+        // 合并与写入都在基底（agent-base/worldbuilding/special-instructions），与外部 Agent 的同名工具共用
+        let chapter: Chapter | undefined;
         if (params.scope === 'chapter') {
           const found = findChapter(book, params.chapterId!);
           if ('error' in found) return found.error;
-          previous = found.chapter[field] ?? '';
-          next = mergeInstructions(previous, params.instructions, params.mode);
-          const volumes = ChapterService.updateChapter(book, params.chapterId!, { [field]: next });
-          await booksStore.updateBook(book.id, { volumes, lastEdited: new Date() });
-        } else {
-          previous = book[field] ?? '';
-          next = mergeInstructions(previous, params.instructions, params.mode);
-          await booksStore.updateBook(book.id, { [field]: next, lastEdited: new Date() });
+          chapter = found.chapter;
         }
+        const plan = planInstructionsUpdate(
+          chapter ?? book,
+          { [params.task]: params.instructions },
+          params.mode,
+        );
+        if (!plan.ok) {
+          return toolErrorJson('INSTRUCTIONS_REQUIRED', 'aiBookFeedback.instructionsRequired');
+        }
+        await saveInstructions(book, chapter, plan.next, book.targetLanguage ?? 'zh-CN');
+        const previous = plan.previous[params.task] ?? '';
+        const next = plan.next[params.task] ?? '';
         onAction?.({
           type: 'update',
           entity: params.scope,

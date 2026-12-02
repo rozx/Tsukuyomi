@@ -41,6 +41,7 @@ Display follows current title rules. Volume/chapter translations are stored by b
 - Source title
 - Optional translated title
 - Volume
+- Optional source URL, which must be a full http or https address
 - Chapter translation/polishing/proofreading instructions
 
 Changing volume through the dialog moves the chapter to the destination's end. Chapter instructions override same-type book instructions for this chapter.
@@ -57,6 +58,7 @@ Choose Delete and confirm. It is removed from its volume and cannot be undone.
 
 - Reorder within a volume.
 - Move to a position in another volume.
+- Dropping a chapter back onto its current position changes nothing.
 
 The dragged chapter becomes translucent; destination rows/lists highlight.
 

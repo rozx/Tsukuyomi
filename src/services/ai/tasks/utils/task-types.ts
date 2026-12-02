@@ -1,15 +1,9 @@
 import type { AIProcessingTask } from 'src/stores/ai-processing';
-import { type AIWorkflowStatus, TASK_TYPE_LABELS } from 'src/constants/ai';
+import { TASK_TYPE_LABELS } from 'src/constants/ai';
+import type { TaskStatus, TaskType } from 'src/services/agent-base/guide/task-flow';
 
-/**
- * 任务类型
- */
-export type TaskType = 'translation' | 'polish' | 'proofreading';
-
-/**
- * 状态类型
- */
-export type TaskStatus = AIWorkflowStatus;
+// 任务类型与阶段定义在指南基底（站内与外部 Agent 共用），这里沿用原来的类型导入路径
+export type { TaskType, TaskStatus };
 
 export const MAX_DESC_LEN = 600;
 
@@ -24,54 +18,6 @@ export function getStatusLabel(status: TaskStatus, taskType: TaskType): string {
     end: '完成 (end)',
   };
   return labels[status];
-}
-
-export function getValidTransitionsForTaskType(
-  taskType: TaskType,
-): Record<TaskStatus, TaskStatus[]> {
-  switch (taskType) {
-    // 翻译任务：planning → working → review → end（review 可回退 working）
-    // preparing 已并入 planning，仅为旧持久化任务保留一条出路，避免恢复后卡死。
-    case 'translation':
-      return {
-        planning: ['working'],
-        preparing: ['working'],
-        working: ['review'],
-        review: ['end', 'working'],
-        end: [],
-      };
-
-    // 润色/校对：planning → working → end（禁用 review）
-    case 'polish':
-    case 'proofreading':
-      return {
-        planning: ['working'],
-        preparing: ['working'],
-        working: ['end'],
-        review: [],
-        end: [],
-      };
-
-    default: {
-      const _exhaustive: never = taskType;
-      throw new Error('Unknown task type: ' + String(_exhaustive));
-    }
-  }
-}
-
-export function getTaskStateWorkflowText(taskType: TaskType): string {
-  switch (taskType) {
-    case 'translation':
-      return 'planning → working → review → end';
-    case 'polish':
-    case 'proofreading':
-      return 'planning → working → end';
-
-    default: {
-      const _exhaustive: never = taskType;
-      throw new Error('Unknown task type: ' + String(_exhaustive));
-    }
-  }
 }
 
 /**

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { agentText } from '../i18n/translate';
 import './setup';
 import axios, { AxiosError, AxiosHeaders } from 'axios';
-import { webSearchTools, searchWeb } from '../services/ai/tools/web-search-tools';
+import { webSearchTools } from '../services/ai/tools/web-search-tools';
 import { GlobalConfig } from '../services/global-config-cache';
 import { FirecrawlClient } from '../services/firecrawl/firecrawl-client';
 import {
@@ -15,6 +15,11 @@ import {
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
 
 afterEach(() => vi.restoreAllMocks());
+/** 经由 search_web 工具搜索：失败说明的句子由工具写出（基底的 searchWeb 只给错误码与说明身份） */
+async function searchWebTool(query: string) {
+  const tool = webSearchTools.find((t) => t.definition.function.name === 'search_web')!;
+  return JSON.parse(await tool.handler({ query }, {} as never)) as Record<string, string>;
+}
 function setup(fallback: boolean) {
   vi.spyOn(GlobalConfig, 'ensureInitialized').mockResolvedValue();
   vi.spyOn(GlobalConfig, 'getTavilyApiKey').mockReturnValue('');
@@ -26,7 +31,7 @@ describe('网页工具自有反馈为简中单源', () => {
     vi.spyOn(FirecrawlClient, 'search').mockRejectedValue(
       FirecrawlError.http(503, 'provider 原始诊断'),
     );
-    const result = await searchWeb('query');
+    const result = await searchWebTool('query');
     expect(result.error_code).toBe('FIRECRAWL_HTTP_FAILED');
     expect(result.error).toBe(agentText('aiWebFeedback.httpError', { status: 503 }));
     expect(result.message).toBe(
@@ -116,7 +121,7 @@ describe('网页工具自有反馈为简中单源', () => {
     it(`${code} 英文执行也用简中解释并保留错误身份`, async () => {
       setup(true);
       vi.spyOn(FirecrawlClient, 'search').mockRejectedValue(error);
-      const result = await searchWeb('query');
+      const result = await searchWebTool('query');
       expect(result.error_code).toBe(code);
       expect(result.error).toMatch(/\p{Script=Han}/u);
       expect(result.message).toMatch(/\p{Script=Han}/u);

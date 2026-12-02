@@ -1,11 +1,11 @@
 import { withBuiltinGuidance } from './shared-descriptions';
-import { isUsageHelpDoc, searchHelpDocs } from 'src/services/library-query/help-search';
+import { getUiLocale } from 'src/services/agent-base/app/app-context';
+import { listHelpDocs, readHelpDoc } from 'src/services/agent-base/app/help-docs';
+import { searchHelpDocs } from 'src/services/agent-base/app/help-search';
 import type { HelpDocument } from 'src/models/help';
-import { HelpService } from 'src/services/help-service';
-import { useSettingsStore } from 'src/stores/settings';
-import { localizedErrorCode } from 'src/utils/localized-error';
 import { agentMcpError, type AgentMcpToolSpec } from '../types';
-import { FUZZY_PROPERTY, readTrimmedString } from './helpers';
+import { sharedParameter } from './helpers';
+import { readTrimmedString } from 'src/services/agent-base/tooling/tool-args';
 
 function summarizeDoc(doc: HelpDocument) {
   return {
@@ -30,21 +30,23 @@ export const agentMcpHelpTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        query: {
-          type: 'string',
-          description: 'Keyword to look for (case-insensitive). Omit to list all guides.',
-        },
-        fuzzy: FUZZY_PROPERTY,
+        // 站内必须给 query；外部不给时列出全部文档
+        query: sharedParameter('search_help_docs.query', {
+          note: 'Case-insensitive. Omit to list all guides.',
+        }),
+        fuzzy: sharedParameter('search_help_docs.fuzzy', {
+          note: 'About one differing character per 4 characters of query is tolerated; queries shorter than 4 characters still need an exact match.',
+        }),
       },
     },
     execute: async (args) => {
-      const locale = useSettingsStore().uiLocale;
+      const locale = getUiLocale();
       const query = readTrimmedString(args.query);
       if (!query) {
-        const docs = (await HelpService.getIndex(locale)).filter(isUsageHelpDoc);
+        const docs = await listHelpDocs(locale);
         return { locale, query: '', total: docs.length, docs: docs.map(summarizeDoc) };
       }
-      // 搜索本身与站内工具共用 library-query/help-search
+      // 搜索本身与站内工具共用 agent-base/app/help-search
       const hits = await searchHelpDocs(locale, query, { fuzzy: args.fuzzy === true });
       return {
         locale,
@@ -59,8 +61,10 @@ export const agentMcpHelpTools: AgentMcpToolSpec[] = [
   },
   {
     name: 'get_help_doc',
-    description:
+    description: withBuiltinGuidance(
+      'get_help_doc',
       "Read one built-in Tsukuyomi user guide in full (Markdown, in the user's UI language). Get doc_id from search_help_docs.",
+    ),
     category: 'context',
     permission: 'read_only',
     readOnlyHint: true,
@@ -68,31 +72,29 @@ export const agentMcpHelpTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        doc_id: { type: 'string', description: 'Guide ID returned by search_help_docs.' },
+        doc_id: sharedParameter('get_help_doc.doc_id', {
+          note: 'Returned by search_help_docs.',
+        }),
       },
       required: ['doc_id'],
     },
     execute: async (args) => {
       const docId = readTrimmedString(args.doc_id);
       if (!docId) return agentMcpError('INVALID_ARGS', 'doc_id is required.');
-      const locale = useSettingsStore().uiLocale;
-      try {
-        const { doc, markdown, headings } = await HelpService.getDocument(docId, locale);
-        return {
-          locale,
-          ...summarizeDoc(doc),
-          sections: headings.map((heading) => heading.text),
-          content: markdown,
-        };
-      } catch (error) {
-        if (localizedErrorCode(error) === 'HELP_DOCUMENT_NOT_FOUND') {
-          return agentMcpError(
-            'HELP_DOC_NOT_FOUND',
-            `Help document not found: ${docId}. Call search_help_docs to list available guides.`,
-          );
-        }
-        throw error;
+      const locale = getUiLocale();
+      const content = await readHelpDoc(docId, locale);
+      if (!content) {
+        return agentMcpError(
+          'HELP_DOC_NOT_FOUND',
+          `Help document not found: ${docId}. Call search_help_docs to list available guides.`,
+        );
       }
+      return {
+        locale,
+        ...summarizeDoc(content.doc),
+        sections: content.headings.map((heading) => heading.text),
+        content: content.markdown,
+      };
     },
   },
 ];

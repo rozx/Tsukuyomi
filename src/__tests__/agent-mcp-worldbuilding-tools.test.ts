@@ -5,6 +5,7 @@ import { useBooksStore } from 'src/stores/books';
 import { useContextStore } from 'src/stores/context';
 import { useSettingsStore } from 'src/stores/settings';
 import { MemoryService } from 'src/services/memory-service';
+import { TerminologyService } from 'src/services/terminology-service';
 import { createAgentMcpKernel } from 'src/services/agent-mcp/kernel';
 import { agentMcpWorldbuildingTools } from 'src/services/agent-mcp/tools/worldbuilding';
 
@@ -53,7 +54,7 @@ describe('AgentMcp worldbuilding tools', () => {
   });
 
   it('新增术语、角色、记忆的工具说明取自站内工具的同一份说明', async () => {
-    const { describeTool } = await import('src/services/ai/tools/tool-localization');
+    const { describeTool } = await import('src/services/agent-base/tooling/tool-descriptions');
     const tool = (name: string) => agentMcpWorldbuildingTools.find((entry) => entry.name === name)!;
     const itemProps = (name: string, key: string) =>
       (
@@ -335,6 +336,77 @@ describe('AgentMcp worldbuilding tools', () => {
     const storedTerm = useBooksStore().getBookById('book-wb-1')!.terminologies![0]!;
     expect(storedTerm).toMatchObject({ name: '魔導具', description: '魔力驱动的器具' });
     expect(storedTerm.translation.translation).toBe('魔道具');
+  });
+
+  it('upsert 的校验走基底、与站内工具一致：不合格的性别、别名、空白名称 / 译名、同名歧义整项报失败，不会悄悄忽略', async () => {
+    const kernel = createAgentMcpKernel({ tools: agentMcpWorldbuildingTools });
+    type Row = { id?: string; name: string; action: string; error?: string };
+    const upsert = async (items: unknown[]) =>
+      (
+        (
+          await kernel.callTool(
+            'upsert_characters',
+            { book_id: 'book-wb-1', characters: items },
+            { channel: 'desktop-mcp' },
+          )
+        ).data as { results: Row[] }
+      ).results;
+    const stored = () => useBooksStore().getBookById('book-wb-1')!.characterSettings ?? [];
+
+    const [created] = await upsert([
+      {
+        name: ' レオン ',
+        translation: ' 莱昂 ',
+        sex: 'male',
+        description: '  王国骑士  ',
+        aliases: [{ name: ' 黒騎士 ', translation: ' 黑骑士 ' }],
+      },
+    ]);
+    expect(created).toMatchObject({ name: 'レオン', action: 'created' });
+    expect(stored()[0]).toMatchObject({ name: 'レオン', sex: 'male', description: '王国骑士' });
+    const id = created!.id!;
+
+    const failures = await upsert([
+      { id, sex: 'robot' },
+      { id, aliases: [{ name: 'レオ', translation: '' }] },
+      { id, append_aliases: [{ name: '', translation: '小莱' }] },
+      { id, aliases: 'レオ' },
+      { id, translation: '   ' },
+      { id, name: '  ' },
+    ]);
+    expect(failures.map((row) => row.action)).toEqual(Array(6).fill('failed'));
+    expect(failures[0]!.error).toContain('sex');
+    expect(failures[1]!.error).toContain('aliases');
+    expect(failures[4]!.error).toContain('translation');
+    expect(failures[5]!.error).toContain('name');
+    // 失败的条目没有改动任何字段，别名也没有被清掉
+    expect(stored()[0]).toMatchObject({ name: 'レオン', sex: 'male', description: '王国骑士' });
+    expect(stored()[0]!.translation.translation).toBe('莱昂');
+    expect(stored()[0]!.aliases.map((alias) => alias.name)).toEqual(['黒騎士']);
+
+    // 空字符串的译名仍按省略处理，其余字段照常更新
+    const [kept] = await upsert([{ id, translation: '', speaking_style: '沉稳' }]);
+    expect(kept!.action).toBe('updated');
+    expect(stored()[0]).toMatchObject({ speakingStyle: '沉稳' });
+    expect(stored()[0]!.translation.translation).toBe('莱昂');
+
+    // 同名的条目不止一个时按名称更新不猜
+    await useBooksStore().updateBook('book-wb-1', {
+      characterSettings: [
+        ...stored(),
+        ...['one', 'two'].map((dup) => ({
+          id: dup,
+          name: 'Same',
+          sex: undefined,
+          aliases: [],
+          translation: { id: `${dup}-t`, translation: '同名', aiModelId: '' },
+        })),
+      ],
+    });
+    const [ambiguous] = await upsert([{ name: 'Same', description: '写给谁？' }]);
+    expect(ambiguous).toMatchObject({ name: 'Same', action: 'failed' });
+    expect(ambiguous!.error).toContain('id');
+    expect(stored().filter((char) => char.name === 'Same' && char.description)).toEqual([]);
   });
 
   it('upsert_memory 与 search_memories 支持新增、更新和检索记忆', async () => {
@@ -757,6 +829,29 @@ describe('AgentMcp worldbuilding tools', () => {
       results: [{ id: chars[0]!.id, name: 'レオン', action: 'deleted' }],
     });
     expect(useBooksStore().getBookById('book-wb-1')?.characterSettings ?? []).toEqual([]);
+  });
+
+  it('删除失败的条目仍带名称（存储层拒绝时）', async () => {
+    const kernel = createAgentMcpKernel({ tools: agentMcpWorldbuildingTools });
+    const call = (name: string, args: Record<string, unknown>) =>
+      kernel.callTool(name, { book_id: 'book-wb-1', ...args }, { channel: 'desktop-mcp' });
+    const created = (
+      (await call('upsert_terms', { terms: [{ name: '魔力炉', translation: '魔力炉' }] })).data as {
+        results: Array<{ id: string }>;
+      }
+    ).results;
+    vi.spyOn(TerminologyService, 'deleteTerminology').mockRejectedValue(new Error('存储失败'));
+    expect((await call('delete_terms', { term_ids: [created[0]!.id] })).data).toMatchObject({
+      deleted_count: 0,
+      results: [{ id: created[0]!.id, name: '魔力炉', action: 'failed', error: '存储失败' }],
+    });
+
+    const memory = await MemoryService.createMemory('book-wb-1', '正文', '摘要一');
+    vi.spyOn(MemoryService, 'deleteMemory').mockRejectedValue(new Error('存储失败'));
+    expect((await call('delete_memories', { memory_ids: [memory.id] })).data).toMatchObject({
+      deleted_count: 0,
+      results: [{ id: memory.id, name: '摘要一', action: 'failed', error: '存储失败' }],
+    });
   });
 
   it('delete_memories 按 ID 删除记忆；list_memories 分页列出全部记忆，默认不带正文', async () => {

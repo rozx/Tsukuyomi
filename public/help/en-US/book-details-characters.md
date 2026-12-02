@@ -38,7 +38,7 @@ The toolbar provides Add, import/export, and search. Select a character card to 
    - Optional gender, translated name, description, speech style, and aliases
 4. Save.
 
-Use exact source spelling. Leave uncertain names blank for later AI suggestions. Add useful background and language habits, such as a formal register, a guarded tone, or actual source suffixes like desu/nya.
+Use exact source spelling. Leave uncertain names blank for later AI suggestions. Add useful background and language habits, such as a formal register, a guarded tone, or actual source suffixes like desu/nya. Leading and trailing spaces in the name, description, speaking style, and alias names are removed on save.
 
 ### Translate a name {#book-details-characters-section-6}
 
@@ -55,7 +55,7 @@ Find and open a card, edit, and save. All basic/detail fields can be improved la
 A character can have several nicknames or titles:
 
 1. Choose Add alias in the dialog.
-2. Enter its source name.
+2. Enter its source name (required; an alias row left without a name is reported and the character is not saved).
 3. Enter an optional translation, or leave blank for a later AI suggestion.
 
 Use the adjacent delete button to remove an alias.
@@ -83,13 +83,13 @@ Export character settings as JSON for backup/migration.
 
 ### Import {#book-details-characters-section-13}
 
-Choose a character JSON file. Imported and existing records are merged.
+Choose a character JSON file. Imported and existing records are merged. If any character has an empty name, an invalid gender value, or an alias without a name, the whole file is rejected; in the last two cases the message names the character.
 
 ## Field details {#book-details-characters-section-14}
 
 ### Name {#book-details-characters-section-15}
 
-The name as written in the source. Exact matching is required; this is the only required field.
+The name as written in the source. Exact matching is required; this is the only required field. It must be unique among the book's characters: creating a character with, or renaming one to, an existing name is rejected with an error. Leading and trailing spaces are ignored, so " A " and "A" are the same name.
 
 Examples:
 
@@ -99,7 +99,7 @@ Examples:
 
 ### Translation {#book-details-characters-section-16}
 
-The name in the current target language. Leave it blank for an AI suggestion during translation, or fill it to use a specific name.
+The name in the current target language. Leave it blank for an AI suggestion during translation, or fill it to use a specific name. It cannot consist only of spaces.
 
 For example, in Chinese these source names might be 哈利·波特, 田中太郎, and 爱丽丝; in English, Harry Potter, Taro Tanaka, and Alice. Names are stored in their own language slots.
 

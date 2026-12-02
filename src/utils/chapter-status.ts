@@ -7,13 +7,15 @@
  * 的时机、缓存策略不同）。
  */
 
+import type { ChapterProgress } from 'src/services/agent-base/chapters/chapter-progress';
+
 export type ChapterStatus = 'done' | 'inProgress' | 'pending';
 
-export type ChapterProgress = { total: number; translated: number };
-export type ChapterProgressMap = Map<string, ChapterProgress>;
+/** 状态只看总段数与已译段数：基底给出的章节进度（agent-base/chapters/chapter-progress）带着这两项 */
+type ProgressByChapter = ReadonlyMap<string, Pick<ChapterProgress, 'total' | 'translated'>>;
 
 export function getChapterStatus(
-  byChapter: ChapterProgressMap | null | undefined,
+  byChapter: ProgressByChapter | null | undefined,
   chapterId: string,
 ): ChapterStatus {
   if (!byChapter) return 'pending';
@@ -56,7 +58,7 @@ export function chapterStatusTextColor(status: ChapterStatus): string {
 }
 
 export function chapterStatusLabel(
-  byChapter: ChapterProgressMap | null | undefined,
+  byChapter: ProgressByChapter | null | undefined,
   chapterId: string,
 ): string {
   const s = byChapter?.get(chapterId);

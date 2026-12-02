@@ -1,5 +1,5 @@
 export * from './task-types';
-export * from './chunk-formatter';
+export * from 'src/services/agent-base/chunk/chunk-formatter';
 export * from './productivity-monitor';
 export * from './context-builder';
 export * from './tool-executor';

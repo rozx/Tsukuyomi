@@ -1,7 +1,7 @@
 import { useMemoryReferences } from './useMemoryReferences';
 import { resolveTranslationModelLabel } from 'src/utils/translation-model-label';
 import { getLanguageTranslation } from 'src/services/localization/selection';
-import { BookService } from 'src/services/book-service';
+import { restoreChapterTranslations } from 'src/services/agent-base/translation/translation-versions';
 import {
   computed,
   ref,
@@ -28,10 +28,20 @@ import { useContextStore } from 'src/stores/context';
 import { useUiStore } from 'src/stores/ui';
 import { injectTaskCenterOptional } from 'src/composables/task-center/useTaskCenter';
 import { CoverService } from 'src/services/cover-service';
-import { ChapterService } from 'src/services/chapter-service';
-import { ChapterContentService } from 'src/services/chapter-content-service';
-import { CharacterSettingService } from 'src/services/character-setting-service';
-import { TerminologyService } from 'src/services/terminology-service';
+import {
+  deleteEntity,
+  normalizeEntityPatch,
+  writeEntity,
+  type EntityKind,
+  type EntityPatchInput,
+  type EntityWriteIssue,
+} from 'src/services/agent-base/worldbuilding/entities';
+import {
+  deleteMemory,
+  getMemory,
+  saveMemory,
+} from 'src/services/agent-base/worldbuilding/memories';
+import type { MessageKey } from 'src/i18n/types';
 import { EmbeddingQueue } from 'src/services/embedding-queue';
 import { EmbeddingService } from 'src/services/embedding-service';
 import {
@@ -43,14 +53,12 @@ import {
   getChapterDisplayTitle,
   findUniqueTermsInText,
   findUniqueCharactersInText,
-  getChapterTranslationStats,
   formatRelativeBookDate,
 } from 'src/utils';
 import { getSelectedParagraphTranslationText } from 'src/utils/translation-utils';
-import { buildNovelRevertUpdates, buildNovelUpdatesFromFormData } from 'src/utils/novel-form';
+import { bookFormIssueKey, saveBookFormChanges } from 'src/composables/shared/useBookImportActions';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { toMillis } from 'src/utils/time-utils';
-import { cloneDeep } from 'lodash';
 import type {
   Chapter,
   Novel,
@@ -66,7 +74,22 @@ import {
   countUniqueActions,
 } from 'src/composables/book-details/useActionInfoToast';
 import { useChapterExport } from 'src/composables/book-details/useChapterExport';
-import { useChapterDragDrop } from 'src/composables/book-details/useChapterDragDrop';
+import { moveIssueKey, useChapterDragDrop } from 'src/composables/book-details/useChapterDragDrop';
+import { saveBookTranslationSettings } from 'src/services/agent-base/library/book-info';
+import {
+  planInstructionsUpdate,
+  saveInstructions,
+} from 'src/services/agent-base/worldbuilding/special-instructions';
+import {
+  findChapterInBook,
+  loadChapterWithContent,
+} from 'src/services/agent-base/library/book-access';
+import { findAdjacentChapter, moveBookChapters } from 'src/services/agent-base/chapters/chapters';
+import {
+  countChapterProgress,
+  countStoredChaptersProgress,
+  summarizeBookProgress,
+} from 'src/services/agent-base/chapters/chapter-progress';
 import { useParagraphTranslation } from 'src/composables/book-details/useParagraphTranslation';
 import { useEditMode } from 'src/composables/book-details/useEditMode';
 import { useParagraphNavigation } from 'src/composables/book-details/useParagraphNavigation';
@@ -74,11 +97,11 @@ import type { ChapterScrollToIndex } from 'src/composables/book-details/useChapt
 import { useKeyboardShortcuts } from 'src/composables/book-details/useKeyboardShortcuts';
 import { useChapterTranslation } from 'src/composables/book-details/useChapterTranslation';
 import { applyBookSnapshot } from './book-undo-snapshot';
+import { MANUAL_ENTITY_WRITE } from './manual-entity-edits';
 import { useUndoRedo } from 'src/composables/useUndoRedo';
 import { useAIProcessingStore } from 'src/stores/ai-processing';
 import { useAIModelsStore } from 'src/stores/ai-models';
-import { MemoryService } from 'src/services/memory-service';
-import { buildNovelSettingsUpdate, hasChapterInstructionPayload } from './chapter-settings-update';
+import { hasChapterInstructionPayload } from './chapter-settings-update';
 import type { ChapterSettingsFormData } from './chapter-settings-update';
 import type { Memory } from 'src/models/memory';
 import type { BookWorkspaceMode } from 'src/constants/responsive';
@@ -93,6 +116,7 @@ import {
 } from 'src/utils/chapter-status';
 import { isPortrait } from 'src/utils/device-orientation';
 import { createChapterBatch } from 'src/composables/book-details/useChapterBatch';
+import { listBookChapters } from 'src/utils/book-chapters';
 import { createCoalescedTask } from 'src/utils/coalesced-task';
 
 /**
@@ -114,15 +138,6 @@ export type BookDetailsPageContext = ReturnType<typeof createBookDetailsPageCont
 
 const BOOK_DETAILS_PAGE_KEY: InjectionKey<BookDetailsPageContext> = Symbol('book-details-page');
 
-function findChapterInBook(book: Novel, chapterId: string): Chapter | undefined {
-  if (!book.volumes) return undefined;
-  for (const volume of book.volumes) {
-    const match = volume.chapters?.find((ch) => ch.id === chapterId);
-    if (match) return match;
-  }
-  return undefined;
-}
-
 async function resolveChapterWithContent(
   updatedChapter: Chapter,
   previousChapter: Chapter,
@@ -131,7 +146,7 @@ async function resolveChapterWithContent(
     return updatedChapter;
   }
   try {
-    return await ChapterService.loadChapterContent(updatedChapter);
+    return await loadChapterWithContent(updatedChapter);
   } catch (error) {
     console.error('Failed to reload chapter content after undo/redo:', error);
     return { ...previousChapter, ...updatedChapter };
@@ -376,8 +391,11 @@ function createBookDetailsPageContext() {
     async (updatedBook, scope, operationId) => {
       if (!updatedBook) return;
       if (scope) {
-        await BookService.restoreTranslationHistory(updatedBook, scope.chapterId, scope.language);
-        const current = await booksStore.refreshBookFromStorage(updatedBook.id, scope.chapterId);
+        const current = await restoreChapterTranslations(
+          updatedBook,
+          scope.chapterId,
+          scope.language,
+        );
         if (current)
           await syncSelectedChapterAfterUndoRedo(
             current,
@@ -701,17 +719,23 @@ function createBookDetailsPageContext() {
 
     isMovingChapter.value = true;
     try {
-      saveState?.(translateText(settings.uiLocale, 'bookUi.details.touchSortState'));
-      const updatedVolumes = ChapterService.moveChapter(
-        book.value,
-        payload.chapter.id,
-        payload.volumeId,
-        targetIndex,
+      // 撤销点只在确实要写入时记
+      const moved = await moveBookChapters(
+        book.value.id,
+        { chapterIds: [payload.chapter.id], targetVolumeId: payload.volumeId, targetIndex },
+        {
+          beforeWrite: () =>
+            saveState?.(translateText(settings.uiLocale, 'bookUi.details.touchSortState')),
+        },
       );
-      await booksStore.updateBook(book.value.id, {
-        volumes: updatedVolumes,
-        lastEdited: new Date(),
-      });
+      if (!moved.ok) {
+        toast.add({
+          severity: 'error',
+          summary: translateText(settings.uiLocale, 'readerUi.structureChangeFailed'),
+          detail: translateText(settings.uiLocale, moveIssueKey(moved.code)),
+          life: 3000,
+        });
+      }
     } finally {
       isMovingChapter.value = false;
     }
@@ -847,14 +871,12 @@ function createBookDetailsPageContext() {
 
   const prevChapter = computed(() => {
     if (!book.value || !selectedChapterId.value) return null;
-    const result = ChapterService.getPreviousChapter(book.value, selectedChapterId.value);
-    return result?.chapter || null;
+    return findAdjacentChapter(book.value, selectedChapterId.value, 'previous')?.chapter ?? null;
   });
 
   const nextChapter = computed(() => {
     if (!book.value || !selectedChapterId.value) return null;
-    const result = ChapterService.getNextChapter(book.value, selectedChapterId.value);
-    return result?.chapter || null;
+    return findAdjacentChapter(book.value, selectedChapterId.value, 'next')?.chapter ?? null;
   });
 
   const translationProgressState = ref<{
@@ -869,85 +891,28 @@ function createBookDetailsPageContext() {
     isVolumeExpanded,
   });
 
-  type ChapterProgress = { total: number; translated: number };
-  type AggregatedProgress = {
-    total: number;
-    translated: number;
-    firstIncompleteChapterId: string | null;
-    byChapter: Map<string, ChapterProgress>;
-  };
-
-  const computeChapterProgress = (paragraphs: Paragraph[] | undefined): ChapterProgress => {
-    return getChapterTranslationStats(paragraphs, book.value?.targetLanguage ?? 'zh-CN');
-  };
-
-  const aggregateProgressByChapter = (
-    chapterOrder: { id: string }[],
-    contentsMap: Map<string, Paragraph[] | undefined>,
-  ): AggregatedProgress => {
-    let total = 0;
-    let translated = 0;
-    let firstIncompleteChapterId: string | null = null;
-    const byChapter = new Map<string, ChapterProgress>();
-
-    for (const { id } of chapterOrder) {
-      const progress = computeChapterProgress(contentsMap.get(id));
-      total += progress.total;
-      translated += progress.translated;
-      byChapter.set(id, progress);
-      if (
-        firstIncompleteChapterId === null &&
-        (progress.total === 0 || progress.translated < progress.total)
-      ) {
-        firstIncompleteChapterId = id;
-      }
-    }
-
-    return { total, translated, firstIncompleteChapterId, byChapter };
-  };
-
   // 任务队列每批落盘都会刷新书籍对象并触发重算；计算中再次请求时不能丢弃，
   // 否则最后一批写入后的进度会停在旧值。合并成一次补跑。
+  // 「已译」与「没译完的章节」用基底的定义，与 Agent 工具看到的数字一致。
   const translationProgressTask = createCoalescedTask(async () => {
     if (!book.value) return;
-    const chapterOrder: { id: string; chapter: Chapter }[] = [];
-    for (const vol of book.value.volumes || []) {
-      for (const ch of vol.chapters || []) {
-        chapterOrder.push({ id: ch.id, chapter: ch });
-      }
-    }
-
-    if (chapterOrder.length === 0) {
-      translationProgressState.value = {
-        total: 0,
-        translated: 0,
-        firstIncompleteChapterId: null,
-        byChapter: new Map(),
-      };
-      return;
-    }
-
-    const contentsMap = await ChapterContentService.loadChapterContentsBatch(
-      chapterOrder.map((c) => c.id),
+    const volumes = book.value.volumes ?? [];
+    const byChapter = await countStoredChaptersProgress(
+      listBookChapters(book.value).map((chapter) => chapter.id),
+      book.value.targetLanguage ?? 'zh-CN',
     );
-
-    translationProgressState.value = aggregateProgressByChapter(chapterOrder, contentsMap);
+    const summary = summarizeBookProgress(volumes, byChapter);
+    translationProgressState.value = {
+      total: summary.total,
+      translated: summary.translated,
+      firstIncompleteChapterId: summary.firstUnfinishedChapterId,
+      byChapter,
+    };
   });
 
   function calculateTranslationProgress(): Promise<void> {
     return translationProgressTask.run();
   }
-
-  const findChapterInBook = (
-    bookValue: NonNullable<typeof book.value>,
-    chapterId: string,
-  ): Chapter | null => {
-    for (const vol of bookValue.volumes || []) {
-      const c = vol.chapters?.find((ch) => ch.id === chapterId);
-      if (c) return c;
-    }
-    return null;
-  };
 
   const firstChapterInBook = (bookValue: NonNullable<typeof book.value>): Chapter | null => {
     for (const vol of bookValue.volumes || []) {
@@ -1060,10 +1025,7 @@ function createBookDetailsPageContext() {
   });
 
   const mobileReaderStats = computed(() =>
-    getChapterTranslationStats(
-      selectedChapterParagraphs.value,
-      book.value?.targetLanguage ?? 'zh-CN',
-    ),
+    countChapterProgress(selectedChapterParagraphs.value, book.value?.targetLanguage ?? 'zh-CN'),
   );
 
   // 段落翻译 composable
@@ -1155,7 +1117,7 @@ function createBookDetailsPageContext() {
   const loadChapterContentLazily = async (chapter: Chapter): Promise<void> => {
     isLoadingChapterContent.value = true;
     try {
-      const chapterWithContent = await ChapterService.loadChapterContent(chapter);
+      const chapterWithContent = await loadChapterWithContent(chapter);
       selectedChapterWithContent.value = chapterWithContent;
     } catch (error) {
       console.error('Failed to load chapter content:', error);
@@ -1693,7 +1655,7 @@ function createBookDetailsPageContext() {
   const handleViewMemory = async (memoryId: string) => {
     if (!bookId.value) return;
     try {
-      const memory = await MemoryService.getMemory(bookId.value, memoryId);
+      const memory = await getMemory(bookId.value, memoryId);
       if (memory) {
         detailMemory.value = memory;
         showMemoryDetailDialog.value = true;
@@ -1703,12 +1665,40 @@ function createBookDetailsPageContext() {
     }
   };
 
+  /** 基底没有保存记忆时的说明：内容或摘要为空，或这条记忆已经不在 */
+  const MEMORY_ISSUES: Record<string, MessageKey> = {
+    CONTENT_REQUIRED: 'aiEntityFeedback.memoryContentRequired',
+    SUMMARY_REQUIRED: 'aiEntityFeedback.memorySummaryRequired',
+  };
+
   const handleMemorySave = async (memoryId: string, summary: string, content: string) => {
     if (!bookId.value) return;
     try {
-      await MemoryService.updateMemory(bookId.value, memoryId, content, summary);
+      // 与 Agent 更新记忆用同一个操作：内容与摘要去掉首尾空白，都不能为空
+      const saved = await saveMemory(
+        bookId.value,
+        { id: memoryId, content, summary },
+        { mode: 'update' },
+      );
+      if (!saved.ok) {
+        toast.add({
+          severity: 'error',
+          summary: translateText(settings.uiLocale, 'translationUi.saveFailed'),
+          detail: translateText(
+            settings.uiLocale,
+            MEMORY_ISSUES[saved.reason] ?? 'aiEntityFeedback.memoryMissing',
+            { id: memoryId },
+          ),
+          life: 3000,
+        });
+        return;
+      }
       if (detailMemory.value?.id === memoryId) {
-        detailMemory.value = { ...detailMemory.value, summary, content };
+        detailMemory.value = {
+          ...detailMemory.value,
+          summary: saved.memory.summary,
+          content: saved.memory.content,
+        };
       }
       await refreshReferencedMemories();
     } catch (error) {
@@ -1719,7 +1709,8 @@ function createBookDetailsPageContext() {
   const handleMemoryDelete = async (memory: Memory) => {
     if (!bookId.value) return;
     try {
-      await MemoryService.deleteMemory(bookId.value, memory.id);
+      // 已经不在的记忆同样关掉详情并刷新引用
+      await deleteMemory(bookId.value, memory.id);
       showMemoryDetailDialog.value = false;
       await refreshReferencedMemories();
     } catch (error) {
@@ -1743,50 +1734,66 @@ function createBookDetailsPageContext() {
     chapterSettingsPopover.value?.toggle(event);
   };
 
-  const applyChapterInstructionOverrides = (
+  /**
+   * 保存当前章节的指令覆盖（整体替换，空的清除），与 Agent 改章节指令用同一个操作。
+   * 表单没有带章节指令、或没有选中章节时不写入，返回 false。
+   */
+  const saveChapterInstructionOverrides = async (
     bookValue: NonNullable<typeof book.value>,
     data: ChapterSettingsFormData,
-  ): Partial<Novel> | null => {
-    if (!selectedChapter.value || !hasChapterInstructionPayload(data)) return null;
-    const translationInstructions = data.translationInstructions ?? '';
-    const polishInstructions = data.polishInstructions ?? '';
-    const proofreadingInstructions = data.proofreadingInstructions ?? '';
-    const updatedVolumes = ChapterService.updateChapter(bookValue, selectedChapter.value.id, {
-      translationInstructions,
-      polishInstructions,
-      proofreadingInstructions,
-    });
-    if (
-      selectedChapterWithContent.value &&
-      selectedChapterWithContent.value.id === selectedChapter.value.id
-    ) {
+  ): Promise<boolean> => {
+    const chapter = selectedChapter.value;
+    if (!chapter || !hasChapterInstructionPayload(data)) return false;
+    const plan = planInstructionsUpdate(
+      chapter,
+      {
+        translation: data.translationInstructions ?? '',
+        polish: data.polishInstructions ?? '',
+        proofreading: data.proofreadingInstructions ?? '',
+      },
+      'replace',
+    );
+    if (!plan.ok) return false;
+    await saveInstructions(bookValue, chapter, plan.next, bookValue.targetLanguage ?? 'zh-CN');
+    if (selectedChapterWithContent.value?.id === chapter.id) {
       selectedChapterWithContent.value = {
         ...selectedChapterWithContent.value,
-        translationInstructions,
-        polishInstructions,
-        proofreadingInstructions,
+        translationInstructions: plan.next.translation || undefined,
+        polishInstructions: plan.next.polish || undefined,
+        proofreadingInstructions: plan.next.proofreading || undefined,
       };
     }
-    return { volumes: updatedVolumes };
+    return true;
   };
 
   const handleSaveChapterSettings = async (data: ChapterSettingsFormData) => {
     if (!book.value) return;
+    const savedBookId = book.value.id;
     try {
-      // 按字段存在性构造书籍级更新：桌面「章节设置」弹窗只提交章节指令，
-      // 此时书籍级字段必须保持原样（防误清，见 chapter-settings-update.ts）
-      const bookLevelUpdates = buildNovelSettingsUpdate(data);
-      const chapterUpdates = applyChapterInstructionOverrides(book.value, data);
-      const updates: Partial<Novel> = {
-        ...bookLevelUpdates,
-        ...(chapterUpdates ?? {}),
-        lastEdited: new Date(),
-      };
-      await booksStore.updateBook(book.value.id, updates);
+      // 书籍级设置只写表单带来的项：桌面「章节设置」弹窗只提交章节指令，
+      // 此时书籍级字段必须保持原样（防误清）。书籍级指令在 bookInstructions 里，
+      // 同名的三个字段是章节级的，另行保存
+      const {
+        bookInstructions,
+        translationInstructions: _translation,
+        polishInstructions: _polish,
+        proofreadingInstructions: _proofreading,
+        ...bookSettings
+      } = data;
+      const bookLevel = await saveBookTranslationSettings(savedBookId, {
+        ...bookSettings,
+        ...(bookInstructions ? { instructions: bookInstructions } : {}),
+      });
+      if (!bookLevel.ok) throw new Error(bookLevel.reason);
+      // 目标语言可能刚被改掉：章节指令按保存之后的书写入
+      const chapterLevel = await saveChapterInstructionOverrides(
+        booksStore.getBookById(savedBookId) ?? book.value,
+        data,
+      );
       const savedItems: string[] = [];
-      if (Object.keys(bookLevelUpdates).length > 0)
+      if (bookLevel.changed)
         savedItems.push(translateText(settings.uiLocale, 'translationUi.globalSettings'));
-      if (chapterUpdates)
+      if (chapterLevel)
         savedItems.push(translateText(settings.uiLocale, 'translationUi.chapterInstructions'));
       toast.add({
         severity: 'success',
@@ -1832,22 +1839,92 @@ function createBookDetailsPageContext() {
     aliases: Array<{ name: string; translation: string }>;
   };
 
-  const addCharacterFromForm = async (bookId: string, data: CharacterFormData): Promise<void> => {
-    saveState(translateText(settings.uiLocale, 'translationUi.addCharacterState'));
-    await CharacterSettingService.addCharacterSetting(bookId, {
-      name: data.name,
-      sex: data.sex,
-      ...(data.translation ? { translation: data.translation } : {}),
-      ...(data.description ? { description: data.description } : {}),
-      ...(data.speakingStyle ? { speakingStyle: data.speakingStyle } : {}),
-      ...(data.aliases ? { aliases: data.aliases } : {}),
+  /** 基底没有通过术语 / 角色的校验，或要改的条目已经不在时的说明 */
+  const entityIssueText = (kind: EntityKind, issue: EntityWriteIssue, id = ''): string => {
+    const pick = (term: MessageKey, character: MessageKey) =>
+      translateText(settings.uiLocale, kind === 'term' ? term : character, { id });
+    switch (issue) {
+      case 'NAME_BLANK':
+        return pick('translationUi.termNameRequired', 'translationUi.characterNameRequired');
+      case 'TRANSLATION_BLANK':
+        // 译名可以留空（之后由 AI 补），不能只有空白：与设定面板用同一句说明
+        return translateText(settings.uiLocale, 'panelUi.translationBlank');
+      case 'CREATE_FIELDS_REQUIRED':
+        return pick(
+          'aiEntityFeedback.termTranslationRequired',
+          'aiEntityFeedback.characterTranslationRequired',
+        );
+      case 'SEX_INVALID':
+        return translateText(settings.uiLocale, 'aiEntityFeedback.characterSexInvalid');
+      case 'ALIAS_INVALID':
+        return translateText(settings.uiLocale, 'aiEntityFeedback.aliasInvalid');
+      case 'NAME_AMBIGUOUS':
+        return pick('aiEntityFeedback.ambiguousTerm', 'aiEntityFeedback.ambiguousCharacter');
+      default:
+        return pick('aiEntityFeedback.termMissing', 'aiEntityFeedback.characterMissing');
+    }
+  };
+
+  /**
+   * 经由基底新增或修改一个术语 / 角色（与 Agent 的同名工具是同一个操作）：先校验，
+   * 通过了才记撤销点并写入。不合格或条目已经不在时提示原因并返回 false；
+   * 重名等存储层的拒绝照常抛出，由调用方提示。
+   */
+  const saveEntityFromForm = async (
+    kind: EntityKind,
+    bookValue: NonNullable<typeof book.value>,
+    editingId: string | undefined,
+    input: EntityPatchInput,
+    undoLabel: MessageKey,
+  ): Promise<boolean> => {
+    const notify = (issue: EntityWriteIssue) =>
+      toast.add({
+        severity: 'error',
+        summary: translateText(settings.uiLocale, 'translationUi.saveFailed'),
+        detail: entityIssueText(kind, issue, editingId),
+        life: 3000,
+      });
+    // 与设定面板同一套手动编辑约定：清空译名就是清除它，新建可以先不给译名
+    const checked = normalizeEntityPatch(kind, input, {
+      emptyTranslation: MANUAL_ENTITY_WRITE.emptyTranslation,
+      translationOptional: MANUAL_ENTITY_WRITE.translationOptional,
+      create: !editingId,
     });
+    if (!checked.ok) {
+      notify(checked.issue);
+      return false;
+    }
+    saveState(translateText(settings.uiLocale, undoLabel));
+    const result = await writeEntity(
+      kind,
+      bookValue.id,
+      bookValue.targetLanguage ?? 'zh-CN',
+      { id: editingId, input },
+      { mode: editingId ? 'update' : 'create', ...MANUAL_ENTITY_WRITE },
+    );
+    if (!result.ok) notify(result.issue);
+    return result.ok;
+  };
+
+  const addCharacterFromForm = async (
+    bookValue: NonNullable<typeof book.value>,
+    data: CharacterFormData,
+  ): Promise<boolean> => {
+    const saved = await saveEntityFromForm(
+      'character',
+      bookValue,
+      undefined,
+      data,
+      'translationUi.addCharacterState',
+    );
+    if (!saved) return false;
     toast.add({
       severity: 'success',
       summary: translateText(settings.uiLocale, 'translationUi.saved'),
       detail: translateText(settings.uiLocale, 'translationUi.characterAdded', { name: data.name }),
       life: 3000,
     });
+    return true;
   };
 
   const updateExistingCharacter = async (
@@ -1855,23 +1932,14 @@ function createBookDetailsPageContext() {
     editing: CharacterSetting,
     data: CharacterFormData,
   ): Promise<boolean> => {
-    const currentCharacterSettings = bookValue.characterSettings || [];
-    const nameConflict = currentCharacterSettings.find(
-      (c) => c.id !== editing.id && c.name === data.name,
+    const saved = await saveEntityFromForm(
+      'character',
+      bookValue,
+      editing.id,
+      data,
+      'translationUi.saveCharacterState',
     );
-    if (nameConflict) {
-      toast.add({
-        severity: 'warn',
-        summary: translateText(settings.uiLocale, 'translationUi.saveFailed'),
-        detail: translateText(settings.uiLocale, 'translationUi.characterExists', {
-          name: data.name,
-        }),
-        life: 3000,
-      });
-      return false;
-    }
-    saveState(translateText(settings.uiLocale, 'translationUi.saveCharacterState'));
-    await CharacterSettingService.updateCharacterSetting(bookValue.id, editing.id, data);
+    if (!saved) return false;
     toast.add({
       severity: 'success',
       summary: translateText(settings.uiLocale, 'translationUi.saved'),
@@ -1897,12 +1965,10 @@ function createBookDetailsPageContext() {
 
     isSavingCharacter.value = true;
     try {
-      if (!editingCharacter.value) {
-        await addCharacterFromForm(book.value.id, data);
-      } else {
-        const updated = await updateExistingCharacter(book.value, editingCharacter.value, data);
-        if (!updated) return;
-      }
+      const saved = editingCharacter.value
+        ? await updateExistingCharacter(book.value, editingCharacter.value, data)
+        : await addCharacterFromForm(book.value, data);
+      if (!saved) return;
       showEditCharacterDialog.value = false;
       editingCharacter.value = null;
     } catch (error) {
@@ -1939,10 +2005,8 @@ function createBookDetailsPageContext() {
     isDeletingCharacter.value = true;
     try {
       saveState(translateText(settings.uiLocale, 'translationUi.deleteCharacterState'));
-      await CharacterSettingService.deleteCharacterSetting(
-        book.value.id,
-        deletingCharacter.value.id,
-      );
+      // 已经不在的角色同样当作删掉了
+      await deleteEntity('character', book.value.id, deletingCharacter.value.id);
       toast.add({
         severity: 'success',
         summary: translateText(settings.uiLocale, 'translationUi.deleted'),
@@ -1975,13 +2039,18 @@ function createBookDetailsPageContext() {
 
   type TermFormData = { name: string; translation: string; description: string };
 
-  const addTerm = async (bookId: string, data: TermFormData): Promise<void> => {
-    saveState(translateText(settings.uiLocale, 'translationUi.addTermState'));
-    await TerminologyService.addTerminology(bookId, {
-      name: data.name,
-      ...(data.translation ? { translation: data.translation } : {}),
-      ...(data.description ? { description: data.description } : {}),
-    });
+  const addTerm = async (
+    bookValue: NonNullable<typeof book.value>,
+    data: TermFormData,
+  ): Promise<boolean> => {
+    const saved = await saveEntityFromForm(
+      'term',
+      bookValue,
+      undefined,
+      data,
+      'translationUi.addTermState',
+    );
+    if (!saved) return false;
     toast.add({
       severity: 'success',
       summary: translateText(settings.uiLocale, 'translationUi.saved'),
@@ -1989,6 +2058,7 @@ function createBookDetailsPageContext() {
       life: 3000,
     });
     termDialogMode.value = 'edit';
+    return true;
   };
 
   const updateExistingTerm = async (
@@ -1996,25 +2066,14 @@ function createBookDetailsPageContext() {
     editing: Terminology,
     data: TermFormData,
   ): Promise<boolean> => {
-    const currentTerminologies = bookValue.terminologies || [];
-    const nameConflict = currentTerminologies.find(
-      (t) => t.id !== editing.id && t.name === data.name,
+    const saved = await saveEntityFromForm(
+      'term',
+      bookValue,
+      editing.id,
+      data,
+      'translationUi.saveTermState',
     );
-    if (nameConflict) {
-      toast.add({
-        severity: 'warn',
-        summary: translateText(settings.uiLocale, 'translationUi.saveFailed'),
-        detail: translateText(settings.uiLocale, 'translationUi.termExists', { name: data.name }),
-        life: 3000,
-      });
-      return false;
-    }
-    saveState(translateText(settings.uiLocale, 'translationUi.saveTermState'));
-    await TerminologyService.updateTerminology(bookValue.id, editing.id, {
-      name: data.name,
-      translation: data.translation,
-      description: data.description,
-    });
+    if (!saved) return false;
     toast.add({
       severity: 'success',
       summary: translateText(settings.uiLocale, 'translationUi.saved'),
@@ -2039,7 +2098,7 @@ function createBookDetailsPageContext() {
     isSavingTerm.value = true;
     try {
       if (termDialogMode.value === 'add') {
-        await addTerm(book.value.id, data);
+        if (!(await addTerm(book.value, data))) return;
       } else {
         if (!editingTerm.value) return;
         const updated = await updateExistingTerm(book.value, editingTerm.value, data);
@@ -2081,13 +2140,8 @@ function createBookDetailsPageContext() {
     isDeletingTerm.value = true;
     try {
       saveState(translateText(settings.uiLocale, 'translationUi.deleteTermState'));
-      const updatedTerminologies = (book.value.terminologies || []).filter(
-        (t) => t.id !== deletingTerm.value!.id,
-      );
-      await booksStore.updateBook(book.value.id, {
-        terminologies: updatedTerminologies,
-        lastEdited: new Date(),
-      });
+      // 已经不在的术语同样当作删掉了
+      await deleteEntity('term', book.value.id, deletingTerm.value.id);
       toast.add({
         severity: 'success',
         summary: translateText(settings.uiLocale, 'translationUi.deleted'),
@@ -2118,22 +2172,30 @@ function createBookDetailsPageContext() {
 
     isSavingBook.value = true;
     try {
-      saveState(translateText(settings.uiLocale, 'translationUi.editBookState'));
-
-      const updates = buildNovelUpdatesFromFormData(formData);
-      // 撤销只恢复本次表单写入的字段，不回滚保存之后其他流程写入的译文、卷章节等
-      const revertUpdates = buildNovelRevertUpdates(cloneDeep(book.value), updates);
-      // 撤销回调会进入消息历史，之后可能在另一本书的页面触发，必须锁定被保存书籍的 id
-      const savedBookId = book.value.id;
-      const bookTitle = updates.title || book.value.title;
-      await booksStore.updateBook(savedBookId, updates);
+      // 撤销点在表单通过校验之后才记；撤销只恢复本次表单写入的字段，
+      // 不回滚保存之后其他流程写入的译文、卷章节等
+      const saved = await saveBookFormChanges(book.value, formData, {
+        beforeWrite: () =>
+          saveState(translateText(settings.uiLocale, 'translationUi.editBookState')),
+      });
+      if (!saved.ok) {
+        toast.add({
+          severity: 'error',
+          summary: translateText(settings.uiLocale, 'bookDialogUi.saveFailed'),
+          detail: translateText(settings.uiLocale, bookFormIssueKey(saved.reason)),
+          life: 3000,
+        });
+        return;
+      }
       showBookDialog.value = false;
       toast.add({
         severity: 'success',
         summary: translateText(settings.uiLocale, 'translationUi.updated'),
-        detail: translateText(settings.uiLocale, 'translationUi.bookUpdated', { name: bookTitle }),
+        detail: translateText(settings.uiLocale, 'translationUi.bookUpdated', {
+          name: saved.title,
+        }),
         life: 3000,
-        onRevert: () => booksStore.updateBook(savedBookId, revertUpdates),
+        onRevert: saved.revert,
       });
     } finally {
       isSavingBook.value = false;

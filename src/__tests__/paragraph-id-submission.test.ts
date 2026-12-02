@@ -7,7 +7,7 @@ import { describe, test, expect } from 'bun:test';
 import { buildTranslationSystemPrompt } from '../services/ai/tasks/prompts/translation';
 import { buildPolishSystemPrompt } from '../services/ai/tasks/prompts/polish';
 import { buildProofreadingSystemPrompt } from '../services/ai/tasks/prompts/proofreading';
-import { buildFormattedChunks } from '../services/ai/tasks/utils/chunk-formatter';
+import { buildFormattedChunks } from 'src/services/agent-base/chunk/chunk-formatter';
 import type { Paragraph, Translation } from '../models/novel';
 import { generateShortId } from '../utils/id-generator';
 

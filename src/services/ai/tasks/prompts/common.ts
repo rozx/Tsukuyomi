@@ -1,13 +1,12 @@
 import { taskPromptLabel, statusCall } from './runner';
-import type { AppLocale, ExecutionLanguages } from 'src/models/locale';
-import { captureExecutionLanguages } from '../utils/execution-languages';
-import { aiLanguageName } from './language';
+import type { ExecutionLanguages } from 'src/models/locale';
+import { aiLanguageName } from 'src/services/agent-base/guide/language';
 import { agentText } from 'src/i18n/translate';
 import type { AITool } from 'src/services/ai/types/ai-service';
 import { MAX_TRANSLATION_BATCH_SIZE } from 'src/services/ai/constants';
 export { MAX_TRANSLATION_BATCH_SIZE };
 import type { TaskType, TaskStatus } from '../utils/task-types';
-import { getTaskStateWorkflowText } from '../utils/task-types';
+import { describeTaskFlow } from 'src/services/agent-base/guide/task-flow';
 
 /**
  * 判断本次请求是否提供了 `query_chapter` 工具。
@@ -27,16 +26,6 @@ export function getToolScopeRules(tools?: AITool[]): string {
     ? names.map((name) => `- \`${name}\``).join('\n')
     : agentText('aiCommon.noTools');
   return agentText('aiCommon.scope', { tools: list });
-}
-
-/**
- * 获取全角符号格式规则（精简版）
- */
-export function getSymbolFormatRules(targetLanguage: AppLocale = 'zh-CN'): string {
-  return [
-    agentText(targetLanguage === 'en-US' ? 'aiText.symbolEnglish' : 'aiText.symbolChinese'),
-    agentText('aiText.preserveFormat'),
-  ].join('\n\n');
 }
 
 /**
@@ -76,60 +65,6 @@ export function getCurrentStatusInfo(
   });
 }
 
-/**
- * 规则的使用方。规则正文是同一份文字，只有工具名与阶段限制这些片段因使用方而异：
- * - builtin：站内翻译 / 润色 / 校对任务（有 planning / working / review 阶段）
- * - external：外部 Agent（MCP），工具名不同，没有阶段限制
- */
-export type RuleAudience = 'builtin' | 'external';
-
-/** 核心规则（准确性、段落一一对应、一致性等），按任务类型 */
-export function getCoreTaskRules(
-  taskType: TaskType,
-  options: { single?: boolean; audience?: RuleAudience } = {},
-): string {
-  const audience = options.audience ?? 'builtin';
-  return agentText(`aiText.core.${taskType}`, {
-    scope: agentText(options.single ? 'aiText.singleScope' : 'aiText.batchScope'),
-    maintain: agentText(`aiText.audience.${audience}.maintain`),
-    submit: agentText(
-      taskType === 'translation'
-        ? `aiText.audience.${audience}.submit`
-        : `aiText.audience.${audience}.submitChanged`,
-    ),
-  });
-}
-
-/**
- * 获取敬语处理规则（独立模块）
- * [警告] 核心规则：严禁将敬语添加为别名
- */
-export function getHonorificRules(
-  languages: ExecutionLanguages = captureExecutionLanguages('zh-CN'),
-  audience: RuleAudience = 'builtin',
-): string {
-  return agentText('aiText.honorific', {
-    targetLanguage: aiLanguageName(languages.targetLanguage),
-    historyTool: agentText(`aiText.audience.${audience}.historyTool`),
-  });
-}
-
-/** 获取数据维护规则，协议状态名称保持固定。 */
-export function getDataManagementRules(audience: RuleAudience = 'builtin'): string {
-  return agentText('aiText.data', {
-    phases: agentText(`aiText.audience.${audience}.phases`),
-    update: agentText(`aiText.audience.${audience}.update`),
-  });
-}
-
-/** 获取共享记忆规则，用户内容不被重译。 */
-export function getMemoryWorkflowRules(audience: RuleAudience = 'builtin'): string {
-  return agentText('aiText.memory', {
-    lookup: agentText(`aiText.audience.${audience}.lookup`),
-    write: agentText(`aiText.audience.${audience}.write`),
-  });
-}
-
 /** 工具化输出协议，JSON 示例作为插值避免被消息编译器改写。 */
 export function getOutputFormatRules(
   taskType: TaskType,
@@ -158,7 +93,7 @@ export function getOutputFormatRules(
           example: JSON.stringify({ chapter_id: 'chapter-id', title_translation: '...' }),
         })
       : '',
-    flow: getTaskStateWorkflowText(taskType),
+    flow: describeTaskFlow(taskType),
     coverage: agentText(isTranslation ? 'aiText.coverage.translation' : 'aiText.coverage.changed'),
     restriction: agentText('aiText.restriction', {
       states: isTranslation ? 'working / review' : 'working',

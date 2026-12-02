@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import './setup';
 import { BookService } from '../services/book-service';
 import { ChapterContentService } from '../services/chapter-content-service';
-import { saveLanguageParagraphResults } from '../services/ai/tasks/utils/save-language-results';
+import { saveTaskParagraphResults } from '../services/agent-base/tasks/task-results';
 import type { Novel, Paragraph } from '../models/novel';
 
 const source: Paragraph = {
@@ -38,8 +38,16 @@ describe('执行结果语言保存', () => {
   it('宿主冻结的英文结果保留简中和当前繁中目标，重复结果不新增版本', async () => {
     await BookService.saveBook(book);
     const results = [{ id: 'p', translation: 'English', referencedMemories: ['memory'] }];
-    await saveLanguageParagraphResults('b', 'c', 'en-US', 'model', [source], results);
-    await saveLanguageParagraphResults('b', 'c', 'en-US', 'model', [source], results);
+    const input = {
+      bookId: 'b',
+      chapterId: 'c',
+      language: 'en-US' as const,
+      modelId: 'model',
+      sourceParagraphs: [source],
+      results,
+    };
+    await saveTaskParagraphResults(input);
+    await saveTaskParagraphResults(input);
     const paragraph = (await ChapterContentService.loadChapterContent('c'))![0]!;
     expect(paragraph.translations).toHaveLength(2);
     const english = paragraph.translations.find((value) => value.language === 'en-US')!;

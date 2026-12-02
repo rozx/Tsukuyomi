@@ -15,7 +15,13 @@ import {
   ChapterEmbeddingService,
   type ChapterQueryMatch,
 } from 'src/services/chapter-embedding-service';
-import { MemoryService } from 'src/services/memory-service';
+import {
+  deleteMemory,
+  getMemory,
+  saveMemory,
+  searchMemories,
+} from 'src/services/agent-base/worldbuilding/memories';
+import { memoryIssueMessageKey } from 'src/composables/book-details/manual-entity-edits';
 import { useBookDetailsStore } from 'src/stores/book-details';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import type { Memory } from 'src/models/memory';
@@ -122,14 +128,20 @@ async function queryChaptersForDisplay(id: string, q: string): Promise<TestResul
   }));
 }
 
-// 记忆查询：直接复用生产环境的 dense + keyword 排名融合，保证测试结果与工具一致。
+// 记忆查询：与 Agent 的记忆搜索用基底的同一个函数（dense + keyword 排名融合，套用翻译注入时的
+// 相关度阈值），保证测试结果与工具一致。
 async function queryMemoriesForDisplay(id: string, q: string): Promise<TestResultItem[]> {
-  const matches = await MemoryService.searchMemoriesWithScores(id, q, QUERY_LIMIT);
-  return matches.map(({ memory, breakdown }) => ({
+  const found = await searchMemories(id, q, {
+    limit: QUERY_LIMIT,
+    ranked: false,
+    emptyQuery: 'reject',
+  });
+  if (!found.ok) return [];
+  return found.hits.map(({ memory, score }) => ({
     kind: 'memory' as const,
     targetId: memory.id,
     title: (memory.summary ?? '').trim(),
-    score: breakdown.total,
+    score: score ?? 0,
     preview: (memory.content ?? '').trim().slice(0, 160),
   }));
 }
@@ -195,7 +207,7 @@ async function openMemoryDetail(memoryId: string): Promise<void> {
   const id = props.bookId;
   if (!id || !memoryId) return;
   try {
-    const memory = await MemoryService.getMemory(id, memoryId);
+    const memory = await getMemory(id, memoryId);
     if (!memory) {
       toast.add({
         severity: 'warn',
@@ -225,15 +237,26 @@ async function handleMemorySave(memoryId: string, summary: string, content: stri
   const id = props.bookId;
   if (!id) return;
   try {
-    const updated = await MemoryService.updateMemory(id, memoryId, content, summary);
+    // 校验与写入都由基底完成，与记忆面板、Agent 的工具同一套规则
+    const saved = await saveMemory(id, { id: memoryId, content, summary }, { mode: 'update' });
+    if (!saved.ok) {
+      toast.add({
+        severity: 'error',
+        summary: t('embeddingUi.saveFailed'),
+        detail: t(memoryIssueMessageKey(saved.reason) ?? 'embeddingUi.unknownError'),
+        life: 3000,
+      });
+      return;
+    }
+    const updated = saved.memory;
     // 同步结果列表里的展示
     const idx = results.value.findIndex((r) => r.kind === 'memory' && r.targetId === memoryId);
     if (idx >= 0) {
       const existing = results.value[idx]!;
       results.value[idx] = {
         ...existing,
-        title: summary.trim(),
-        preview: content.trim().slice(0, 160),
+        title: updated.summary,
+        preview: updated.content.slice(0, 160),
       };
     }
     if (selectedMemory.value?.id === memoryId) {
@@ -262,7 +285,16 @@ async function handleMemoryDelete(memory: Memory): Promise<void> {
   const id = props.bookId;
   if (!id) return;
   try {
-    await MemoryService.deleteMemory(id, memory.id);
+    const deleted = await deleteMemory(id, memory.id);
+    if (!deleted.ok) {
+      toast.add({
+        severity: 'error',
+        summary: t('embeddingUi.deleteFailed'),
+        detail: t('memoryUi.memoryMissing'),
+        life: 3000,
+      });
+      return;
+    }
     results.value = results.value.filter((r) => !(r.kind === 'memory' && r.targetId === memory.id));
     memoryDetailVisible.value = false;
     selectedMemory.value = null;

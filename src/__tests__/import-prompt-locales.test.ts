@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { aiLanguageName } from '../services/ai/tasks/prompts/language';
+import { aiLanguageName } from 'src/services/agent-base/guide/language';
 import './setup';
 import { ImportRepository } from '../services/import/import-repository';
 import { importAgentPrompt } from '../services/import/import-agent-prompt';

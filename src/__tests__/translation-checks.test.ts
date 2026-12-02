@@ -1,9 +1,11 @@
-import { describe, expect, it } from 'vitest';
-import type { CharacterSetting, Paragraph, Terminology } from 'src/models/novel';
+import { describe, expect, it, vi } from 'vitest';
+import type { Chapter, CharacterSetting, Novel, Paragraph, Terminology } from 'src/models/novel';
 import {
   MAX_REVIEW_HINTS,
+  reviewChapterSubmission,
   reviewSubmittedTranslations,
-} from 'src/services/library-query/translation-checks';
+} from 'src/services/agent-base/translation/translation-checks';
+import * as textMatcher from 'src/utils/text-matcher';
 
 function term(name: string, translation: string): Terminology {
   return { id: `t-${name}`, name, translation: { id: `tt-${name}`, translation, aiModelId: '' } };
@@ -196,5 +198,110 @@ describe('提交译文时的机械校验（只提醒，不拦截）', () => {
     });
     expect(hints).toHaveLength(MAX_REVIEW_HINTS + 1);
     expect(hints[MAX_REVIEW_HINTS]).toBe('5 more paragraph(s) have review hints (not listed).');
+  });
+});
+
+describe('按章节校验一次提交（站内 add_translation_batch 与外部 submit_translations 共用）', () => {
+  const now = new Date(0);
+  const chapterOf = (id: string, content: Paragraph[]): Chapter => ({
+    id,
+    title: { original: id, translation: { id: `t-${id}`, translation: '', aiModelId: '' } },
+    content,
+    contentLoaded: true,
+    createdAt: now,
+    lastEdited: now,
+  });
+  /** 原文带「」、译文用弯引号的若干段 */
+  const curly = (prefix: string, count: number) =>
+    Array.from({ length: count }, (_, i) =>
+      paragraph(`${prefix}${i}`, `「台詞${i}」`, `“台词${i}”`),
+    );
+  const bookOf = (
+    chapters: Chapter[],
+  ): Pick<Novel, 'volumes' | 'terminologies' | 'characterSettings'> => ({
+    volumes: [{ id: 'v', title: '', chapters }],
+    terminologies: TERMS,
+    characterSettings: CHARACTERS,
+  });
+  const KEPT = { id: 'new1', original: '「はい」', translation: '「是」' };
+
+  it('引号写法参照本章里这次提交之外的已有译文', async () => {
+    const current = chapterOf('c2', [...curly('p', 25), paragraph('new1', '「はい」')]);
+    const hints = await reviewChapterSubmission({
+      book: bookOf([current]),
+      chapter: current,
+      chapterParagraphs: current.content!,
+      batch: [KEPT],
+      language: 'zh-CN',
+    });
+    expect(hints).toHaveLength(1);
+    expect(hints[0]).toContain('Paragraph new1');
+    expect(hints[0]).toContain('most translations in this chapter use “”');
+  });
+
+  it('本章的译文还少时再参照上一章；这次提交的段落自己不算参照', async () => {
+    const previous = chapterOf('c1', curly('q', 25));
+    // 本章里只有这次提交的这一段有译文（写入之后再校验的情形）
+    const current = chapterOf('c2', [paragraph('new1', '「はい」', '「是」')]);
+    const input = {
+      chapter: current,
+      chapterParagraphs: current.content!,
+      batch: [KEPT],
+      language: 'zh-CN' as const,
+    };
+    const withPrevious = await reviewChapterSubmission({
+      ...input,
+      book: bookOf([previous, current]),
+    });
+    expect(withPrevious[0]).toContain('most translations in this chapter use “”');
+    // 没有上一章、本章也没有别的译文：没有可参照的，按内置规则（保留「」）不提示
+    expect(await reviewChapterSubmission({ ...input, book: bookOf([current]) })).toEqual([]);
+  });
+
+  it('调用方自己强制保留原文引号时（站内）不比较引号写法，也不去读参照的译文', async () => {
+    const current = chapterOf('c2', [...curly('p', 25), paragraph('new1', '「はい」')]);
+    expect(
+      await reviewChapterSubmission({
+        book: bookOf([current]),
+        chapter: current,
+        chapterParagraphs: current.content!,
+        batch: [KEPT, { id: 'new2', original: '彼は頷いた。', translation: '他——点了点头。' }],
+        language: 'zh-CN',
+        quotesEnforced: true,
+      }),
+    ).toEqual([expect.stringMatching(/^Paragraph new2: .*adds a dash/)]);
+  });
+
+  it('不知道是哪一章时只做不需要参照的校验；命中的译名没用上照常提示', async () => {
+    const hints = await reviewChapterSubmission({
+      book: bookOf([]),
+      chapter: undefined,
+      chapterParagraphs: [],
+      batch: [{ id: 'p1', original: '月光石が輝いた。', translation: '宝石闪耀着。' }],
+      language: 'zh-CN',
+    });
+    expect(hints).toHaveLength(1);
+    expect(hints[0]).toContain('月光石');
+  });
+
+  it('校验本身出错时返回空列表：译文已经通过，不能让提交看起来失败', async () => {
+    const spy = vi.spyOn(textMatcher, 'findUniqueTermsInText').mockImplementation(() => {
+      throw new Error('boom');
+    });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      expect(
+        await reviewChapterSubmission({
+          book: bookOf([]),
+          chapter: undefined,
+          chapterParagraphs: [],
+          batch: [{ id: 'p1', original: '月光石が輝いた。', translation: '宝石闪耀着。' }],
+          language: 'zh-CN',
+        }),
+      ).toEqual([]);
+    } finally {
+      spy.mockRestore();
+      warn.mockRestore();
+    }
   });
 });

@@ -43,11 +43,37 @@ bunx vitest run -t "测试描述"  # 按测试名过滤
 pages/components (UI) → composables (逻辑复用) → stores (Pinia 状态) → services (业务逻辑) → IndexedDB/API
 ```
 
-- **services/** — 纯业务逻辑，不依赖 Vue/Pinia。核心: `book-service`, `chapter-service`, `chapter-content-service`, `memory-service`, `memory-scoring`, `memory-evidence`, `embedding-service`, `embedding-queue`, `terminology-service`, `sync-data-service`
+- **services/** — 业务逻辑，不依赖 Vue。Pinia store 只有基底 `services/agent-base` 可以读写（各项操作在这里汇合，写入后由它刷新书库）；其余服务不导入 `src/stores/**`（ESLint 强制，存量例外列在 `eslint.config.js` 里，不要再加）。核心: `book-service`, `chapter-service`, `chapter-content-service`, `memory-service`, `memory-scoring`, `memory-evidence`, `embedding-service`, `embedding-queue`, `terminology-service`, `sync-data-service`
 - **stores/** — Pinia 状态管理 (12 个): `books`, `book-details`, `ai-models`, `ai-processing`, `settings`, `chat-sessions`, `ui`, `context` 等
 - **composables/** — Vue Composition API 封装，包含 `book-details/`, `chat/` 等
 - **services/ai/** — AI 子系统: `core/` 基础服务, `providers/` (OpenAI/Gemini), `tasks/` (translate/polish/proofread/explain/assistant), `tools/` (30+ AI 工具定义)
+- **services/agent-base/** — 站内 Agent 与外部 Agent（MCP）共用的基底，见下方「Agent 基底规则」
+- **services/agent-mcp/** — 外部 Agent（MCP）的工具、指南与通道
 - **models/** — 数据模型: `novel.ts` (Novel/Volume/Chapter/Paragraph/Translation/ScoreBreakdown), `memory.ts` (Memory + 可选 embedding/embeddingModel), `settings.ts` (含 MemoryInjectionSettings), `sync.ts`
+
+## Agent 基底规则（基底是所有工具的标准）
+
+**强制规则**: **`src/services/agent-base/`** 是所有 Agent 工具的标准——不论一个工具两边都有，还是只有站内或只有外部才有，它的逻辑都写在基底里。工具文件（`services/ai/tools`、`services/agent-mcp/tools`）是薄适配层，只做四件事：解析参数、给出各自的默认值与上限、把结果呈现成各自的格式与提示语（站内是工具 JSON 与提示词文字，外部是 MCP 响应）、以及通道自身的机制（站内的 `onAction` / 撤销数据与任务阶段限制，外部的工具规格与权限）。查找、校验、业务判断、调用数据服务或 store、写入，一律是基底里按「做什么」命名的函数（如 `planInstructionsUpdate`、`validateTranslationSubmission`），返回结构化的数据与结果代码，不含提示语。
+
+- **适配层不直接碰数据**（ESLint 强制，静态与动态导入都查）：两个工具目录里的文件不得导入 `src/stores/**`，也不得导入 `src/services/**` 里基底、自己通道（`services/ai` / `services/agent-mcp`）与 `services/localization`（按语言取译文这类纯模型读取）以外的模块；只导入类型不受限。不要用 eslint-disable 绕开，缺什么就在基底里加
+
+- **依赖方向**（ESLint `no-restricted-imports` 强制）：`agent-mcp` 不得导入 `services/ai`；`services/ai` 不得导入 `agent-mcp`；`agent-base` 不得导入 `agent-mcp`、`services/ai/tools`、`services/ai/tasks`（只可用 `services/ai` 的 `types` 与 `constants`）
+- **新增或修改工具**：先在基底加（或改）函数并写测试，再写适配层；只有一边需要的工具也一样。不要在一边实现后让另一边去导入它，也不要两边各写一份
+- **界面与其余 Agent 也走基底**：界面上的手动操作（书籍表单、卷章增删改移、段落译文、术语 / 角色 / 记忆面板、搜索替换）、站内任务管线（`services/ai/tasks`，同样受上面的 lint 约束）与导入 Agent（`services/import` 的待办、向用户提问、参数校验）都调用基底的同一批函数，所以校验规则只有一份。界面要的宽松做法（如新建术语可先不给译名）是基底函数的选项，见 `composables/book-details/manual-entity-edits.ts`
+- **基底里已有的模块**（按领域分目录，`agent-base/<目录>/<模块>.ts`）：
+  - `library/` 书库与书籍：`library`（列出、建书、加章节、删书与恢复）、`book-info`（书籍字段的校验与写入）、`book-access`（读已存的书与书库里的书、按 ID 找章节、读正文、写入后刷新）、`url-import`、`book-updates`（连载更新）
+  - `chapters/` 章节与段落：`chapters`（章节列表、分页读正文、相邻章节、卷章增删改）、`move-chapters`、`chapter-progress`（「已翻译」的唯一定义）、`chapter-search`（语义搜索）、`paragraphs`（定位与前后文）、`paragraph-search` / `paragraph-scan`（搜索、命中范围与词频）
+  - `translation/` 译文：`translation-submission`（提交校验）、`translation-checks`（提交后的机械校验）、`translation-write` / `translation-edit`（写入，含整章提交 `submitChapterTranslations`）、`translation-versions`（版本的增改选删与撤销）、`translation-replace`（批量替换）
+  - `chunk/` 翻译块：`chunk-selection`（一块取哪些段落、怎么续接）、`chunk-budget`（超出字节预算时先裁什么）、`chunk-briefing` / `chunk-context` / `chunk-memories` / `chunk-formatter`、`repeated-passages`、`translation-style`
+  - `worldbuilding/` 设定：`entities`（术语、角色的增改删与导入）、`entity-restore`（撤销）、`memories`、`related-memories`（书 / 章 / 段落带出的相关记忆）、`special-instructions`
+  - `tasks/` 任务与交互：`task-state`（进行中任务的阶段读写、译文能否提交、一批能交多少、切换阶段的把关）、`task-progress`（任务推进时读的数据）、`task-results`（任务结果的写入）、`task-execution`（任务执行的外围：占用书、读书的概况）、`todos`（待办规则，存储由各 Agent 提供）、`user-questions`（向用户提问，提问方式由各 Agent 提供）
+  - `app/` 应用：`app-context`（应用现状与打开中的书章）、`navigation`、`web-search`、`help-docs` / `help-search`
+  - `tooling/` 通用：`tool-catalog`（工具目录：两边都有的操作，参数的类型 / 取值 / 必填只在这里定义，说明文字取自 `aiTools`）、`tool-descriptions`（工具说明文字）、`tool-args`（读取文字、数字与分页参数，按参数定义校验）、`tool-availability`（工具现在能不能用）、`keyword-match`
+- **工具定义**：两边都有的工具，参数从 `tool-catalog` 派生（站内 `catalogTool`，外部 `sharedParameter`），两边的差异（改名、省略、默认值与上限）写成派生时的选项；`agent-tool-pairs.test.ts` 会在成对工具出现未声明的差异时失败。只有一边才有的工具，`book_id` / `chapter_id` / 分页这类共用参数也取自目录
+- 两边确实需要不同的行为（默认值、上限、匹配方式）做成基底函数的选项，由适配层传入；不要为此再写一份实现
+- **翻译流程**：一块取哪些段落由 `chunk-selection` 决定，给哪些参考由 `chunk-briefing`（`collectChapterOpening` / `collectChunkBriefing` / `collectChunkReferences`）和 `chunk-memories` 决定，超出预算时的裁剪顺序在 `chunk-budget`；提交后的机械校验是 `translation-checks` 的 `reviewChapterSubmission`
+- **指南基底** `agent-base/guide/`：任务流程与状态机（`task-flow`，阶段怎么切换只有这一张表，任务执行器、`update_task_status` 与外部指南都用它）、翻译规则（`rules`）、阶段清单（`checklists`）、各项参考的说明（`reference-notes`）。站内提示词与外部指南（`agent-mcp/agent-quick-start`、`workflows`）都从这里取；怎么翻译、怎么复核这类要点写进这里对应的 i18n 文字（`aiText.*`、`aiWorkflow.*`），`agentMcp.guide.*` 里只写外部工具的操作步骤
+- 外部指南保存版有 20,000 字节上限（`agent-mcp-quick-start.test.ts`），改共用文字后要看三种语言、两种通道是否仍在上限内
 
 ## 设备变体规则（Dispatcher + Desktop/Tablet/Mobile）
 

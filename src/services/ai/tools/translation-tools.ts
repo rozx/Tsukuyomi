@@ -1,39 +1,24 @@
+import { checkBatchSize, checkSubmissionPhase } from 'src/services/agent-base/tasks/task-state';
+import { reviewChapterSubmission } from 'src/services/agent-base/translation/translation-checks';
 import { agentErrorMessage, localizedErrorCode } from 'src/utils/localized-error';
-import { toolDefinition } from './tool-localization';
-import { describeTool } from './tool-localization';
+import { catalogTool } from 'src/services/agent-base/tooling/tool-catalog';
+import {
+  loadSubmissionParagraphs,
+  type SubmissionParagraphs,
+} from 'src/services/agent-base/tasks/task-progress';
 import { agentText, translateText } from 'src/i18n/translate';
+import { incompleteTodoReminder } from './tool-feedback';
 import type { ToolDefinition, ToolContext } from './types';
 import type { AIProcessingStore } from 'src/services/ai/tasks/utils/task-types';
-import { BookService } from 'src/services/book-service';
-import { ChapterContentService } from 'src/services/chapter-content-service';
-import { ChapterService } from 'src/services/chapter-service';
-import type { Chapter, Novel, Paragraph } from 'src/models/novel';
-import { TRANSLATION_BATCH_LIMITS } from 'src/services/ai/constants';
-import { isEmptyParagraph, isSymbolOnly } from 'src/utils/text-utils';
-import { restoreSourceQuotes } from 'src/utils/translation-normalizer';
-import { TodoListService } from 'src/services/todo-list-service';
 import type { AppLocale } from 'src/models/locale';
-import { getLanguageTranslation } from 'src/services/localization/selection';
 import {
-  MAX_PARAGRAPH_ID_EDIT_DISTANCE,
-  findBestParagraphIdMatch,
-  prefixMatchesOriginal,
-  validatePrefixLength,
-} from './translation-batch-validation';
+  validateTranslationSubmission,
+  type SubmissionFailure,
+  type SubmissionValidationResult,
+  type SubmissionWarning,
+} from 'src/services/agent-base/translation/translation-submission';
 
 // ============ Types ============
-
-interface TranslationBatchItem {
-  /** 段落 ID（唯一提交标识） */
-  paragraph_id: string;
-  /** 原文前缀锚点（用于防止 paragraph_id 错位） */
-  original_text_prefix: string;
-  translated_text: string;
-}
-
-interface AddTranslationBatchArgs {
-  paragraphs: TranslationBatchItem[];
-}
 
 type BatchErrorCode =
   | 'EMPTY_PARAGRAPH_LIST'
@@ -66,63 +51,6 @@ interface FailedParagraphItem {
   error_code: BatchErrorCode;
   error: string;
 }
-
-// ============ Constants ============
-
-const MAX_BATCH_SIZE = TRANSLATION_BATCH_LIMITS.normal;
-const MAX_BATCH_SIZE_WITH_TOLERANCE = TRANSLATION_BATCH_LIMITS.withTolerance;
-const MAX_BATCH_SIZE_DOUBLE = TRANSLATION_BATCH_LIMITS.remaining;
-
-interface ParagraphIdAmbiguousMatch {
-  originalId: string;
-  distance: number;
-  candidateIds: string[];
-}
-
-interface ParagraphIdNormalizationResult {
-  normalizedIds: string[];
-  correctionWarnings: string[];
-  ambiguousMatches: ParagraphIdAmbiguousMatch[];
-}
-
-interface ParagraphIdCorrectionCandidate {
-  index: number;
-  originalId: string;
-  candidateId: string;
-  distance: number;
-}
-
-/**
- * 引号对匹配规则：
- * - 「」 原文 → 译文可用 「」 或 \u201c\u201d（智能双引号）或 \u2018\u2019（智能单引号）
- * - 『』 原文 → 译文可用 『』 或 \u201c\u201d（智能双引号）或 \u2018\u2019（智能单引号）
- * 简繁保持原有规则；英文目标额外接受成对 ASCII 双引号。
- */
-const QUOTE_PAIR_RULES: Array<{
-  originalOpen: string;
-  originalClose: string;
-  acceptedOpens: string[];
-  acceptedCloses: string[];
-}> = [
-  {
-    originalOpen: '「',
-    originalClose: '」',
-    acceptedOpens: ['「', '\u201c', '\u2018'],
-    acceptedCloses: ['」', '\u201d', '\u2019'],
-  },
-  {
-    originalOpen: '『',
-    originalClose: '』',
-    acceptedOpens: ['『', '\u201c', '\u2018'],
-    acceptedCloses: ['』', '\u201d', '\u2019'],
-  },
-  {
-    originalOpen: '“',
-    originalClose: '”',
-    acceptedOpens: ['“', '"'],
-    acceptedCloses: ['”', '"'],
-  },
-];
 
 // 错误消息常量
 function createBatchMessages() {
@@ -264,45 +192,13 @@ function createBatchMessages() {
     QUOTE_CLOSE: (symbol: string, accepted: string) =>
       agentText('aiBatchFeedback.QUOTE_CLOSE', { symbol, accepted }),
     ASCII_QUOTE_PAIR: agentText('aiBatchFeedback.ASCII_QUOTE_PAIR'),
-    CORRECTION_PREFIX_MISSING: (originalId: string, candidateId: string, distance: number) =>
-      agentText('aiBatchFeedback.CORRECTION_PREFIX_MISSING', {
-        originalId,
-        candidateId,
-        distance,
-      }),
     ID_NOTE: agentText('aiBatchFeedback.ID_NOTE'),
     NOTE_SEPARATOR: agentText('aiBatchFeedback.NOTE_SEPARATOR'),
     NOTE_SUFFIX: agentText('aiBatchFeedback.NOTE_SUFFIX'),
-    INVALID_ID: agentText('aiBatchFeedback.INVALID_ID'),
     UNKNOWN_ERROR: agentText('aiBatchFeedback.UNKNOWN_ERROR'),
   };
 }
 type BatchMessages = ReturnType<typeof createBatchMessages>;
-const DEFAULT_BATCH_MESSAGES = Object.freeze(createBatchMessages());
-
-/**
- * 验证段落标识符（仅支持 paragraph_id）
- */
-function resolveParagraphId(
-  item: TranslationBatchItem,
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
-): { id: string | null; error?: string; errorCode?: BatchErrorCode } {
-  if (!item.paragraph_id || typeof item.paragraph_id !== 'string') {
-    // 检查是否存在旧的 index 字段（BREAKING：明确拒绝）
-    if ('index' in item && typeof (item as Record<string, unknown>).index === 'number') {
-      return {
-        id: null,
-        error: messages.LEGACY_INDEX_REJECTED,
-        errorCode: 'LEGACY_INDEX_REJECTED',
-      };
-    }
-    return { id: null, error: messages.MISSING_PARAGRAPH_ID, errorCode: 'MISSING_PARAGRAPH_ID' };
-  }
-  if (item.paragraph_id.trim().length === 0) {
-    return { id: null, error: messages.INVALID_PARAGRAPH_ID, errorCode: 'INVALID_PARAGRAPH_ID' };
-  }
-  return { id: item.paragraph_id };
-}
 
 interface BuildErrorResponseOptions {
   errorCode?: string | undefined;
@@ -363,1104 +259,466 @@ function buildErrorResponse(error: string, options?: BuildErrorResponseOptions):
 function validateTaskStatus(
   aiProcessingStore: AIProcessingStore | undefined,
   taskId: string | undefined,
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
+  messages: BatchMessages,
 ): { valid: boolean; error?: string; errorCode?: string; currentStatus?: string | undefined } {
-  if (!aiProcessingStore) {
-    return {
-      valid: false,
-      error: messages.AI_STORE_NOT_INITIALIZED,
-      errorCode: 'AI_STORE_NOT_INITIALIZED',
-    };
+  // 译文只能在 working 与 review 阶段提交：判断在基底（agent-base/tasks/task-state）
+  const phase = checkSubmissionPhase(aiProcessingStore, taskId);
+  if (phase.ok) return { valid: true, currentStatus: phase.status };
+  switch (phase.reason) {
+    case 'STORE_MISSING':
+      return {
+        valid: false,
+        error: messages.AI_STORE_NOT_INITIALIZED,
+        errorCode: 'AI_STORE_NOT_INITIALIZED',
+      };
+    case 'TASK_ID_MISSING':
+      return { valid: false, error: messages.TASK_ID_MISSING, errorCode: 'TASK_ID_MISSING' };
+    case 'TASK_NOT_FOUND':
+      return {
+        valid: false,
+        error: messages.TASK_NOT_FOUND(taskId!),
+        errorCode: 'TASK_NOT_FOUND',
+      };
+    case 'WRONG_PHASE':
+      return {
+        valid: false,
+        error: messages.TASK_STATUS_INVALID(phase.currentStatus),
+        errorCode: 'TASK_STATUS_INVALID',
+        currentStatus: phase.currentStatus,
+      };
   }
-
-  if (!taskId) {
-    return { valid: false, error: messages.TASK_ID_MISSING, errorCode: 'TASK_ID_MISSING' };
-  }
-
-  const task = aiProcessingStore.activeTasks.find((t) => t.id === taskId);
-  if (!task) {
-    return { valid: false, error: messages.TASK_NOT_FOUND(taskId), errorCode: 'TASK_NOT_FOUND' };
-  }
-
-  const currentStatus = task.workflowStatus;
-  if (currentStatus !== 'working' && currentStatus !== 'review') {
-    return {
-      valid: false,
-      error: messages.TASK_STATUS_INVALID(currentStatus),
-      errorCode: 'TASK_STATUS_INVALID',
-      currentStatus,
-    };
-  }
-
-  return { valid: true, currentStatus };
 }
 
 // ============ Translation Batch Functions ============
 
 /**
- * 计算允许的批次大小上限
- *
- * 规则：
- * - 默认上限：MAX_BATCH_SIZE，允许 10% 容差（MAX_BATCH_SIZE_WITH_TOLERANCE）
- * - 特例：当 chunk 剩余未提交段落数 <= 2x MAX_BATCH_SIZE 时，上限提升至 2x MAX_BATCH_SIZE
- *
- * @returns hardMax - 绝对上限，超过则拒绝
- * @returns allowDoubleBatchSize - 是否处于"双倍批次大小"模式
- * @returns remainingCount - 当前 chunk 剩余未提交段落数
+ * 批次大小：空批次与超过上限的批次拒绝；落在容差或「剩余段落翻倍」范围内时给出警告。
+ * 上限怎么算在基底（agent-base/tasks/task-state 的 checkBatchSize）。
  */
-export function calculateAllowedBatchSize(
-  chunkTotal?: number,
-  submittedCount?: number,
-): {
-  hardMax: number;
-  allowDoubleBatchSize: boolean;
-  remainingCount: number;
-} {
-  const submitted = submittedCount ?? 0;
-  const remainingCount =
-    typeof chunkTotal === 'number' && chunkTotal > 0 ? chunkTotal - submitted : 0;
-
-  const allowDoubleBatchSize = remainingCount > 0 && remainingCount <= MAX_BATCH_SIZE_DOUBLE;
-
-  const hardMax = allowDoubleBatchSize ? MAX_BATCH_SIZE_DOUBLE : MAX_BATCH_SIZE_WITH_TOLERANCE;
-
-  return { hardMax, allowDoubleBatchSize, remainingCount };
-}
-
-/**
- * 验证批次参数
- */
-function validateBatchArgs(
-  args: AddTranslationBatchArgs,
-  chunkParagraphIds?: string[],
-  submittedParagraphIds?: Set<string>,
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
-): {
-  valid: boolean;
-  error?: string;
-  errorCode?: BatchErrorCode;
-  invalidItems?: InvalidBatchItem[];
-  resolvedIds?: string[];
-  warning?: string;
-} {
-  const { paragraphs } = args;
-
-  // 检查空批次
-  if (!paragraphs || !Array.isArray(paragraphs) || paragraphs.length === 0) {
-    return {
-      valid: false,
-      error: messages.EMPTY_PARAGRAPH_LIST,
-      errorCode: 'EMPTY_PARAGRAPH_LIST',
-    };
+function validateBatchSize(
+  paragraphs: unknown,
+  chunkParagraphIds: string[] | undefined,
+  submittedParagraphIds: Set<string> | undefined,
+  messages: BatchMessages,
+):
+  | { valid: true; items: unknown[]; warning?: string }
+  | { valid: false; error: string; errorCode: BatchErrorCode } {
+  const items: unknown[] = Array.isArray(paragraphs) ? paragraphs : [];
+  const size = checkBatchSize(items.length, chunkParagraphIds?.length, submittedParagraphIds?.size);
+  if (!size.ok) {
+    return size.reason === 'EMPTY'
+      ? { valid: false, error: messages.EMPTY_PARAGRAPH_LIST, errorCode: 'EMPTY_PARAGRAPH_LIST' }
+      : {
+          valid: false,
+          error: messages.BATCH_SIZE_EXCEEDED(size.count, size.hardMax),
+          errorCode: 'BATCH_SIZE_EXCEEDED',
+        };
   }
-
-  // 计算批次大小限制
-  const { hardMax, allowDoubleBatchSize, remainingCount } = calculateAllowedBatchSize(
-    chunkParagraphIds?.length,
-    submittedParagraphIds?.size,
-  );
-
-  let warning: string | undefined;
-
-  if (paragraphs.length > MAX_BATCH_SIZE) {
-    if (paragraphs.length > hardMax) {
-      return {
-        valid: false,
-        error: messages.BATCH_SIZE_EXCEEDED(paragraphs.length, hardMax),
-        errorCode: 'BATCH_SIZE_EXCEEDED',
-      };
-    }
-
-    if (allowDoubleBatchSize) {
-      warning = messages.BATCH_SIZE_DOUBLE_WARNING(
-        paragraphs.length,
-        MAX_BATCH_SIZE,
-        MAX_BATCH_SIZE_DOUBLE,
-        remainingCount,
-      );
-    } else {
-      warning = messages.BATCH_SIZE_TOLERANCE_WARNING(
-        paragraphs.length,
-        MAX_BATCH_SIZE,
-        MAX_BATCH_SIZE_WITH_TOLERANCE,
-      );
-    }
-  }
-
-  const resolvedIds: string[] = [];
-
-  // 检查每个段落项
-  for (let i = 0; i < paragraphs.length; i++) {
-    const item = paragraphs[i];
-    if (!item) {
-      return {
-        valid: false,
-        error: messages.EMPTY_PARAGRAPH_ITEM(i),
-        errorCode: 'EMPTY_PARAGRAPH_ITEM',
-        invalidItems: [{ index: i, reason: 'EMPTY_PARAGRAPH_ITEM' }],
-      };
-    }
-
-    // 解析段落标识符（仅支持 paragraph_id）
-    const { id, error, errorCode } = resolveParagraphId(item, messages);
-    if (error || !id) {
-      const reason = errorCode ?? 'MISSING_PARAGRAPH_ID';
-      return {
-        valid: false,
-        error: messages.INVALID_PARAGRAPH(i, error || messages.INVALID_ID),
-        errorCode: reason,
-        invalidItems: [
-          {
-            index: i,
-            reason,
-            ...(typeof item.paragraph_id === 'string' ? { paragraph_id: item.paragraph_id } : {}),
-          },
-        ],
-      };
-    }
-
-    resolvedIds.push(id);
-
-    if (!item.translated_text || typeof item.translated_text !== 'string') {
-      return {
-        valid: false,
-        error: messages.MISSING_TRANSLATION(i),
-        errorCode: 'MISSING_TRANSLATION',
-        invalidItems: [{ index: i, reason: 'MISSING_TRANSLATION', paragraph_id: id }],
-      };
-    }
-  }
-
-  return { valid: true, resolvedIds, ...(warning ? { warning } : {}) };
-}
-
-/**
- * 检测重复的段落 ID
- */
-function detectDuplicateParagraphIds(paragraphIds: string[]): {
-  hasDuplicates: boolean;
-  duplicates: string[];
-} {
-  const seen = new Set<string>();
-  const duplicates: string[] = [];
-
-  for (const id of paragraphIds) {
-    if (seen.has(id)) {
-      if (!duplicates.includes(id)) {
-        duplicates.push(id);
-      }
-    } else {
-      seen.add(id);
-    }
-  }
-
+  const { warning } = size;
+  if (!warning) return { valid: true, items };
   return {
-    hasDuplicates: duplicates.length > 0,
-    duplicates,
+    valid: true,
+    items,
+    warning:
+      warning.kind === 'double'
+        ? messages.BATCH_SIZE_DOUBLE_WARNING(
+            warning.count,
+            warning.normal,
+            warning.hardMax,
+            warning.remainingCount,
+          )
+        : messages.BATCH_SIZE_TOLERANCE_WARNING(warning.count, warning.normal, warning.hardMax),
   };
 }
 
-/**
- * 验证段落是否在允许的范围内
- */
-function validateParagraphsInRange(
-  paragraphIds: string[],
-  allowedParagraphIds: Set<string> | undefined,
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
-): { valid: boolean; error?: string; errorCode?: BatchErrorCode; invalidIds?: string[] } {
-  if (!allowedParagraphIds || allowedParagraphIds.size === 0) {
-    // 如果没有提供边界限制，允许所有段落
-    return { valid: true };
-  }
+// ---- 取出校验要对照的段落 ----
 
-  const invalidIds = paragraphIds.filter((id) => !allowedParagraphIds.has(id));
-  if (invalidIds.length > 0) {
-    return {
-      valid: false,
-      error: messages.OUT_OF_RANGE_PARAGRAPHS(invalidIds, invalidIds.length),
-      errorCode: 'OUT_OF_RANGE_PARAGRAPHS',
-      invalidIds,
-    };
+/** 条目里写的段落 ID（只用来决定惰性扫描找哪些段落；认定与纠正由基底完成） */
+function writtenParagraphIds(items: readonly unknown[]): Set<string> {
+  const ids = new Set<string>();
+  for (const item of items) {
+    const id = (item as { paragraph_id?: unknown } | null)?.paragraph_id;
+    if (typeof id === 'string' && id.trim()) ids.add(id.trim());
   }
-
-  return { valid: true };
+  return ids;
 }
 
-/**
- * 确保章节的 content 字段已加载（按需从 ChapterContentService 懒加载并回填）。
- * 被 `loadParagraphTextMapByIds` 在单章节 / 全书扫描两条分支共用，避免重复粘贴加载样板。
- */
-async function ensureChapterContentLoaded(chapter: Chapter): Promise<void> {
-  if (chapter.content === undefined) {
-    const content = await ChapterContentService.loadChapterContent(chapter.id);
-    chapter.content = content || [];
-    chapter.contentLoaded = true;
-  }
+interface BatchLevelError {
+  error: string;
+  errorCode: string;
 }
 
-/**
- * 把命中目标 ID 集合的段落写入输出映射。
- * 返回值代表是否已填满整个 ID 集合（调用方据此提前短路扫描）。
- */
-function collectMatchingParagraphs(
-  chapterContent: Paragraph[] | undefined,
-  paragraphIds: Set<string>,
-  out: Map<string, string>,
-): boolean {
-  for (const paragraph of chapterContent || []) {
-    if (paragraphIds.has(paragraph.id)) {
-      out.set(paragraph.id, paragraph.text);
-      if (out.size === paragraphIds.size) {
-        return true;
-      }
-    }
-  }
-  return false;
-}
-
-/**
- * 从指定章节中收集所有目标段落的原文文本。
- * 单章节场景下，不需要短路检查（只扫这一个章节）。
- */
-async function collectParagraphTextsFromChapter(
-  book: Novel,
-  chapterId: string,
-  paragraphIds: Set<string>,
-  out: Map<string, string>,
-): Promise<void> {
-  const found = ChapterService.findChapterById(book, chapterId);
-  if (!found) {
-    return;
-  }
-  await ensureChapterContentLoaded(found.chapter);
-  collectMatchingParagraphs(found.chapter.content, paragraphIds, out);
-}
-
-/**
- * 遍历整本书查找所有目标段落的原文文本；命中预期数量后提前返回。
- */
-async function collectParagraphTextsFromBook(
-  book: Novel,
-  paragraphIds: Set<string>,
-  out: Map<string, string>,
-): Promise<void> {
-  if (!book.volumes) {
-    return;
-  }
-  for (const volume of book.volumes) {
-    for (const chapter of volume.chapters || []) {
-      if (!chapter) continue;
-      await ensureChapterContentLoaded(chapter);
-      if (collectMatchingParagraphs(chapter.content, paragraphIds, out)) {
-        return;
-      }
-    }
+/** 书或章节取不到时的说明：先报批次自身的问题（写法、重复、越界），再报这个 */
+function describeLoadIssue(
+  issue: SubmissionParagraphs['issue'],
+  params: { bookId: string; chapterId: string | undefined },
+  messages: BatchMessages,
+): BatchLevelError | undefined {
+  switch (issue) {
+    case undefined:
+      return undefined;
+    case 'BOOK_NOT_FOUND':
+      return { error: messages.BOOK_NOT_FOUND(params.bookId), errorCode: 'BOOK_NOT_FOUND' };
+    case 'BOOK_NO_VOLUMES':
+      return { error: messages.BOOK_NO_VOLUMES, errorCode: 'BOOK_NO_VOLUMES' };
+    case 'CHAPTER_NOT_FOUND':
+      return {
+        error: messages.CHAPTER_NOT_FOUND(params.chapterId ?? ''),
+        errorCode: 'CHAPTER_NOT_FOUND',
+      };
   }
 }
 
-/**
- * 加载指定段落 ID 对应的原文文本（用于纠错时做 original_text_prefix 二次确认）。
- */
-async function loadParagraphTextMapByIds(
-  book: Novel,
-  paragraphIds: Set<string>,
-  chapterId?: string,
-): Promise<Map<string, string>> {
-  const paragraphTextMap = new Map<string, string>();
-  if (paragraphIds.size === 0 || !book.volumes) {
-    return paragraphTextMap;
-  }
+// ---- 把基底的校验结果（代码 + 数据）写成这个工具的提示语 ----
 
-  if (chapterId) {
-    await collectParagraphTextsFromChapter(book, chapterId, paragraphIds, paragraphTextMap);
-  } else {
-    await collectParagraphTextsFromBook(book, paragraphIds, paragraphTextMap);
-  }
-
-  return paragraphTextMap;
-}
-
-/**
- * 基于当前任务范围对段落 ID 进行轻微拼写纠错（编辑距离 <= 2）。
- *
- * 仅在可唯一判定候选且 original_text_prefix 与候选段落原文匹配时自动纠正；
- * 歧义候选或原文前缀不匹配时保持原值，交由后续范围校验拒绝。
- */
-async function normalizeParagraphIds(
-  paragraphs: TranslationBatchItem[],
-  paragraphIds: string[],
-  allowedParagraphIds: Set<string> | undefined,
-  book?: Novel,
-  chapterId?: string,
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
-): Promise<ParagraphIdNormalizationResult> {
-  if (!allowedParagraphIds || allowedParagraphIds.size === 0) {
-    return {
-      normalizedIds: paragraphIds,
-      correctionWarnings: [],
-      ambiguousMatches: [],
-    };
-  }
-
-  const normalizedIds: string[] = [];
-  const correctionWarnings: string[] = [];
-  const ambiguousMatches: ParagraphIdAmbiguousMatch[] = [];
-  const correctionCandidates: ParagraphIdCorrectionCandidate[] = [];
-
-  for (let i = 0; i < paragraphIds.length; i++) {
-    const paragraphId = paragraphIds[i]!;
-
-    if (allowedParagraphIds.has(paragraphId)) {
-      normalizedIds.push(paragraphId);
-      continue;
-    }
-
-    const matchResult = findBestParagraphIdMatch(
-      paragraphId,
-      allowedParagraphIds,
-      MAX_PARAGRAPH_ID_EDIT_DISTANCE,
-    );
-
-    if (matchResult.type === 'matched') {
-      normalizedIds.push(paragraphId);
-      correctionCandidates.push({
-        index: i,
-        originalId: paragraphId,
-        candidateId: matchResult.matchedId,
-        distance: matchResult.distance,
-      });
-      continue;
-    }
-
-    if (matchResult.type === 'ambiguous') {
-      normalizedIds.push(paragraphId);
-      ambiguousMatches.push({
-        originalId: paragraphId,
-        distance: matchResult.distance,
-        candidateIds: matchResult.candidateIds,
-      });
-      continue;
-    }
-
-    normalizedIds.push(paragraphId);
-  }
-
-  if (correctionCandidates.length === 0 || !book) {
-    return {
-      normalizedIds,
-      correctionWarnings,
-      ambiguousMatches,
-    };
-  }
-
-  const candidateIdSet = new Set(correctionCandidates.map((item) => item.candidateId));
-  const candidateParagraphTextMap = await loadParagraphTextMapByIds(
-    book,
-    candidateIdSet,
-    chapterId,
+/** 自动纠正的段落 ID，按条目先后 */
+function describeIdCorrections(
+  validation: SubmissionValidationResult,
+  messages: BatchMessages,
+): string[] {
+  return validation.corrections.map((correction) =>
+    messages.PARAGRAPH_ID_AUTO_CORRECTED(correction.from, correction.to, correction.distance),
   );
+}
 
-  for (const correction of correctionCandidates) {
-    const paragraph = paragraphs[correction.index];
-    if (!paragraph) {
+/** 条目写法有误（不是对象、缺 paragraph_id、缺译文）时整批拒绝，报出第一条 */
+function buildItemShapeFailure(
+  failed: readonly SubmissionFailure[],
+  items: readonly unknown[],
+  messages: BatchMessages,
+): string | null {
+  for (const failure of failed) {
+    const { index } = failure;
+    let error: string;
+    let invalidItem: InvalidBatchItem;
+    if (failure.code === 'EMPTY_PARAGRAPH_ITEM') {
+      error = messages.EMPTY_PARAGRAPH_ITEM(index);
+      invalidItem = { index, reason: 'EMPTY_PARAGRAPH_ITEM' };
+    } else if (failure.code === 'MISSING_TRANSLATION') {
+      error = messages.MISSING_TRANSLATION(index);
+      invalidItem = { index, reason: 'MISSING_TRANSLATION', paragraph_id: failure.id ?? '' };
+    } else if (failure.code === 'MISSING_PARAGRAPH_ID') {
+      const [reason, detail] =
+        failure.reason === 'legacy_index'
+          ? (['LEGACY_INDEX_REJECTED', messages.LEGACY_INDEX_REJECTED] as const)
+          : failure.reason === 'blank'
+            ? (['INVALID_PARAGRAPH_ID', messages.INVALID_PARAGRAPH_ID] as const)
+            : (['MISSING_PARAGRAPH_ID', messages.MISSING_PARAGRAPH_ID] as const);
+      const writtenId = (items[index] as { paragraph_id?: unknown }).paragraph_id;
+      error = messages.INVALID_PARAGRAPH(index, detail);
+      invalidItem = {
+        index,
+        reason,
+        ...(typeof writtenId === 'string' ? { paragraph_id: writtenId } : {}),
+      };
+    } else {
       continue;
     }
+    return buildErrorResponse(error, {
+      errorCode: invalidItem.reason,
+      invalidItems: [invalidItem],
+      note: messages.ID_NOTE,
+    });
+  }
+  return null;
+}
 
-    const prefix =
-      typeof paragraph.original_text_prefix === 'string'
-        ? paragraph.original_text_prefix.trim()
-        : '';
-    if (!prefix) {
-      correctionWarnings.push(
-        messages.CORRECTION_PREFIX_MISSING(
-          correction.originalId,
-          correction.candidateId,
-          correction.distance,
+/** 失败项里属于给定代码的段落 ID（去重，按出现先后） */
+function failedIds(
+  failed: readonly SubmissionFailure[],
+  codes: ReadonlyArray<SubmissionFailure['code']>,
+): string[] {
+  const ids = failed
+    .filter((failure) => codes.includes(failure.code))
+    .map((failure) => failure.id ?? '');
+  return [...new Set(ids)];
+}
+
+/** 无法唯一匹配的段落 ID 及其候选，写成提示 note（最多列 3 条） */
+function buildAmbiguousNote(
+  failed: readonly SubmissionFailure[],
+  messages: BatchMessages,
+): string | undefined {
+  const notes = failed.flatMap((failure) =>
+    failure.code === 'AMBIGUOUS_PARAGRAPH_ID'
+      ? [
+          messages.PARAGRAPH_ID_AMBIGUOUS_CANDIDATES(
+            failure.id ?? '',
+            failure.distance,
+            failure.candidateIds,
+          ),
+        ]
+      : [],
+  );
+  if (notes.length === 0) return undefined;
+  return `${notes.slice(0, 3).join(messages.NOTE_SEPARATOR)}${notes.length > 3 ? messages.NOTE_SUFFIX : ''}`;
+}
+
+/**
+ * 这个工具对批次自身的问题整批拒绝（外部 Agent 的 submit_translations 则逐条报失败）：
+ * 写法有误 → 批内重复 → 超出当前分块 → 书或章节取不到 → 空段落 → 找不到段落。
+ * 没有这类问题时返回 null，其余失败（前缀、引号）逐条报。
+ */
+function buildBatchLevelFailure(
+  validation: SubmissionValidationResult,
+  params: {
+    items: readonly unknown[];
+    hasRange: boolean;
+    loadError: BatchLevelError | undefined;
+    correctionWarnings: string[];
+    warning: string | undefined;
+  },
+  messages: BatchMessages,
+): string | null {
+  const { failed } = validation;
+  const { correctionWarnings, warning } = params;
+  const warnings = correctionWarnings.length > 0 ? correctionWarnings : undefined;
+
+  const shapeFailure = buildItemShapeFailure(failed, params.items, messages);
+  if (shapeFailure) return shapeFailure;
+
+  const duplicates = failedIds(failed, ['DUPLICATE_PARAGRAPHS']);
+  if (duplicates.length > 0) {
+    return buildErrorResponse(messages.DUPLICATE_PARAGRAPHS(duplicates), {
+      errorCode: 'DUPLICATE_PARAGRAPHS',
+      invalidParagraphIds: duplicates,
+      warning,
+      warnings,
+    });
+  }
+
+  if (params.hasRange) {
+    const outOfRange = failedIds(failed, ['PARAGRAPH_OUT_OF_RANGE', 'AMBIGUOUS_PARAGRAPH_ID']);
+    if (outOfRange.length > 0) {
+      return buildErrorResponse(messages.OUT_OF_RANGE_PARAGRAPHS(outOfRange, outOfRange.length), {
+        errorCode: 'OUT_OF_RANGE_PARAGRAPHS',
+        invalidParagraphIds: outOfRange,
+        warning,
+        warnings,
+        note: buildAmbiguousNote(failed, messages),
+      });
+    }
+  }
+
+  if (params.loadError) {
+    return buildErrorResponse(params.loadError.error, {
+      errorCode: params.loadError.errorCode,
+      warning,
+      warnings,
+    });
+  }
+
+  const blank = failedIds(failed, ['EMPTY_PARAGRAPH']);
+  if (blank.length > 0) {
+    return buildErrorResponse(messages.EMPTY_PARAGRAPH_CANNOT_TRANSLATE(blank), {
+      errorCode: 'EMPTY_PARAGRAPH_CANNOT_TRANSLATE',
+      warning,
+      warnings,
+    });
+  }
+
+  const missing = failedIds(failed, ['PARAGRAPH_NOT_FOUND', 'AMBIGUOUS_PARAGRAPH_ID']);
+  if (missing.length > 0) {
+    return buildErrorResponse(messages.PARAGRAPH_NOT_FOUND(missing), {
+      errorCode: 'PARAGRAPH_NOT_FOUND',
+      warning,
+      warnings,
+      note: buildAmbiguousNote(failed, messages),
+    });
+  }
+
+  return null;
+}
+
+/** 逐条报的失败：原文前缀没通过、译文丢了原文的引号 */
+function describeItemFailure(
+  failure: SubmissionFailure,
+  messages: BatchMessages,
+): FailedParagraphItem {
+  const paragraphId = failure.id ?? '';
+  const item = (errorCode: BatchErrorCode, error: string): FailedParagraphItem => ({
+    paragraph_id: paragraphId,
+    error_code: errorCode,
+    error,
+  });
+  switch (failure.code) {
+    case 'MISSING_ORIGINAL_TEXT_PREFIX':
+      return item(failure.code, messages.MISSING_ORIGINAL_TEXT_PREFIX(paragraphId));
+    case 'ORIGINAL_TEXT_PREFIX_TOO_SHORT':
+      return item(
+        failure.code,
+        messages.ORIGINAL_TEXT_PREFIX_TOO_SHORT(paragraphId, failure.limit),
+      );
+    case 'ORIGINAL_TEXT_PREFIX_MISMATCH':
+      return item(
+        failure.code,
+        messages.ORIGINAL_TEXT_PREFIX_MISMATCH(paragraphId, failure.prefix),
+      );
+    case 'MISSING_QUOTE_SYMBOLS':
+      return item(
+        'PARAM_VALIDATION_FAILED',
+        messages.MISSING_QUOTE_SYMBOLS(
+          paragraphId,
+          failure.missing.map((quote) => {
+            if (quote.kind === 'ascii_pair') return messages.ASCII_QUOTE_PAIR;
+            const accepted = quote.accepted.join(' ');
+            return quote.kind === 'open'
+              ? messages.QUOTE_OPEN(quote.symbol, accepted)
+              : messages.QUOTE_CLOSE(quote.symbol, accepted);
+          }),
         ),
       );
-      continue;
-    }
-
-    const candidateText = candidateParagraphTextMap.get(correction.candidateId)?.trim();
-    if (!candidateText || !prefixMatchesOriginal(prefix, candidateText)) {
-      continue;
-    }
-
-    normalizedIds[correction.index] = correction.candidateId;
-    correctionWarnings.push(
-      messages.PARAGRAPH_ID_AUTO_CORRECTED(
-        correction.originalId,
-        correction.candidateId,
-        correction.distance,
-      ),
-    );
+    default:
+      // 批次自身的问题已在 buildBatchLevelFailure 整批拒绝，走不到这里
+      return item('PARAM_VALIDATION_FAILED', messages.PARAM_VALIDATION_FAILED);
   }
-
-  return {
-    normalizedIds,
-    correctionWarnings,
-    ambiguousMatches,
-  };
 }
+
+function describeItemWarning(warning: SubmissionWarning, messages: BatchMessages): string {
+  switch (warning.code) {
+    case 'ORIGINAL_TEXT_PREFIX_TOO_LONG':
+      return messages.ORIGINAL_TEXT_PREFIX_TOO_LONG(warning.id, warning.limit);
+    case 'SOURCE_KEPT':
+      return agentText('aiValidation.sourceKept', { id: warning.id });
+    case 'TRANSLATION_LENGTH_SHORT':
+      return messages.TRANSLATION_LENGTH_SHORT(warning.id, warning.percentage);
+    case 'TRANSLATION_LENGTH_LONG':
+      return messages.TRANSLATION_LENGTH_LONG(warning.id, warning.percentage);
+  }
+}
+
+interface AcceptedParagraph {
+  paragraph_id: string;
+  translated_text: string;
+}
+
+type BatchEvaluation =
+  | { kind: 'failure'; response: string }
+  | {
+      kind: 'ok';
+      /** 通过校验的段落（与已有译文重复的也算已处理，用来推进进度） */
+      acceptedParagraphs: AcceptedParagraph[];
+      failedParagraphs: FailedParagraphItem[];
+      warnings: string[];
+    };
 
 /**
- * 统计文本中指定符号出现次数
- */
-function countSymbol(text: string, symbol: string): number {
-  let count = 0;
-  let pos = 0;
-  while ((pos = text.indexOf(symbol, pos)) !== -1) {
-    count++;
-    pos += symbol.length;
-  }
-  return count;
-}
-
-/**
- * 统计文本中多个符号出现次数之和
- */
-function countSymbols(text: string, symbols: string[]): number {
-  let count = 0;
-  for (const symbol of symbols) {
-    count += countSymbol(text, symbol);
-  }
-  return count;
-}
-
-/** 英文路径按剩余配额取用引号，避免不同原文规则重复使用同一符号。 */
-function consumeQuoteSymbols(
-  remaining: Map<string, number>,
-  symbols: string[],
-  required: number,
-): number {
-  let count = 0;
-  for (const symbol of symbols) {
-    if (symbol === '"') continue;
-    const available = remaining.get(symbol) ?? 0;
-    const used = Math.min(available, required - count);
-    remaining.set(symbol, available - used);
-    count += used;
-    if (count === required) break;
-  }
-  return count;
-}
-
-/** 原文不平衡时只要求可确认的符号，避免抓取噪声阻止提交。 */
-function getRequiredQuoteCounts(
-  originalText: string,
-  rule: (typeof QUOTE_PAIR_RULES)[number],
-): { open: number; close: number } {
-  const open = countSymbol(originalText, rule.originalOpen);
-  const close = countSymbol(originalText, rule.originalClose);
-  if (open > 0 && close > 0) {
-    const pairs = Math.min(open, close);
-    return { open: pairs, close: pairs };
-  }
-  return { open: open > 0 ? 1 : 0, close: close > 0 ? 1 : 0 };
-}
-
-/**
- * 检查译文是否遗漏原文中的引号。
+ * 校验一批译文：取出要对照的段落，交给基底校验，再把结果写成这个工具的失败项与警告。
  *
- * 按引号对规则逐一检测：
- * - 原文引号平衡时：按成对数量严格校验
- * - 原文引号不平衡时：降级为最小可用校验，避免因原文脏数据导致无法提交
+ * 工具层只负责校验，不修改段落数据：实际的写入由调用方的 onParagraphsExtracted 回调统一完成
+ * （无论任务类型都新建译文版本以保留历史），避免双重写入，也不会在部分段落没通过时留下半截数据。
  */
-function detectMissingQuoteSymbols(
-  originalText: string,
-  translatedText: string,
-  targetLanguage: AppLocale,
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
-): string[] {
-  const hasOriginalQuotes = QUOTE_PAIR_RULES.some(
-    (rule) => originalText.includes(rule.originalOpen) || originalText.includes(rule.originalClose),
-  );
-  if (!hasOriginalQuotes) return [];
-
-  const missingTypes: string[] = [];
-  const asciiQuotes = targetLanguage === 'en-US' ? countSymbol(translatedText, '"') : 0;
-  if (asciiQuotes % 2) missingTypes.push(messages.ASCII_QUOTE_PAIR);
-  let remainingAsciiPairs = Math.floor(asciiQuotes / 2);
-  const remainingSymbols = new Map(
-    QUOTE_PAIR_RULES.flatMap((rule) => [...rule.acceptedOpens, ...rule.acceptedCloses]).map(
-      (symbol) => [symbol, countSymbol(translatedText, symbol)] as const,
-    ),
-  );
-
-  // 先满足候选类型较少的规则，避免宽规则占用仅窄规则可用的引号。
-  const quoteRules =
-    targetLanguage === 'en-US'
-      ? [...QUOTE_PAIR_RULES].sort((a, b) => a.acceptedOpens.length - b.acceptedOpens.length)
-      : QUOTE_PAIR_RULES;
-  for (const rule of quoteRules) {
-    const { open: requiredOpenCount, close: requiredCloseCount } = getRequiredQuoteCounts(
-      originalText,
-      rule,
-    );
-
-    const translatedOpenCount =
-      targetLanguage === 'en-US'
-        ? consumeQuoteSymbols(remainingSymbols, rule.acceptedOpens, requiredOpenCount)
-        : countSymbols(translatedText, rule.acceptedOpens);
-    const translatedCloseCount =
-      targetLanguage === 'en-US'
-        ? consumeQuoteSymbols(remainingSymbols, rule.acceptedCloses, requiredCloseCount)
-        : countSymbols(translatedText, rule.acceptedCloses);
-    // 每对 ASCII 引号只能补足一类原文引号，不能在后续规则中重复计数。
-    const usedAsciiPairs = Math.min(
-      remainingAsciiPairs,
-      Math.max(
-        requiredOpenCount - translatedOpenCount,
-        requiredCloseCount - translatedCloseCount,
-        0,
-      ),
-    );
-    remainingAsciiPairs -= usedAsciiPairs;
-
-    if (translatedOpenCount + usedAsciiPairs < requiredOpenCount) {
-      missingTypes.push(messages.QUOTE_OPEN(rule.originalOpen, rule.acceptedOpens.join(' ')));
-    }
-
-    if (translatedCloseCount + usedAsciiPairs < requiredCloseCount) {
-      missingTypes.push(messages.QUOTE_CLOSE(rule.originalClose, rule.acceptedCloses.join(' ')));
-    }
-  }
-
-  return missingTypes;
-}
-
-interface BatchItem {
-  paragraphId: string;
-  originalTextPrefix: string;
-  translatedText: string;
-}
-
-interface CollectTargetParagraphsResult {
-  paragraphs: Paragraph[];
-  error?: { error: string; errorCode: string };
-}
-
-/**
- * 从指定章节收集目标段落（优化路径）
- */
-async function collectTargetParagraphsFromChapter(
-  book: Novel,
-  chapterId: string,
-  items: BatchItem[],
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
-): Promise<CollectTargetParagraphsResult> {
-  const found = ChapterService.findChapterById(book, chapterId);
-  if (!found) {
-    return {
-      paragraphs: [],
-      error: { error: messages.CHAPTER_NOT_FOUND(chapterId), errorCode: 'CHAPTER_NOT_FOUND' },
-    };
-  }
-  const chapter = found.chapter;
-  if (chapter.content === undefined) {
-    const content = await ChapterContentService.loadChapterContent(chapterId);
-    chapter.content = content || [];
-    chapter.contentLoaded = true;
-  }
-  const paragraphs: Paragraph[] = [];
-  if (chapter.content) {
-    const itemIdSet = new Set(items.map((item) => item.paragraphId));
-    for (const p of chapter.content) {
-      if (itemIdSet.has(p.id)) paragraphs.push(p);
-    }
-  }
-  return { paragraphs };
-}
-
-/**
- * 在未提供 chapterId 的情况下遍历全书，惰性加载章节直到收集齐目标段落
- */
-async function collectTargetParagraphsLazy(
-  book: Novel,
-  items: BatchItem[],
-  bookId: string,
-  taskType: 'translation' | 'polish' | 'proofreading',
-): Promise<Paragraph[]> {
-  const volumes = book.volumes ?? [];
-  const totalChapterCount = volumes.reduce(
-    (count, volume) => count + (volume.chapters?.length || 0),
-    0,
-  );
-  console.warn(
-    '[translation-tools] ⚠️ 未提供 chapterId，触发惰性章节扫描。建议确保任务对象包含 chapterId 以提升性能',
-    { bookId, taskType, batchSize: items.length, totalChapterCount },
-  );
-
-  const itemIdSet = new Set(items.map((item) => item.paragraphId));
-  const foundIds = new Set<string>();
-  const paragraphs: Paragraph[] = [];
-
-  for (const volume of volumes) {
-    if (foundIds.size === itemIdSet.size) break;
-    for (const chapter of volume.chapters || []) {
-      if (!chapter || foundIds.size === itemIdSet.size) continue;
-      if (chapter.content === undefined) {
-        const content = await ChapterContentService.loadChapterContent(chapter.id);
-        chapter.content = content || [];
-        chapter.contentLoaded = true;
-      }
-      if (!chapter.content) continue;
-      for (const p of chapter.content) {
-        if (itemIdSet.has(p.id)) {
-          paragraphs.push(p);
-          foundIds.add(p.id);
-        }
-      }
-    }
-  }
-  return paragraphs;
-}
-
-/**
- * 校验某个段落的翻译文本与现有版本之间是否存在重复
- * 返回 `{ status: 'selected' }` 表示与当前选中版本重复需要失败，
- * `{ status: 'history' }` 表示与历史版本重复（视为已处理不创建新版本）
- */
-function checkTranslationDuplicate(
-  paragraph: Paragraph,
-  translatedText: string,
-  targetLanguage: AppLocale,
-): { status: 'none' } | { status: 'selected' } | { status: 'history' } {
-  if (!paragraph.translations || paragraph.translations.length === 0) {
-    return { status: 'none' };
-  }
-  const selected = getLanguageTranslation(paragraph, targetLanguage);
-  if (selected && selected.translation === translatedText) {
-    return { status: 'selected' };
-  }
-  // 倒序遍历：重复更可能出现在最近的翻译中，倒序可以更快命中
-  for (let i = paragraph.translations.length - 1; i >= 0; i--) {
-    const candidate = paragraph.translations[i];
-    if (
-      candidate &&
-      (candidate.language ?? 'zh-CN') === targetLanguage &&
-      candidate.translation === translatedText
-    ) {
-      return { status: 'history' };
-    }
-  }
-  return { status: 'none' };
-}
-
-type ItemValidationOutcome =
-  | { kind: 'failed'; errorCode: BatchErrorCode; error: string; warnings: string[] }
-  | { kind: 'accepted'; warnings: string[]; duplicate: boolean };
-
-/**
- * 校验原文前缀（长度 + includes 匹配），返回失败项或 undefined 及警告
- */
-function validateOriginalTextPrefix(
-  item: BatchItem,
-  trimmedPrefix: string,
-  trimmedOriginalText: string,
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
-): { failure?: { errorCode: BatchErrorCode; error: string }; warnings: string[] } {
-  const warnings: string[] = [];
-  if (!trimmedPrefix) {
-    return {
-      failure: {
-        errorCode: 'MISSING_ORIGINAL_TEXT_PREFIX',
-        error: messages.MISSING_ORIGINAL_TEXT_PREFIX(item.paragraphId),
+async function evaluateBatch(
+  params: {
+    bookId: string;
+    chapterId: string | undefined;
+    taskType: string;
+    items: readonly unknown[];
+    allowedIds: ReadonlySet<string> | undefined;
+    enableOriginalTextValidation: boolean;
+    targetLanguage: AppLocale;
+    warning: string | undefined;
+  },
+  messages: BatchMessages,
+): Promise<BatchEvaluation> {
+  const { items, allowedIds, targetLanguage, warning } = params;
+  // 任务带 chapterId 时对照该章的全部段落，否则遍历全书找当前分块（没有分块信息时找条目里写的 ID）
+  const loaded = await loadSubmissionParagraphs({
+    bookId: params.bookId,
+    chapterId: params.chapterId,
+    wantedIds: allowedIds ?? writtenParagraphIds(items),
+  });
+  if (loaded.scannedChapterCount !== undefined) {
+    console.warn(
+      '[translation-tools] ⚠️ 未提供 chapterId，触发惰性章节扫描。建议确保任务对象包含 chapterId 以提升性能',
+      {
+        bookId: params.bookId,
+        taskType: params.taskType,
+        batchSize: items.length,
+        totalChapterCount: loaded.scannedChapterCount,
       },
-      warnings,
-    };
-  }
-
-  // 纯符号/装饰性段落（如 ◇◇◇、全角括号+空格、破折号线、星号等）跳过前缀长度校验，
-  // 仅保留 includes 匹配校验。这类段落的前缀长度难以满足常规限制。
-  const symbolOnly = isSymbolOnly(trimmedOriginalText);
-  if (!symbolOnly) {
-    const prefixCheck = validatePrefixLength(trimmedPrefix, trimmedOriginalText);
-    if (!prefixCheck.valid) {
-      if (prefixCheck.errorCode === 'ORIGINAL_TEXT_PREFIX_TOO_SHORT') {
-        return {
-          failure: {
-            errorCode: 'ORIGINAL_TEXT_PREFIX_TOO_SHORT',
-            error: messages.ORIGINAL_TEXT_PREFIX_TOO_SHORT(item.paragraphId, prefixCheck.limit),
-          },
-          warnings,
-        };
-      }
-      if (prefixCheck.errorCode === 'ORIGINAL_TEXT_PREFIX_TOO_LONG') {
-        // TOO_LONG 改为仅警告，不阻止提交。
-        warnings.push(messages.ORIGINAL_TEXT_PREFIX_TOO_LONG(item.paragraphId, prefixCheck.limit));
-      }
-    }
-  }
-
-  if (!prefixMatchesOriginal(trimmedPrefix, trimmedOriginalText)) {
-    return {
-      failure: {
-        errorCode: 'ORIGINAL_TEXT_PREFIX_MISMATCH',
-        error: messages.ORIGINAL_TEXT_PREFIX_MISMATCH(item.paragraphId, trimmedPrefix),
-      },
-      warnings,
-    };
-  }
-  return { warnings };
-}
-
-/**
- * 对单个段落执行完整校验，返回是否通过 / 失败原因 / 产生的警告
- */
-function validateSingleItem(
-  item: BatchItem,
-  paragraph: Paragraph,
-  enableOriginalTextValidation: boolean | undefined,
-  targetLanguage: AppLocale,
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
-): ItemValidationOutcome {
-  const warnings: string[] = [];
-  const trimmedPrefix = item.originalTextPrefix.trim();
-  const trimmedOriginalText = paragraph.text.trim();
-
-  if (enableOriginalTextValidation === true) {
-    const prefixResult = validateOriginalTextPrefix(
-      item,
-      trimmedPrefix,
-      trimmedOriginalText,
-      messages,
     );
-    warnings.push(...prefixResult.warnings);
-    if (prefixResult.failure) {
-      return { kind: 'failed', ...prefixResult.failure, warnings };
-    }
   }
 
-  // 原样保留时不把原文自带的标点误判为翻译丢失，例如英文英寸符号。
-  const trimmedTranslatedText = item.translatedText.trim();
-  const sourceKept = trimmedTranslatedText === trimmedOriginalText;
-  if (!isSymbolOnly(trimmedOriginalText) && sourceKept) {
-    warnings.push(agentText('aiValidation.sourceKept', { id: item.paragraphId }));
-  }
-
-  const dupe = checkTranslationDuplicate(paragraph, item.translatedText, targetLanguage);
-  const duplicate = dupe.status === 'selected' || dupe.status === 'history';
-  if (sourceKept || duplicate) {
-    return { kind: 'accepted', warnings, duplicate };
-  }
-
-  // 检查翻译长度异常（仅警告，不阻止提交）
-  if (paragraph.text.length > 0) {
-    const lengthRatio = item.translatedText.length / paragraph.text.length;
-    const minRatio = targetLanguage === 'en-US' ? 0.15 : 0.3;
-    const maxRatio = targetLanguage === 'en-US' ? 6 : 3;
-    if (lengthRatio < minRatio) {
-      warnings.push(
-        messages.TRANSLATION_LENGTH_SHORT(item.paragraphId, Math.round(lengthRatio * 100)),
-      );
-    } else if (lengthRatio > maxRatio) {
-      warnings.push(
-        messages.TRANSLATION_LENGTH_LONG(item.paragraphId, Math.round(lengthRatio * 100)),
-      );
-    }
-  }
-
-  const missingQuoteSymbols = detectMissingQuoteSymbols(
-    paragraph.text,
-    item.translatedText,
+  // 站内翻译打开基底的全部规则：分块范围、前缀佐证才纠正 ID、还原「」、丢引号拒收、
+  // 长度与原样保留的提醒、与已有译文重复的不再新建版本
+  const validation = validateTranslationSubmission(loaded.paragraphs, items, {
     targetLanguage,
+    allowedIds,
+    prefixValidation: params.enableOriginalTextValidation,
+    rejectEmptyParagraphs: true,
+    restoreSourceQuotes: true,
+    rejectMissingQuotes: true,
+    lengthWarnings: true,
+    sourceKeptWarnings: true,
+    detectDuplicates: true,
+  });
+  const correctionWarnings = describeIdCorrections(validation, messages);
+
+  const batchFailure = buildBatchLevelFailure(
+    validation,
+    {
+      items,
+      hasRange: allowedIds !== undefined,
+      loadError: describeLoadIssue(loaded.issue, params, messages),
+      correctionWarnings,
+      warning,
+    },
     messages,
   );
-  if (missingQuoteSymbols.length > 0) {
-    return {
-      kind: 'failed',
-      errorCode: 'PARAM_VALIDATION_FAILED',
-      error: messages.MISSING_QUOTE_SYMBOLS(item.paragraphId, missingQuoteSymbols),
-      warnings,
-    };
-  }
+  if (batchFailure) return { kind: 'failure', response: batchFailure };
 
-  return { kind: 'accepted', warnings, duplicate: false };
-}
-
-interface ProcessTranslationBatchResult {
-  success: boolean;
-  errorCode?: string;
-  error?: string;
-  errors?: string[];
-  warnings?: string[];
-  processedCount: number;
-  /** 实际通过验证的段落列表（包含历史重复段落，它们也被视为已处理以推进进度） */
-  acceptedItems?: Array<{ paragraphId: string; translatedText: string }>;
-  failedItems?: FailedParagraphItem[];
-}
-
-/** 解析并校验书籍对象，返回错误结果或有效书籍 */
-function resolveBook(
-  bookId: string,
-  preloadedBook: Novel | undefined,
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
-): { book: Novel } | { error: ProcessTranslationBatchResult } {
-  const resolved = preloadedBook;
-  if (!resolved) {
-    return {
-      error: {
-        success: false,
-        error: messages.BOOK_NOT_FOUND(bookId),
-        errorCode: 'BOOK_NOT_FOUND',
-        processedCount: 0,
-      },
-    };
-  }
-  if (!resolved.volumes) {
-    return {
-      error: {
-        success: false,
-        error: messages.BOOK_NO_VOLUMES,
-        errorCode: 'BOOK_NO_VOLUMES',
-        processedCount: 0,
-      },
-    };
-  }
-  return { book: resolved };
-}
-
-/** 根据是否提供 chapterId 选择收集目标段落的路径 */
-async function collectTargetParagraphs(
-  book: Novel,
-  items: BatchItem[],
-  bookId: string,
-  taskType: 'translation' | 'polish' | 'proofreading',
-  chapterId: string | undefined,
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
-): Promise<{ paragraphs: Paragraph[] } | { error: ProcessTranslationBatchResult }> {
-  if (chapterId) {
-    const chapterResult = await collectTargetParagraphsFromChapter(
-      book,
-      chapterId,
-      items,
-      messages,
-    );
-    if (chapterResult.error) {
-      return {
-        error: {
-          success: false,
-          error: chapterResult.error.error,
-          errorCode: chapterResult.error.errorCode,
-          processedCount: 0,
-        },
-      };
-    }
-    return { paragraphs: chapterResult.paragraphs };
-  }
-  const paragraphs = await collectTargetParagraphsLazy(book, items, bookId, taskType);
-  return { paragraphs };
-}
-
-/** 构造缺失段落相关的错误响应（区分「空段落」与「完全找不到」） */
-function buildMissingParagraphsError(
-  items: BatchItem[],
-  targetParagraphs: Paragraph[],
-  targetParagraphsMap: Map<string, Paragraph>,
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
-): ProcessTranslationBatchResult | null {
-  const missingParagraphIds = items
-    .filter((item) => !targetParagraphsMap.has(item.paragraphId))
-    .map((item) => item.paragraphId);
-  if (missingParagraphIds.length === 0) {
-    return null;
-  }
-  const missingIdSet = new Set(missingParagraphIds);
-  const blankParagraphIds = targetParagraphs
-    .filter((p) => missingIdSet.has(p.id) && isEmptyParagraph(p.text))
-    .map((p) => p.id);
-  if (blankParagraphIds.length > 0) {
-    return {
-      success: false,
-      error: messages.EMPTY_PARAGRAPH_CANNOT_TRANSLATE(blankParagraphIds),
-      errorCode: 'EMPTY_PARAGRAPH_CANNOT_TRANSLATE',
-      processedCount: 0,
-    };
-  }
-  return {
-    success: false,
-    error: messages.PARAGRAPH_NOT_FOUND(missingParagraphIds),
-    errorCode: 'PARAGRAPH_NOT_FOUND',
-    processedCount: 0,
-  };
-}
-
-interface ValidationSummary {
-  warnings: string[];
-  acceptedItems: Array<{ paragraphId: string; translatedText: string }>;
-  failedItems: FailedParagraphItem[];
-}
-
-/** 遍历所有批次项执行逐条校验，聚合接受/失败/警告结果 */
-function validateAllItems(
-  items: BatchItem[],
-  targetParagraphsMap: Map<string, Paragraph>,
-  enableOriginalTextValidation: boolean | undefined,
-  targetLanguage: AppLocale,
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
-): ValidationSummary {
-  const warnings: string[] = [];
-  let duplicateCount = 0;
-  const acceptedItems: Array<{ paragraphId: string; translatedText: string }> = [];
-  const failedItems: FailedParagraphItem[] = [];
-
-  for (const rawItem of items) {
-    const paragraph = targetParagraphsMap.get(rawItem.paragraphId);
-    if (!paragraph) continue;
-    // 简繁译文尊重原文引号：写入前把被改写成“”‘’的「」『』还原
-    const item =
-      targetLanguage === 'en-US'
-        ? rawItem
-        : {
-            ...rawItem,
-            translatedText: restoreSourceQuotes(paragraph.text, rawItem.translatedText),
-          };
-    const outcome = validateSingleItem(
-      item,
-      paragraph,
-      enableOriginalTextValidation,
-      targetLanguage,
-      messages,
-    );
-    warnings.push(...outcome.warnings);
-    if (outcome.kind === 'failed') {
-      failedItems.push({
-        paragraph_id: item.paragraphId,
-        error_code: outcome.errorCode,
-        error: outcome.error,
-      });
-      continue;
-    }
-    if (outcome.duplicate) duplicateCount++;
-    // 历史重复段落仍视为已处理以推进进度，但不会创建新翻译版本
-    acceptedItems.push({ paragraphId: item.paragraphId, translatedText: item.translatedText });
-  }
-
+  const failedParagraphs = validation.failed.map((failure) =>
+    describeItemFailure(failure, messages),
+  );
+  const warnings = validation.warnings.map((item) => describeItemWarning(item, messages));
+  const duplicateCount = validation.accepted.filter((item) => item.duplicate).length;
   if (duplicateCount > 0) {
     warnings.push(messages.TRANSLATION_DUPLICATE(duplicateCount));
   }
-
-  return { warnings, acceptedItems, failedItems };
-}
-
-/** 根据校验结果装配最终返回值（成功 / 部分成功 / 全部失败） */
-function buildBatchValidationResult(
-  summary: ValidationSummary,
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
-): ProcessTranslationBatchResult {
-  const { warnings, acceptedItems, failedItems } = summary;
-  const warningsField = warnings.length > 0 ? { warnings } : {};
-
-  if (failedItems.length > 0 && acceptedItems.length === 0) {
-    return {
-      success: false,
-      error: messages.ALL_PARAGRAPHS_FAILED,
-      errorCode: 'ALL_PARAGRAPHS_FAILED',
-      errors: failedItems.map((it) => it.error),
-      failedItems,
-      ...warningsField,
-      processedCount: 0,
-    };
+  // 通过校验的段落再做机械校验（符号、凭空多出的破折号或引号、残留假名、译名没用上），
+  // 与外部 Agent 的 submit_translations 共用同一个入口；只提醒，不拦截。
+  // 站内会把「」还原、丢了引号的段落直接拒收，所以不再比较引号写法
+  if (loaded.book) {
+    warnings.push(
+      ...(await reviewChapterSubmission({
+        book: loaded.book,
+        chapter: undefined,
+        chapterParagraphs: [],
+        batch: validation.accepted.map((item) => ({
+          id: item.paragraph.id,
+          original: item.paragraph.text,
+          translation: item.text,
+        })),
+        language: targetLanguage,
+        quotesEnforced: true,
+      })),
+    );
   }
+  warnings.push(...correctionWarnings);
 
-  if (failedItems.length > 0) {
+  if (validation.accepted.length === 0) {
     return {
-      success: true,
-      processedCount: acceptedItems.length,
-      acceptedItems,
-      failedItems,
-      ...warningsField,
+      kind: 'failure',
+      response: buildErrorResponse(messages.ALL_PARAGRAPHS_FAILED, {
+        errorCode: 'ALL_PARAGRAPHS_FAILED',
+        errors: failedParagraphs.map((item) => item.error),
+        warnings: warnings.length > 0 ? warnings : undefined,
+        failedParagraphs,
+        warning,
+      }),
     };
   }
 
   return {
-    success: true,
-    processedCount: acceptedItems.length,
-    acceptedItems,
-    ...warningsField,
+    kind: 'ok',
+    acceptedParagraphs: validation.accepted.map((item) => ({
+      paragraph_id: item.paragraph.id,
+      translated_text: item.text,
+    })),
+    failedParagraphs,
+    warnings,
   };
-}
-
-/**
- * 处理批次（保存翻译）
- *
- * @param chapterId - 可选的章节 ID。提供时仅加载和搜索该章节（性能优化），
- *                    未提供时回退到遍历所有章节的行为。
- * @param preloadedBook - 可选的预加载书籍对象。提供时跳过 BookService.getBookById 查询。
- */
-async function processTranslationBatch(
-  bookId: string,
-  items: BatchItem[],
-  aiModelId: string,
-  taskType: 'translation' | 'polish' | 'proofreading',
-  chapterId?: string,
-  preloadedBook?: Novel,
-  enableOriginalTextValidation?: boolean,
-  targetLanguage: AppLocale = 'zh-CN',
-): Promise<ProcessTranslationBatchResult> {
-  const messages = createBatchMessages();
-  // aiModelId 保留在签名中以维持调用方兼容；实际翻译写入由 onParagraphsExtracted 回调完成
-  void aiModelId;
-  try {
-    const bookResolved = resolveBook(
-      bookId,
-      preloadedBook ?? (await BookService.getBookById(bookId)) ?? undefined,
-      messages,
-    );
-    if ('error' in bookResolved) return bookResolved.error;
-    const book = bookResolved.book;
-
-    // 收集目标段落：优先使用 chapterId 限定范围（避免加载所有章节）
-    const collectResult = await collectTargetParagraphs(
-      book,
-      items,
-      bookId,
-      taskType,
-      chapterId,
-      messages,
-    );
-    if ('error' in collectResult) return collectResult.error;
-    const targetParagraphs = collectResult.paragraphs;
-
-    // 过滤掉空白段落
-    const validTargetParagraphs = targetParagraphs.filter((p) => !isEmptyParagraph(p.text));
-    const targetParagraphsMap = new Map(validTargetParagraphs.map((p) => [p.id, p]));
-
-    const missingError = buildMissingParagraphsError(
-      items,
-      targetParagraphs,
-      targetParagraphsMap,
-      messages,
-    );
-    if (missingError) return missingError;
-
-    // 处理每个段落
-    // 无论任务类型如何，都创建新的翻译版本以保留历史记录
-    // 这样可以防止 AI 产生糟糕结果时丢失用户之前的手动翻译
-    //
-    // 验证所有段落并收集接受的段落 ID（合并为单次遍历，确保验证逻辑与接受逻辑一致）
-    // 不修改任何数据，防止部分段落验证失败时已提交的段落被污染
-    // 收集所有验证错误和警告，一次性返回，方便 AI 批量修复
-    // 注意：实际的翻译写入由调用方的 onParagraphsExtracted 回调统一完成，
-    // 工具层只负责验证，不直接修改段落数据，避免双重写入
-    const summary = validateAllItems(
-      items,
-      targetParagraphsMap,
-      enableOriginalTextValidation,
-      targetLanguage,
-      messages,
-    );
-    return buildBatchValidationResult(summary, messages);
-  } catch (error) {
-    const errorMsg = agentErrorMessage(error, 'aiBatchFeedback.UNKNOWN_ERROR');
-    return {
-      success: false,
-      error: messages.BATCH_PROCESS_ERROR(errorMsg),
-      errorCode: localizedErrorCode(error, 'BATCH_PROCESS_ERROR'),
-      processedCount: 0,
-    };
-  }
 }
 
 // ============ Tool Definitions ============
@@ -1476,7 +734,7 @@ function validateAddBatchPreconditions(
     chapterId: string | undefined;
     taskId: string | undefined;
   },
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
+  messages: BatchMessages,
 ): { error: string; errorCode: string } | null {
   const { bookId, taskType, aiModelId, chapterId, taskId } = params;
   if (!bookId) return { error: messages.BOOK_ID_MISSING, errorCode: 'BOOK_ID_MISSING' };
@@ -1497,234 +755,6 @@ function validateAddBatchPreconditions(
     });
   }
   return null;
-}
-
-type PrepareBatchParamsResult =
-  | { kind: 'failure'; failure: string }
-  | {
-      kind: 'ok';
-      normalizedIds: string[];
-      correctionWarnings: string[];
-      warning: string | undefined;
-      preloadedBook: Novel | undefined;
-    };
-
-/** 构造 validateBatchArgs 失败时的响应字符串 */
-function buildParamValidationFailure(
-  paramValidation: ReturnType<typeof validateBatchArgs>,
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
-): string {
-  return buildErrorResponse(paramValidation.error || messages.PARAM_VALIDATION_FAILED, {
-    errorCode: paramValidation.errorCode || 'PARAM_VALIDATION_FAILED',
-    ...(paramValidation.invalidItems ? { invalidItems: paramValidation.invalidItems } : {}),
-    note: messages.ID_NOTE,
-  });
-}
-
-/** 当 chunkBoundaries 需要纠错时按需预加载书籍对象 */
-async function preloadBookIfNeeded(
-  bookId: string,
-  chunkBoundaries: ToolContext['chunkBoundaries'],
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
-): Promise<{ book: Novel | undefined } | { failure: string }> {
-  if (!chunkBoundaries?.allowedParagraphIds || chunkBoundaries.allowedParagraphIds.size === 0) {
-    return { book: undefined };
-  }
-  const preloaded = (await BookService.getBookById(bookId)) ?? undefined;
-  if (!preloaded) {
-    return {
-      failure: buildErrorResponse(messages.BOOK_NOT_FOUND(bookId), { errorCode: 'BOOK_NOT_FOUND' }),
-    };
-  }
-  return { book: preloaded };
-}
-
-/** 构造重复段落 ID 的错误响应 */
-function buildDuplicateIdsFailure(
-  duplicates: string[],
-  warning: string | undefined,
-  correctionWarnings: string[],
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
-): string {
-  return buildErrorResponse(messages.DUPLICATE_PARAGRAPHS(duplicates), {
-    errorCode: 'DUPLICATE_PARAGRAPHS',
-    invalidParagraphIds: duplicates,
-    warning,
-    ...(correctionWarnings.length > 0 ? { warnings: correctionWarnings } : {}),
-  });
-}
-
-/** 基于歧义匹配信息与无效 ID 生成提示 note 文本（空数组时返回 undefined） */
-function buildAmbiguousNote(
-  ambiguousMatches: ParagraphIdAmbiguousMatch[],
-  invalidIds: string[] | undefined,
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
-): string | undefined {
-  if (!invalidIds || invalidIds.length === 0) return undefined;
-  const notes = ambiguousMatches
-    .filter((item) => invalidIds.includes(item.originalId))
-    .map((item) =>
-      messages.PARAGRAPH_ID_AMBIGUOUS_CANDIDATES(item.originalId, item.distance, item.candidateIds),
-    );
-  if (notes.length === 0) return undefined;
-  return `${notes.slice(0, 3).join(messages.NOTE_SEPARATOR)}${notes.length > 3 ? messages.NOTE_SUFFIX : ''}`;
-}
-
-/** 构造范围校验失败的响应 */
-function buildRangeValidationFailure(
-  rangeValidation: ReturnType<typeof validateParagraphsInRange>,
-  ambiguousMatches: ParagraphIdAmbiguousMatch[],
-  warning: string | undefined,
-  correctionWarnings: string[],
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
-): string {
-  const note = buildAmbiguousNote(ambiguousMatches, rangeValidation.invalidIds, messages);
-  return buildErrorResponse(rangeValidation.error || messages.PARAM_VALIDATION_FAILED, {
-    errorCode: rangeValidation.errorCode || 'OUT_OF_RANGE_PARAGRAPHS',
-    ...(rangeValidation.invalidIds ? { invalidParagraphIds: rangeValidation.invalidIds } : {}),
-    warning,
-    ...(correctionWarnings.length > 0 ? { warnings: correctionWarnings } : {}),
-    ...(note ? { note } : {}),
-  });
-}
-
-/**
- * 执行参数级校验、段落 ID 规范化及范围校验，返回错误响应（若失败）或规范化后的结构
- */
-async function prepareBatchParams(
-  args: AddTranslationBatchArgs,
-  context: ToolContext,
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
-): Promise<PrepareBatchParamsResult> {
-  const { bookId, chunkBoundaries, submittedParagraphIds } = context;
-  if (!bookId) {
-    return {
-      kind: 'failure',
-      failure: buildErrorResponse(messages.BOOK_ID_MISSING, { errorCode: 'BOOK_ID_MISSING' }),
-    };
-  }
-
-  const { paragraphs } = args;
-  const paramValidation = validateBatchArgs(
-    { paragraphs },
-    chunkBoundaries?.paragraphIds,
-    submittedParagraphIds,
-    messages,
-  );
-  if (!paramValidation.valid || !paramValidation.resolvedIds) {
-    return { kind: 'failure', failure: buildParamValidationFailure(paramValidation, messages) };
-  }
-
-  const resolvedIds = paramValidation.resolvedIds;
-  const warning = paramValidation.warning;
-
-  // 预加载书籍对象（仅在纠错逻辑需要时提前加载）
-  const preloadResult = await preloadBookIfNeeded(bookId, chunkBoundaries, messages);
-  if ('failure' in preloadResult) {
-    return { kind: 'failure', failure: preloadResult.failure };
-  }
-  const preloadedBook = preloadResult.book;
-
-  const chapterId = context.aiProcessingStore!.activeTasks.find(
-    (t) => t.id === context.taskId,
-  )?.chapterId;
-  const normalizedIdsResult = await normalizeParagraphIds(
-    paragraphs,
-    resolvedIds,
-    chunkBoundaries?.allowedParagraphIds,
-    preloadedBook,
-    chapterId,
-    messages,
-  );
-  const { normalizedIds, correctionWarnings } = normalizedIdsResult;
-
-  const duplicateCheck = detectDuplicateParagraphIds(normalizedIds);
-  if (duplicateCheck.hasDuplicates) {
-    return {
-      kind: 'failure',
-      failure: buildDuplicateIdsFailure(
-        duplicateCheck.duplicates,
-        warning,
-        correctionWarnings,
-        messages,
-      ),
-    };
-  }
-
-  const rangeValidation = validateParagraphsInRange(
-    normalizedIds,
-    chunkBoundaries?.allowedParagraphIds,
-    messages,
-  );
-  if (!rangeValidation.valid) {
-    return {
-      kind: 'failure',
-      failure: buildRangeValidationFailure(
-        rangeValidation,
-        normalizedIdsResult.ambiguousMatches,
-        warning,
-        correctionWarnings,
-        messages,
-      ),
-    };
-  }
-
-  return { kind: 'ok', normalizedIds, correctionWarnings, warning, preloadedBook };
-}
-
-/**
- * 收集当前任务的未完成待办提醒（供 working 状态下批量提交后返回）
- */
-function collectIncompleteTodos(
-  taskId: string | undefined,
-): { incomplete_count: number; todos: Array<{ id: string; text: string }> } | undefined {
-  if (!taskId) return undefined;
-  const incompleteTodos = TodoListService.getTodosByTaskId(taskId).filter(
-    (t) => t.status !== 'done',
-  );
-  if (incompleteTodos.length === 0) return undefined;
-  return {
-    incomplete_count: incompleteTodos.length,
-    todos: incompleteTodos.map((t) => ({ id: t.id, text: t.text })),
-  };
-}
-
-/**
- * add_translation_batch 工具的主处理入口
- */
-interface AcceptedParagraph {
-  paragraph_id: string;
-  translated_text: string;
-}
-
-/** 将 AddTranslationBatchArgs.paragraphs 与归一化 ID 配对为内部 BatchItem 数组 */
-function buildProcessItems(
-  paragraphs: TranslationBatchItem[],
-  normalizedIds: string[],
-): BatchItem[] {
-  return paragraphs.map((p, i) => ({
-    paragraphId: normalizedIds[i]!,
-    originalTextPrefix: typeof p.original_text_prefix === 'string' ? p.original_text_prefix : '',
-    translatedText: p.translated_text,
-  }));
-}
-
-/** processTranslationBatch 失败时的响应字符串 */
-function buildProcessFailureResponse(
-  result: ProcessTranslationBatchResult,
-  combinedWarnings: string[],
-  warning: string | undefined,
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
-): string {
-  return buildErrorResponse(result.error || messages.PARAM_VALIDATION_FAILED, {
-    errorCode:
-      result.errorCode ??
-      (result.failedItems?.length ? 'ALL_PARAGRAPHS_FAILED' : 'BATCH_PROCESS_ERROR'),
-    errors: result.errors,
-    warnings: combinedWarnings.length > 0 ? combinedWarnings : undefined,
-    failedParagraphs: result.failedItems,
-    warning,
-  });
 }
 
 /** 将已接受段落 ID 合入 submittedParagraphIds 集合（防止下次批次重复提交） */
@@ -1780,10 +810,7 @@ interface BuildSuccessResponseParams {
 }
 
 /** 组装 add_translation_batch 工具成功时返回的 JSON 结构 */
-function buildSuccessResponse(
-  params: BuildSuccessResponseParams,
-  messages: BatchMessages = DEFAULT_BATCH_MESSAGES,
-): string {
+function buildSuccessResponse(params: BuildSuccessResponseParams, messages: BatchMessages): string {
   const {
     processedCount,
     acceptedParagraphs,
@@ -1793,7 +820,8 @@ function buildSuccessResponse(
     warning,
     taskId,
   } = params;
-  const todoReminder = collectIncompleteTodos(taskId);
+  // 未完成的待办提醒（供 working 状态下批量提交后返回）
+  const todoReminder = incompleteTodoReminder(taskId);
   const responseResult: Record<string, unknown> = {
     success: true,
     message:
@@ -1818,20 +846,20 @@ function buildSuccessResponse(
 }
 
 /**
- * add_translation_batch 工具的主处理入口
+ * add_translation_batch 工具的主处理入口。
+ *
+ * 这里只做这个工具自己的事：任务状态与批次大小、把结果写成响应；要对照的段落由基底的
+ * loadSubmissionParagraphs 取出，一条译文指向哪个段落、能不能收由基底的
+ * validateTranslationSubmission 决定。
  */
 async function handleAddTranslationBatch(
   args: Record<string, unknown>,
   context: ToolContext,
 ): Promise<string> {
   const targetLanguage = context.languages?.targetLanguage ?? 'zh-CN';
-  context = {
-    ...context,
-    languages: Object.freeze({ uiLocale: context.languages?.uiLocale ?? 'zh-CN', targetLanguage }),
-  };
   const messages = createBatchMessages();
-  const { bookId, onAction, taskId, aiProcessingStore, submittedParagraphIds } = context;
-  const { paragraphs } = args as unknown as AddTranslationBatchArgs;
+  const { bookId, onAction, taskId, aiProcessingStore, submittedParagraphIds, chunkBoundaries } =
+    context;
 
   // 验证任务状态 - 只能在 working 状态下调用
   const statusValidation = validateTaskStatus(aiProcessingStore, taskId, messages);
@@ -1845,13 +873,12 @@ async function handleAddTranslationBatch(
   const task = aiProcessingStore!.activeTasks.find((t) => t.id === taskId)!;
   const taskType = task.type;
   const chapterId = task.chapterId;
-  const aiModelId = context.aiModelId;
 
   const precondError = validateAddBatchPreconditions(
     {
       bookId,
       taskType,
-      aiModelId,
+      aiModelId: context.aiModelId,
       chapterId,
       taskId,
     },
@@ -1860,43 +887,52 @@ async function handleAddTranslationBatch(
   if (precondError)
     return buildErrorResponse(precondError.error, { errorCode: precondError.errorCode });
 
-  const prepared = await prepareBatchParams({ paragraphs }, context, messages);
-  if (prepared.kind === 'failure') return prepared.failure;
-  const { normalizedIds, correctionWarnings, warning, preloadedBook } = prepared;
-
-  const processItems = buildProcessItems(paragraphs, normalizedIds);
-
-  // 处理批次
-  const result = await processTranslationBatch(
-    bookId!,
-    processItems,
-    aiModelId!,
-    taskType as 'translation' | 'polish' | 'proofreading',
-    chapterId,
-    preloadedBook,
-    context.enableOriginalTextValidation,
-    context.languages?.targetLanguage ?? 'zh-CN',
+  const sizeCheck = validateBatchSize(
+    args.paragraphs,
+    chunkBoundaries?.paragraphIds,
+    submittedParagraphIds,
+    messages,
   );
-
-  const combinedWarnings = [...(result.warnings ?? []), ...correctionWarnings];
-
-  if (!result.success) {
-    return buildProcessFailureResponse(result, combinedWarnings, warning, messages);
+  if (!sizeCheck.valid) {
+    return buildErrorResponse(sizeCheck.error, {
+      errorCode: sizeCheck.errorCode,
+      note: messages.ID_NOTE,
+    });
   }
+  const { warning } = sizeCheck;
 
-  // 从规范化的 acceptedItems 构建 accepted_paragraphs（仅包含实际通过验证的段落）
-  const acceptedParagraphs: AcceptedParagraph[] = (result.acceptedItems ?? processItems).map(
-    (item) => ({
-      paragraph_id: item.paragraphId,
-      translated_text: item.translatedText,
-    }),
-  );
-  const failedParagraphs = result.failedItems ?? [];
+  let evaluation: BatchEvaluation;
+  try {
+    evaluation = await evaluateBatch(
+      {
+        bookId: bookId!,
+        chapterId,
+        taskType,
+        items: sizeCheck.items,
+        // 没有分块信息（或分块为空）时不限定范围
+        allowedIds: chunkBoundaries?.allowedParagraphIds?.size
+          ? chunkBoundaries.allowedParagraphIds
+          : undefined,
+        enableOriginalTextValidation: context.enableOriginalTextValidation === true,
+        targetLanguage,
+        warning,
+      },
+      messages,
+    );
+  } catch (error) {
+    const errorMsg = agentErrorMessage(error, 'aiBatchFeedback.UNKNOWN_ERROR');
+    return buildErrorResponse(messages.BATCH_PROCESS_ERROR(errorMsg), {
+      errorCode: localizedErrorCode(error, 'BATCH_PROCESS_ERROR'),
+      warning,
+    });
+  }
+  if (evaluation.kind === 'failure') return evaluation.response;
+  const { acceptedParagraphs, failedParagraphs } = evaluation;
 
   trackSubmittedParagraphIds(submittedParagraphIds, acceptedParagraphs);
   emitBatchActionReport(
     onAction,
-    result.processedCount,
+    acceptedParagraphs.length,
     acceptedParagraphs[0]?.paragraph_id || '',
     acceptedParagraphs,
     context.languages?.uiLocale ?? 'zh-CN',
@@ -1904,11 +940,11 @@ async function handleAddTranslationBatch(
 
   return buildSuccessResponse(
     {
-      processedCount: result.processedCount,
+      processedCount: acceptedParagraphs.length,
       acceptedParagraphs,
       failedParagraphs,
       taskType,
-      combinedWarnings,
+      combinedWarnings: evaluation.warnings,
       warning,
       taskId,
     },
@@ -1928,40 +964,15 @@ export function createTranslationTools(options?: CreateTranslationToolsOptions):
 
   return [
     {
-      definition: toolDefinition('add_translation_batch', {
-        type: 'object',
-        properties: {
+      definition: catalogTool('add_translation_batch', {
+        params: {
           paragraphs: {
-            type: 'array',
-            description: describeTool('add_translation_batch.parameters.properties.paragraphs'),
             items: {
-              type: 'object',
-              properties: {
-                paragraph_id: {
-                  type: 'string',
-                  description: describeTool(
-                    'add_translation_batch.parameters.properties.paragraphs.items.properties.paragraph_id',
-                  ),
-                },
-                original_text_prefix: {
-                  type: 'string',
-                  description: describeTool(
-                    'add_translation_batch.parameters.properties.paragraphs.items.properties.original_text_prefix' +
-                      (validate ? '.enabled' : '.disabled'),
-                  ),
-                },
-                translated_text: {
-                  type: 'string',
-                  description: describeTool(
-                    'add_translation_batch.parameters.properties.paragraphs.items.properties.translated_text',
-                  ),
-                },
-              },
               required: itemRequired,
+              params: { original_text_prefix: { variant: validate ? 'enabled' : 'disabled' } },
             },
           },
         },
-        required: ['paragraphs'],
       }),
       handler: async (args, context: ToolContext) => handleAddTranslationBatch(args, context),
     },
