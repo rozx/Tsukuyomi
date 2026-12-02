@@ -96,14 +96,14 @@
 
 网页版与 Windows、macOS、Linux 桌面版共用一套代码，桌面、平板和手机各有专门的界面；界面与帮助文档提供简体中文、繁體中文和 English。
 
-## 🆕 v0.20.1 更新亮点
+## 🆕 v0.21 更新亮点
 
 - **记忆召回改版**：相关度取语义与字面证据中较强的一项，记忆里单独写出的原文写法一出现就带出；不开本地嵌入时也能按原文正文召回记忆。
 - **外部 Agent 更省往返**：取块按响应体积收口，提交时可直接带回下一块，写入后对译文做机械校验；`list_books` 一次给出各书的本地翻译进度。
 - **同一套编辑规则**：界面上的手动编辑、内置翻译、AI 导入与外部 Agent 共用一套校验与写入，搜索替换按字面写入。
 - **安全加固**：桌面版边界、爬虫的私网拦截、本地 MCP 服务、Gist 同步与密钥脱敏全面加固。
 
-[阅读 v0.20.1 发布说明](public/releaseNotes/RELEASE_NOTES_v0.20.1.md) · [全部更新日志](https://github.com/rozx/Tsukuyomi/releases)
+[阅读 v0.21.0 发布说明](public/releaseNotes/RELEASE_NOTES_v0.21.0.md) · [全部更新日志](https://github.com/rozx/Tsukuyomi/releases)
 
 ## 🚀 快速开始
 
