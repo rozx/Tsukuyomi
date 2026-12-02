@@ -15,6 +15,7 @@ import { EmbeddingQueue } from 'src/services/embedding-queue';
 import { MemoryService } from 'src/services/memory-service';
 import { getMemoryEmbeddingStatus } from 'src/services/memory-service';
 import { formatRelativeTimeWithFallback } from 'src/utils/format';
+import { useLocalEmbeddingEnabled } from 'src/composables/useLocalEmbeddingEnabled';
 const { t, locale } = useI18n();
 
 interface Props {
@@ -60,7 +61,9 @@ const embeddingStatusLabel = computed(() => {
   }
 });
 
-const canManualEmbed = computed(() => embeddingStatus.value !== 'ready');
+// 嵌入未生效时入队也不会处理，按钮会一直转圈，不提供
+const embeddingEnabled = useLocalEmbeddingEnabled();
+const canManualEmbed = computed(() => embeddingEnabled.value && embeddingStatus.value !== 'ready');
 
 // 格式化日期时间
 function formatDateTime(timestamp: number): string {

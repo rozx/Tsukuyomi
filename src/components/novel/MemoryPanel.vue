@@ -35,6 +35,7 @@ import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { useFilePicker } from 'src/composables/dialogs/useFilePicker';
 import { isMemoryEmbeddingStale } from 'src/services/memory-service';
 import { useToolbarExpand } from 'src/composables/useToolbarExpand';
+import { useLocalEmbeddingEnabled } from 'src/composables/useLocalEmbeddingEnabled';
 const { t, locale } = useI18n();
 
 const props = defineProps<{
@@ -46,11 +47,12 @@ const isSaving = ref(false);
 const isDeleting = ref(false);
 const isLoading = ref(false);
 
-// 嵌入队列进度
+// 嵌入队列进度：嵌入未生效时队列只留着 pending 不处理，不显示进度
+const embeddingEnabled = useLocalEmbeddingEnabled();
 const queueProgress = ref<EmbeddingQueueProgress>(EmbeddingQueue.getProgress());
 const showProgressBanner = computed(() => {
   const p = queueProgress.value;
-  return p.running || p.paused || p.pending > 0;
+  return embeddingEnabled.value && (p.running || p.paused || p.pending > 0);
 });
 const progressPercent = computed(() => {
   const p = queueProgress.value;
@@ -134,7 +136,9 @@ function clearFilters() {
 
 // 模板内联三元/|| 收敛为 computed，降低模板圈复杂度
 const { toolbarExpandIcon, toolbarExpandTitle } = useToolbarExpand(isToolbarExpanded);
-const reEmbedDisabled = computed(() => !props.book || memories.value.length === 0);
+const reEmbedDisabled = computed(
+  () => !embeddingEnabled.value || !props.book || memories.value.length === 0,
+);
 const deletePreviewText = computed(() => {
   const m = deletingMemory.value;
   if (!m) return '';

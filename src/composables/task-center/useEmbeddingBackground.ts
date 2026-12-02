@@ -1,7 +1,6 @@
 import { computed, onScopeDispose, ref, toValue, watch, type MaybeRefOrGetter } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useBooksStore } from 'src/stores/books';
-import { useSettingsStore } from 'src/stores/settings';
 import {
   EmbeddingQueue,
   type EmbeddingQueueCurrentTask,
@@ -13,7 +12,7 @@ import {
   isChapterChunkStale,
 } from 'src/services/chapter-embedding-service';
 import { MemoryService, isMemoryEmbeddingStale } from 'src/services/memory-service';
-import { isLocalEmbeddingEffectivelyEnabled } from 'src/utils/local-embedding';
+import { useLocalEmbeddingEnabled } from 'src/composables/useLocalEmbeddingEnabled';
 
 /** 合并同一批事件的刷新间隔 */
 const STATS_REFRESH_DELAY_MS = 100;
@@ -71,11 +70,8 @@ export function createEmbeddingBackground(options: { visible: MaybeRefOrGetter<b
   const route = useRoute();
   const router = useRouter();
   const books = useBooksStore();
-  const settings = useSettingsStore();
 
-  const enabled = computed(() =>
-    isLocalEmbeddingEffectivelyEnabled(settings.settings.enableLocalEmbedding),
-  );
+  const enabled = useLocalEmbeddingEnabled();
   const visible = computed(() => enabled.value && toValue(options.visible));
 
   // ---------- 队列与模型状态 ----------
