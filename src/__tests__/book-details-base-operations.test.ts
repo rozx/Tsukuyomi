@@ -126,6 +126,17 @@ describe('书籍详情页：术语与角色经由基底写入', () => {
     expect(lastToast()).toMatchObject({ severity: 'success' });
   });
 
+  it('译名只有空格时拒绝，提示说的是实际的规则（可以留空，不能只有空白）', async () => {
+    const { books, details } = await setup();
+    details.openCreateTermDialog();
+    await details.handleSaveTerm({ name: '魔導書', translation: '   ', description: '' });
+    expect(books.getBookById('a')?.terminologies).toEqual([]);
+    expect(lastToast()).toMatchObject({
+      severity: 'error',
+      detail: '翻译不能只有空白字符；不需要翻译时请留空',
+    });
+  });
+
   it('修改术语：改成已有的名称时由存储层拒绝并提示；删除走基底', async () => {
     const { books, details } = await setup();
     details.openCreateTermDialog();

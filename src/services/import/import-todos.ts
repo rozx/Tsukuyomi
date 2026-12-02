@@ -41,11 +41,10 @@ function listStorage(initial: readonly ImportTodo[]) {
       return todo;
     },
     patch: (id, fields) => {
-      const patched = {
-        ...todos.find((todo) => todo.id === id)!,
-        ...fields,
-        updatedAt: Date.now(),
-      };
+      // 调用方（基底的待办规则）都是先找到再改；真找不到时与内置待办的存储一样明确失败
+      const current = todos.find((todo) => todo.id === id);
+      if (!current) throw new Error('TODO_NOT_FOUND');
+      const patched = { ...current, ...fields, updatedAt: Date.now() };
       todos = todos.map((todo) => (todo.id === id ? patched : todo));
       return patched;
     },

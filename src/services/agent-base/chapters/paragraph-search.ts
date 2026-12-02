@@ -216,6 +216,8 @@ function passesFilters(paragraph: Paragraph, search: CompiledSearch): boolean {
   if (!request.translatedOnly && translationNeedles.length === 0) return true;
   const translation = translationOf(paragraph, search);
   if (!translation) return false;
+  // 「已有译文」与进度统计是同一个定义：只有空白的译文不算
+  if (request.translatedOnly && !translation.trim()) return false;
   if (translationNeedles.length === 0) return true;
   const lowered = translation.toLowerCase();
   return translationNeedles.some((needle) => lowered.includes(needle));

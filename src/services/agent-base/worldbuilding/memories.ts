@@ -72,17 +72,27 @@ export interface MemoryHit {
   score?: number;
 }
 
-export type MemorySearchResult =
-  | { ok: false; reason: 'QUERY_REQUIRED' }
-  | {
-      ok: true;
-      mode: 'search' | 'recent';
-      /** 去掉首尾空白之后的查询 */
-      query: string;
-      hits: MemoryHit[];
-    };
+export interface MemorySearchSuccess {
+  ok: true;
+  mode: 'search' | 'recent';
+  /** 去掉首尾空白之后的查询 */
+  query: string;
+  hits: MemoryHit[];
+}
 
-/** 混合关键词与语义检索记忆 */
+export type MemorySearchResult = { ok: false; reason: 'QUERY_REQUIRED' } | MemorySearchSuccess;
+
+/** 混合关键词与语义检索记忆；查询为空时列出最近的记忆（emptyQuery: 'recent'）就不会失败 */
+export async function searchMemories(
+  bookId: string,
+  rawQuery: unknown,
+  options: MemorySearchOptions & { emptyQuery: 'recent' },
+): Promise<MemorySearchSuccess>;
+export async function searchMemories(
+  bookId: string,
+  rawQuery: unknown,
+  options: MemorySearchOptions,
+): Promise<MemorySearchResult>;
 export async function searchMemories(
   bookId: string,
   rawQuery: unknown,

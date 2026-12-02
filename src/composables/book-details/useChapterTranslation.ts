@@ -33,7 +33,7 @@ import { captureExecutionLanguages } from 'src/services/ai/tasks/utils/execution
 import { saveTaskParagraphResults } from 'src/services/agent-base/tasks/task-results';
 import type { AppLocale, ExecutionLanguages } from 'src/models/locale';
 import type { MessageKey } from 'src/i18n/types';
-import { localizedErrorMessage } from 'src/utils/localized-error';
+import { LocalizedError, localizedErrorMessage } from 'src/utils/localized-error';
 import { CodedLocalizedError } from 'src/utils/coded-localized-error';
 
 /** 章节任务种类：决定反馈文案的资源 key */
@@ -173,7 +173,8 @@ export function useChapterTranslation(
   ): Promise<void> => {
     const targetBook = booksStore.getBookById(targetBookId);
     const chapter = targetBook ? findChapterInBook(targetBook, targetChapterId) : null;
-    if (!chapter) throw new Error('CHAPTER_MISSING');
+    // 翻译期间这一章被删掉了：带业务代码的本地化错误，提示里不出现裸的代码
+    if (!chapter) throw new LocalizedError('CHAPTER_MISSING', 'readerUi.chapterMissing');
     // 与 Agent 的 update_chapter_title 是同一个操作；标题原文在翻译期间被改过时拒绝写入
     const { chapter: latest } = await updateChapterTitle(
       targetBookId,

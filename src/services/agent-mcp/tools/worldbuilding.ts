@@ -1,8 +1,10 @@
 import { normalizeTextList } from 'src/services/agent-base/library/book-info';
 import { withBuiltinGuidance } from './shared-descriptions';
 import type { AppLocale } from 'src/models/locale';
+import type { Novel } from 'src/models/novel';
 import {
   deleteEntity,
+  findEntity,
   searchEntities,
   writeEntity,
   type EntityByKind,
@@ -22,6 +24,7 @@ import {
 } from 'src/services/agent-base/worldbuilding/special-instructions';
 import {
   deleteMemory,
+  getMemory,
   listMemories,
   saveMemory,
   searchMemories,
@@ -188,13 +191,15 @@ interface DeleteItemResult {
 
 /**
  * 按 ID 批量删除：逐项删除，找不到或删除失败的逐项报告，不影响其余项。
- * remove 返回删掉的条目的显示名；返回 null 表示不存在。
+ * remove 返回删掉的条目的显示名，返回 null 表示不存在；nameOf 给出没删掉的条目的显示名
+ * （删除失败时条目还在，报告里照样带上名称）。
  */
 async function executeDeleteBatch(
   args: Record<string, unknown>,
   ctx: AgentMcpExecutionContext,
   idsKey: 'term_ids' | 'character_ids' | 'memory_ids',
   remove: (bookId: string, id: string) => Promise<string | null>,
+  nameOf: (book: Novel, id: string) => Promise<string | undefined> | string | undefined,
 ) {
   const resolved = resolveBookFromArgs(args, ctx);
   if (!resolved.ok) return resolved.error;
@@ -210,8 +215,10 @@ async function executeDeleteBatch(
       const name = await remove(bookId, id);
       results.push(name === null ? { id, action: 'not_found' } : { id, name, action: 'deleted' });
     } catch (error) {
+      const name = await Promise.resolve(nameOf(resolved.book, id)).catch(() => undefined);
       results.push({
         id,
+        ...(name ? { name } : {}),
         action: 'failed',
         error: error instanceof Error ? error.message : String(error),
       });
@@ -228,6 +235,13 @@ async function executeDeleteBatch(
 async function removeEntity(kind: EntityKind, bookId: string, id: string) {
   const result = await deleteEntity(kind, bookId, id);
   return result.ok ? result.previous.name : null;
+}
+
+/** 书里某个术语 / 角色的名称（没删掉的条目报告时用） */
+function entityNameIn(kind: EntityKind, book: Novel, id: string): string | undefined {
+  const entries = kind === 'term' ? book.terminologies : book.characterSettings;
+  const found = findEntity(entries ?? [], { id });
+  return found.status === 'found' ? found.entity.name : undefined;
 }
 
 /** 批量删除：外部一次给多个 ID，每个 ID 就是站内 delete_* 工具的那个参数 */
@@ -483,7 +497,6 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
         ranked: true,
         emptyQuery: 'recent',
       });
-      if (!result.ok) return agentMcpError('INVALID_ARGS', 'query must be a non-empty string.');
       return {
         book_id: book.id,
         query: result.query,
@@ -599,7 +612,13 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     serializeWritesPerBook: true,
     inputSchema: deleteIdsSchema('term_ids', 'terms', 'delete_term.term_id'),
     execute: (args, ctx) =>
-      executeDeleteBatch(args, ctx, 'term_ids', (bookId, id) => removeEntity('term', bookId, id)),
+      executeDeleteBatch(
+        args,
+        ctx,
+        'term_ids',
+        (bookId, id) => removeEntity('term', bookId, id),
+        (book, id) => entityNameIn('term', book, id),
+      ),
   },
   {
     name: 'delete_characters',
@@ -614,8 +633,12 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     serializeWritesPerBook: true,
     inputSchema: deleteIdsSchema('character_ids', 'characters', 'delete_character.character_id'),
     execute: (args, ctx) =>
-      executeDeleteBatch(args, ctx, 'character_ids', (bookId, id) =>
-        removeEntity('character', bookId, id),
+      executeDeleteBatch(
+        args,
+        ctx,
+        'character_ids',
+        (bookId, id) => removeEntity('character', bookId, id),
+        (book, id) => entityNameIn('character', book, id),
       ),
   },
   {
@@ -630,10 +653,16 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     requiresBookStore: true,
     inputSchema: deleteIdsSchema('memory_ids', 'memories', 'delete_memory.memory_id'),
     execute: (args, ctx) =>
-      executeDeleteBatch(args, ctx, 'memory_ids', async (bookId, id) => {
-        const result = await deleteMemory(bookId, id);
-        return result.ok ? result.previous.summary : null;
-      }),
+      executeDeleteBatch(
+        args,
+        ctx,
+        'memory_ids',
+        async (bookId, id) => {
+          const result = await deleteMemory(bookId, id);
+          return result.ok ? result.previous.summary : null;
+        },
+        async (book, id) => (await getMemory(book.id, id))?.summary,
+      ),
   },
   {
     name: 'get_special_instructions',

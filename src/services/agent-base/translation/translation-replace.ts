@@ -87,11 +87,12 @@ function keywordSource(keyword: string, rule: KeywordMatchRule): string {
 
 /**
  * 整词的边界：前后是文字开头 / 结尾、非字母数字（含组合符）的字符，或中日韩文字。
- * 前后的边界字符各占一个捕获组，替换时原样放回。
+ * 边界只是前后的条件、不算进命中里，所以相邻两处共用同一个边界字符（如 "test test" 中间的空格）
+ * 时两处都能命中。
  */
 function buildWholeWordPattern(keyword: string, rule: KeywordMatchRule, flags: string): RegExp {
   const boundary = `[^\\p{L}\\p{N}\\p{M}]|[${CJK_CHAR_CLASS}]`;
-  return new RegExp(`(^|${boundary})${keywordSource(keyword, rule)}(${boundary}|$)`, flags);
+  return new RegExp(`(?<=^|${boundary})${keywordSource(keyword, rule)}(?=${boundary}|$)`, flags);
 }
 
 /** 含中日韩文字的关键词没有词边界可言，整词与子串是一回事 */
@@ -138,8 +139,8 @@ export function findKeywordRanges(
   }
   const pattern = buildWholeWordPattern(keyword, rule, rule.caseSensitive ? 'gu' : 'giu');
   return Array.from(text.matchAll(pattern), (found) => ({
-    start: found.index + found[1]!.length,
-    end: found.index + found[0].length - found[2]!.length,
+    start: found.index,
+    end: found.index + found[0].length,
   }));
 }
 

@@ -71,15 +71,17 @@ export function useChapterDragDrop(
 
     const { chapter, sourceVolumeId } = draggedChapter.value;
 
-    // 保存状态用于撤销
-    saveState?.(text('bookUi.details.moveChapterState'));
-
-    // 与 Agent 的 move_chapters 用同一个操作；没有给序号时放到卷尾
-    const moved = await moveBookChapters(book.value.id, {
-      chapterIds: [chapter.id],
-      targetVolumeId,
-      ...(targetIndex !== undefined && targetIndex !== null ? { targetIndex } : {}),
-    });
+    // 与 Agent 的 move_chapters 用同一个操作；没有给序号时放到卷尾。
+    // 撤销点只在确实要写入时记：放回原处或移动不成时不留撤销不了任何东西的记录
+    const moved = await moveBookChapters(
+      book.value.id,
+      {
+        chapterIds: [chapter.id],
+        targetVolumeId,
+        ...(targetIndex !== undefined && targetIndex !== null ? { targetIndex } : {}),
+      },
+      { beforeWrite: () => saveState?.(text('bookUi.details.moveChapterState')) },
+    );
 
     if (!moved.ok) {
       toast.add({

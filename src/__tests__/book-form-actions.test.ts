@@ -64,7 +64,11 @@ describe('编辑书籍表单经由基底保存', () => {
       author: '新作者',
       volumes: [{ id: 'stale', title: '过期的卷', chapters: [] }],
     });
-    expect(useBooksStore().getBookById(book.id)?.volumes?.map((vol) => vol.id)).toEqual(['v1']);
+    expect(
+      useBooksStore()
+        .getBookById(book.id)
+        ?.volumes?.map((vol) => vol.id),
+    ).toEqual(['v1']);
     if (!kept.ok) throw new Error('应当保存成功');
     await useBooksStore().updateBook(book.id, { description: '之后写入的简介' });
     await kept.revert();
@@ -79,7 +83,11 @@ describe('编辑书籍表单经由基底保存', () => {
     expect(useBooksStore().getBookById(book.id)?.volumes).toEqual([]);
     if (!cleared.ok) throw new Error('应当保存成功');
     await cleared.revert();
-    expect(useBooksStore().getBookById(book.id)?.volumes?.map((vol) => vol.id)).toEqual(['v1']);
+    expect(
+      useBooksStore()
+        .getBookById(book.id)
+        ?.volumes?.map((vol) => vol.id),
+    ).toEqual(['v1']);
   });
 
   it('书名为空或来源网址不是 http(s) 时不写入，带回原因', async () => {
@@ -94,6 +102,19 @@ describe('编辑书籍表单经由基底保存', () => {
     });
     expect(useBooksStore().getBookById(book.id)).toMatchObject({ title: '旧书名' });
     expect(useBooksStore().getBookById(book.id)?.webUrl).toBeUndefined();
+  });
+
+  it('beforeWrite：校验通过、写入之前调用一次；没通过时不调用', async () => {
+    const book = await addBook();
+    const beforeWrite = vi.fn(() => {
+      // 调用时还没有写入
+      expect(useBooksStore().getBookById(book.id)?.author).not.toBe('新作者');
+    });
+    await saveBookFormChanges(book, { title: '  ' }, { beforeWrite });
+    expect(beforeWrite).not.toHaveBeenCalled();
+    await saveBookFormChanges(book, { author: '新作者' }, { beforeWrite });
+    expect(beforeWrite).toHaveBeenCalledTimes(1);
+    expect(useBooksStore().getBookById(book.id)?.author).toBe('新作者');
   });
 });
 

@@ -171,16 +171,23 @@ export function planChapterMove(
   };
 }
 
+export interface MoveChaptersOptions {
+  /** 确定要写入时、写入之前调用一次（界面在这里记撤销点）；移动不成或顺序没变时不调用 */
+  beforeWrite?: () => void;
+}
+
 /** 移动章节并写入书库；顺序没有变化时不写入 */
 export async function moveChapters(
   bookId: string,
   request: MoveChaptersRequest,
+  options: MoveChaptersOptions = {},
 ): Promise<MoveChaptersPlan | MoveChaptersFailure> {
   const booksStore = useBooksStore();
   const book = booksStore.getBookById(bookId);
   if (!book) return fail('BOOK_NOT_FOUND', bookId);
   const plan = planChapterMove(book, request);
   if (!plan.ok || plan.unchanged) return plan;
+  options.beforeWrite?.();
   await booksStore.updateBook(bookId, { volumes: plan.volumes, lastEdited: new Date() });
   return plan;
 }

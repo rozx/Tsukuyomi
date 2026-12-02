@@ -66,9 +66,14 @@ export type SaveBookFormResult =
 export async function saveBookFormChanges(
   book: Novel,
   formData: Partial<Novel>,
+  options: {
+    /** 校验通过、写入之前调用一次（记撤销点）；没通过校验时不调用 */
+    beforeWrite?: () => void;
+  } = {},
 ): Promise<SaveBookFormResult> {
   const plan = planBookDetailsUpdate(toBookDetailsInput(formData));
   if (!plan.ok) return plan;
+  options.beforeWrite?.();
   // 撤销回调会进入消息历史，之后可能在另一本书的页面触发，必须锁定被保存书籍的 id
   const bookId = book.id;
   const { previous, book: saved } = await saveBookDetails(book, plan);

@@ -173,7 +173,7 @@ const DECLARED_DIFFERENCES: Record<string, unknown> = {
   },
   'builtin batch_replace_translations.max_replacements ← batch_replace_translations.max_replacements':
     { limits: { default: 100 } },
-  'builtin query_chapter.limit ← query_chapter.limit': { limits: { default: 5 } },
+  'builtin query_chapter.limit ← query_chapter.limit': { limits: { default: 5, max: 20 } },
   'builtin get_chapter_info.limit ← get_chapter_info.limit': {
     values: { limitDefault: 30, limitMax: 200 },
   },

@@ -719,12 +719,15 @@ function createBookDetailsPageContext() {
 
     isMovingChapter.value = true;
     try {
-      saveState?.(translateText(settings.uiLocale, 'bookUi.details.touchSortState'));
-      const moved = await moveBookChapters(book.value.id, {
-        chapterIds: [payload.chapter.id],
-        targetVolumeId: payload.volumeId,
-        targetIndex,
-      });
+      // 撤销点只在确实要写入时记
+      const moved = await moveBookChapters(
+        book.value.id,
+        { chapterIds: [payload.chapter.id], targetVolumeId: payload.volumeId, targetIndex },
+        {
+          beforeWrite: () =>
+            saveState?.(translateText(settings.uiLocale, 'bookUi.details.touchSortState')),
+        },
+      );
       if (!moved.ok) {
         toast.add({
           severity: 'error',
@@ -1844,6 +1847,8 @@ function createBookDetailsPageContext() {
       case 'NAME_BLANK':
         return pick('translationUi.termNameRequired', 'translationUi.characterNameRequired');
       case 'TRANSLATION_BLANK':
+        // 译名可以留空（之后由 AI 补），不能只有空白：与设定面板用同一句说明
+        return translateText(settings.uiLocale, 'panelUi.translationBlank');
       case 'CREATE_FIELDS_REQUIRED':
         return pick(
           'aiEntityFeedback.termTranslationRequired',
@@ -2167,10 +2172,12 @@ function createBookDetailsPageContext() {
 
     isSavingBook.value = true;
     try {
-      saveState(translateText(settings.uiLocale, 'translationUi.editBookState'));
-
-      // 撤销只恢复本次表单写入的字段，不回滚保存之后其他流程写入的译文、卷章节等
-      const saved = await saveBookFormChanges(book.value, formData);
+      // 撤销点在表单通过校验之后才记；撤销只恢复本次表单写入的字段，
+      // 不回滚保存之后其他流程写入的译文、卷章节等
+      const saved = await saveBookFormChanges(book.value, formData, {
+        beforeWrite: () =>
+          saveState(translateText(settings.uiLocale, 'translationUi.editBookState')),
+      });
       if (!saved.ok) {
         toast.add({
           severity: 'error',

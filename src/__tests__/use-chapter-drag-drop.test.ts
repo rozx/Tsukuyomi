@@ -74,9 +74,7 @@ const mockUseToastWithHistory = mock(() => ({
 
 // 移动经由基底的 moveBookChapters：它从书库读这本书，再把新的卷章结构写回书库
 let libraryBook: Novel | undefined;
-const mockBooksStoreUpdateBook = mock((_id: string, _updates: Partial<Novel>) =>
-  Promise.resolve(),
-);
+const mockBooksStoreUpdateBook = mock((_id: string, _updates: Partial<Novel>) => Promise.resolve());
 const layoutOf = (volumes: Volume[] | undefined) =>
   (volumes ?? []).map((volume) => [volume.id, (volume.chapters ?? []).map((ch) => ch.id)]);
 
@@ -320,7 +318,8 @@ describe('useChapterDragDrop', () => {
     };
     const book = ref<Novel | undefined>(createTestNovel([volume1]));
     libraryBook = book.value;
-    const { handleDragStart, handleDrop, draggedChapter } = useChapterDragDrop(book);
+    const saveState = mock(() => {});
+    const { handleDragStart, handleDrop, draggedChapter } = useChapterDragDrop(book, saveState);
     handleDragStart(
       createMockDragEvent('dragstart', {
         dataTransfer: { effectAllowed: 'move', setData: mock(() => {}) },
@@ -332,6 +331,8 @@ describe('useChapterDragDrop', () => {
     await handleDrop(createMockDragEvent('drop'), 'volume-1', 0);
     expect(mockBooksStoreUpdateBook).not.toHaveBeenCalled();
     expect(mockToastAdd).not.toHaveBeenCalled();
+    // 没有改动就不留撤销点（否则多出一条撤销不了任何东西的记录，还会清掉重做）
+    expect(saveState).not.toHaveBeenCalled();
     expect(draggedChapter.value).toBeNull();
   });
 
@@ -347,7 +348,8 @@ describe('useChapterDragDrop', () => {
     };
     const book = ref<Novel | undefined>(createTestNovel([volume1]));
     libraryBook = book.value;
-    const { handleDragStart, handleDrop } = useChapterDragDrop(book);
+    const saveState = mock(() => {});
+    const { handleDragStart, handleDrop } = useChapterDragDrop(book, saveState);
     handleDragStart(
       createMockDragEvent('dragstart', {
         dataTransfer: { effectAllowed: 'move', setData: mock(() => {}) },
@@ -358,6 +360,7 @@ describe('useChapterDragDrop', () => {
     );
     await handleDrop(createMockDragEvent('drop'), 'volume-gone', 0);
     expect(mockBooksStoreUpdateBook).not.toHaveBeenCalled();
+    expect(saveState).not.toHaveBeenCalled();
     expect(mockToastAdd).toHaveBeenCalledWith(
       expect.objectContaining({
         severity: 'error',

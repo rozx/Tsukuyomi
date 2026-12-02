@@ -1,6 +1,5 @@
 import type { Novel } from 'src/models/novel';
 import type { AppLocale } from 'src/models/locale';
-import { isAppLocale } from 'src/models/locale';
 import {
   DEFAULT_TASK_CHUNK_SIZE,
   resolveTaskChunkSize,

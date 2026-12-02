@@ -825,7 +825,9 @@ export const bookTools: ToolDefinition[] = [
     },
   },
   {
-    definition: catalogTool('query_chapter', { params: { limit: { limits: { default: 5 } } } }),
+    definition: catalogTool('query_chapter', {
+      params: { limit: { limits: { default: 5, max: 20 } } },
+    }),
     handler: async (args, context) => {
       const { bookId, onAction, language, parsedArgs } = bookToolInput<{
         query: string;

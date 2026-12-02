@@ -505,6 +505,20 @@ describe('段落搜索（站内工具与外部工具共用的入口）', () => {
       ]);
     });
 
+    it('只要已有译文：选用的译文只有空白时不算已翻译（与进度统计的定义一致）', () => {
+      const blank = [paragraph('b1', '月光石', '   '), paragraph('b2', '月光石', '月长石')];
+      const request = {
+        match: words('月光石'),
+        searchIn: 'original',
+        translatedOnly: true,
+      } as const;
+      expect(found(request, blank)).toEqual([[1, 'b2']]);
+      // 界面上正在编辑、还没保存的译文被清成空白时同样不算
+      expect(found({ ...request, translationOverrides: new Map([['b2', '  ']]) }, blank)).toEqual(
+        [],
+      );
+    });
+
     it('还没保存的译文：给出时以它为准（界面上正在编辑的段落），原文不受影响', () => {
       const translationOverrides = new Map([
         ['p1', '编辑中，已经删掉了那个词'],

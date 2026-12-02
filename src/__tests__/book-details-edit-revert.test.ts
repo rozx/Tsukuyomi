@@ -97,6 +97,17 @@ describe('书籍详情页编辑书籍后的撤销', () => {
     expect(books.getBookById('b')?.title).toBe('书b');
   });
 
+  it('表单没通过校验时不留撤销点；通过了才留', async () => {
+    const { books, details } = await setup(['a']);
+
+    await details.handleBookSave({ webUrl: ['example.com/book'] });
+    expect(books.getBookById('a')?.webUrl).toBeUndefined();
+    expect(details.canUndo.value).toBe(false);
+
+    await details.handleBookSave({ author: '新作者' });
+    expect(details.canUndo.value).toBe(true);
+  });
+
   it('提示里的书名取保存时的书名，未改书名时用当前书名', async () => {
     const { details } = await setup(['a']);
 

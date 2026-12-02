@@ -5,6 +5,7 @@ import {
   moveChapters as moveChaptersInLibrary,
   type MoveChaptersFailure,
   type MoveChaptersPlan,
+  type MoveChaptersOptions,
   type MoveChaptersRequest,
 } from 'src/services/agent-base/chapters/move-chapters';
 import { matchImportParagraphs } from 'src/services/import/import-paragraph-matching';
@@ -186,8 +187,9 @@ export interface ChapterMoveResult extends MoveChaptersPlan {
 export async function moveBookChapters(
   bookId: string,
   request: MoveChaptersRequest,
+  options: MoveChaptersOptions = {},
 ): Promise<ChapterMoveResult | MoveChaptersFailure> {
-  const result = await moveChaptersInLibrary(bookId, request);
+  const result = await moveChaptersInLibrary(bookId, request, options);
   return result.ok ? { ...result, book: getLibraryBook(bookId) } : result;
 }
 

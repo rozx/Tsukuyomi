@@ -5,6 +5,7 @@ import { useBooksStore } from 'src/stores/books';
 import { useContextStore } from 'src/stores/context';
 import { useSettingsStore } from 'src/stores/settings';
 import { MemoryService } from 'src/services/memory-service';
+import { TerminologyService } from 'src/services/terminology-service';
 import { createAgentMcpKernel } from 'src/services/agent-mcp/kernel';
 import { agentMcpWorldbuildingTools } from 'src/services/agent-mcp/tools/worldbuilding';
 
@@ -828,6 +829,29 @@ describe('AgentMcp worldbuilding tools', () => {
       results: [{ id: chars[0]!.id, name: 'レオン', action: 'deleted' }],
     });
     expect(useBooksStore().getBookById('book-wb-1')?.characterSettings ?? []).toEqual([]);
+  });
+
+  it('删除失败的条目仍带名称（存储层拒绝时）', async () => {
+    const kernel = createAgentMcpKernel({ tools: agentMcpWorldbuildingTools });
+    const call = (name: string, args: Record<string, unknown>) =>
+      kernel.callTool(name, { book_id: 'book-wb-1', ...args }, { channel: 'desktop-mcp' });
+    const created = (
+      (await call('upsert_terms', { terms: [{ name: '魔力炉', translation: '魔力炉' }] })).data as {
+        results: Array<{ id: string }>;
+      }
+    ).results;
+    vi.spyOn(TerminologyService, 'deleteTerminology').mockRejectedValue(new Error('存储失败'));
+    expect((await call('delete_terms', { term_ids: [created[0]!.id] })).data).toMatchObject({
+      deleted_count: 0,
+      results: [{ id: created[0]!.id, name: '魔力炉', action: 'failed', error: '存储失败' }],
+    });
+
+    const memory = await MemoryService.createMemory('book-wb-1', '正文', '摘要一');
+    vi.spyOn(MemoryService, 'deleteMemory').mockRejectedValue(new Error('存储失败'));
+    expect((await call('delete_memories', { memory_ids: [memory.id] })).data).toMatchObject({
+      deleted_count: 0,
+      results: [{ id: memory.id, name: '摘要一', action: 'failed', error: '存储失败' }],
+    });
   });
 
   it('delete_memories 按 ID 删除记忆；list_memories 分页列出全部记忆，默认不带正文', async () => {

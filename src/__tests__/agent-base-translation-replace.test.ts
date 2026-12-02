@@ -215,6 +215,27 @@ describe('译文批量替换（站内工具与外部工具共用）', () => {
         ]);
       });
 
+      it('整词：相邻两处之间只隔一个边界字符时，两处都命中', () => {
+        expect(at('test test', 'test', WHOLE_WORD)).toEqual([
+          [0, 4],
+          [5, 9],
+        ]);
+        // 中日韩文字本身就是边界：夹在中文里的拉丁词
+        expect(at('NPC把NPC带走了', 'NPC', WHOLE_WORD)).toEqual([
+          [0, 3],
+          [4, 7],
+        ]);
+        expect(at('a-a a', 'a', WHOLE_WORD)).toEqual([
+          [0, 1],
+          [2, 3],
+          [4, 5],
+        ]);
+        expect(replaceKeyword('test test test', 'test', '测试', WHOLE_WORD)).toEqual({
+          text: '测试 测试 测试',
+          count: 3,
+        });
+      });
+
       it('替换就是把这些位置换成替换内容', () => {
         const cases: Array<Parameters<typeof findKeywordRanges>> = [
           ['testing a test, Test! test test', 'test', WHOLE_WORD],
