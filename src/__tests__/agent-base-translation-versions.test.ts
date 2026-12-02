@@ -6,6 +6,7 @@ import type { AIModel } from 'src/services/ai/types/ai-model';
 import type { Chapter, Novel, Paragraph, Translation } from 'src/models/novel';
 import {
   addTranslationVersion,
+  countTranslationVersions,
   listTranslationVersions,
   removeTranslationVersion,
   restoreChapterTranslations,
@@ -160,6 +161,23 @@ describe('基底 · 段落的译文版本', () => {
       const legacy = paragraph('p', '原文', [version('t', '译文')]);
       expect(listTranslationVersions(legacy, 'zh-CN')).toHaveLength(1);
       expect(listTranslationVersions(legacy, 'en-US')).toEqual([]);
+    });
+  });
+
+  describe('数版本', () => {
+    it('只数目标语言的版本；没有标语言的旧版本算简体中文；没有版本时为 0', () => {
+      const mixed = paragraph('p', '原文', [
+        version('a', '甲', 'zh-CN'),
+        version('b', '乙'),
+        version('c', 'C', 'en-US'),
+      ]);
+      expect(countTranslationVersions(mixed, 'zh-CN')).toBe(2);
+      expect(countTranslationVersions(mixed, 'en-US')).toBe(1);
+      expect(countTranslationVersions(mixed, 'zh-TW')).toBe(0);
+      expect(countTranslationVersions(paragraph('q', '原文'), 'zh-CN')).toBe(0);
+      expect(
+        countTranslationVersions({ id: 'r', text: '原文' } as unknown as Paragraph, 'zh-CN'),
+      ).toBe(0);
     });
   });
 

@@ -36,6 +36,7 @@ import {
 import { catalogTool } from 'src/services/agent-base/tool-catalog';
 import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import { describeTool } from 'src/services/agent-base/tool-descriptions';
+import { countTranslationVersions } from 'src/services/agent-base/translation-versions';
 import { getLanguageTranslation } from 'src/services/localization/selection';
 import { findChapterById, getChapterDisplayTitle } from 'src/utils/novel-utils';
 import { parseToolArgs, type ToolDefinition, type ToolContext } from './types';
@@ -303,8 +304,8 @@ function presentPageParagraph(
     text: para.text,
     translation: selectedTranslation?.translation || '',
     hasTranslation: !!selectedTranslation,
-    translationCount:
-      para.translations?.filter((value) => (value.language ?? 'zh-CN') === language).length || 0,
+    // 哪些版本算这个语言的（旧数据里没标语言的算简体中文）在基底
+    translationCount: countTranslationVersions(para, language),
   };
 }
 

@@ -22,8 +22,8 @@ import { locateParagraph } from './paragraphs';
 import { saveParagraphTranslations } from './translation-write';
 
 /**
- * 基底 · 段落的译文版本：列出一个段落在目标语言下的各个版本，追加、改写、选用、删除其中一个，
- * 以及撤销时把版本恢复原样。站内工具（get_paragraph_info、get_translation_history、
+ * 基底 · 段落的译文版本：列出、数出一个段落在目标语言下的各个版本，追加、改写、选用、删除其中一个，
+ * 以及撤销时把版本恢复原样。站内工具（get_chapter_info、get_paragraph_info、get_translation_history、
  * add_translation、update_translation、select_translation、remove_translation）、聊天里的
  * 撤销与界面上的译文编辑、选用和撤销经由这里；这里只给数据与原因代码，说明文字由调用方自己写。
  */
@@ -31,6 +31,11 @@ import { saveParagraphTranslations } from './translation-write';
 /** 段落在目标语言下的各个版本，按保存的先后；旧数据里没有标语言的版本算简体中文 */
 function versionsInLanguage(paragraph: Paragraph, language: AppLocale): Translation[] {
   return (paragraph.translations ?? []).filter((value) => (value.language ?? 'zh-CN') === language);
+}
+
+/** 段落在目标语言下有几个版本 */
+export function countTranslationVersions(paragraph: Paragraph, language: AppLocale): number {
+  return versionsInLanguage(paragraph, language).length;
 }
 
 export interface TranslationVersion {
