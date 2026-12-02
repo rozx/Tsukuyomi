@@ -12,10 +12,9 @@ export default {
     chaptersMoved: 'Moved {count} chapters',
     chaptersUnchanged: 'The chapters are already in that position; nothing changed',
     moveFailed: 'Failed to move chapters',
-    instructionScopeInvalid: 'scope must be book or chapter',
-    instructionTaskInvalid: 'task must be translation, polish, or proofreading',
     instructionModeInvalid: 'mode must be append or replace',
-    instructionsRequired: 'instructions is required (cannot be empty in append mode)',
+    instructionsRequired:
+      'Provide at least one of translation_instructions, polish_instructions, or proofreading_instructions (cannot be empty in append mode)',
     instructionsGetFailed: 'Failed to get special instructions',
     instructionsUpdateFailed: 'Failed to update special instructions',
     instructionsUpdated: 'Special instructions updated',

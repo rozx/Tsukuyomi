@@ -16,16 +16,17 @@ import {
   getMemoryWorkflowRules,
 } from 'src/services/agent-base/guide/rules';
 import {
+  instructionsByArgument,
   planInstructionsUpdate,
   readInstructions,
+  readInstructionsRequest,
   saveInstructions,
-  type InstructionMode,
-  type InstructionTask,
 } from 'src/services/agent-base/worldbuilding/special-instructions';
 import {
   deleteMemory,
   getMemory,
   listMemories,
+  readMemoryListRequest,
   saveMemory,
   searchMemories,
 } from 'src/services/agent-base/worldbuilding/memories';
@@ -36,13 +37,10 @@ import {
   formatTermSummary,
   resolveBookFromArgs,
   sharedParameter,
+  sharedParameters,
 } from './helpers';
-import {
-  paginate,
-  parseLimit,
-  parseNonNegativeInt,
-  readTrimmedString,
-} from 'src/services/agent-base/tooling/tool-args';
+import { TOOL_LIMITS } from 'src/services/agent-base/tooling/tool-catalog';
+import { paginate, parseLimit, readTrimmedString } from 'src/services/agent-base/tooling/tool-args';
 import { findChapterInBook } from 'src/services/agent-base/library/book-access';
 
 interface UpsertItemResult {
@@ -129,39 +127,6 @@ async function upsertItem(
 /** upsert_terms / upsert_characters 共用的补丁语义说明 */
 const UPSERT_PATCH_NOTE =
   'Updates are patches: fields you omit keep their stored values, so to change one field send only the id (or exact name) and that field; an empty string clears description or speaking_style. Creating a new entry needs both name and translation.';
-
-/** 参数名与书籍 / 章节上的字段 */
-const INSTRUCTION_ARG_FIELDS = [
-  ['translation_instructions', 'translation'],
-  ['polish_instructions', 'polish'],
-  ['proofreading_instructions', 'proofreading'],
-] as const satisfies ReadonlyArray<readonly [string, InstructionTask]>;
-
-/** 不传 mode 时整体替换（与加入 mode 之前的行为一致）；不认识的值返回 null */
-function parseInstructionMode(raw: unknown): InstructionMode | null {
-  if (raw === undefined) return 'replace';
-  return raw === 'append' || raw === 'replace' ? raw : null;
-}
-
-/** 参数里给出的各类指令（参数名 → 任务） */
-function readInstructionArgs(args: Record<string, unknown>) {
-  const fields: Partial<Record<InstructionTask, string>> = {};
-  for (const [argKey, task] of INSTRUCTION_ARG_FIELDS) {
-    const value = args[argKey];
-    if (typeof value === 'string') fields[task] = value;
-  }
-  return fields;
-}
-
-/** 按参数名给出各类指令的全文 */
-function formatInstructions(values: Partial<Record<InstructionTask, string>>) {
-  const out: Record<string, string> = {};
-  for (const [argKey, task] of INSTRUCTION_ARG_FIELDS) {
-    const value = values[task];
-    if (value !== undefined) out[argKey] = value;
-  }
-  return out;
-}
 
 async function executeUpsertBatch(
   args: Record<string, unknown>,
@@ -271,8 +236,8 @@ function deleteIdsSchema(
 function listPagingProperties(kind: 'terms' | 'characters') {
   return {
     fuzzy: sharedParameter(`search_${kind}_by_keywords.fuzzy`),
-    limit: sharedParameter(`list_${kind}.limit`, { limits: { default: 'all', max: 500 } }),
-    offset: sharedParameter('shared.offset'),
+    limit: sharedParameter(`list_${kind}.limit`),
+    offset: sharedParameter(`list_${kind}.offset`),
     compact: {
       type: 'boolean',
       description:
@@ -302,7 +267,10 @@ function executeListEntity<K extends EntityKind, T extends object>(
     language: targetLanguage,
     fuzzy: args.fuzzy === true,
   });
-  const { page, ...paging } = paginate(matched, args, { defaultLimit: null, maxLimit: 500 });
+  const { page, ...paging } = paginate(matched, args, {
+    defaultLimit: null,
+    maxLimit: TOOL_LIMITS.entityList.max,
+  });
   const formatted = page.map((entity) => format(entity, targetLanguage));
   const entries =
     args.compact === true
@@ -478,9 +446,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
       type: 'object',
       properties: {
         book_id: BOOK_ID_PROPERTY,
-        query: sharedParameter('search_memories.query', {
-          note: 'Omit to list recent memories.',
-        }),
+        query: sharedParameter('search_memories.query'),
         limit: { type: 'number', description: 'Maximum results to return (default 10, max 30).' },
       },
     },
@@ -556,7 +522,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
   {
     name: 'list_memories',
     description:
-      'List all memories of a book page by page (newest first), with summaries and optionally full content. Use search_memories to find memories about a topic; use this to review or clean up everything.',
+      'List all memories of a book page by page (newest first by default; sort_by picks creation or last-access time), with summaries and optionally full content. Use search_memories to find memories about a topic; use this to review or clean up everything.',
     category: 'worldbuilding',
     permission: 'read_only',
     readOnlyHint: true,
@@ -565,10 +531,11 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
       type: 'object',
       properties: {
         book_id: BOOK_ID_PROPERTY,
-        limit: sharedParameter('list_memories.limit', { limits: { default: 50, max: 200 } }),
+        limit: sharedParameter('list_memories.limit'),
         offset: sharedParameter('list_memories.offset', {
           note: 'Pass next_offset from the previous call.',
         }),
+        sort_by: sharedParameter('list_memories.sort_by'),
         include_content: sharedParameter('list_memories.include_content'),
       },
     },
@@ -578,14 +545,12 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
       const { book } = resolved;
 
       const includeContent = args.include_content === true;
-      // 排序与分页在基底（agent-base/worldbuilding/memories）：按创建时间从新到旧
-      const page = await listMemories(book.id, {
-        sortBy: 'createdAt',
-        offset: parseNonNegativeInt(args.offset, 0),
-        limit: parseLimit(args.limit, 50, 200),
-      });
+      // 参数的读法、排序与分页在基底（agent-base/worldbuilding/memories），与站内的同名工具共用
+      const request = readMemoryListRequest(args);
+      const page = await listMemories(book.id, request);
       return {
         book_id: book.id,
+        sort_by: request.sortBy,
         total: page.total,
         has_more: page.hasMore,
         next_offset: page.nextOffset,
@@ -695,13 +660,13 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
         }
         chapterSection = {
           chapter_id: chapter.id,
-          ...formatInstructions(readInstructions(chapter)),
+          ...instructionsByArgument(readInstructions(chapter)),
         };
       }
 
       return {
         book_id: book.id,
-        book: formatInstructions(readInstructions(book)),
+        book: instructionsByArgument(readInstructions(book)),
         ...(chapterSection ? { chapter: chapterSection } : {}),
       };
     },
@@ -710,7 +675,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     name: 'update_special_instructions',
     description: withBuiltinGuidance(
       'update_special_instructions',
-      'Update book-level (or chapter-level when chapter_id is provided) translation, polish, or proofreading special instructions. Each given field is replaced by default; pass mode "append" to add a rule after the existing ones. The response returns the full text now stored for each field written.',
+      'Update book-level (or chapter-level when chapter_id is provided) translation, polish, or proofreading special instructions. Each given field is appended after the existing rules by default; pass mode "replace" to overwrite the whole field (read it first with get_special_instructions). The response returns the full text now stored for each field written.',
     ),
     category: 'worldbuilding',
     permission: 'translate_and_edit',
@@ -721,20 +686,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
       type: 'object',
       properties: {
         book_id: BOOK_ID_PROPERTY,
-        chapter_id: {
-          type: 'string',
-          description:
-            'Optional chapter ID; if provided, updates chapter-level instructions instead of book-level.',
-        },
-        // 站内用 task + instructions 一次改一类；外部三类各一个参数，可以一次改多类
-        translation_instructions: sharedParameter('update_special_instructions.instructions'),
-        polish_instructions: sharedParameter('update_special_instructions.instructions'),
-        proofreading_instructions: sharedParameter('update_special_instructions.instructions'),
-        // 站内默认 append，外部默认 replace
-        mode: sharedParameter('update_special_instructions.mode', {
-          values: { defaultMode: 'replace' },
-          note: 'Applies to every field given in this call.',
-        }),
+        ...sharedParameters('update_special_instructions'),
       },
     },
     execute: async (args, ctx) => {
@@ -742,7 +694,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
       if (!resolved.ok) return resolved.error;
       const { book, targetLanguage } = resolved;
 
-      const mode = parseInstructionMode(args.mode);
+      const { fields, mode } = readInstructionsRequest(args);
       if (!mode) {
         return agentMcpError('INVALID_ARGS', 'mode must be "append" or "replace".');
       }
@@ -753,7 +705,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
       }
 
       // 合并与写入都在基底（agent-base/worldbuilding/special-instructions），与站内的同名工具共用
-      const plan = planInstructionsUpdate(chapter ?? book, readInstructionArgs(args), mode);
+      const plan = planInstructionsUpdate(chapter ?? book, fields, mode);
       if (!plan.ok) {
         return agentMcpError(
           'INVALID_ARGS',
@@ -763,7 +715,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
         );
       }
       await saveInstructions(book, chapter ?? undefined, plan.next, targetLanguage);
-      const written = formatInstructions(plan.next);
+      const written = instructionsByArgument(plan.next);
       if (chapter) {
         return {
           book_id: book.id,

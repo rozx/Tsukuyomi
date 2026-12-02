@@ -6,7 +6,8 @@ import {
   writeEntity,
   type EntityPatchInput,
 } from 'src/services/agent-base/worldbuilding/entities';
-import { catalogTool } from 'src/services/agent-base/tooling/tool-catalog';
+import { catalogTool, TOOL_LIMITS } from 'src/services/agent-base/tooling/tool-catalog';
+import { paginate } from 'src/services/agent-base/tooling/tool-args';
 import { describeTool, toolDefinition } from 'src/services/agent-base/tooling/tool-descriptions';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import { LocalizedError } from 'src/utils/localized-error';
@@ -260,17 +261,16 @@ export const characterTools: ToolDefinition[] = [
     },
   },
   {
-    definition: catalogTool('list_characters', {
-      params: { limit: { limits: { default: 'all' } } },
-    }),
+    definition: catalogTool('list_characters'),
     handler: async (args, context: ToolContext) => {
       const { bookId, onAction, language } = bookToolContext(context);
       const parsedArgs = parseToolArgs<{
         chapter_id?: string;
         all_chapters?: boolean;
         limit?: number;
+        offset?: number;
       }>(args);
-      const { chapter_id, all_chapters = false, limit } = parsedArgs;
+      const { chapter_id, all_chapters = false } = parsedArgs;
       const book = resolveBookSync(bookId);
 
       // 报告读取操作
@@ -286,19 +286,27 @@ export const characterTools: ToolDefinition[] = [
       }
 
       // all_chapters 为 false 且提供了 chapter_id 时，只留在该章原文里出现的角色
-      let characters =
+      const scoped =
         !all_chapters && chapter_id
           ? await entitiesInChapter('character', book, chapter_id)
           : (book.characterSettings ?? []);
 
-      if (limit && limit > 0) {
-        characters = characters.slice(0, limit);
-      }
+      // 分页与外部 Agent 的同名工具相同：默认返回全部，给了 limit 时不超过目录里的上限
+      const {
+        page: characters,
+        has_more,
+        next_offset,
+      } = paginate(scoped, parsedArgs, {
+        defaultLimit: null,
+        maxLimit: TOOL_LIMITS.entityList.max,
+      });
 
       return JSON.stringify({
         success: true,
         characters: characters.map((char) => serializeCharacterForTool(char, language)),
         total: characters.length,
+        has_more,
+        next_offset,
         all_characters_count: book.characterSettings?.length || 0,
         ...(chapter_id ? { chapter_id } : {}),
         ...(all_chapters ? { all_chapters: true } : {}),

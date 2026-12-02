@@ -1,12 +1,14 @@
 import type { AppLocale } from 'src/models/locale';
 import type { Memory } from 'src/models/memory';
 import { MemoryService } from 'src/services/memory-service';
+import { TOOL_LIMITS } from '../tooling/tool-catalog';
+import { parseLimit, parseNonNegativeInt } from '../tooling/tool-args';
 
 /**
  * 基底 · 记忆：列出、搜索、新增、更新、删除与整批导入。
  * 站内 Agent 的工具（list_memories / search_memories / create_memory 等）、外部 Agent（MCP）
  * 的工具（list_memories / search_memories / upsert_memory / delete_memories）与界面上的
- * 记忆面板都走这里；各方只在各自的默认值（每页条数、默认排序、搜索是否排序、空查询是否允许）
+ * 记忆面板都走这里；两个通道的每页条数、默认排序与空查询的处理相同，只在搜索是否按分数排序
  * 与结果的呈现上不同。
  */
 
@@ -29,6 +31,15 @@ export interface MemoryPage {
   hasMore: boolean;
   /** 下一页的 offset；没有更多时为 null */
   nextOffset: number | null;
+}
+
+/** 读 list_memories 的参数：两个通道的默认排序、默认条数与上限相同（取自工具目录） */
+export function readMemoryListRequest(args: Record<string, unknown>): MemoryListOptions {
+  return {
+    sortBy: args.sort_by === 'lastAccessedAt' ? 'lastAccessedAt' : 'createdAt',
+    offset: parseNonNegativeInt(args.offset, 0),
+    limit: parseLimit(args.limit, TOOL_LIMITS.memoryList.default, TOOL_LIMITS.memoryList.max),
+  };
 }
 
 /** 分页列出一本书的全部记忆：按给定的时间从新到旧，同一时刻按 ID 排，保证翻页顺序稳定 */

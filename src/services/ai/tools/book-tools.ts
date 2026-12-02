@@ -32,7 +32,7 @@ import {
   checkChapterSearchAvailability,
   queryRelevantChapters,
 } from 'src/services/agent-base/chapters/chapter-search';
-import { catalogTool } from 'src/services/agent-base/tooling/tool-catalog';
+import { catalogTool, TOOL_LIMITS } from 'src/services/agent-base/tooling/tool-catalog';
 import { toolDefinition } from 'src/services/agent-base/tooling/tool-descriptions';
 import { describeTool } from 'src/services/agent-base/tooling/tool-descriptions';
 import { countTranslationVersions } from 'src/services/agent-base/translation/translation-versions';
@@ -317,11 +317,11 @@ function joinPageText(page: ChapterPage): string {
 /** 分页元信息在响应里的写法 */
 function presentPagination(page: ChapterPage, limit: number) {
   return {
-    offset: page.offset,
+    startIndex: page.offset,
     limit,
     returned: page.paragraphs.length,
     hasMore: page.hasMore,
-    nextOffset: page.hasMore ? page.end : null,
+    nextStartIndex: page.hasMore ? page.end : null,
   };
 }
 
@@ -355,9 +355,9 @@ function buildAdjacentChapterTool(spec: {
           type: 'number',
           description: describeTool(spec.name + '.parameters.properties.limit'),
         },
-        offset: {
+        start_index: {
           type: 'number',
-          description: describeTool(spec.name + '.parameters.properties.offset'),
+          description: describeTool(spec.name + '.parameters.properties.start_index'),
         },
       },
       required: ['chapter_id'],
@@ -419,7 +419,7 @@ async function handleAdjacentChapterTool(
     include_memory?: boolean;
     summary_only?: boolean;
     limit?: number;
-    offset?: number;
+    start_index?: number;
   }>(args);
   if (!bookId) {
     return toolErrorJson('BOOK_ID_REQUIRED', 'aiEntityFeedback.bookRequired');
@@ -576,15 +576,19 @@ function buildListChaptersByVolumeResponse(
 }
 
 /**
- * 解析 get_chapter_info 的分页参数：limit 默认 30（裁剪到 1-200），offset 默认 0
+ * 解析读章节正文的分页参数：limit 的默认值与上限取自工具目录（与外部 Agent 相同），start_index 默认 0
  */
-function resolveChapterPaging(parsedArgs: { limit?: number; offset?: number }): {
+function resolveChapterPaging(parsedArgs: { limit?: number; start_index?: number }): {
   limit: number;
   offset: number;
 } {
   return {
-    limit: parseLimit(parsedArgs.limit, 30, 200),
-    offset: parseNonNegativeInt(parsedArgs.offset, 0),
+    limit: parseLimit(
+      parsedArgs.limit,
+      TOOL_LIMITS.chapterPage.default,
+      TOOL_LIMITS.chapterPage.max,
+    ),
+    offset: parseNonNegativeInt(parsedArgs.start_index, 0),
   };
 }
 
@@ -825,9 +829,7 @@ export const bookTools: ToolDefinition[] = [
     },
   },
   {
-    definition: catalogTool('query_chapter', {
-      params: { limit: { limits: { default: 5, max: 20 } } },
-    }),
+    definition: catalogTool('query_chapter'),
     handler: async (args, context) => {
       const { bookId, onAction, language, parsedArgs } = bookToolInput<{
         query: string;
@@ -893,14 +895,12 @@ export const bookTools: ToolDefinition[] = [
     },
   },
   {
-    definition: catalogTool('get_chapter_info', {
-      params: { limit: { values: { limitDefault: 30, limitMax: 200 } } },
-    }),
+    definition: catalogTool('get_chapter_info'),
     handler: async (args, context) => {
       const { bookId, onAction, language, parsedArgs } = bookToolInput<{
         chapter_id: string;
         limit?: number;
-        offset?: number;
+        start_index?: number;
         include_memory?: boolean;
       }>(args, context);
       const { chapter_id, include_memory = true } = parsedArgs;

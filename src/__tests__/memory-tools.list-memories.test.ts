@@ -75,6 +75,17 @@ describe('MemoryTools - list_memories', () => {
     expect(parsed.memories[0].id).toBe('m3');
   });
 
+  test('不给参数时按创建时间从新到旧、每页 50 条（与外部 Agent 的同名工具相同）', async () => {
+    const tool = memoryTools.find((t) => t.definition.function.name === 'list_memories');
+    const parsed = JSON.parse(await tool!.handler({}, { bookId } as ToolContext));
+    expect(parsed.sort_by).toBe('createdAt');
+    expect(parsed.limit).toBe(50);
+    expect(parsed.memories.map((m: { id: string }) => m.id)).toEqual(['m2', 'm3', 'm1']);
+    // 上限 200
+    const capped = JSON.parse(await tool!.handler({ limit: 5000 }, { bookId } as ToolContext));
+    expect(capped.limit).toBe(200);
+  });
+
   test('include_content=false 不返回 content', async () => {
     const tool = memoryTools.find((t) => t.definition.function.name === 'list_memories');
     expect(tool).toBeDefined();

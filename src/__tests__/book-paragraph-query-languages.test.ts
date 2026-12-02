@@ -80,7 +80,7 @@ describe('书籍和段落查询只自动提供目标成果', () => {
             keywords: ['same'],
             translation_keywords: ['wanted'],
             include_memory: false,
-            max_paragraphs: 1,
+            limit: 1,
           },
           {
             bookId: 'fixture-book',
@@ -103,7 +103,7 @@ describe('书籍和段落查询只自动提供目标成果', () => {
       const args = {
         ...(original ? { keywords: ['source'] } : {}),
         include_memory: false,
-        max_paragraphs: 10,
+        limit: 10,
       };
       const other = JSON.parse(
         await tool.handler({ ...args, translation_keywords: ['CN_BODY_SECRET'] }, context),
@@ -117,7 +117,7 @@ describe('书籍和段落查询只自动提供目标成果', () => {
     });
   }
   for (const fallback of [false, true]) {
-    it(`原文关键词 only_with_translation 只认目标选用（索引失败=${fallback}）`, async () => {
+    it(`原文关键词 only_translated 只认目标选用（索引失败=${fallback}）`, async () => {
       await fixture();
       if (fallback)
         vi.spyOn(FullTextIndexService, 'search').mockRejectedValue(
@@ -130,9 +130,9 @@ describe('书籍和段落查询只自动提供目标成果', () => {
         await tool.handler(
           {
             keywords: ['source'],
-            only_with_translation: true,
+            only_translated: true,
             include_memory: false,
-            max_paragraphs: 10,
+            limit: 10,
           },
           {
             bookId: 'fixture-book',
@@ -168,14 +168,14 @@ describe('书籍和段落查询只自动提供目标成果', () => {
     const context = { bookId: 'fixture-book', languages: captureExecutionLanguages('en-US') };
     const other = JSON.parse(
       await tool.handler(
-        { regex_pattern: 'CN_BODY_SECRET', search_in_translation: true, max_paragraphs: 10 },
+        { regex_pattern: 'CN_BODY_SECRET', search_in_translation: true, limit: 10 },
         context,
       ),
     );
     expect(other.count).toBe(0);
     const own = JSON.parse(
       await tool.handler(
-        { regex_pattern: 'EN_BODY', search_in_translation: true, max_paragraphs: 10 },
+        { regex_pattern: 'EN_BODY', search_in_translation: true, limit: 10 },
         context,
       ),
     );
@@ -189,7 +189,7 @@ describe('书籍和段落查询只自动提供目标成果', () => {
     )!;
     const result = JSON.parse(
       await tool.handler(
-        { regex_pattern: 'source', only_with_translation: true, max_paragraphs: 10 },
+        { regex_pattern: 'source', only_translated: true, limit: 10 },
         {
           bookId: 'fixture-book',
           languages: captureExecutionLanguages('en-US', 'zh-TW'),

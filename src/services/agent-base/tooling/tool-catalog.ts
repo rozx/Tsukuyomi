@@ -12,8 +12,9 @@ import type { ToolAudience, ToolDescriptionValues, ToolLimits } from './tool-des
  *
  * 两个通道的工具文件都从这里取：站内用 catalogTool 得到整个工具声明；外部工具的形状常常不同
  * （批量、合并成一个工具、多一个 book_id），就用 catalogParameter 逐个取参数来拼。
- * 两边确实不同的地方（参数改名、略去、必填、默认值与上限、取值范围、补一句本通道的话）
- * 作为选项在取用处声明，不另写一份定义。agent-tool-pairs.test.ts 校验成对的工具没有绕开这里。
+ * 两边相同的默认条数与上限也写在这里（TOOL_LIMITS），工具实际用的数取自同一处。
+ * 两边确实不同的地方（略去、必填、个别默认值、补一句本通道的话）作为选项在取用处声明，
+ * 不另写一份定义。agent-tool-pairs.test.ts 校验成对的工具没有绕开这里。
  */
 
 /** 数组元素是对象时，各字段的定义 */
@@ -30,6 +31,10 @@ export interface CatalogParameter {
   readonly items?: { readonly type: 'string' } | CatalogObject;
   /** 说明有几条可选的写法时（如按开关切换），列出各写法的名字；取用时必须指明 */
   readonly variants?: readonly string[];
+  /** 两个通道相同的默认条数与上限；某个通道确实不同的那一项在取用时给出 */
+  readonly limits?: ToolLimits;
+  /** 两个通道相同的、要填进说明里的值 */
+  readonly values?: ToolDescriptionValues;
 }
 
 interface CatalogOperation {
@@ -43,6 +48,26 @@ const flag: CatalogParameter = { type: 'boolean' };
 const count: CatalogParameter = { type: 'number' };
 const texts: CatalogParameter = { type: 'array', items: { type: 'string' } };
 const oneOf = (...values: string[]): CatalogParameter => ({ type: 'string', enum: values });
+const limited = (limits: ToolLimits): CatalogParameter => ({ type: 'number', limits });
+
+/**
+ * 两个通道共用的默认条数与上限：参数说明里写的数与工具实际用的数都取自这里。
+ * 只有段落搜索的默认条数两边不同（站内每条命中还带相关记忆，默认只取 1 条），由各自给出。
+ */
+export const TOOL_LIMITS = {
+  /** 术语、角色列表：默认全部，一次最多这么多 */
+  entityList: { default: 'all', max: 500 },
+  /** 段落搜索一次最多返回的段落数 */
+  paragraphSearch: { max: 100 },
+  /** 批量替换一次最多改的段落数 */
+  replace: { default: 200, max: 1000 },
+  /** 语义搜索章节 */
+  chapterSearch: { default: 5, max: 20 },
+  /** 分页读章节正文 */
+  chapterPage: { default: 50, max: 200 },
+  /** 记忆列表 */
+  memoryList: { default: 50, max: 200 },
+} as const satisfies Record<string, ToolLimits>;
 
 /** 角色别名：id 只有站内使用（改名时保留稳定 ID） */
 const aliases: CatalogParameter = {
@@ -55,7 +80,12 @@ const aliases: CatalogParameter = {
 };
 const sex = oneOf('male', 'female', 'other');
 const listEntities: CatalogOperation = {
-  parameters: { chapter_id: text, all_chapters: flag, limit: count },
+  parameters: {
+    chapter_id: text,
+    all_chapters: flag,
+    limit: limited(TOOL_LIMITS.entityList),
+    offset: count,
+  },
   required: [],
 };
 const searchEntities: CatalogOperation = {
@@ -126,8 +156,8 @@ export const TOOL_CATALOG = {
       keywords: texts,
       translation_keywords: texts,
       chapter_id: text,
-      max_paragraphs: count,
-      only_with_translation: flag,
+      limit: limited(TOOL_LIMITS.paragraphSearch),
+      only_translated: flag,
       include_memory: flag,
     },
     required: [],
@@ -136,8 +166,8 @@ export const TOOL_CATALOG = {
     parameters: {
       regex_pattern: text,
       chapter_id: text,
-      max_paragraphs: count,
-      only_with_translation: flag,
+      limit: limited(TOOL_LIMITS.paragraphSearch),
+      only_translated: flag,
       search_in_translation: flag,
     },
     required: ['regex_pattern'],
@@ -149,15 +179,29 @@ export const TOOL_CATALOG = {
       replacement_text: text,
       chapter_id: text,
       replace_all_translations: flag,
-      max_replacements: count,
+      max_paragraphs: limited(TOOL_LIMITS.replace),
     },
     required: ['replacement_text'],
   },
 
   // 书籍与章节
-  query_chapter: { parameters: { query: text, limit: count }, required: ['query'] },
+  query_chapter: {
+    parameters: { query: text, limit: limited(TOOL_LIMITS.chapterSearch) },
+    required: ['query'],
+  },
   get_chapter_info: {
-    parameters: { chapter_id: text, limit: count, offset: count, include_memory: flag },
+    parameters: {
+      chapter_id: text,
+      limit: {
+        type: 'number',
+        values: {
+          limitDefault: TOOL_LIMITS.chapterPage.default,
+          limitMax: TOOL_LIMITS.chapterPage.max,
+        },
+      },
+      start_index: count,
+      include_memory: flag,
+    },
     required: ['chapter_id'],
   },
   update_chapter_title: {
@@ -184,26 +228,26 @@ export const TOOL_CATALOG = {
   get_special_instructions: { parameters: { chapter_id: text }, required: [] },
   update_special_instructions: {
     parameters: {
-      scope: oneOf('book', 'chapter'),
       chapter_id: text,
-      task: oneOf('translation', 'polish', 'proofreading'),
+      translation_instructions: text,
+      polish_instructions: text,
+      proofreading_instructions: text,
       mode: oneOf('append', 'replace'),
-      instructions: text,
     },
-    required: ['scope', 'task', 'instructions'],
+    required: [],
   },
 
   // 记忆
   list_memories: {
     parameters: {
       offset: count,
-      limit: count,
+      limit: limited(TOOL_LIMITS.memoryList),
       sort_by: oneOf('createdAt', 'lastAccessedAt'),
       include_content: flag,
     },
     required: [],
   },
-  search_memories: { parameters: { query: text }, required: ['query'] },
+  search_memories: { parameters: { query: text }, required: [] },
   create_memory: { parameters: { content: text, summary: text }, required: ['content', 'summary'] },
   update_memory: {
     parameters: { memory_id: text, content: text, summary: text },
@@ -235,7 +279,7 @@ export const TOOL_CATALOG = {
   },
 
   // 帮助文档
-  search_help_docs: { parameters: { query: text, fuzzy: flag }, required: ['query'] },
+  search_help_docs: { parameters: { query: text, fuzzy: flag }, required: [] },
   get_help_doc: { parameters: { doc_id: text }, required: ['doc_id'] },
 } as const satisfies Record<string, CatalogOperation>;
 
@@ -268,8 +312,6 @@ export interface ToolParameterOptions {
   variant?: string;
   /** 只对本通道成立的补充，接在说明后面 */
   note?: string;
-  /** 本通道声明的取值范围 */
-  range?: { minimum?: number; maximum?: number };
   /** 数组元素是对象时，元素字段的选项 */
   items?: ToolFieldsOptions;
 }
@@ -283,8 +325,6 @@ export interface ToolParameterSchema {
   type: string;
   description?: string;
   enum?: string[];
-  minimum?: number;
-  maximum?: number;
   items?: {
     type: string;
     properties?: Record<string, ToolParameterSchema>;
@@ -323,8 +363,11 @@ function describeParameter(
     }
     path += '.' + options.variant;
   }
+  // 默认条数与上限：目录里是两边相同的部分，通道给的选项只补上或改掉它自己不同的那一项
+  const limits = { ...definition.limits, ...options.limits };
   const described = describeTool(path, options.audience ?? 'builtin', {
-    ...(options.limits ? { limits: describeLimits(options.limits) } : {}),
+    ...(Object.keys(limits).length ? { limits: describeLimits(limits) } : {}),
+    ...definition.values,
     ...options.values,
   });
   if (!options.note) return described;
@@ -374,8 +417,6 @@ function buildParameter(
 ): ToolParameterSchema {
   const schema: ToolParameterSchema = { type: definition.type };
   if (definition.enum) schema.enum = [...definition.enum];
-  if (options.range?.minimum !== undefined) schema.minimum = options.range.minimum;
-  if (options.range?.maximum !== undefined) schema.maximum = options.range.maximum;
   if (definition.items?.type === 'string') schema.items = { type: 'string' };
   else if (definition.items) {
     const { properties, required } = buildFields(

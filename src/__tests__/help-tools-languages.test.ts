@@ -85,6 +85,7 @@ describe('AI帮助工具沿执行UI读取同一资源', () => {
     expect(missing.error_code).toBe('HELP_DOCUMENT_LOAD_FAILED');
     expect(missing.error).toMatch(/^无法加载文档 Quick start/);
     expect((await invoke('get_help_doc', {})).error_code).toBe('HELP_DOC_ID_REQUIRED');
-    expect((await invoke('search_help_docs', {})).error_code).toBe('HELP_QUERY_REQUIRED');
+    // 不给查询不再是错误：列出全部使用文档
+    expect((await invoke('search_help_docs', {})).success).toBe(true);
   });
 });

@@ -75,8 +75,6 @@ export interface ToolLimits {
   default?: number | 'all';
   /** 上限（超出时截到这个数） */
   max?: number;
-  /** 建议不超过（不强制） */
-  suggested?: number;
 }
 
 /** 把默认值与上限写成说明里的一小段，如「默认 20，最多 100」 */
@@ -88,9 +86,6 @@ export function describeLimits(limits: ToolLimits): string {
   }
   if (limits.max !== undefined) {
     parts.push(describeTool('limits.max', 'builtin', { value: limits.max }));
-  }
-  if (limits.suggested !== undefined) {
-    parts.push(describeTool('limits.suggested', 'builtin', { value: limits.suggested }));
   }
   return parts.join('，');
 }

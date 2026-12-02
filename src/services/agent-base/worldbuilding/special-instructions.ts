@@ -5,8 +5,8 @@ import { useBooksStore } from 'src/stores/books';
 
 /**
  * 基底 · 特殊指令（书籍级 / 章节级的翻译、润色、校对指令）：读取、按任务取用、合并与写入。
- * 站内聊天助手的工具与外部 Agent（MCP）的同名工具都走这里；两边只在参数写法与默认的
- * 写入方式上不同（站内默认追加，外部默认替换）。
+ * 站内聊天助手的工具与外部 Agent（MCP）的同名工具都走这里：参数相同（三类指令各一个参数，
+ * 可一次改多类），默认都是追加。
  */
 
 export const INSTRUCTION_TASKS = ['translation', 'polish', 'proofreading'] as const;
@@ -21,6 +21,47 @@ const INSTRUCTION_FIELDS = {
 
 type InstructionField = (typeof INSTRUCTION_FIELDS)[InstructionTask];
 export type InstructionHolder = Partial<Record<InstructionField, string | undefined>>;
+
+/** 工具参数里各类指令的参数名，两个通道相同 */
+const INSTRUCTION_ARGUMENTS = {
+  translation: 'translation_instructions',
+  polish: 'polish_instructions',
+  proofreading: 'proofreading_instructions',
+} as const satisfies Record<InstructionTask, string>;
+
+/**
+ * 读工具参数里给出的各类指令与写入方式。不给 mode 时追加（不会盖掉已有的指令）；
+ * mode 不是 append / replace 时为 null，由调用方报错。
+ */
+export function readInstructionsRequest(args: Record<string, unknown>): {
+  fields: Partial<Record<InstructionTask, string>>;
+  mode: InstructionMode | null;
+} {
+  const fields: Partial<Record<InstructionTask, string>> = {};
+  for (const task of INSTRUCTION_TASKS) {
+    const value = args[INSTRUCTION_ARGUMENTS[task]];
+    if (typeof value === 'string') fields[task] = value;
+  }
+  const mode =
+    args.mode === undefined
+      ? 'append'
+      : args.mode === 'append' || args.mode === 'replace'
+        ? args.mode
+        : null;
+  return { fields, mode };
+}
+
+/** 按工具的参数名给出各类指令的全文（只含给出的那几类） */
+export function instructionsByArgument(
+  values: Partial<Record<InstructionTask, string>>,
+): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const task of INSTRUCTION_TASKS) {
+    const value = values[task];
+    if (value !== undefined) out[INSTRUCTION_ARGUMENTS[task]] = value;
+  }
+  return out;
+}
 
 /** 书或章节上三类任务的指令；没有时为空字符串 */
 export function readInstructions(holder: InstructionHolder): Record<InstructionTask, string> {

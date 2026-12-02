@@ -2,6 +2,7 @@ import type { AppLocale } from 'src/models/locale';
 import type { HelpDocument } from 'src/models/help';
 import { HelpService } from 'src/services/help-service';
 import { matchByKeywords } from '../tooling/keyword-match';
+import { readTrimmedString } from '../tooling/tool-args';
 
 /**
  * 搜索内置使用文档。站内 Agent 的工具与外部 Agent（MCP）的工具共用这一份。
@@ -32,9 +33,13 @@ function buildSnippet(markdown: string, lowerQuery: string): string | null {
   return `${start > 0 ? '…' : ''}${body}${end < markdown.length ? '…' : ''}`;
 }
 
+/**
+ * 搜索帮助文档。不给查询（或只有空白）时列出全部使用文档，不含更新日志、不带片段；
+ * 站内工具与外部 Agent 的工具都这样处理。
+ */
 export async function searchHelpDocs(
   locale: AppLocale,
-  query: string,
+  rawQuery: unknown,
   options: {
     /** 写法略有出入也算命中；结果按接近程度排序 */
     fuzzy?: boolean;
@@ -42,6 +47,10 @@ export async function searchHelpDocs(
     includeReleaseNotes?: boolean;
   } = {},
 ): Promise<HelpSearchHit[]> {
+  const query = readTrimmedString(rawQuery);
+  if (!query) {
+    return (await HelpService.getIndex(locale)).filter(isUsageHelpDoc).map((doc) => ({ doc }));
+  }
   const docs = (await HelpService.getIndex(locale)).filter(
     (doc) => options.includeReleaseNotes || isUsageHelpDoc(doc),
   );

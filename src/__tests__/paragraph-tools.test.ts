@@ -616,7 +616,7 @@ describe('batch_replace_translations', () => {
       {
         keywords: ['测试'],
         replacement_text: '新翻译',
-        max_replacements: 5,
+        max_paragraphs: 5,
         replace_all_translations: false,
       },
       { bookId: novel.id, onAction },
@@ -656,14 +656,14 @@ describe('batch_replace_translations', () => {
       expect(await savedText('para1')).toBe('姐姐。姐姐来了，是姐姐');
     });
 
-    test('max_replacements 按实际替换的段落计：原文命中但译文里没有该词的段落不占名额', async () => {
+    test('max_paragraphs 按实际替换的段落计：原文命中但译文里没有该词的段落不占名额', async () => {
       const result = await replaceIn(
         [
           translated('para1', 'アリスが来た', '她来了'),
           translated('para2', 'アリスが笑った', '她笑了'),
           translated('para3', 'アリスです', '我是アリス'),
         ],
-        { original_keywords: ['アリス'], replacement_text: '爱丽丝', max_replacements: 1 },
+        { original_keywords: ['アリス'], replacement_text: '爱丽丝', max_paragraphs: 1 },
       );
       expect(result.replaced_paragraphs).toEqual([
         expect.objectContaining({ paragraph_id: 'para3' }),
@@ -838,7 +838,7 @@ describe('find_paragraph_by_keywords（搜索走基底的共用入口）', () =>
     // 这本书只在书库 store 里、没有写入存储：全文索引建不出来
     mockBooksStore.books = [novel];
 
-    const result = await find(novel, { keywords: ['月光石'], max_paragraphs: 5 });
+    const result = await find(novel, { keywords: ['月光石'], limit: 5 });
     expect(result.success).toBe(true);
     expect(result.paragraphs.map((entry) => entry.id)).toEqual(['para3', 'para4']);
     expect(result.paragraphs[1]).toMatchObject({
@@ -852,7 +852,7 @@ describe('find_paragraph_by_keywords（搜索走基底的共用入口）', () =>
     });
   });
 
-  test('只有符号的段落不算命中，也不占 max_paragraphs 的名额', async () => {
+  test('只有符号的段落不算命中，也不占 limit 的名额', async () => {
     const novel = createSearchNovel();
     mockBooksStore.books = [novel];
 
@@ -870,13 +870,13 @@ describe('find_paragraph_by_keywords（搜索走基底的共用入口）', () =>
     const both = await find(novel, {
       keywords: ['月光石'],
       translation_keywords: ['月长石'],
-      max_paragraphs: 5,
+      limit: 5,
     });
     expect(both.paragraphs.map((entry) => entry.id)).toEqual(['para4']);
     const scoped = await find(novel, {
       keywords: ['月光'],
       chapter_id: 'chapter2',
-      max_paragraphs: 5,
+      limit: 5,
     });
     expect(scoped.paragraphs.map((entry) => entry.id)).toEqual(['para4']);
     const missing = await find(novel, { keywords: ['月光'], chapter_id: 'nope' });

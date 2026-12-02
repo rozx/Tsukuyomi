@@ -198,7 +198,7 @@ describe('站内术语 / 角色 / 记忆工具走基底的统一规则', () => {
     ]);
     const page = await invoke('list_memories', { sort_by: 'createdAt' });
     expect(page.memories.map((entry: { id: string }) => entry.id)).toEqual(['m2', 'm1', 'm3']);
-    expect(page).toMatchObject({ total: 3, count: 3, offset: 0, limit: 20, sort_by: 'createdAt' });
+    expect(page).toMatchObject({ total: 3, count: 3, offset: 0, limit: 50, sort_by: 'createdAt' });
   });
 
   it('create_memory / update_memory / delete_memory：校验、查找与写入走基底，错误码不变', async () => {

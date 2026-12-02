@@ -31,12 +31,15 @@ import {
   type AgentMcpToolSpec,
 } from '../types';
 import { BOOK_ID_PROPERTY, FUZZY_PROPERTY, resolveBookFromArgs, sharedParameter } from './helpers';
+import { TOOL_LIMITS } from 'src/services/agent-base/tooling/tool-catalog';
 import {
   parseLimit,
   parseNonNegativeInt,
   readTrimmedString,
 } from 'src/services/agent-base/tooling/tool-args';
 
+/** 外部搜索段落默认返回 20 条（站内每条命中还带相关记忆，默认 1 条）；上限两边相同 */
+const SEARCH_DEFAULT_LIMIT = 20;
 const MAX_KEYWORDS = 20;
 const MAX_CHAPTERS_PER_KEYWORD = 20;
 const REPLACE_SAMPLE_COUNT = 10;
@@ -124,7 +127,7 @@ async function executeSearchParagraphs(
         : { kind: 'keywords', keywords: [query], fuzzy, caseSensitive },
       searchIn,
       translatedOnly: args.only_translated === true,
-      limit: parseLimit(args.limit, 20, 100),
+      limit: parseLimit(args.limit, SEARCH_DEFAULT_LIMIT, TOOL_LIMITS.paragraphSearch.max),
       engine: { kind: 'scan', order, offset },
     });
   } catch (error) {
@@ -254,7 +257,7 @@ async function executeReplaceInTranslations(
     ...(originalContains
       ? { originalFilter: { keywords: [originalContains], match: 'substring' } }
       : {}),
-    max: parseLimit(args.max_paragraphs, 200, 1000),
+    max: parseLimit(args.max_paragraphs, TOOL_LIMITS.replace.default, TOOL_LIMITS.replace.max),
     ...(cursor ? { cursor } : {}),
   });
   if (!plan.ok) return invalidCursor();
@@ -381,8 +384,7 @@ export const agentMcpSearchTools: AgentMcpToolSpec[] = [
           description:
             'Only search chapters of this volume (can be combined with before_chapter_id, not with chapter_id).',
         },
-        // 站内叫 only_with_translation / max_paragraphs（默认 1），是同一个参数
-        only_translated: sharedParameter('find_paragraph_by_keywords.only_with_translation', {
+        only_translated: sharedParameter('find_paragraph_by_keywords.only_translated', {
           note: 'Applied before limit/offset.',
         }),
         order: {
@@ -391,8 +393,9 @@ export const agentMcpSearchTools: AgentMcpToolSpec[] = [
           description:
             'asc (default) returns matches in reading order from the first chapter; desc starts from the last searched chapter and goes backwards (within a chapter, later paragraphs first), so limit keeps the matches closest to the end. Keep the same order when paging with offset.',
         },
-        limit: sharedParameter('find_paragraph_by_keywords.max_paragraphs', {
-          limits: { default: 20, max: 100 },
+        // 上限与站内相同；站内每条命中还带相关记忆，默认只取 1 条，这里默认 20 条
+        limit: sharedParameter('find_paragraph_by_keywords.limit', {
+          limits: { default: SEARCH_DEFAULT_LIMIT },
         }),
         offset: sharedParameter('shared.offset'),
       },
@@ -466,9 +469,7 @@ export const agentMcpSearchTools: AgentMcpToolSpec[] = [
           type: 'boolean',
           description: 'Preview only: report what would change without writing (default false).',
         },
-        // 站内叫 max_replacements（默认 100），是同一个参数
-        max_paragraphs: sharedParameter('batch_replace_translations.max_replacements', {
-          limits: { default: 200, max: 1000 },
+        max_paragraphs: sharedParameter('batch_replace_translations.max_paragraphs', {
           note: 'When has_more is true, call again with cursor set to the returned next_cursor.',
         }),
         cursor: {
@@ -506,7 +507,7 @@ export const agentMcpSearchTools: AgentMcpToolSpec[] = [
       properties: {
         book_id: BOOK_ID_PROPERTY,
         query: sharedParameter('query_chapter.query'),
-        limit: sharedParameter('query_chapter.limit', { limits: { default: 5, max: 20 } }),
+        limit: sharedParameter('query_chapter.limit'),
       },
       required: ['query'],
     },

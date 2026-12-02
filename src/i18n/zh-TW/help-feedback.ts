@@ -39,7 +39,6 @@ export default {
     notFound: '找不到 ID 為「{id}」的說明文件',
     indexInvalid: '說明文件索引格式無效',
     docIdRequired: '文件 ID 不能為空',
-    queryRequired: '搜尋關鍵字不能為空',
     navigated: '已導覽至說明文件: {title}{section}',
     section: '（章節: {id}）',
     listTitle: '說明文件列表',

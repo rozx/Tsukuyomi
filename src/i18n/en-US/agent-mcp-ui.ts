@@ -178,7 +178,7 @@ export default {
       wfWorld3:
         'Record reusable translation decisions with upsert_memory, following the memory rules below; chunks bring them back automatically. Look things up with search_memories; results are ranked and scored.',
       wfWorld4:
-        "Write conventions every chapter must follow (title format, punctuation, narrative style) and the user's standing requirements as special instructions with update_special_instructions (mode append): every chunk carries them, while relevance-recalled memories can be missed.",
+        "Write conventions every chapter must follow (title format, punctuation, narrative style) and the user's standing requirements as special instructions with update_special_instructions (appended after the existing ones by default): every chunk carries them, while relevance-recalled memories can be missed.",
       wfWorld5:
         'list_memories pages through every memory. Remove outdated or duplicate entries with delete_terms, delete_characters and delete_memories, and confirm with the user before deleting.',
       wfRenameTitle: 'Rename a term everywhere',

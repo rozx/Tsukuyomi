@@ -79,41 +79,52 @@ describe('update_special_instructions', () => {
     const actions: ActionInfo[] = [];
     const result = await run(
       'update_special_instructions',
-      { scope: 'book', task: 'translation', instructions: '「」不要改成“”' },
+      { translation_instructions: '「」不要改成“”' },
       actions,
     );
     expect(result.success).toBe(true);
-    expect(result.old_instructions).toBe('书籍：保留「」');
-    expect(result.new_instructions).toBe('书籍：保留「」\n「」不要改成“”');
+    expect(result).toMatchObject({
+      scope: 'book',
+      mode: 'append',
+      old_instructions: { translation_instructions: '书籍：保留「」' },
+      new_instructions: { translation_instructions: '书籍：保留「」\n「」不要改成“”' },
+    });
     expect(book().translationInstructions).toBe('书籍：保留「」\n「」不要改成“”');
     expect(actions).toEqual([expect.objectContaining({ type: 'update', entity: 'book' })]);
   });
 
   it('原指令为空时追加不带多余换行', async () => {
     await setup();
-    await run('update_special_instructions', {
-      scope: 'book',
-      task: 'polish',
-      instructions: '语气轻松',
-    });
+    await run('update_special_instructions', { polish_instructions: '语气轻松' });
     expect(book().polishInstructions).toBe('语气轻松');
   });
 
-  it('章节级 replace 只改该章节，不动书籍级', async () => {
+  it('一次可以改多类指令，没给的那一类不动', async () => {
+    await setup();
+    const result = await run('update_special_instructions', {
+      mode: 'replace',
+      translation_instructions: '译文规则',
+      proofreading_instructions: '校对规则',
+    });
+    expect(result.new_instructions).toEqual({
+      translation_instructions: '译文规则',
+      proofreading_instructions: '校对规则',
+    });
+    expect(book().translationInstructions).toBe('译文规则');
+    expect(book().proofreadingInstructions).toBe('校对规则');
+    expect(book().polishInstructions ?? '').toBe('');
+  });
+
+  it('传 chapter_id 时 replace 只改该章节，不动书籍级', async () => {
     await setup();
     const actions: ActionInfo[] = [];
     const result = await run(
       'update_special_instructions',
-      {
-        scope: 'chapter',
-        chapter_id: 'c',
-        task: 'translation',
-        mode: 'replace',
-        instructions: '  新规则  ',
-      },
+      { chapter_id: 'c', mode: 'replace', translation_instructions: '  新规则  ' },
       actions,
     );
     expect(result.success).toBe(true);
+    expect(result).toMatchObject({ scope: 'chapter', chapter_id: 'c', mode: 'replace' });
     expect(chapter().translationInstructions).toBe('新规则');
     expect(book().translationInstructions).toBe('书籍：保留「」');
     expect(actions).toEqual([expect.objectContaining({ type: 'update', entity: 'chapter' })]);
@@ -122,11 +133,9 @@ describe('update_special_instructions', () => {
   it('replace 为空串时清除指令', async () => {
     await setup();
     await run('update_special_instructions', {
-      scope: 'chapter',
       chapter_id: 'c',
-      task: 'translation',
       mode: 'replace',
-      instructions: '',
+      translation_instructions: '',
     });
     // 清除后不留空字符串（与外部 Agent 的同名工具一致，都由基底写入）
     expect(chapter().translationInstructions ?? '').toBe('');
@@ -136,13 +145,11 @@ describe('update_special_instructions', () => {
   it('参数非法时返回错误且不写入', async () => {
     await setup();
     const invalid = [
-      { scope: 'volume', task: 'translation', instructions: 'x' },
-      { scope: 'book', task: 'explain', instructions: 'x' },
-      { scope: 'book', task: 'translation' },
-      { scope: 'book', task: 'translation', mode: 'merge', instructions: 'x' },
-      { scope: 'book', task: 'translation', instructions: '   ' },
-      { scope: 'chapter', task: 'translation', instructions: 'x' },
-      { scope: 'chapter', chapter_id: 'missing', task: 'translation', instructions: 'x' },
+      {},
+      { mode: 'replace' },
+      { mode: 'merge', translation_instructions: 'x' },
+      { translation_instructions: '   ' },
+      { chapter_id: 'missing', translation_instructions: 'x' },
     ];
     for (const args of invalid) {
       const result = await run('update_special_instructions', args);

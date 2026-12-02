@@ -167,7 +167,7 @@ export default {
       wfWorld3:
         '可重複使用的翻譯決定用 upsert_memory 記下，取翻譯塊時自動帶出；記什麼、怎麼寫，按翻譯規則裡的記憶管理。查找用 search_memories，結果按相關度排序並帶分數。',
       wfWorld4:
-        '每章都要遵守的全書規範（標題格式、標點約定、敘事文風）和使用者的長期要求，用 update_special_instructions 寫成特殊指令（mode 用 append）：特殊指令每次取翻譯塊都會帶上，記憶只依相關度帶出，可能取不到。',
+        '每章都要遵守的全書規範（標題格式、標點約定、敘事文風）和使用者的長期要求，用 update_special_instructions 寫成特殊指令（預設追加在已有指令之後）：特殊指令每次取翻譯塊都會帶上，記憶只依相關度帶出，可能取不到。',
       wfWorld5:
         '用 list_memories 可以翻頁查看全部記憶。過時或重複的項目用 delete_terms、delete_characters、delete_memories 刪除，刪除前先向使用者確認。',
       wfRenameTitle: '統一修改譯名',
