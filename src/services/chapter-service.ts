@@ -1,10 +1,6 @@
 import type { Novel, Volume, Chapter, Paragraph, Translation } from 'src/models/novel';
 import { UniqueIdGenerator, extractIds, generateShortId } from 'src/utils/id-generator';
-import {
-  findChapterById,
-  getChapterContentText,
-  getChapterDisplayTitle,
-} from 'src/utils/novel-utils';
+import { findChapterById, getChapterDisplayTitle } from 'src/utils/novel-utils';
 import { formatTranslationForDisplay } from 'src/utils/translation-utils';
 import { getLanguageTranslation } from './localization/selection';
 import { ChapterContentService } from './chapter-content-service';
@@ -437,108 +433,6 @@ async function ensureSingleChapterContentLoaded(
 }
 
 /**
- * 合并 Novel 的标量字段(title/author/description),title 只在现有为空时覆盖。
- */
-function mergeNovelScalarFields(
-  merged: Partial<Novel>,
-  newNovel: Novel,
-  flags: { updateTitle: boolean; updateAuthor: boolean; updateDescription: boolean },
-): void {
-  if (flags.updateTitle && newNovel.title && !merged.title?.trim()) {
-    merged.title = newNovel.title;
-  }
-  if (flags.updateAuthor && newNovel.author) {
-    merged.author = newNovel.author;
-  }
-  if (flags.updateDescription && newNovel.description) {
-    merged.description = newNovel.description;
-  }
-}
-
-/**
- * 合并 Novel 的列表字段(tags / webUrl),按现有值去重追加。
- */
-function mergeNovelListFields(
-  merged: Partial<Novel>,
-  newNovel: Novel,
-  flags: { updateTags: boolean; updateWebUrl: boolean },
-): void {
-  if (flags.updateTags && newNovel.tags && newNovel.tags.length > 0) {
-    const existingTags = merged.tags || [];
-    merged.tags = [...existingTags, ...newNovel.tags.filter((tag) => !existingTags.includes(tag))];
-  }
-  if (flags.updateWebUrl && newNovel.webUrl && newNovel.webUrl.length > 0) {
-    const existingUrls = merged.webUrl || [];
-    merged.webUrl = [
-      ...existingUrls,
-      ...newNovel.webUrl.filter((url) => !existingUrls.includes(url)),
-    ];
-  }
-}
-
-/**
- * 按原文标题匹配已存在的卷索引;找不到返回 -1。
- * 兼容旧数据格式:title 是字符串直接比较,否则比较 original 字段。
- */
-function findVolumeIndexByOriginalTitle(volumes: Volume[], originalTitle: string): number {
-  return volumes.findIndex((v) => {
-    if (typeof v.title === 'string') return v.title === originalTitle;
-    return v.title.original === originalTitle;
-  });
-}
-
-/**
- * 将一个新的卷合并进 merged 列表:同标题卷合并章节,否则追加。
- */
-function mergeSingleVolumeInto(
-  mergedVolumes: Volume[],
-  newVolume: Volume,
-  chapterUpdateStrategy: 'replace' | 'merge',
-): void {
-  const newVolumeOriginalTitle =
-    typeof newVolume.title === 'string' ? newVolume.title : newVolume.title.original;
-  const existingVolumeIndex = findVolumeIndexByOriginalTitle(mergedVolumes, newVolumeOriginalTitle);
-
-  if (existingVolumeIndex < 0) {
-    mergedVolumes.push(newVolume);
-    return;
-  }
-
-  const existingVolume = mergedVolumes[existingVolumeIndex];
-  if (!existingVolume) return;
-  const existingChapters = existingVolume.chapters || [];
-  const newChapters = newVolume.chapters || [];
-
-  if (existingChapters.length === 0) {
-    existingVolume.chapters = newChapters;
-  } else {
-    existingVolume.chapters = ChapterService.mergeChapters(
-      existingChapters,
-      newChapters,
-      chapterUpdateStrategy,
-    );
-  }
-}
-
-/**
- * 将新卷列表合并进现有卷列表,保留现有卷并按原文标题匹配章节合并。
- */
-function mergeVolumesIntoExisting(
-  existingVolumes: Volume[],
-  newVolumes: Volume[],
-  chapterUpdateStrategy: 'replace' | 'merge',
-): Volume[] {
-  if (existingVolumes.length === 0) {
-    return newVolumes;
-  }
-  const mergedVolumes: Volume[] = [...existingVolumes];
-  newVolumes.forEach((newVolume) => {
-    mergeSingleVolumeInto(mergedVolumes, newVolume, chapterUpdateStrategy);
-  });
-  return mergedVolumes;
-}
-
-/**
  * 章节服务
  * 提供章节获取、更新、合并等通用功能
  */
@@ -692,22 +586,6 @@ export class ChapterService {
   }
 
   /**
-   * 检查远程章节内容是否与本地已导入的章节内容不同
-   * @param importedChapter 本地已导入的章节
-   * @param remoteContent 远程加载的内容文本
-   * @returns 内容是否有变化。如果本地无 originalContent，保守返回 true
-   */
-  static hasContentChanged(importedChapter: Chapter, remoteContent: string): boolean {
-    if (!importedChapter.originalContent) {
-      // 本地没有 originalContent 记录（如手动创建或早期导入），无法对比
-      // 保守处理：认为有变化
-      return true;
-    }
-    // trim 后直接字符串对比
-    return importedChapter.originalContent.trim() !== remoteContent.trim();
-  }
-
-  /**
    * 合并章节到现有章节数组
    * @param existingChapters 现有章节数组
    * @param newChapters 新章节数组
@@ -727,56 +605,6 @@ export class ChapterService {
   }
 
   /**
-   * 合并卷和章节到现有小说
-   * @param existingNovel 现有小说数据（可以是部分数据）
-   * @param newNovel 新获取的小说数据
-   * @param options 合并选项
-   * @returns 合并后的小说数据
-   * @note 在合并卷时，通过比较 title.original（原始标题）来匹配现有卷，
-   *       确保即使卷标题被翻译了，也能正确匹配到相同的卷
-   */
-  static mergeNovelData(
-    existingNovel: Partial<Novel>,
-    newNovel: Novel,
-    options: {
-      updateTitle?: boolean; // 是否更新标题（如果现有标题为空则总是更新）
-      updateAuthor?: boolean; // 是否更新作者
-      updateDescription?: boolean; // 是否更新描述
-      updateTags?: boolean; // 是否更新标签
-      updateWebUrl?: boolean; // 是否更新 URL
-      chapterUpdateStrategy?: 'replace' | 'merge'; // 章节更新策略
-    } = {},
-  ): Partial<Novel> {
-    const {
-      updateTitle = true,
-      updateAuthor = true,
-      updateDescription = true,
-      updateTags = true,
-      updateWebUrl = true,
-      chapterUpdateStrategy = 'merge',
-    } = options;
-
-    const merged: Partial<Novel> = { ...existingNovel };
-
-    mergeNovelScalarFields(merged, newNovel, {
-      updateTitle,
-      updateAuthor,
-      updateDescription,
-    });
-    mergeNovelListFields(merged, newNovel, { updateTags, updateWebUrl });
-
-    if (newNovel.volumes && newNovel.volumes.length > 0) {
-      merged.volumes = mergeVolumesIntoExisting(
-        merged.volumes || [],
-        newNovel.volumes,
-        chapterUpdateStrategy,
-      );
-    }
-
-    return merged;
-  }
-
-  /**
    * 将章节内容文本转换为段落数组
    * @param content 章节内容文本
    * @returns 段落数组
@@ -792,15 +620,6 @@ export class ChapterService {
       };
       return paragraph;
     });
-  }
-
-  /**
-   * 获取章节的内容文本
-   * @param chapter 章节对象
-   * @returns 章节内容文本，如果没有内容则返回空字符串
-   */
-  static getChapterContentText(chapter: Chapter): string {
-    return getChapterContentText(chapter);
   }
 
   // --- CRUD 操作 ---
@@ -1669,23 +1488,6 @@ export class ChapterService {
     count: number,
   ): Promise<ParagraphSearchResult[]> {
     return ChapterService.runDirectionalParagraphScan(novel, paragraphId, count, 'next');
-  }
-
-  /**
-   * 添加段落翻译，并限制最多保留5个翻译版本
-   * 新翻译添加到末尾，如果超过5个则删除最旧的（数组开头的）
-   * @param existingTranslations 现有的翻译数组
-   * @param newTranslation 新的翻译对象
-   * @returns 更新后的翻译数组（最多5个）
-   */
-  static addParagraphTranslation(
-    existingTranslations: Translation[],
-    newTranslation: Translation,
-  ): Translation[] {
-    const MAX_TRANSLATIONS = 5;
-    const updated = [...(existingTranslations || []), newTranslation];
-    // 如果超过最大数量，只保留最后5个（最新的）
-    return updated.slice(-MAX_TRANSLATIONS);
   }
 
   /**

@@ -16,7 +16,10 @@ import { useBooksStore } from 'src/stores/books';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { injectBooksPage } from 'src/composables/books-page/useBooksPage';
 import { useChapterManagement } from 'src/composables/book-details/useChapterManagement';
-import { countStoredChaptersProgress } from 'src/services/agent-base/chapter-progress';
+import {
+  countStoredChaptersProgress,
+  type ChapterProgressMap,
+} from 'src/services/agent-base/chapter-progress';
 import { moveBookChapters } from 'src/services/agent-base/chapters';
 import { moveIssueKey } from 'src/composables/book-details/useChapterDragDrop';
 import { isPortrait } from 'src/utils/device-orientation';
@@ -27,7 +30,6 @@ import {
   chapterStatusColor,
   chapterStatusTextColor,
   chapterStatusLabel,
-  type ChapterProgressMap,
 } from 'src/utils/chapter-status';
 import {
   buildVolumeActionMenuItems,

@@ -1,4 +1,4 @@
-import { indexBookChapters } from 'src/utils/book-chapters';
+import { indexBookChapters, indexLoadedChapters } from 'src/utils/book-chapters';
 import { normalizeBookLanguages, normalizeChapterLanguages } from './localization/normalize';
 import { completeIdbTransaction } from 'src/utils/complete-idb-transaction';
 import type { IDBPDatabase, IDBPTransaction } from 'idb';
@@ -758,13 +758,7 @@ export class LibraryPersistence {
           if (prior.targetLanguage === undefined) delete record.targetLanguage;
           else record.targetLanguage = prior.targetLanguage;
         }
-        const embedded = new Map(
-          (prior?.volumes ?? []).flatMap((volume) =>
-            (volume.chapters ?? [])
-              .filter((chapter) => chapter.content !== undefined)
-              .map((chapter) => [chapter.id, chapter] as const),
-          ),
-        );
+        const embedded = indexLoadedChapters(prior);
         let contentChanged = false;
         for (const chapter of chapters) {
           const result = await putChapter(tx, chapter, {

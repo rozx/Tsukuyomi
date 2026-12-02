@@ -3,7 +3,7 @@ import type { Terminology, CharacterSetting } from 'src/models/novel';
 import { getCharacterNameVariants } from './novel-utils';
 
 // 转义正则表达式特殊字符
-export function escapeRegex(str: string): string {
+function escapeRegex(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 

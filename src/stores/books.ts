@@ -13,6 +13,7 @@ import { ChapterContentService } from 'src/services/chapter-content-service';
 import { useSettingsStore } from 'src/stores/settings';
 import { ImportLibraryReader } from 'src/services/import/import-library-reader';
 import { deleteCacheEntry } from 'src/utils/chapter-content-loader';
+import { indexLoadedChapters } from 'src/utils/book-chapters';
 import type { AppLocale } from 'src/models/locale';
 import type { ParagraphTranslationEdit } from 'src/services/localization/paragraph-edit';
 import type { TitleEdit } from 'src/services/localization/title-edit';
@@ -181,13 +182,7 @@ async function saveBookMetadata(
 
 /** 把内存副本里已加载的章节正文挂到库中读取的书籍记录上（库记录不含正文）。 */
 function withLoadedContent(stored: Novel, inMemory: Novel): Novel {
-  const loaded = new Map(
-    (inMemory.volumes ?? []).flatMap((volume) =>
-      (volume.chapters ?? [])
-        .filter((chapter) => chapter.content !== undefined)
-        .map((chapter) => [chapter.id, chapter] as const),
-    ),
-  );
+  const loaded = indexLoadedChapters(inMemory);
   if (!stored.volumes || loaded.size === 0) return stored;
   return {
     ...stored,

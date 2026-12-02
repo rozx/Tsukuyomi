@@ -8,3 +8,10 @@ export function indexBookChapters(book: Novel | undefined): Map<string, Chapter>
     ),
   );
 }
+
+/** 正文已在内存里的章节（空正文也算已载入），按 ID 索引。 */
+export function indexLoadedChapters(book: Novel | undefined): Map<string, Chapter> {
+  return new Map(
+    [...indexBookChapters(book)].filter(([, chapter]) => chapter.content !== undefined),
+  );
+}
