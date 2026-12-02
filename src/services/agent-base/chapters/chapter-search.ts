@@ -1,4 +1,5 @@
 import { isLocalEmbeddingAvailable } from '../tooling/tool-availability';
+import { TOOL_LIMITS } from '../tooling/tool-catalog';
 import type { AppLocale } from 'src/models/locale';
 import {
   ChapterEmbeddingService,
@@ -35,8 +36,8 @@ export function checkChapterSearchAvailability(): ChapterSearchAvailability {
   return { available: true };
 }
 
-const DEFAULT_CHAPTER_SEARCH_LIMIT = 5;
-const MAX_CHAPTER_SEARCH_LIMIT = 20;
+const DEFAULT_CHAPTER_SEARCH_LIMIT = TOOL_LIMITS.chapterSearch.default;
+const MAX_CHAPTER_SEARCH_LIMIT = TOOL_LIMITS.chapterSearch.max;
 
 export interface ChapterSearchLimitOptions {
   /** 没有给条数或条数不合法时用它（默认 5） */

@@ -7,7 +7,8 @@ import {
   writeEntity,
 } from 'src/services/agent-base/worldbuilding/entities';
 import { countKeywordOccurrences } from 'src/services/agent-base/chapters/paragraph-scan';
-import { catalogTool } from 'src/services/agent-base/tooling/tool-catalog';
+import { catalogTool, TOOL_LIMITS } from 'src/services/agent-base/tooling/tool-catalog';
+import { paginate } from 'src/services/agent-base/tooling/tool-args';
 import { describeTool, toolDefinition } from 'src/services/agent-base/tooling/tool-descriptions';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import type { AppLocale } from 'src/models/locale';
@@ -218,17 +219,12 @@ export const terminologyTools: ToolDefinition[] = [
     },
   },
   {
-    definition: catalogTool('list_terms', { params: { limit: { limits: { default: 'all' } } } }),
+    definition: catalogTool('list_terms'),
     handler: async (args, context) => {
       const { bookId, onAction, language } = bookToolContext(context);
-      const {
-        chapter_id,
-        all_chapters = false,
-        limit,
-      } = args as {
+      const { chapter_id, all_chapters = false } = args as {
         chapter_id?: string;
         all_chapters?: boolean;
-        limit?: number;
       };
       const book = resolveBookSync(bookId);
 
@@ -245,19 +241,27 @@ export const terminologyTools: ToolDefinition[] = [
       }
 
       // all_chapters 为 false 且提供了 chapter_id 时，只留在该章原文里出现的术语
-      let terms =
+      const scoped =
         !all_chapters && chapter_id
           ? await entitiesInChapter('term', book, chapter_id)
           : (book.terminologies ?? []);
 
-      if (limit && limit > 0) {
-        terms = terms.slice(0, limit);
-      }
+      // 分页与外部 Agent 的同名工具相同：默认返回全部，给了 limit 时不超过目录里的上限
+      const {
+        page: terms,
+        has_more,
+        next_offset,
+      } = paginate(scoped, args, {
+        defaultLimit: null,
+        maxLimit: TOOL_LIMITS.entityList.max,
+      });
 
       return JSON.stringify({
         success: true,
         terms: terms.map((term) => serializeTerm(term, language)),
         total: terms.length,
+        has_more,
+        next_offset,
         all_terms_count: book.terminologies?.length || 0,
         ...(chapter_id ? { chapter_id } : {}),
         ...(all_chapters ? { all_chapters: true } : {}),

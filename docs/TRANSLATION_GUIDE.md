@@ -88,8 +88,8 @@
 // 搜索该角色在之前段落中的翻译
 find_paragraph_by_keywords({
   keywords: ["田中さん", "田中"],  // 关键词数组（返回包含任一关键词的段落）
-  only_with_translation: true,  // 只返回已翻译的段落
-  max_paragraphs: 3
+  only_translated: true,  // 只返回已翻译的段落
+  limit: 3
   // chapter_id: "章节ID"  // 可选：如果提供，则仅在指定章节内搜索；否则搜索所有章节
 })
 ```
@@ -166,8 +166,8 @@ find_paragraph_by_keywords({
 ```javascript
 find_paragraph_by_keywords({
   keywords: ["田中さん", "田中"],  // 关键词数组（返回包含任一关键词的段落）
-  only_with_translation: true,  // 只返回已翻译的段落
-  max_paragraphs: 3
+  only_translated: true,  // 只返回已翻译的段落
+  limit: 3
   // chapter_id: "章节ID"  // 可选：如果提供，则仅在指定章节内搜索；否则搜索所有章节
 })
 ```

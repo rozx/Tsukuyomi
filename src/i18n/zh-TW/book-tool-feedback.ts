@@ -12,10 +12,9 @@ export default {
     chaptersMoved: '已移動 {count} 個章節',
     chaptersUnchanged: '章節已經在目標位置，沒有改動',
     moveFailed: '移動章節失敗',
-    instructionScopeInvalid: 'scope 必須是 book 或 chapter',
-    instructionTaskInvalid: 'task 必須是 translation、polish 或 proofreading',
     instructionModeInvalid: 'mode 必須是 append 或 replace',
-    instructionsRequired: '必須提供 instructions（append 模式下不可為空）',
+    instructionsRequired:
+      '至少提供 translation_instructions、polish_instructions、proofreading_instructions 之一（append 模式下不可為空）',
     instructionsGetFailed: '取得特殊指令失敗',
     instructionsUpdateFailed: '更新特殊指令失敗',
     instructionsUpdated: '特殊指令已更新',

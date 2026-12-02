@@ -57,6 +57,7 @@ import {
   resolveBookAndChapterFromArgs,
   sharedParameter,
 } from './helpers';
+import { TOOL_LIMITS } from 'src/services/agent-base/tooling/tool-catalog';
 import {
   parseLimit,
   parseNonNegativeInt,
@@ -885,12 +886,10 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
         book_id: BOOK_ID_PROPERTY,
         chapter_id: sharedParameter('get_chapter_info.chapter_id'),
         // 站内 get_chapter_info 叫 offset（默认每页 30 段），是同一个参数
-        start_index: sharedParameter('get_chapter_info.offset', {
+        start_index: sharedParameter('get_chapter_info.start_index', {
           note: 'Pass next_start_index to continue. Ignored when from_end is true.',
         }),
-        limit: sharedParameter('get_chapter_info.limit', {
-          values: { limitDefault: 50, limitMax: 200 },
-        }),
+        limit: sharedParameter('get_chapter_info.limit'),
         keyword: {
           type: 'string',
           description: 'Optional case-insensitive substring filter on original or translation.',
@@ -923,7 +922,7 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
       // 哪些段落符合条件、取哪一页、下一次从哪里读在基底（agent-base/chapters/chapters）
       const selection = selectChapterParagraphs(allParagraphs, targetLanguage, {
         startIndex: parseNonNegativeInt(args.start_index, 0),
-        limit: parseLimit(args.limit, 50, 200),
+        limit: parseLimit(args.limit, TOOL_LIMITS.chapterPage.default, TOOL_LIMITS.chapterPage.max),
         keyword: readTrimmedString(args.keyword),
         fuzzy: args.fuzzy === true,
         skipEmpty: args.skip_empty === true,
@@ -979,7 +978,8 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
       properties: {
         book_id: BOOK_ID_PROPERTY,
         chapter_id: sharedParameter('update_chapter_title.chapter_id'),
-        title_translation: { type: 'string', description: 'Translated chapter title.' },
+        // 站内的同名工具还能改原文标题（title_original）；外部只写译文标题，所以必填
+        title_translation: sharedParameter('update_chapter_title.title_translation'),
         model_label: { type: 'string', description: 'Optional external model/agent label.' },
       },
       required: ['chapter_id', 'title_translation'],

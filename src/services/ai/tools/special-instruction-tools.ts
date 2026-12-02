@@ -5,11 +5,11 @@ import { loadStoredBook } from 'src/services/agent-base/library/book-access';
 import { caughtToolErrorJson, toolErrorJson } from './tool-feedback';
 import { catalogTool } from 'src/services/agent-base/tooling/tool-catalog';
 import {
-  INSTRUCTION_TASKS,
+  instructionsByArgument,
   planInstructionsUpdate,
   readInstructions,
+  readInstructionsRequest,
   saveInstructions,
-  type InstructionTask,
 } from 'src/services/agent-base/worldbuilding/special-instructions';
 import { parseToolArgs, type ToolDefinition } from './types';
 
@@ -36,50 +36,6 @@ function findChapter(book: Novel, chapterId: string) {
     error: toolErrorJson('CHAPTER_NOT_FOUND', 'aiEntityFeedback.chapterMissing', {
       id: chapterId,
     }),
-  };
-}
-
-type UpdateArgs = {
-  scope?: unknown;
-  chapter_id?: unknown;
-  task?: unknown;
-  mode?: unknown;
-  instructions?: unknown;
-};
-
-/** 校验 update_special_instructions 参数，返回错误 JSON 或规范化后的参数 */
-function validateUpdateArgs(args: UpdateArgs):
-  | { error: string }
-  | {
-      scope: 'book' | 'chapter';
-      chapterId: string | undefined;
-      task: InstructionTask;
-      mode: 'append' | 'replace';
-      instructions: string;
-    } {
-  const { scope, chapter_id, task, mode = 'append', instructions } = args;
-  if (scope !== 'book' && scope !== 'chapter') {
-    return { error: toolErrorJson('INVALID_SCOPE', 'aiBookFeedback.instructionScopeInvalid') };
-  }
-  if (!INSTRUCTION_TASKS.includes(task as InstructionTask)) {
-    return { error: toolErrorJson('INVALID_TASK', 'aiBookFeedback.instructionTaskInvalid') };
-  }
-  if (mode !== 'append' && mode !== 'replace') {
-    return { error: toolErrorJson('INVALID_MODE', 'aiBookFeedback.instructionModeInvalid') };
-  }
-  // append 必须有内容；replace 允许空串以清除指令
-  if (typeof instructions !== 'string' || (mode === 'append' && !instructions.trim())) {
-    return { error: toolErrorJson('INSTRUCTIONS_REQUIRED', 'aiBookFeedback.instructionsRequired') };
-  }
-  if (scope === 'chapter' && (typeof chapter_id !== 'string' || !chapter_id)) {
-    return { error: toolErrorJson('CHAPTER_ID_REQUIRED', 'aiEntityFeedback.chapterRequired') };
-  }
-  return {
-    scope,
-    chapterId: typeof chapter_id === 'string' ? chapter_id : undefined,
-    task: task as InstructionTask,
-    mode,
-    instructions,
   };
 }
 
@@ -118,51 +74,46 @@ export const specialInstructionTools: ToolDefinition[] = [
     },
   },
   {
-    definition: catalogTool('update_special_instructions', {
-      params: { mode: { values: { defaultMode: 'append' } } },
-    }),
+    definition: catalogTool('update_special_instructions'),
     handler: async (args, { bookId, onAction }) => {
-      const params = validateUpdateArgs(parseToolArgs<UpdateArgs>(args));
-      if ('error' in params) return params.error;
+      // 参数的读法、合并与写入都在基底（agent-base/worldbuilding/special-instructions），与外部 Agent 的同名工具共用
+      const parsed = parseToolArgs<Record<string, unknown>>(args);
+      const { fields, mode } = readInstructionsRequest(parsed);
+      if (!mode) return toolErrorJson('INVALID_MODE', 'aiBookFeedback.instructionModeInvalid');
+      const chapterId = typeof parsed.chapter_id === 'string' ? parsed.chapter_id.trim() : '';
       const loaded = await loadBook(bookId);
       if ('error' in loaded) return loaded.error;
       const { book } = loaded;
       try {
-        // 合并与写入都在基底（agent-base/worldbuilding/special-instructions），与外部 Agent 的同名工具共用
         let chapter: Chapter | undefined;
-        if (params.scope === 'chapter') {
-          const found = findChapter(book, params.chapterId!);
+        if (chapterId) {
+          const found = findChapter(book, chapterId);
           if ('error' in found) return found.error;
           chapter = found.chapter;
         }
-        const plan = planInstructionsUpdate(
-          chapter ?? book,
-          { [params.task]: params.instructions },
-          params.mode,
-        );
+        const plan = planInstructionsUpdate(chapter ?? book, fields, mode);
         if (!plan.ok) {
           return toolErrorJson('INSTRUCTIONS_REQUIRED', 'aiBookFeedback.instructionsRequired');
         }
         await saveInstructions(book, chapter, plan.next, book.targetLanguage ?? 'zh-CN');
-        const previous = plan.previous[params.task] ?? '';
-        const next = plan.next[params.task] ?? '';
+        const scope = chapter ? 'chapter' : 'book';
         onAction?.({
           type: 'update',
-          entity: params.scope,
+          entity: scope,
           data: {
             book_id: book.id,
-            ...(params.chapterId ? { chapter_id: params.chapterId } : {}),
+            ...(chapter ? { chapter_id: chapter.id } : {}),
             tool_name: 'update_special_instructions',
           },
         });
         return JSON.stringify({
           success: true,
           message: agentText('aiBookFeedback.instructionsUpdated'),
-          scope: params.scope,
-          ...(params.chapterId ? { chapter_id: params.chapterId } : {}),
-          task: params.task,
-          old_instructions: previous,
-          new_instructions: next,
+          scope,
+          ...(chapter ? { chapter_id: chapter.id } : {}),
+          mode,
+          old_instructions: instructionsByArgument(plan.previous),
+          new_instructions: instructionsByArgument(plan.next),
         });
       } catch (error) {
         return caughtToolErrorJson(

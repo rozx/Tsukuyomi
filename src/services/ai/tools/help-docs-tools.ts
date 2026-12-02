@@ -1,4 +1,5 @@
-import { validToolQuery, toolErrorJson, caughtToolErrorJson } from './tool-feedback';
+import { toolErrorJson, caughtToolErrorJson } from './tool-feedback';
+import { readTrimmedString } from 'src/services/agent-base/tooling/tool-args';
 import { catalogTool } from 'src/services/agent-base/tooling/tool-catalog';
 import { describeTool, toolDefinition } from 'src/services/agent-base/tooling/tool-descriptions';
 import type { ToolDefinition, ToolContext } from './types';
@@ -33,11 +34,9 @@ export const helpDocsTools: ToolDefinition[] = [
   {
     definition: catalogTool('search_help_docs'),
     handler: helpHandler(async (args, { onAction }, locale) => {
-      const { query } = args;
-      // 只有空白的查询没有可搜的词，共用搜索会把它当作「不过滤」而返回全部文档
-      if (!validToolQuery(query, 'HelpDocs') || !query.trim())
-        return toolErrorJson('HELP_QUERY_REQUIRED', 'helpFeedback.queryRequired');
-      // 搜索与外部 Agent 的工具共用 agent-base/app/help-search；站内保留按标题找更新日志的能力
+      const query = readTrimmedString(args.query);
+      // 搜索与外部 Agent 的工具共用 agent-base/app/help-search（不给查询时列出全部使用文档）；
+      // 站内保留按标题找更新日志的能力
       const hits = await searchHelpDocs(locale, query, {
         fuzzy: args.fuzzy === true,
         includeReleaseNotes: true,

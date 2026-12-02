@@ -1,6 +1,6 @@
 import { withBuiltinGuidance } from './shared-descriptions';
 import { getUiLocale } from 'src/services/agent-base/app/app-context';
-import { listHelpDocs, readHelpDoc } from 'src/services/agent-base/app/help-docs';
+import { readHelpDoc } from 'src/services/agent-base/app/help-docs';
 import { searchHelpDocs } from 'src/services/agent-base/app/help-search';
 import type { HelpDocument } from 'src/models/help';
 import { agentMcpError, type AgentMcpToolSpec } from '../types';
@@ -30,10 +30,7 @@ export const agentMcpHelpTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        // 站内必须给 query；外部不给时列出全部文档
-        query: sharedParameter('search_help_docs.query', {
-          note: 'Case-insensitive. Omit to list all guides.',
-        }),
+        query: sharedParameter('search_help_docs.query', { note: 'Case-insensitive.' }),
         fuzzy: sharedParameter('search_help_docs.fuzzy', {
           note: 'About one differing character per 4 characters of query is tolerated; queries shorter than 4 characters still need an exact match.',
         }),
@@ -42,11 +39,7 @@ export const agentMcpHelpTools: AgentMcpToolSpec[] = [
     execute: async (args) => {
       const locale = getUiLocale();
       const query = readTrimmedString(args.query);
-      if (!query) {
-        const docs = await listHelpDocs(locale);
-        return { locale, query: '', total: docs.length, docs: docs.map(summarizeDoc) };
-      }
-      // 搜索本身与站内工具共用 agent-base/app/help-search
+      // 搜索本身与站内工具共用 agent-base/app/help-search（不给查询时列出全部使用文档）
       const hits = await searchHelpDocs(locale, query, { fuzzy: args.fuzzy === true });
       return {
         locale,

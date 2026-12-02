@@ -6,6 +6,7 @@ import {
   findRelatedMemories,
   getMemory,
   importMemories,
+  readMemoryListRequest,
   listMemories,
   parseMemoryFields,
   saveMemory,
@@ -58,6 +59,21 @@ describe('基底 · 记忆（站内工具与外部 Agent 工具共用）', () =>
 
       const beyond = await listMemories(BOOK_ID, { sortBy: 'createdAt', offset: 9, limit: 3 });
       expect(beyond).toMatchObject({ total: 4, hasMore: false, nextOffset: null, memories: [] });
+    });
+
+    it('工具参数的读法两个通道相同：默认按创建时间、每页 50 条，最多 200 条', () => {
+      expect(readMemoryListRequest({})).toEqual({ sortBy: 'createdAt', offset: 0, limit: 50 });
+      expect(readMemoryListRequest({ sort_by: 'lastAccessedAt', offset: 3, limit: 999 })).toEqual({
+        sortBy: 'lastAccessedAt',
+        offset: 3,
+        limit: 200,
+      });
+      // 不认识的排序方式、非法的数字按默认值
+      expect(readMemoryListRequest({ sort_by: 'name', offset: -1, limit: 'x' })).toEqual({
+        sortBy: 'createdAt',
+        offset: 0,
+        limit: 50,
+      });
     });
 
     it('没有记忆时返回空页', async () => {

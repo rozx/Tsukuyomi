@@ -1,9 +1,9 @@
-import { parseLimit, parseNonNegativeInt } from 'src/services/agent-base/tooling/tool-args';
 import { toolErrorJson, caughtToolErrorJson, checkedToolBookContext } from './tool-feedback';
 import {
   deleteMemory,
   getMemory,
   listMemories,
+  readMemoryListRequest,
   saveMemory,
   searchMemories,
   type MemorySaveResult,
@@ -55,17 +55,13 @@ function createListMemoriesHandler(toolName: 'list_memories') {
       return toolErrorJson('BOOK_ID_REQUIRED', 'aiEntityFeedback.bookRequired');
     }
 
+    // 参数的读法在基底，与外部 Agent 的同名工具共用（默认排序、默认条数与上限相同）
     const {
-      offset = 0,
-      limit = 20,
-      sort_by = 'lastAccessedAt',
-      include_content = false,
-    } = parsedArgs;
-
-    const validOffset = parseNonNegativeInt(offset, 0);
-    const validLimit = parseLimit(limit, 20, 100);
-    const validSortBy = sort_by === 'createdAt' ? 'createdAt' : 'lastAccessedAt';
-    const includeContent = Boolean(include_content);
+      sortBy: validSortBy,
+      offset: validOffset,
+      limit: validLimit,
+    } = readMemoryListRequest(parsedArgs);
+    const includeContent = Boolean(parsedArgs.include_content);
 
     try {
       const { memories: page, total } = await listMemories(bookId, {
@@ -129,12 +125,7 @@ function memoryHandler(
 
 export const memoryTools: ToolDefinition[] = [
   {
-    definition: catalogTool('list_memories', {
-      params: {
-        offset: { range: { minimum: 0 } },
-        limit: { range: { minimum: 1, maximum: 100 }, limits: { default: 20, suggested: 50 } },
-      },
-    }),
+    definition: catalogTool('list_memories'),
     handler: createListMemoriesHandler('list_memories'),
   },
   {
@@ -192,16 +183,14 @@ export const memoryTools: ToolDefinition[] = [
     definition: catalogTool('search_memories'),
     handler: memoryHandler(async (args, { bookId, onAction, language }) => {
       try {
-        // 只返回足够相关的记忆（与翻译时注入记忆同一条准入线），必须给查询
+        // 只返回足够相关的记忆（与翻译时注入记忆同一条准入线）；不给查询时列出最近的记忆，
+        // 与外部 Agent 的同名工具相同
         const result = await searchMemories(bookId, args.query, {
           limit: SEARCH_LIMIT,
           language,
           ranked: false,
-          emptyQuery: 'reject',
+          emptyQuery: 'recent',
         });
-        if (!result.ok) {
-          return toolErrorJson('MEMORY_QUERY_REQUIRED', 'aiEntityFeedback.memoryQueryRequired');
-        }
         const memories = result.hits.map((hit) => hit.memory);
 
         if (onAction) {

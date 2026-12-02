@@ -90,24 +90,24 @@ describe('get_previous_chapter / get_next_chapter 分页', () => {
     expect(resultObj.chapter.id).toBe('ch-big');
     expect(resultObj.chapter.paragraphCount).toBe(50);
 
-    // 内容必须被分页裁剪：只包含前 30 段
+    // 默认每页 50 段（与外部 Agent 的 get_chapter_paragraphs 相同）
     const contentLines = (resultObj.chapter.content as string).split('\n');
-    expect(contentLines.length).toBe(30);
+    expect(contentLines.length).toBe(50);
 
     // 分页元信息
     expect(resultObj.chapter.pagination).toMatchObject({
-      offset: 0,
-      limit: 30,
-      returned: 30,
-      hasMore: true,
-      nextOffset: 30,
+      startIndex: 0,
+      limit: 50,
+      returned: 50,
+      hasMore: false,
+      nextStartIndex: null,
     });
   });
 
-  test('get_previous_chapter 支持 limit/offset 翻页读取', async () => {
+  test('get_previous_chapter 支持 limit/start_index 翻页读取', async () => {
     const tool = getTool('get_previous_chapter');
     const result = await tool.handler(
-      { chapter_id: 'ch-current', include_memory: false, limit: 10, offset: 45 },
+      { chapter_id: 'ch-current', include_memory: false, limit: 10, start_index: 45 },
       { bookId: 'novel-1' },
     );
 
@@ -117,10 +117,10 @@ describe('get_previous_chapter / get_next_chapter 分页', () => {
     expect(contentLines.length).toBe(5);
     expect(contentLines[0]).toContain('第 45 段');
     expect(resultObj.chapter.pagination).toMatchObject({
-      offset: 45,
+      startIndex: 45,
       returned: 5,
       hasMore: false,
-      nextOffset: null,
+      nextStartIndex: null,
     });
   });
 
@@ -146,11 +146,11 @@ describe('get_previous_chapter / get_next_chapter 分页', () => {
     const contentLines = (resultObj2.chapter.content as string).split('\n');
     expect(contentLines.length).toBe(2);
     expect(resultObj2.chapter.pagination).toMatchObject({
-      offset: 0,
+      startIndex: 0,
       limit: 2,
       returned: 2,
       hasMore: true,
-      nextOffset: 2,
+      nextStartIndex: 2,
     });
   });
 
@@ -167,7 +167,7 @@ describe('get_previous_chapter / get_next_chapter 分页', () => {
     expect(resultObj.chapter.pagination).toBeUndefined();
   });
 
-  test('工具 schema 应声明 limit/offset 分页参数', () => {
+  test('工具 schema 应声明 limit/start_index 分页参数', () => {
     for (const name of ['get_previous_chapter', 'get_next_chapter'] as const) {
       const tool = getTool(name);
       const properties = tool.definition.function?.parameters?.properties as Record<
@@ -175,7 +175,8 @@ describe('get_previous_chapter / get_next_chapter 分页', () => {
         unknown
       >;
       expect(properties.limit).toBeDefined();
-      expect(properties.offset).toBeDefined();
+      expect(properties.start_index).toBeDefined();
+      expect(properties.offset).toBeUndefined();
       // 描述需告知模型内容是分页返回的
       expect(tool.definition.function?.description).toContain('分页');
     }

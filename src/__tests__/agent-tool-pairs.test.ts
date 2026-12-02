@@ -77,6 +77,8 @@ function pairedOperations(name: string): string[] {
 const PAIRS: Record<string, string[]> = {
   // 参数相同（外部多一个 book_id）
   move_chapters: ['move_chapters'],
+  update_special_instructions: ['update_special_instructions'],
+  list_memories: ['list_memories'],
   update_book: ['update_book_info'],
   search_chapters: ['query_chapter'],
   get_special_instructions: ['get_special_instructions'],
@@ -85,7 +87,6 @@ const PAIRS: Record<string, string[]> = {
   // 参数相同但名字或多少不同
   count_occurrences: ['get_occurrences_by_keywords'],
   search_memories: ['search_memories'],
-  list_memories: ['list_memories'],
   get_chapter_paragraphs: ['get_chapter_info'],
   update_chapter_title: ['update_chapter_title'],
   // 形状不同：外部把几个站内工具合成一个，或一次处理一批
@@ -98,7 +99,6 @@ const PAIRS: Record<string, string[]> = {
   delete_terms: ['delete_term'],
   delete_characters: ['delete_character'],
   delete_memories: ['delete_memory'],
-  update_special_instructions: ['update_special_instructions'],
   search_paragraphs: ['find_paragraph_by_keywords'],
   replace_in_translations: ['batch_replace_translations'],
   submit_translations: ['add_translation_batch'],
@@ -115,7 +115,6 @@ const CHANNEL_ONLY: Record<string, string[]> = {
   delete_terms: ['term_ids'],
   delete_characters: ['character_ids'],
   delete_memories: ['memory_ids'],
-  update_special_instructions: ['chapter_id'],
   count_occurrences: ['search_in', 'chapter_id'],
   search_paragraphs: [
     'query',
@@ -137,7 +136,7 @@ const CHANNEL_ONLY: Record<string, string[]> = {
     'model_label',
   ],
   get_chapter_paragraphs: ['keyword', 'skip_empty', 'from_end', 'include_history'],
-  update_chapter_title: ['title_translation', 'model_label'],
+  update_chapter_title: ['model_label'],
   submit_translations: [
     'paragraphs',
     'write_mode',
@@ -158,33 +157,20 @@ const CHANNEL_ONLY: Record<string, string[]> = {
 };
 
 /**
- * 同一个参数在两个通道声明过的差异（改名、默认值与上限、取值范围、补充说明等）。
- * 键是「工具.参数 ← 目录里的参数」，值是取用时给的选项。
+ * 同一个参数在两个通道声明过的差异。键是「工具.参数 ← 目录里的参数」，值是取用时给的选项。
+ * 两边相同的默认条数与上限写在目录里（TOOL_LIMITS），不出现在这里；参数名两边也已一致。
+ * 这里剩下的只有三类：段落搜索的默认条数、形状不同的工具各自补的用法、按书的设置切换的说明。
  */
 const DECLARED_DIFFERENCES: Record<string, unknown> = {
   // —— 站内 ——
-  'builtin list_terms.limit ← list_terms.limit': { limits: { default: 'all' } },
-  'builtin list_characters.limit ← list_characters.limit': { limits: { default: 'all' } },
-  'builtin find_paragraph_by_keywords.max_paragraphs ← find_paragraph_by_keywords.max_paragraphs': {
+  // 段落搜索的默认条数是两边唯一不同的条数：站内每条命中还带相关记忆，默认只取 1 条；上限相同
+  'builtin find_paragraph_by_keywords.limit ← find_paragraph_by_keywords.limit': {
     limits: { default: 1 },
   },
-  'builtin search_paragraphs_by_regex.max_paragraphs ← search_paragraphs_by_regex.max_paragraphs': {
+  'builtin search_paragraphs_by_regex.limit ← search_paragraphs_by_regex.limit': {
     limits: { default: 1 },
   },
-  'builtin batch_replace_translations.max_replacements ← batch_replace_translations.max_replacements':
-    { limits: { default: 100 } },
-  'builtin query_chapter.limit ← query_chapter.limit': { limits: { default: 5, max: 20 } },
-  'builtin get_chapter_info.limit ← get_chapter_info.limit': {
-    values: { limitDefault: 30, limitMax: 200 },
-  },
-  'builtin update_special_instructions.mode ← update_special_instructions.mode': {
-    values: { defaultMode: 'append' },
-  },
-  'builtin list_memories.offset ← list_memories.offset': { range: { minimum: 0 } },
-  'builtin list_memories.limit ← list_memories.limit': {
-    range: { minimum: 1, maximum: 100 },
-    limits: { default: 20, suggested: 50 },
-  },
+  // 是否校验原文开头按书的设置切换说明
   'builtin add_translation_batch.paragraphs ← add_translation_batch.paragraphs': {
     items: {
       required: ['paragraph_id', 'translated_text'],
@@ -194,15 +180,14 @@ const DECLARED_DIFFERENCES: Record<string, unknown> = {
   'builtin add_translation_batch.paragraphs[].original_text_prefix ← add_translation_batch.paragraphs.original_text_prefix':
     { variant: 'disabled' },
   // —— 外部 ——
+  // 形状不同的工具（一个外部工具对应几个站内工具，或一次处理一批）：只是补一句本通道的用法
   'external navigate_to.chapter_id ← navigate_to_chapter.chapter_id': {
     note: 'Required when target is chapter or paragraph.',
   },
   'external navigate_to.paragraph_id ← navigate_to_paragraph.paragraph_id': {
     note: 'Required when target is paragraph.',
   },
-  'external search_help_docs.query ← search_help_docs.query': {
-    note: 'Case-insensitive. Omit to list all guides.',
-  },
+  'external search_help_docs.query ← search_help_docs.query': { note: 'Case-insensitive.' },
   'external search_help_docs.fuzzy ← search_help_docs.fuzzy': {
     note: 'About one differing character per 4 characters of query is tolerated; queries shorter than 4 characters still need an exact match.',
   },
@@ -218,17 +203,14 @@ const DECLARED_DIFFERENCES: Record<string, unknown> = {
       variant: 'enabled',
       note: 'Required when book.enableOriginalTextValidation is true; optional otherwise.',
     },
-  'external get_chapter_paragraphs.start_index ← get_chapter_info.offset': {
+  'external get_chapter_paragraphs.start_index ← get_chapter_info.start_index': {
     note: 'Pass next_start_index to continue. Ignored when from_end is true.',
   },
-  'external get_chapter_paragraphs.limit ← get_chapter_info.limit': {
-    values: { limitDefault: 50, limitMax: 200 },
-  },
-  'external search_paragraphs.only_translated ← find_paragraph_by_keywords.only_with_translation': {
+  'external search_paragraphs.only_translated ← find_paragraph_by_keywords.only_translated': {
     note: 'Applied before limit/offset.',
   },
-  'external search_paragraphs.limit ← find_paragraph_by_keywords.max_paragraphs': {
-    limits: { default: 20, max: 100 },
+  'external search_paragraphs.limit ← find_paragraph_by_keywords.limit': {
+    limits: { default: 20 },
   },
   'external count_occurrences.keywords ← get_occurrences_by_keywords.keywords': {
     note: 'Case-insensitive, at most 20.',
@@ -236,47 +218,29 @@ const DECLARED_DIFFERENCES: Record<string, unknown> = {
   'external count_occurrences.fuzzy ← get_occurrences_by_keywords.fuzzy': {
     note: 'Keywords shorter than 4 characters still need an exact match.',
   },
-  'external replace_in_translations.max_paragraphs ← batch_replace_translations.max_replacements': {
-    limits: { default: 200, max: 1000 },
+  'external replace_in_translations.max_paragraphs ← batch_replace_translations.max_paragraphs': {
     note: 'When has_more is true, call again with cursor set to the returned next_cursor.',
   },
-  'external search_chapters.limit ← query_chapter.limit': { limits: { default: 5, max: 20 } },
-  'external list_terms.limit ← list_terms.limit': { limits: { default: 'all', max: 500 } },
+  // 批量条目里的 id 就是这一条自己的 ID；站内是单条工具，参数名带上种类（term_id 等）
   'external upsert_terms.terms[].id ← update_term.term_id': {
     note: 'Omit to match an existing term by exact name.',
-  },
-  'external list_characters.limit ← list_characters.limit': {
-    limits: { default: 'all', max: 500 },
   },
   'external upsert_characters.characters[].id ← update_character.character_id': {
     note: 'Omit to match an existing character by exact name.',
   },
+  // 外部的输出不含别名的 ID，传不回来
   'external upsert_characters.characters[].aliases ← create_character.aliases': {
     items: { omit: ['id'] },
-  },
-  'external search_memories.query ← search_memories.query': {
-    note: 'Omit to list recent memories.',
   },
   'external upsert_memory.memory_id ← update_memory.memory_id': {
     note: 'Give it to update that memory; omit to create a new one.',
   },
-  'external list_memories.limit ← list_memories.limit': { limits: { default: 50, max: 200 } },
   'external list_memories.offset ← list_memories.offset': {
     note: 'Pass next_offset from the previous call.',
   },
   'external delete_terms.term_ids[] ← delete_term.term_id': {},
   'external delete_characters.character_ids[] ← delete_character.character_id': {},
   'external delete_memories.memory_ids[] ← delete_memory.memory_id': {},
-  'external update_special_instructions.translation_instructions ← update_special_instructions.instructions':
-    {},
-  'external update_special_instructions.polish_instructions ← update_special_instructions.instructions':
-    {},
-  'external update_special_instructions.proofreading_instructions ← update_special_instructions.instructions':
-    {},
-  'external update_special_instructions.mode ← update_special_instructions.mode': {
-    values: { defaultMode: 'replace' },
-    note: 'Applies to every field given in this call.',
-  },
 };
 
 /** 说明取自基底指南（agent-base/guide/rules）的外部工具 */

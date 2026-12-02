@@ -167,7 +167,7 @@ export default {
       wfWorld3:
         '可复用的翻译决定用 upsert_memory 记下，取翻译块时自动带出；记什么、怎么写，按翻译规则里的记忆管理。查找用 search_memories，结果按相关度排序并带分数。',
       wfWorld4:
-        '每章都要遵守的全书规范（标题格式、标点约定、叙事文风）和用户的长期要求，用 update_special_instructions 写成特殊指令（mode 用 append）：特殊指令每次取翻译块都会带上，记忆只按相关度带出，可能取不到。',
+        '每章都要遵守的全书规范（标题格式、标点约定、叙事文风）和用户的长期要求，用 update_special_instructions 写成特殊指令（默认追加在已有指令之后）：特殊指令每次取翻译块都会带上，记忆只按相关度带出，可能取不到。',
       wfWorld5:
         '用 list_memories 可以翻页查看全部记忆。过时或重复的条目用 delete_terms、delete_characters、delete_memories 删除，删除前先向用户确认。',
       wfRenameTitle: '统一修改译名',

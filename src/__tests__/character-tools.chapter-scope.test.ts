@@ -85,6 +85,38 @@ describe('list_characters chapter scope', () => {
     });
   });
 
+  test('limit / offset 分页（与外部 Agent 的同名工具相同）：给出是否还有更多与下一页的位置', async () => {
+    const characters = ['甲', '乙', '丙'].map(
+      (name, index) =>
+        ({
+          id: `char-${index}`,
+          name,
+          translation: { id: `t-${index}`, translation: name, aiModelId: 'm' },
+        }) as unknown as CharacterSetting,
+    );
+    mockBooksStore.books = [createBook(characters, '')];
+    const list = async (args: Record<string, unknown>) =>
+      JSON.parse(await listCharactersTool!.handler(args, { bookId: 'book-1' } as never));
+
+    const all = await list({});
+    expect(all.characters).toHaveLength(3);
+    expect(all).toMatchObject({ has_more: false, next_offset: null });
+
+    const first = await list({ limit: 2 });
+    expect(first.characters.map((c: { name: string }) => c.name)).toEqual(['甲', '乙']);
+    expect(first).toMatchObject({ total: 2, has_more: true, next_offset: 2 });
+
+    const rest = await list({ limit: 2, offset: 2 });
+    expect(rest.characters.map((c: { name: string }) => c.name)).toEqual(['丙']);
+    expect(rest).toMatchObject({ has_more: false, next_offset: null });
+
+    const schema = listCharactersTool!.definition.function.parameters as {
+      properties: Record<string, { description: string }>;
+    };
+    expect(schema.properties.limit!.description).toContain('默认返回所有，最多 500');
+    expect(schema.properties.offset).toBeDefined();
+  });
+
   test('preserves alias names for chapter-scoped fetches when alias translation is missing', async () => {
     const partiallyMigratedCharacter = {
       id: 'char-1',

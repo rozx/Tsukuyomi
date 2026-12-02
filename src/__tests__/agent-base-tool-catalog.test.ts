@@ -5,6 +5,7 @@ import {
   catalogTool,
   parameterSource,
   TOOL_CATALOG,
+  TOOL_LIMITS,
 } from 'src/services/agent-base/tooling/tool-catalog';
 import {
   describeTool,
@@ -84,20 +85,18 @@ describe('基底 · 工具目录（站内工具与外部 Agent 工具的参数�
     const schema = catalogParameters('find_paragraph_by_keywords', {
       audience: 'external',
       omit: ['keywords', 'translation_keywords', 'include_memory'],
-      rename: { only_with_translation: 'only_translated', max_paragraphs: 'limit' },
+      rename: { only_translated: 'translated_only', limit: 'max' },
       required: ['chapter_id'],
-      params: { max_paragraphs: { limits: { default: 20, max: 100 } } },
+      params: { limit: { limits: { default: 20 } } },
     }) as unknown as Schema;
-    expect(Object.keys(schema.properties!)).toEqual(['chapter_id', 'limit', 'only_translated']);
+    expect(Object.keys(schema.properties!)).toEqual(['chapter_id', 'max', 'translated_only']);
     expect(schema.required).toEqual(['chapter_id']);
-    expect(schema.properties!.limit!.description).toBe(
-      '可选的最大返回段落数量（默认 20，最多 100）',
-    );
-    // 站内用自己的默认值，文字仍是同一条
+    // 上限两边相同，写在目录里；默认条数是这个通道自己的
+    expect(schema.properties!.max!.description).toBe('可选的最大返回段落数量（默认 20，最多 100）');
+    // 站内用自己的默认值，文字与上限仍是同一份
     expect(
-      catalogParameter('find_paragraph_by_keywords.max_paragraphs', { limits: { default: 1 } })
-        .description,
-    ).toBe('可选的最大返回段落数量（默认 1）');
+      catalogParameter('find_paragraph_by_keywords.limit', { limits: { default: 1 } }).description,
+    ).toBe('可选的最大返回段落数量（默认 1，最多 100）');
   });
 
   it('改名后的必填项跟着改名，略去的必填项不再出现', () => {
@@ -110,17 +109,14 @@ describe('基底 · 工具目录（站内工具与外部 Agent 工具的参数�
   });
 
   it('单个参数：外部一侧换成外部的工具名与写法，可补一句本通道的说明', () => {
-    const external = catalogParameter('query_chapter.limit', {
-      audience: 'external',
-      limits: { default: 5, max: 20 },
-    });
+    const external = catalogParameter('query_chapter.limit', { audience: 'external' });
     expect(external.type).toBe('number');
     expect(external.description).toContain('默认 5，最多 20');
     expect(external.description).toContain('get_chapter_paragraphs');
     expect(external.description).not.toContain('get_chapter_info');
-    const builtin = catalogParameter('query_chapter.limit', { limits: { default: 5 } });
+    const builtin = catalogParameter('query_chapter.limit');
     expect(builtin.description).toContain('get_chapter_info');
-    expect(builtin.description!.startsWith('默认 5。')).toBe(true);
+    expect(builtin.description!.startsWith('默认 5，最多 20。')).toBe(true);
 
     const noted = catalogParameter('search_help_docs.query', {
       audience: 'external',
@@ -131,10 +127,10 @@ describe('基底 · 工具目录（站内工具与外部 Agent 工具的参数�
       `${describeTool('search_help_docs.parameters.properties.query')}。 Omit to list all guides.`,
     );
     expect(
-      catalogParameter('get_chapter_info.offset', { note: 'Ignored when from_end is true.' })
+      catalogParameter('get_chapter_info.start_index', { note: 'Ignored when from_end is true.' })
         .description,
     ).toBe(
-      `${describeTool('get_chapter_info.parameters.properties.offset')} Ignored when from_end is true.`,
+      `${describeTool('get_chapter_info.parameters.properties.start_index')} Ignored when from_end is true.`,
     );
   });
 
@@ -177,41 +173,46 @@ describe('基底 · 工具目录（站内工具与外部 Agent 工具的参数�
     }
   });
 
-  it('取值范围是通道选项：目录不写范围时，各通道自己声明', () => {
-    const builtin = catalogParameter('list_memories.limit', {
-      range: { minimum: 1, maximum: 100 },
-      limits: { default: 20, suggested: 50 },
-    });
-    expect(builtin).toEqual({
-      type: 'number',
-      minimum: 1,
-      maximum: 100,
-      description: '返回数量（默认 20，建议不超过 50）',
-    });
-    const external = catalogParameter('list_memories.limit', {
-      audience: 'external',
-      limits: { default: 50, max: 200 },
-    });
-    expect(external).toEqual({ type: 'number', description: '返回数量（默认 50，最多 200）' });
+  it('两边相同的默认条数与上限写在目录里，取用时不必再给；工具实际用的数取自同一处', () => {
+    for (const audience of ['builtin', 'external'] as const) {
+      expect(catalogParameter('list_memories.limit', { audience })).toEqual({
+        type: 'number',
+        description: '返回数量（默认 50，最多 200）',
+      });
+      expect(catalogParameter('list_terms.limit', { audience }).description).toBe(
+        '返回的术语数量限制（可选，默认返回所有，最多 500）',
+      );
+      expect(
+        catalogParameter('batch_replace_translations.max_paragraphs', { audience }).description,
+      ).toContain('默认 200，最多 1000');
+      expect(catalogParameter('get_chapter_info.limit', { audience }).description).toContain(
+        '默认 50，最大 200',
+      );
+    }
+    expect(TOOL_LIMITS.memoryList).toEqual({ default: 50, max: 200 });
+    expect(TOOL_LIMITS.replace).toEqual({ default: 200, max: 1000 });
+    expect(TOOL_LIMITS.chapterPage).toEqual({ default: 50, max: 200 });
   });
 
-  it('默认返回全部的条数上限也用同一条文字', () => {
-    expect(catalogParameter('list_terms.limit', { limits: { default: 'all' } }).description).toBe(
-      '返回的术语数量限制（可选，默认返回所有）',
-    );
-    expect(
-      catalogParameter('list_terms.limit', {
-        audience: 'external',
-        limits: { default: 'all', max: 500 },
-      }).description,
-    ).toBe('返回的术语数量限制（可选，默认返回所有，最多 500）');
-  });
-
-  it('说明里要填的值没给时拒绝，避免把占位符原样交给模型', () => {
-    expect(() => catalogParameter('list_terms.limit')).toThrow(/MISSING_TOOL_DESCRIPTION_VALUE/);
-    expect(() => catalogParameter('update_special_instructions.mode')).toThrow(
+  it('说明有几种写法的参数没指明用哪一种时拒绝，避免把占位符原样交给模型', () => {
+    expect(() => catalogParameter('add_translation_batch.paragraphs.original_text_prefix')).toThrow(
       /MISSING_TOOL_DESCRIPTION_VALUE/,
     );
+  });
+
+  it('两个通道同名同义的工具：必填与参数一致（不给查询时列出，指令三类各一个参数、默认追加）', () => {
+    expect(catalogParameters('search_memories').required).toEqual([]);
+    expect(catalogParameters('search_help_docs').required).toEqual([]);
+    const instructions = catalogParameters('update_special_instructions') as unknown as Schema;
+    expect(Object.keys(instructions.properties!)).toEqual([
+      'chapter_id',
+      'translation_instructions',
+      'polish_instructions',
+      'proofreading_instructions',
+      'mode',
+    ]);
+    expect(instructions.required).toEqual([]);
+    expect(instructions.properties!.mode!.description).toContain('默认');
   });
 
   it('不存在的工序、参数、被略去或改名的参数名写错时拒绝', () => {

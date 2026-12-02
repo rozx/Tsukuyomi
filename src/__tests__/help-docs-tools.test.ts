@@ -105,35 +105,22 @@ describe('HelpDocsTools', () => {
       expect(parsed.data.total).toBe(0);
     });
 
-    // 8.3 测试无效查询处理
-    test('当查询为空时应返回错误', async () => {
-      const tool = getTool('search_help_docs');
-      expect(tool).toBeDefined();
-
-      const result = await tool!.handler({ query: '' }, context);
-      const parsed = JSON.parse(result);
-
-      expect(parsed.success).toBe(false);
-      expect(parsed.error).toBeDefined();
-    });
-
-    test('当查询只有空白时应返回错误，而不是列出全部文档', async () => {
-      const tool = getTool('search_help_docs');
-      const parsed = JSON.parse(await tool!.handler({ query: '   ' }, context));
-      expect(parsed.success).toBe(false);
-      expect(parsed.error).toBeDefined();
-    });
-
-    test('当查询为非字符串时应返回错误', async () => {
-      const tool = getTool('search_help_docs');
-      expect(tool).toBeDefined();
-
-      const result = await tool!.handler({ query: 123 }, context);
-      const parsed = JSON.parse(result);
-
-      expect(parsed.success).toBe(false);
-      expect(parsed.error).toBeDefined();
-    });
+    // 8.3 不给查询时列出全部使用文档（与外部 Agent 的同名工具相同），不带更新日志
+    test.each([[{}], [{ query: '' }], [{ query: '   ' }], [{ query: 123 }]])(
+      '查询为空（%j）时列出全部使用文档，不含更新日志',
+      async (args) => {
+        const tool = getTool('search_help_docs');
+        const parsed = JSON.parse(await tool!.handler(args, context));
+        expect(parsed.success).toBe(true);
+        expect(parsed.data.query).toBe('');
+        expect(parsed.data.docs.map((d: { id: string }) => d.id)).toEqual([
+          'front-page',
+          'ai-models-guide',
+          'book-details-terminology',
+        ]);
+        expect(parsed.data.total).toBe(3);
+      },
+    );
 
     // 8.4 大小写不敏感测试
     test('搜索应该大小写不敏感', async () => {

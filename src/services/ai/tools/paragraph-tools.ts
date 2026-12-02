@@ -19,7 +19,7 @@ import { agentText } from 'src/i18n/translate';
 import type { AgentMessageKey } from 'src/i18n/types';
 import { AgentError, LocalizedError } from 'src/utils/localized-error';
 import { toolErrorJson } from './tool-feedback';
-import { catalogTool } from 'src/services/agent-base/tooling/tool-catalog';
+import { catalogTool, TOOL_LIMITS } from 'src/services/agent-base/tooling/tool-catalog';
 import { toolDefinition } from 'src/services/agent-base/tooling/tool-descriptions';
 import { describeTool } from 'src/services/agent-base/tooling/tool-descriptions';
 import type { AppLocale } from 'src/models/locale';
@@ -385,10 +385,11 @@ function resolveSearchChapters(book: Novel, chapterId: string | undefined): Chap
   return scope.ok ? scope.chapters : [];
 }
 
-/** 段落数量上限：取整，不是有效数字时按默认的 1 条 */
-function normalizeMaxParagraphs(value: unknown): number {
-  const count = Number(value);
-  return Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 1;
+/** 站内搜索段落默认只取 1 条：每条命中还带相关记忆，结果较重（外部默认 20 条）；上限两边相同 */
+const SEARCH_DEFAULT_LIMIT = 1;
+
+function searchLimit(value: unknown): number {
+  return parseLimit(value, SEARCH_DEFAULT_LIMIT, TOOL_LIMITS.paragraphSearch.max);
 }
 
 /**
@@ -663,7 +664,7 @@ export const paragraphTools: ToolDefinition[] = [
   },
   {
     definition: catalogTool('find_paragraph_by_keywords', {
-      params: { max_paragraphs: { limits: { default: 1 } } },
+      params: { limit: { limits: { default: SEARCH_DEFAULT_LIMIT } } },
     }),
     handler: async (args, { bookId, onAction, languages }) => {
       const language = languages?.targetLanguage ?? 'zh-CN';
@@ -671,15 +672,15 @@ export const paragraphTools: ToolDefinition[] = [
         keywords,
         translation_keywords,
         chapter_id,
-        max_paragraphs = 1,
-        only_with_translation = false,
+        limit,
+        only_translated = false,
         include_memory = true,
       } = args as {
         keywords?: string[];
         translation_keywords?: string[];
         chapter_id?: string;
-        max_paragraphs?: number;
-        only_with_translation?: boolean;
+        limit?: number;
+        only_translated?: boolean;
         include_memory?: boolean;
       };
 
@@ -727,16 +728,16 @@ export const paragraphTools: ToolDefinition[] = [
               match: { kind: 'keywords', keywords: validKeywords },
               searchIn: 'original',
               translationKeywords: validTranslationKeywords,
-              translatedOnly: only_with_translation,
+              translatedOnly: only_translated,
               skipSymbolOnly: true,
-              limit: normalizeMaxParagraphs(max_paragraphs),
+              limit: searchLimit(limit),
               engine: { kind: 'index', book },
             }
           : {
               match: { kind: 'keywords', keywords: validTranslationKeywords },
               searchIn: 'translation',
               skipSymbolOnly: true,
-              limit: normalizeMaxParagraphs(max_paragraphs),
+              limit: searchLimit(limit),
               engine: { kind: 'scan' },
             },
       );
@@ -756,21 +757,21 @@ export const paragraphTools: ToolDefinition[] = [
   },
   {
     definition: catalogTool('search_paragraphs_by_regex', {
-      params: { max_paragraphs: { limits: { default: 1 } } },
+      params: { limit: { limits: { default: SEARCH_DEFAULT_LIMIT } } },
     }),
     handler: async (args, { bookId, onAction, languages }) => {
       const language = languages?.targetLanguage ?? 'zh-CN';
       const {
         regex_pattern,
         chapter_id,
-        max_paragraphs = 1,
-        only_with_translation = false,
+        limit,
+        only_translated = false,
         search_in_translation = false,
       } = args as {
         regex_pattern: string;
         chapter_id?: string;
-        max_paragraphs?: number;
-        only_with_translation?: boolean;
+        limit?: number;
+        only_translated?: boolean;
         search_in_translation?: boolean;
       };
       if (
@@ -794,9 +795,9 @@ export const paragraphTools: ToolDefinition[] = [
           {
             match: { kind: 'regex', pattern: trimmedPattern, caseSensitive: true },
             searchIn: search_in_translation ? 'translation' : 'original',
-            translatedOnly: only_with_translation,
+            translatedOnly: only_translated,
             skipSymbolOnly: true,
-            limit: parseLimit(normalizeMaxParagraphs(max_paragraphs), 1, 200),
+            limit: searchLimit(limit),
             engine: { kind: 'scan' },
           },
         );
@@ -1144,9 +1145,7 @@ export const paragraphTools: ToolDefinition[] = [
     },
   },
   {
-    definition: catalogTool('batch_replace_translations', {
-      params: { max_replacements: { limits: { default: 100 } } },
-    }),
+    definition: catalogTool('batch_replace_translations'),
     handler: async (args, { bookId, onAction, languages }) => {
       const language = languages?.targetLanguage ?? 'zh-CN';
       const {
@@ -1155,14 +1154,14 @@ export const paragraphTools: ToolDefinition[] = [
         replacement_text,
         chapter_id,
         replace_all_translations: _legacyReplaceAll = false,
-        max_replacements = 100,
+        max_paragraphs,
       } = args as {
         keywords?: string[];
         original_keywords?: string[];
         replacement_text: string;
         chapter_id?: string;
         replace_all_translations?: boolean;
-        max_replacements?: number;
+        max_paragraphs?: number;
       };
       if (!replacement_text || typeof replacement_text !== 'string') {
         throw new AgentError('REPLACEMENT_REQUIRED', 'aiParagraphFeedback.replaceRequired', {});
@@ -1210,7 +1209,7 @@ export const paragraphTools: ToolDefinition[] = [
         ...(validOriginalKeywords.length > 0
           ? { originalFilter: { keywords: validOriginalKeywords, match: 'wholeWord' } }
           : {}),
-        max: normalizeMaxReplacements(max_replacements),
+        max: parseLimit(max_paragraphs, TOOL_LIMITS.replace.default, TOOL_LIMITS.replace.max),
       });
       const planned = plan.ok ? plan.planned : [];
       if (planned.length === 0) {
@@ -1335,12 +1334,6 @@ function normalizeReplaceKeywords(
     throw new AgentError('KEYWORDS_REQUIRED', 'aiParagraphFeedback.validKeywordsRequired', {});
   }
   return { validKeywords, validOriginalKeywords };
-}
-
-/** 替换数量上限：取整，不是有效数字时按默认的 100 段 */
-function normalizeMaxReplacements(value: unknown): number {
-  const count = Number(value);
-  return Number.isFinite(count) ? Math.max(0, Math.trunc(count)) : 100;
 }
 
 /** 一段替换的记录：响应与撤销（previousData）都从它取 */

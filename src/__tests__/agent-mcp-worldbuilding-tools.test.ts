@@ -531,7 +531,7 @@ describe('AgentMcp worldbuilding tools', () => {
     expect(data.chapter.translation_instructions).toBe('本章战斗节奏紧凑');
   });
 
-  it('update_special_instructions 的 mode: "append" 把新规则追加到已有指令之后，默认与 replace 仍整体替换，未知 mode 报错而不覆盖', async () => {
+  it('update_special_instructions 默认把新规则追加到已有指令之后（与站内一致），mode: "replace" 才整体替换，未知 mode 报错而不覆盖', async () => {
     const kernel = createAgentMcpKernel({ tools: agentMcpWorldbuildingTools });
     const call = (args: Record<string, unknown>) =>
       kernel.callTool(
@@ -572,16 +572,18 @@ describe('AgentMcp worldbuilding tools', () => {
       '保留原文的「」『』\n标题格式：第X话　标题',
     );
 
-    // 章节级同样可以追加
+    // 章节级同样可以追加；不传 mode 就是追加
     await call({ chapter_id: 'ch-1', translation_instructions: '本章战斗节奏紧凑' });
-    await call({ chapter_id: 'ch-1', mode: 'append', translation_instructions: '招式名保留原文' });
+    const defaulted = await call({
+      chapter_id: 'ch-1',
+      translation_instructions: '招式名保留原文',
+    });
+    expect(defaulted.data).toMatchObject({ mode: 'append' });
     expect((await read('ch-1')).chapter!.translation_instructions).toBe(
       '本章战斗节奏紧凑\n招式名保留原文',
     );
 
-    // 不传 mode 与 replace：整体替换（与原先的行为一致，已经读出全文再写回的 Agent 不会重复）
-    await call({ translation_instructions: '只留这一条' });
-    expect((await read()).book.translation_instructions).toBe('只留这一条');
+    // replace：整体替换
     await call({ mode: 'replace', translation_instructions: '替换后的指令' });
     expect((await read()).book.translation_instructions).toBe('替换后的指令');
 
@@ -897,6 +899,26 @@ describe('AgentMcp worldbuilding tools', () => {
     expect(rest.memories[0]?.content).toContain('条记忆的正文');
     // 两页合起来恰好是全部记忆，没有重复
     expect([...page.memories, ...rest.memories].map((m) => m.id).sort()).toEqual([...ids].sort());
+
+    // sort_by 与站内的同名工具相同：默认按创建时间，可改为按最后访问时间
+    const listTool = agentMcpWorldbuildingTools.find((t) => t.name === 'list_memories')!;
+    expect(
+      (listTool.inputSchema.properties as Record<string, { enum?: string[] }>).sort_by?.enum,
+    ).toEqual(['createdAt', 'lastAccessedAt']);
+    const { MemoryService } = await import('src/services/memory-service');
+    const stored = await MemoryService.getAllMemories('book-wb-1');
+    const byAccess = [...stored]
+      .sort((a, b) => b.lastAccessedAt - a.lastAccessedAt || a.id.localeCompare(b.id))
+      .map((m) => m.id);
+    const sorted = (
+      await kernel.callTool(
+        'list_memories',
+        { book_id: 'book-wb-1', sort_by: 'lastAccessedAt' },
+        { channel: 'desktop-mcp' },
+      )
+    ).data as { sort_by: string; memories: Array<{ id: string }> };
+    expect(sorted.sort_by).toBe('lastAccessedAt');
+    expect(sorted.memories.map((m) => m.id)).toEqual(byAccess);
 
     const deleteRes = await kernel.callTool(
       'delete_memories',

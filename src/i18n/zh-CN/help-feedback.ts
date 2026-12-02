@@ -39,7 +39,6 @@ export default {
     notFound: '未找到 ID 为「{id}」的帮助文档',
     indexInvalid: '帮助文档索引格式无效',
     docIdRequired: '文档 ID 不能为空',
-    queryRequired: '搜索关键词不能为空',
     navigated: '已导航到帮助文档: {title}{section}',
     section: '（章节: {id}）',
     listTitle: '帮助文档列表',

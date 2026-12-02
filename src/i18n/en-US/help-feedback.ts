@@ -41,7 +41,6 @@ export default {
     notFound: 'Help document not found: {id}',
     indexInvalid: 'Invalid help index format',
     docIdRequired: 'Document ID is required',
-    queryRequired: 'A search query is required',
     navigated: 'Navigated to help document: {title}{section}',
     section: ' (section: {id})',
     listTitle: 'Help document list',
