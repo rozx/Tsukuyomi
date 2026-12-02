@@ -22,7 +22,6 @@ import {
 import {
   countLoadedChapterStats,
   findAdjacentChapter,
-  listBookChapters,
   moveBookChapters,
   pickVolumes,
   readChapterPage,
@@ -38,7 +37,8 @@ import { toolDefinition } from 'src/services/agent-base/tooling/tool-description
 import { describeTool } from 'src/services/agent-base/tooling/tool-descriptions';
 import { countTranslationVersions } from 'src/services/agent-base/translation/translation-versions';
 import { getLanguageTranslation } from 'src/services/localization/selection';
-import { findChapterById, getChapterDisplayTitle } from 'src/utils/novel-utils';
+import { findChapterById, listBookChapters } from 'src/utils/book-chapters';
+import { getChapterDisplayTitle } from 'src/utils/novel-utils';
 import { parseToolArgs, type ToolDefinition, type ToolContext } from './types';
 import type { Chapter, Novel, Paragraph, Volume } from 'src/models/novel';
 import {

@@ -1,6 +1,7 @@
 import type { Novel, Volume, Chapter, Paragraph, Translation } from 'src/models/novel';
 import { UniqueIdGenerator, extractIds, generateShortId } from 'src/utils/id-generator';
-import { findChapterById, getChapterDisplayTitle } from 'src/utils/novel-utils';
+import { findChapterById } from 'src/utils/book-chapters';
+import { getChapterDisplayTitle } from 'src/utils/novel-utils';
 import { formatTranslationForDisplay } from 'src/utils/translation-utils';
 import { getLanguageTranslation } from './localization/selection';
 import { ChapterContentService } from './chapter-content-service';

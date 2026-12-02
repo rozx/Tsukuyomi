@@ -12,6 +12,7 @@ import { describeTool, toolDefinition } from 'src/services/agent-base/tooling/to
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';
 import type { AppLocale } from 'src/models/locale';
 import type { Terminology } from 'src/models/novel';
+import { listBookChapters } from 'src/utils/book-chapters';
 import { LocalizedError } from 'src/utils/localized-error';
 import { requireValidKeywords, resolveBookSync } from './chapter-scope-helpers';
 import { entityIssueError } from './entity-tool-feedback';
@@ -340,7 +341,7 @@ export const terminologyTools: ToolDefinition[] = [
       // 统计与外部 Agent 的工具共用 agent-base/chapters/paragraph-scan：一次扫描统计全部关键词，
       // 只统计段落原文。这个工具的精确统计区分大小写；模糊统计在基底里始终不区分。
       const book = resolveBookSync(bookId);
-      const chapters = (book.volumes ?? []).flatMap((volume) => volume.chapters ?? []);
+      const chapters = listBookChapters(book);
       const tallies = await countKeywordOccurrences(chapters, language, {
         keywords: validKeywords,
         searchIn: 'original',

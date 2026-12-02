@@ -11,6 +11,7 @@ import { matchImportParagraphs } from 'src/services/import/import-paragraph-matc
 import { getLanguageTranslation } from 'src/services/localization/selection';
 import { useBooksStore } from 'src/stores/books';
 import { UniqueIdGenerator } from 'src/utils/id-generator';
+import { findChapterById } from 'src/utils/book-chapters';
 import { isEmptyParagraph } from 'src/utils/text-utils';
 import { findChapterInBook, getLibraryBook, loadChapterParagraphs } from '../library/book-access';
 import { countChapterProgress } from './chapter-progress';
@@ -23,11 +24,6 @@ import { fuzzyMatchIndexes } from '../tooling/keyword-match';
  * get_previous_chapter / get_next_chapter、move_chapters）与外部 Agent 的 get_chapter_paragraphs
  * 经由这里；工具只决定分页的默认值、把结果写成自己的响应。
  */
-
-/** 按卷章顺序列出书里的全部章节；旧数据里空的卷、空的章节项跳过 */
-export function listBookChapters(book: Pick<Novel, 'volumes'>): Chapter[] {
-  return (book.volumes ?? []).flatMap((volume) => (volume?.chapters ?? []).filter(Boolean));
-}
 
 /** 取出指定的卷，按书里的顺序；不存在的 ID 忽略 */
 export function pickVolumes(book: Pick<Novel, 'volumes'>, volumeIds: readonly string[]): Volume[] {
@@ -219,11 +215,9 @@ export async function removeChapterFromBook(
 > {
   const book = getLibraryBook(bookId);
   if (!book) return { ok: false, code: 'BOOK_NOT_FOUND' };
-  const volume = (book.volumes ?? []).find((item) =>
-    (item.chapters ?? []).some((chapter) => chapter.id === chapterId),
-  );
-  const chapter = volume?.chapters?.find((item) => item.id === chapterId);
-  if (!volume || !chapter) return { ok: false, code: 'CHAPTER_NOT_FOUND' };
+  const found = findChapterById(book, chapterId);
+  if (!found) return { ok: false, code: 'CHAPTER_NOT_FOUND' };
+  const { chapter, volume } = found;
   await useBooksStore().updateBook(bookId, {
     volumes: ChapterService.deleteChapter(book, chapterId),
     lastEdited: new Date(),
@@ -290,6 +284,6 @@ export async function replaceChapterOriginalText(
   if (!findChapterInBook(latest, chapterId)) return { ok: false, code: 'CHAPTER_NOT_FOUND' };
   const volumes = ChapterService.updateChapter(latest, chapterId, { content: paragraphs });
   await useBooksStore().updateBook(bookId, { volumes, lastEdited: new Date() });
-  const saved = volumes.flatMap((volume) => volume.chapters ?? []).find((c) => c.id === chapterId);
+  const saved = findChapterInBook({ volumes }, chapterId);
   return { ok: true, paragraphs: saved?.content ?? paragraphs, volumes };
 }

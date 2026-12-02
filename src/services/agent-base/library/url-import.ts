@@ -7,8 +7,13 @@ import { NovelScraperFactory, type NovelScraper } from 'src/services/scraper';
 import { pickScraperConcurrency } from 'src/services/settings/settings-parsers';
 import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';
+import { walkBookChapters } from 'src/utils/book-chapters';
 import { mapConcurrent } from 'src/utils/map-concurrent';
-import { loadChapterParagraphs, refreshBookKeepingOpenChapter } from './book-access';
+import {
+  findChapterInBook,
+  loadChapterParagraphs,
+  refreshBookKeepingOpenChapter,
+} from './book-access';
 import { countChaptersInVolumes } from './book-info';
 import { createEmptyVolume, textToParagraphs } from './library';
 
@@ -107,28 +112,16 @@ async function collectEmptyChapterTargets(
 ): Promise<{ targets: ChapterFetchTarget[]; ignored: ChapterFetchTarget[] }> {
   const targets: ChapterFetchTarget[] = [];
   const ignored: ChapterFetchTarget[] = [];
-  for (const vol of volumes) {
-    for (const ch of vol.chapters ?? []) {
-      if (!ch.webUrl) continue;
-      if (ch.content && ch.content.length > 0) continue;
-      const stored = await loadChapterParagraphs(ch);
-      if (stored.length === 0) {
-        const target = { chapterId: ch.id, title: titleOriginal(ch.title), webUrl: ch.webUrl };
-        (scraper.isValidUrl(ch.webUrl) ? targets : ignored).push(target);
-      }
+  for (const { chapter: ch } of walkBookChapters({ volumes })) {
+    if (!ch.webUrl) continue;
+    if (ch.content && ch.content.length > 0) continue;
+    const stored = await loadChapterParagraphs(ch);
+    if (stored.length === 0) {
+      const target = { chapterId: ch.id, title: titleOriginal(ch.title), webUrl: ch.webUrl };
+      (scraper.isValidUrl(ch.webUrl) ? targets : ignored).push(target);
     }
   }
   return { targets, ignored };
-}
-
-function collectBookChapterIds(book: Novel): Set<string> {
-  const ids = new Set<string>();
-  for (const vol of book.volumes ?? []) {
-    for (const ch of vol.chapters ?? []) {
-      ids.add(ch.id);
-    }
-  }
-  return ids;
 }
 
 /**
@@ -153,7 +146,7 @@ async function persistFetchedChapterContents(
     if (!liveBook) {
       return { savedCount, bookDeleted: true };
     }
-    if (!collectBookChapterIds(liveBook).has(chapterId)) continue;
+    if (!findChapterInBook(liveBook, chapterId)) continue;
 
     // 写入前再确认一次：若并发操作已写入该章正文/译文，绝不覆盖
     const existingContent = await ChapterContentService.loadChapterContent(chapterId);
@@ -173,11 +166,9 @@ async function persistFetchedChapterContents(
 
 function indexExistingChaptersByUrl(volumes: readonly Volume[]): Set<string> {
   const index = new Set<string>();
-  for (const vol of volumes) {
-    for (const ch of vol.chapters ?? []) {
-      const urlKey = ch.webUrl ? normalizeComparableUrl(ch.webUrl) : '';
-      if (urlKey) index.add(urlKey);
-    }
+  for (const { chapter: ch } of walkBookChapters({ volumes })) {
+    const urlKey = ch.webUrl ? normalizeComparableUrl(ch.webUrl) : '';
+    if (urlKey) index.add(urlKey);
   }
   return index;
 }

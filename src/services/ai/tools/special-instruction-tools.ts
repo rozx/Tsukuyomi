@@ -1,6 +1,6 @@
 import { agentText } from 'src/i18n/translate';
 import type { Chapter, Novel } from 'src/models/novel';
-import { findChapterById } from 'src/utils/novel-utils';
+import { findChapterById } from 'src/utils/book-chapters';
 import { loadStoredBook } from 'src/services/agent-base/library/book-access';
 import { caughtToolErrorJson, toolErrorJson } from './tool-feedback';
 import { catalogTool } from 'src/services/agent-base/tooling/tool-catalog';

@@ -8,6 +8,7 @@ import type {
 import type { AppLocale } from 'src/models/locale';
 import type { Novel } from 'src/models/novel';
 import { BookSyncService } from 'src/services/book-sync/book-sync-service';
+import { listBookChapters } from 'src/utils/book-chapters';
 import { getLibraryBook, refreshBookKeepingOpenChapter } from './book-access';
 import { collectBookProgress, type BookProgress } from '../chapters/chapter-progress';
 
@@ -193,8 +194,7 @@ export async function applyBookUpdates(
     const applied = new Set(result.appliedUrls);
     const book = applied.size > 0 ? await refreshBookKeepingOpenChapter(bookId) : undefined;
     const appliedChapterIds = new Set(
-      (book?.volumes ?? [])
-        .flatMap((volume) => volume.chapters ?? [])
+      listBookChapters(book)
         .filter((chapter) => Boolean(chapter.webUrl && applied.has(chapter.webUrl)))
         .map((chapter) => chapter.id),
     );

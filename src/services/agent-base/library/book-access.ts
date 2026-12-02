@@ -4,6 +4,7 @@ import { ChapterContentService } from 'src/services/chapter-content-service';
 import { ChapterService } from 'src/services/chapter-service';
 import { useBooksStore } from 'src/stores/books';
 import { useContextStore } from 'src/stores/context';
+import { findChapterById } from 'src/utils/book-chapters';
 
 /**
  * 基底 · 读书里的章节与正文、写入之后刷新书库。站内工具、外部 Agent（MCP）的工具与界面
@@ -20,14 +21,9 @@ export function getLibraryBook(bookId: string): Novel | undefined {
   return useBooksStore().getBookById(bookId);
 }
 
-/** 按章节 ID 在书的各卷里找章节；找不到时为 null */
+/** 按章节 ID 在书的各卷里找章节（重复时取第一个）；找不到时为 null */
 export function findChapterInBook(book: Pick<Novel, 'volumes'>, chapterId: string): Chapter | null {
-  for (const volume of book.volumes ?? []) {
-    for (const chapter of volume.chapters ?? []) {
-      if (chapter.id === chapterId) return chapter;
-    }
-  }
-  return null;
+  return findChapterById(book, chapterId)?.chapter ?? null;
 }
 
 /** 章节的全部段落：已在内存里的直接用，否则从存储读取；没有正文时为空数组 */

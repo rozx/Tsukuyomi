@@ -1,11 +1,11 @@
 import './setup';
 import { beforeEach, describe, expect, it } from 'vitest';
 import type { Chapter, Novel, Paragraph, Volume } from 'src/models/novel';
+import { listBookChapters } from 'src/utils/book-chapters';
 import {
   addVolumeToBook,
   countLoadedChapterStats,
   findAdjacentChapter,
-  listBookChapters,
   moveBookChapters,
   pickVolumes,
   readChapterPage,

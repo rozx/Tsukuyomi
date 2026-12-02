@@ -11,17 +11,18 @@ import type {
   ToolParameterSchema,
 } from 'src/services/agent-base/tooling/tool-catalog';
 import { titleOriginal } from 'src/services/localization/title-edit';
+import { walkBookChapters } from 'src/utils/book-chapters';
 import { agentMcpError, type AgentMcpExecutionContext, type AgentMcpToolError } from '../types';
 
 export function describeChapters(book: Novel, include: (chapter: Chapter) => boolean) {
-  return (book.volumes ?? []).flatMap((volume) =>
-    (volume.chapters ?? []).filter(include).map((chapter) => ({
+  return Array.from(walkBookChapters(book))
+    .filter(({ chapter }) => include(chapter))
+    .map(({ chapter, volume }) => ({
       chapter_id: chapter.id,
       volume_id: volume.id,
       title_original: titleOriginal(chapter.title),
       ...(chapter.webUrl ? { url: chapter.webUrl } : {}),
-    })),
-  );
+    }));
 }
 
 export function resolveBookFromArgs(

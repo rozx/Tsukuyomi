@@ -1,12 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import type { Chapter, Novel, Volume } from 'src/models/novel';
-import { listBookChapters } from 'src/services/agent-base/chapters/chapters';
 import { listChapterRefs } from 'src/services/agent-base/chapters/chapter-progress';
 import { listChaptersBefore } from 'src/services/agent-base/chunk/chunk-context';
 import { findChapterInBook } from 'src/services/agent-base/library/book-access';
 import { ChapterService } from 'src/services/chapter-service';
-import { indexBookChapters, indexLoadedChapters } from 'src/utils/book-chapters';
-import { findChapterById } from 'src/utils/novel-utils';
+import {
+  findChapterById,
+  indexBookChapters,
+  indexLoadedChapters,
+  listBookChapters,
+  walkBookChapters,
+} from 'src/utils/book-chapters';
 
 /**
  * 「按卷章顺序走一遍书里的章节」的各个写法在边界上的表现：没有卷、空卷、卷里没有章节数组、
@@ -57,6 +61,53 @@ const first = chapter('dup', []);
 const second = chapter('dup');
 const duplicated = book([volume('v1', [a, first]), volume('v2', [second, b])]);
 
+describe('walkBookChapters', () => {
+  it('按卷章顺序逐章给出章节、所在的卷与两个下标', () => {
+    expect([...walkBookChapters(plain)]).toEqual([
+      { chapter: a, volume: plain.volumes![0], volumeIndex: 0, chapterIndex: 0 },
+      { chapter: b, volume: plain.volumes![0], volumeIndex: 0, chapterIndex: 1 },
+      { chapter: c, volume: plain.volumes![3], volumeIndex: 3, chapterIndex: 0 },
+      { chapter: d, volume: plain.volumes![3], volumeIndex: 3, chapterIndex: 1 },
+    ]);
+  });
+
+  it('没有书、没有卷、只有空卷时什么都不给', () => {
+    expect([...walkBookChapters(null)]).toEqual([]);
+    expect([...walkBookChapters(undefined)]).toEqual([]);
+    expect([...walkBookChapters(book(undefined))]).toEqual([]);
+    expect([...walkBookChapters({ volumes: [volume('v1'), volume('v2', [])] })]).toEqual([]);
+  });
+
+  it('空的卷与章节项跳过，下标仍是数组里原本的位置；重复的 ID 都给出', () => {
+    expect(
+      Array.from(walkBookChapters(broken), (position) => [
+        position.chapter.id,
+        position.volumeIndex,
+        position.chapterIndex,
+      ]),
+    ).toEqual([
+      ['a', 0, 1],
+      ['b', 2, 0],
+      ['c', 2, 2],
+    ]);
+    expect(Array.from(walkBookChapters(duplicated), (position) => position.chapter)).toEqual([
+      a,
+      first,
+      second,
+      b,
+    ]);
+  });
+
+  it('可以中途停下：找到要的就不再往后走', () => {
+    const visited: string[] = [];
+    for (const { chapter } of walkBookChapters(plain)) {
+      visited.push(chapter.id);
+      if (chapter.id === 'b') break;
+    }
+    expect(visited).toEqual(['a', 'b']);
+  });
+});
+
 describe('findChapterById（ChapterService.findChapterById 是同一个函数）', () => {
   it('找到时带回章节、所在的卷与两个下标', () => {
     expect(ChapterService.findChapterById).toBe(findChapterById);
@@ -103,8 +154,9 @@ describe('findChapterInBook', () => {
     expect(findChapterInBook(duplicated, 'dup')).toBe(first);
   });
 
-  it('空的卷与章节项：现在会抛错', () => {
-    expect(() => findChapterInBook(broken, 'c')).toThrow(TypeError);
+  it('空的卷与章节项跳过', () => {
+    expect(findChapterInBook(broken, 'c')).toBe(c);
+    expect(findChapterInBook(broken, 'missing')).toBeNull();
   });
 });
 
@@ -134,8 +186,8 @@ describe('listChaptersBefore', () => {
     expect(ids(listChaptersBefore(duplicated, 'b'))).toEqual(['a', 'dup', 'dup']);
   });
 
-  it('空的卷与章节项：现在会抛错', () => {
-    expect(() => listChaptersBefore(broken, 'c')).toThrow(TypeError);
+  it('空的卷与章节项跳过', () => {
+    expect(ids(listChaptersBefore(broken, 'c'))).toEqual(['a', 'b']);
   });
 });
 
@@ -160,11 +212,11 @@ describe('listChapterRefs', () => {
     ]);
   });
 
-  it('空的卷：现在会抛错；空的章节项：现在原样留在结果里', () => {
-    expect(() => listChapterRefs(brokenVolumes)).toThrow(TypeError);
-    expect(listChapterRefs([brokenVolumes[0]!])).toEqual([
-      { chapter: null, volumeId: 'v1' },
+  it('空的卷与章节项跳过', () => {
+    expect(listChapterRefs(brokenVolumes)).toEqual([
       { chapter: a, volumeId: 'v1' },
+      { chapter: b, volumeId: 'v3' },
+      { chapter: c, volumeId: 'v3' },
     ]);
   });
 });
@@ -192,7 +244,7 @@ describe('indexBookChapters / indexLoadedChapters', () => {
     expect(indexLoadedChapters(undefined).size).toBe(0);
   });
 
-  it('空的卷与章节项：现在会抛错', () => {
-    expect(() => indexBookChapters(broken)).toThrow(TypeError);
+  it('空的卷与章节项跳过', () => {
+    expect([...indexBookChapters(broken).keys()]).toEqual(['a', 'b', 'c']);
   });
 });

@@ -9,7 +9,7 @@ import { normalizeChapterLanguages } from './localization/normalize';
 import { loadChapterContent } from 'src/utils/chapter-content-loader';
 import type { Novel, Chapter, Paragraph } from 'src/models/novel';
 import type { ParagraphSearchResult } from 'src/models/paragraph-search';
-import { findChapterById } from 'src/utils/novel-utils';
+import { findChapterById } from 'src/utils/book-chapters';
 import { hasNonEmptyTranslation } from 'src/utils/text-utils';
 
 /**

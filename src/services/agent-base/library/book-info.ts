@@ -5,6 +5,7 @@ import { normalizeNameTranslations } from 'src/services/localization/normalize';
 import { getNameTranslation } from 'src/services/localization/selection';
 import { titleOriginal, type TitleEdit } from 'src/services/localization/title-edit';
 import { useBooksStore } from 'src/stores/books';
+import { findChapterById } from 'src/utils/book-chapters';
 import { resolveTaskChunkSize } from '../chunk/chunk-formatter';
 import {
   INSTRUCTION_TASKS,
@@ -301,11 +302,7 @@ export async function updateChapterTitle(
     await booksStore.editTitle(bookId, language, edit);
   }
   if (options.keepChapterLoaded) await booksStore.refreshBookFromStorage(bookId, chapter.id);
-  const updated =
-    booksStore
-      .getBookById(bookId)
-      ?.volumes?.flatMap((volume) => volume.chapters ?? [])
-      .find((item) => item.id === chapter.id) ?? chapter;
+  const updated = findChapterById(booksStore.getBookById(bookId), chapter.id)?.chapter ?? chapter;
   return { previous, current: formatTitle(updated.title, language), chapter: updated };
 }
 
@@ -482,9 +479,7 @@ export async function saveChapterDetails(
   }
 
   const volumes = useBooksStore().getBookById(bookId)?.volumes ?? [];
-  const sourceVolumeId = volumes.find((volume) =>
-    (volume.chapters ?? []).some((item) => item.id === chapter.id),
-  )?.id;
+  const sourceVolumeId = findChapterById({ volumes }, chapter.id)?.volume.id;
   const moved = change.targetVolumeId !== undefined && change.targetVolumeId !== sourceVolumeId;
   if (moved && !volumes.some((volume) => volume.id === change.targetVolumeId)) {
     return { ok: false, reason: 'VOLUME_NOT_FOUND' };

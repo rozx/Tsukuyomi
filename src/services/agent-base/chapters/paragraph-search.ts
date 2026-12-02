@@ -1,6 +1,7 @@
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, Novel, Paragraph } from 'src/models/novel';
 import { FullTextIndexService } from 'src/services/full-text-index-service';
+import { listBookChapters } from 'src/utils/book-chapters';
 import { isEmptyOrSymbolOnly } from 'src/utils/text-utils';
 import { listChaptersBefore } from '../chunk/chunk-context';
 import { fuzzyMatchIndexes } from '../tooling/keyword-match';
@@ -117,7 +118,7 @@ export function resolveChapterScope(
   scope: { chapterId?: string; volumeId?: string; beforeChapterId?: string },
 ): ChapterScopeResult {
   const volumes = book.volumes ?? [];
-  const all = volumes.flatMap((volume) => volume.chapters ?? []);
+  const all = listBookChapters(book);
   const { chapterId, volumeId, beforeChapterId } = scope;
 
   if (chapterId) {

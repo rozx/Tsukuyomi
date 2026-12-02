@@ -2,6 +2,7 @@ import type { AppLocale } from 'src/models/locale';
 import type { Chapter, Novel, Paragraph, Volume } from 'src/models/novel';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { getLanguageTranslation } from 'src/services/localization/selection';
+import { walkBookChapters } from 'src/utils/book-chapters';
 import { isEmptyParagraph } from 'src/utils/text-utils';
 import { scanChapters } from './paragraph-scan';
 
@@ -91,9 +92,10 @@ export interface ChapterRef {
 
 /** 按卷章顺序列出章节及其所在的卷 */
 export function listChapterRefs(volumes: readonly Volume[]): ChapterRef[] {
-  return volumes.flatMap((volume) =>
-    (volume.chapters ?? []).map((chapter) => ({ chapter, volumeId: volume.id })),
-  );
+  return Array.from(walkBookChapters({ volumes }), ({ chapter, volume }) => ({
+    chapter,
+    volumeId: volume.id,
+  }));
 }
 
 export interface ChaptersProgressSummary {

@@ -23,6 +23,7 @@ import type { AppLocale } from 'src/models/locale';
 import { isAppLocale } from 'src/models/locale';
 import type { Novel, Volume } from 'src/models/novel';
 import { titleOriginal } from 'src/services/localization/title-edit';
+import { listBookChapters } from 'src/utils/book-chapters';
 import { agentMcpError, type AgentMcpToolSpec } from '../types';
 import {
   BOOK_ID_PROPERTY,
@@ -556,9 +557,7 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
       }
       const book = result.book ?? bookRes.book;
       const titles = new Map(
-        (book.volumes ?? []).flatMap((vol) =>
-          (vol.chapters ?? []).map((ch) => [ch.id, titleOriginal(ch.title)] as const),
-        ),
+        listBookChapters(book).map((ch) => [ch.id, titleOriginal(ch.title)] as const),
       );
       return {
         book_id: book.id,

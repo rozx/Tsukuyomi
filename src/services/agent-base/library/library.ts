@@ -6,6 +6,7 @@ import { ChapterService } from 'src/services/chapter-service';
 import { titleOriginal } from 'src/services/localization/title-edit';
 import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';
+import { listBookChapters, walkBookChapters } from 'src/utils/book-chapters';
 import { generateShortId } from 'src/utils/id-generator';
 import { isHttpUrl, normalizeTextList } from './book-info';
 import {
@@ -319,17 +320,14 @@ export async function describeBookOutline(
   // 从第一个没译完的章节开始列时，定位本身也要用到进度
   const progress =
     options.includeStats || options.fromFirstUnfinished
-      ? await countChaptersProgress(
-          volumes.flatMap((vol) => vol.chapters ?? []),
-          language,
-        )
+      ? await countChaptersProgress(listBookChapters(book), language)
       : null;
 
   let ids: string[] = [];
   if (options.includeChapters) {
-    ids = volumes
-      .filter((vol) => !volumeId || vol.id === volumeId)
-      .flatMap((vol) => (vol.chapters ?? []).map((ch) => ch.id));
+    ids = Array.from(walkBookChapters(book))
+      .filter(({ volume }) => !volumeId || volume.id === volumeId)
+      .map(({ chapter }) => chapter.id);
     if (options.fromFirstUnfinished && progress) {
       const start = ids.findIndex((id) => isUnfinishedChapter(progress.get(id)));
       ids = start >= 0 ? ids.slice(start) : [];

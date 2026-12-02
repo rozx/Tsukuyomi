@@ -84,11 +84,7 @@ import {
   findChapterInBook,
   loadChapterWithContent,
 } from 'src/services/agent-base/library/book-access';
-import {
-  findAdjacentChapter,
-  listBookChapters,
-  moveBookChapters,
-} from 'src/services/agent-base/chapters/chapters';
+import { findAdjacentChapter, moveBookChapters } from 'src/services/agent-base/chapters/chapters';
 import {
   countChapterProgress,
   countStoredChaptersProgress,
@@ -120,6 +116,7 @@ import {
 } from 'src/utils/chapter-status';
 import { isPortrait } from 'src/utils/device-orientation';
 import { createChapterBatch } from 'src/composables/book-details/useChapterBatch';
+import { listBookChapters } from 'src/utils/book-chapters';
 import { createCoalescedTask } from 'src/utils/coalesced-task';
 
 /**

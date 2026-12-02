@@ -3,6 +3,7 @@ import type { Chapter, Novel, Paragraph } from 'src/models/novel';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { ChapterService } from 'src/services/chapter-service';
 import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';
+import { walkBookChapters } from 'src/utils/book-chapters';
 import { loadStoredBook } from '../library/book-access';
 
 /**
@@ -30,16 +31,13 @@ async function collectParagraphsAcrossBook(
 ): Promise<Paragraph[]> {
   const foundIds = new Set<string>();
   const paragraphs: Paragraph[] = [];
-  for (const volume of book.volumes ?? []) {
+  for (const { chapter } of walkBookChapters(book)) {
     if (foundIds.size === wantedIds.size) break;
-    for (const chapter of volume.chapters || []) {
-      if (!chapter || foundIds.size === wantedIds.size) continue;
-      await ensureChapterContentLoaded(chapter);
-      for (const paragraph of chapter.content ?? []) {
-        if (wantedIds.has(paragraph.id)) {
-          paragraphs.push(paragraph);
-          foundIds.add(paragraph.id);
-        }
+    await ensureChapterContentLoaded(chapter);
+    for (const paragraph of chapter.content ?? []) {
+      if (wantedIds.has(paragraph.id)) {
+        paragraphs.push(paragraph);
+        foundIds.add(paragraph.id);
       }
     }
   }

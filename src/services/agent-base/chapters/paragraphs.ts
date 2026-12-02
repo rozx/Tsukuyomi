@@ -1,6 +1,7 @@
 import type { Novel, Volume } from 'src/models/novel';
 import type { ParagraphSearchResult } from 'src/models/paragraph-search';
 import { ChapterService } from 'src/services/chapter-service';
+import { walkBookChapters } from 'src/utils/book-chapters';
 import { isEmptyOrSymbolOnly } from 'src/utils/text-utils';
 import { getLibraryBook } from '../library/book-access';
 import type { ParagraphSearchHit } from './paragraph-search';
@@ -81,11 +82,9 @@ export function locateParagraphHits(
     string,
     { volume: Volume; volumeIndex: number; chapterIndex: number }
   >();
-  (book.volumes ?? []).forEach((volume, volumeIndex) =>
-    (volume.chapters ?? []).forEach((chapter, chapterIndex) =>
-      locations.set(chapter.id, { volume, volumeIndex, chapterIndex }),
-    ),
-  );
+  for (const { chapter, ...location } of walkBookChapters(book)) {
+    locations.set(chapter.id, location);
+  }
   return hits.flatMap((hit) => {
     const location = locations.get(hit.chapter.id);
     return location

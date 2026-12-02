@@ -11,6 +11,7 @@ import {
   matchCharactersInText,
   type NearNameMatch,
 } from 'src/utils/text-matcher';
+import { listBookChapters } from 'src/utils/book-chapters';
 import { isEmptyOrSymbolOnly } from 'src/utils/text-utils';
 
 /**
@@ -147,7 +148,7 @@ function describeChapterTitle(chapter: Chapter, language: AppLocale): ChapterTit
 
 /** 按卷章顺序排在指定章节之前的全部章节 */
 export function listChaptersBefore(book: Pick<Novel, 'volumes'>, chapterId: string): Chapter[] {
-  const all = (book.volumes ?? []).flatMap((volume) => volume.chapters ?? []);
+  const all = listBookChapters(book);
   const index = all.findIndex((chapter) => chapter.id === chapterId);
   return index > 0 ? all.slice(0, index) : [];
 }

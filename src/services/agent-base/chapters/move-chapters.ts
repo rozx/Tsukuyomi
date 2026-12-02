@@ -1,6 +1,7 @@
 import type { Chapter, Novel, Volume } from 'src/models/novel';
 import { ChapterService } from 'src/services/chapter-service';
 import { useBooksStore } from 'src/stores/books';
+import { walkBookChapters } from 'src/utils/book-chapters';
 
 /**
  * 移动章节：调整卷内顺序，或移到另一卷（含新建的卷）。
@@ -124,11 +125,9 @@ export function planChapterMove(
   /** 章节 ID → 所在卷 ID */
   const locate = new Map<string, string>();
   const byId = new Map<string, Chapter>();
-  for (const vol of original) {
-    for (const ch of vol.chapters ?? []) {
-      locate.set(ch.id, vol.id);
-      byId.set(ch.id, ch);
-    }
+  for (const { chapter, volume } of walkBookChapters(book)) {
+    locate.set(chapter.id, volume.id);
+    byId.set(chapter.id, chapter);
   }
   const moving = new Set<string>();
   for (const id of ids) {

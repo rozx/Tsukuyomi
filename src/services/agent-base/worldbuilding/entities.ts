@@ -9,7 +9,7 @@ import { useBooksStore } from 'src/stores/books';
 import { LocalizedError } from 'src/utils/localized-error';
 import { ensureChapterContentLoaded, getChapterContentText } from 'src/utils/novel-utils';
 import { findUniqueCharactersInText, findUniqueTermsInText } from 'src/utils/text-matcher';
-import { refreshBookKeepingOpenChapter } from '../library/book-access';
+import { findChapterInBook, refreshBookKeepingOpenChapter } from '../library/book-access';
 import { matchByKeywords } from '../tooling/keyword-match';
 
 /**
@@ -301,21 +301,13 @@ export function searchEntities<K extends EntityKind>(
   });
 }
 
-function findChapter(book: Novel, chapterId: string): Chapter | undefined {
-  for (const volume of book.volumes ?? []) {
-    const chapter = (volume.chapters ?? []).find((entry) => entry.id === chapterId);
-    if (chapter) return chapter;
-  }
-  return undefined;
-}
-
 /** 在某一章原文里出现的术语 / 角色；章节不存在或没有正文时为空 */
 export async function entitiesInChapter<K extends EntityKind>(
   kind: K,
   book: Novel,
   chapterId: string,
 ): Promise<EntityByKind[K][]> {
-  const chapter = findChapter(book, chapterId);
+  const chapter = findChapterInBook(book, chapterId);
   if (!chapter) return [];
   const text = getChapterContentText(await ensureChapterContentLoaded(chapter));
   if (!text) return [];
