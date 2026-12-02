@@ -26,13 +26,13 @@ import {
   saveMemory,
   searchMemories,
 } from 'src/services/agent-base/memories';
-import { describeTool, stringToolParameter } from 'src/services/agent-base/tool-descriptions';
 import { agentMcpError, type AgentMcpExecutionContext, type AgentMcpToolSpec } from '../types';
 import {
+  BOOK_ID_PROPERTY,
   formatCharacterSummary,
   formatTermSummary,
-  FUZZY_PROPERTY,
   resolveBookFromArgs,
+  sharedParameter,
 } from './helpers';
 import {
   paginate,
@@ -230,14 +230,19 @@ async function removeEntity(kind: EntityKind, bookId: string, id: string) {
   return result.ok ? result.previous.name : null;
 }
 
-function deleteIdsSchema(idsKey: string, noun: string) {
+/** 批量删除：外部一次给多个 ID，每个 ID 就是站内 delete_* 工具的那个参数 */
+function deleteIdsSchema(
+  idsKey: string,
+  noun: string,
+  idRef: 'delete_term.term_id' | 'delete_character.character_id' | 'delete_memory.memory_id',
+) {
   return {
     type: 'object' as const,
     properties: {
-      book_id: { type: 'string', description: 'Target book ID (optional if a book is open).' },
+      book_id: BOOK_ID_PROPERTY,
       [idsKey]: {
         type: 'array',
-        items: { type: 'string' },
+        items: sharedParameter(idRef),
         description: `IDs of the ${noun} to delete.`,
       },
     },
@@ -245,23 +250,22 @@ function deleteIdsSchema(idsKey: string, noun: string) {
   };
 }
 
-/** 设定很多的书一次列出全部会很大：支持分页，精简输出只保留翻译时认名字需要的字段 */
-const LIST_PAGING_PROPERTIES = {
-  fuzzy: FUZZY_PROPERTY,
-  limit: {
-    type: 'number',
-    description: 'Maximum entries to return (default: all, max 500).',
-  },
-  offset: {
-    type: 'number',
-    description: 'Number of entries to skip; pass next_offset from the previous call.',
-  },
-  compact: {
-    type: 'boolean',
-    description:
-      'Return only id, name, translation (and aliases for characters), without descriptions. Use for large books.',
-  },
-};
+/**
+ * 设定很多的书一次列出全部会很大：支持分页，精简输出只保留翻译时认名字需要的字段。
+ * fuzzy 与 limit 是站内 search_*_by_keywords / list_* 的同一个参数，上限由这里给出。
+ */
+function listPagingProperties(kind: 'terms' | 'characters') {
+  return {
+    fuzzy: sharedParameter(`search_${kind}_by_keywords.fuzzy`),
+    limit: sharedParameter(`list_${kind}.limit`, { limits: { default: 'all', max: 500 } }),
+    offset: sharedParameter('shared.offset'),
+    compact: {
+      type: 'boolean',
+      description:
+        'Return only id, name, translation (and aliases for characters), without descriptions. Use for large books.',
+    },
+  };
+}
 
 /**
  * 列出或按关键词筛选术语 / 角色。匹配规则在基底（searchEntities），与站内的
@@ -310,12 +314,12 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: { type: 'string', description: 'Target book ID (optional if a book is open).' },
+        book_id: BOOK_ID_PROPERTY,
         keyword: {
           type: 'string',
           description: 'Optional case-insensitive filter on name/translation/description.',
         },
-        ...LIST_PAGING_PROPERTIES,
+        ...listPagingProperties('terms'),
       },
     },
     execute: (args, ctx) =>
@@ -343,7 +347,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: { type: 'string', description: 'Target book ID (optional if a book is open).' },
+        book_id: BOOK_ID_PROPERTY,
         terms: {
           type: 'array',
           description:
@@ -351,10 +355,13 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
           items: {
             type: 'object',
             properties: {
-              id: { type: 'string', description: 'Existing term ID (omit to match by name).' },
-              name: stringToolParameter('create_term.parameters.properties.name'),
-              translation: stringToolParameter('create_term.parameters.properties.translation'),
-              description: stringToolParameter('create_term.parameters.properties.description'),
+              // 站内 update_term 的 term_id；外部不给时按名称对应已有条目
+              id: sharedParameter('update_term.term_id', {
+                note: 'Omit to match an existing term by exact name.',
+              }),
+              name: sharedParameter('create_term.name'),
+              translation: sharedParameter('create_term.translation'),
+              description: sharedParameter('create_term.description'),
             },
           },
         },
@@ -374,12 +381,12 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: { type: 'string', description: 'Target book ID (optional if a book is open).' },
+        book_id: BOOK_ID_PROPERTY,
         keyword: {
           type: 'string',
           description: 'Optional case-insensitive filter on name/translation/alias.',
         },
-        ...LIST_PAGING_PROPERTIES,
+        ...listPagingProperties('characters'),
       },
     },
     execute: (args, ctx) =>
@@ -404,7 +411,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: { type: 'string', description: 'Target book ID (optional if a book is open).' },
+        book_id: BOOK_ID_PROPERTY,
         characters: {
           type: 'array',
           description:
@@ -412,38 +419,16 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
           items: {
             type: 'object',
             properties: {
-              id: { type: 'string', description: 'Existing character ID (omit to match by name).' },
-              name: stringToolParameter('create_character.parameters.properties.name'),
-              translation: stringToolParameter(
-                'create_character.parameters.properties.translation',
-              ),
-              sex: {
-                type: 'string',
-                enum: ['male', 'female', 'other'],
-                description: describeTool('create_character.parameters.properties.sex'),
-              },
-              description: stringToolParameter(
-                'create_character.parameters.properties.description',
-              ),
-              speaking_style: stringToolParameter(
-                'create_character.parameters.properties.speaking_style',
-              ),
-              aliases: {
-                type: 'array',
-                description: describeTool('create_character.parameters.properties.aliases'),
-                items: {
-                  type: 'object',
-                  properties: {
-                    name: stringToolParameter(
-                      'create_character.parameters.properties.aliases.items.properties.name',
-                    ),
-                    translation: stringToolParameter(
-                      'create_character.parameters.properties.aliases.items.properties.translation',
-                    ),
-                  },
-                  required: ['name', 'translation'],
-                },
-              },
+              id: sharedParameter('update_character.character_id', {
+                note: 'Omit to match an existing character by exact name.',
+              }),
+              name: sharedParameter('create_character.name'),
+              translation: sharedParameter('create_character.translation'),
+              sex: sharedParameter('create_character.sex'),
+              description: sharedParameter('create_character.description'),
+              speaking_style: sharedParameter('create_character.speaking_style'),
+              // 别名的稳定 ID 只有站内使用，外部按名称对应
+              aliases: sharedParameter('create_character.aliases', { items: { omit: ['id'] } }),
               append_aliases: {
                 type: 'array',
                 description:
@@ -451,8 +436,8 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
                 items: {
                   type: 'object',
                   properties: {
-                    name: { type: 'string', description: 'Alias as written in the source text.' },
-                    translation: { type: 'string', description: 'Translation of the alias.' },
+                    name: sharedParameter('create_character.aliases.name'),
+                    translation: sharedParameter('create_character.aliases.translation'),
                   },
                   required: ['name', 'translation'],
                 },
@@ -478,8 +463,10 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: { type: 'string', description: 'Target book ID (optional if a book is open).' },
-        query: { type: 'string', description: 'Natural language query or keywords.' },
+        book_id: BOOK_ID_PROPERTY,
+        query: sharedParameter('search_memories.query', {
+          note: 'Omit to list recent memories.',
+        }),
         limit: { type: 'number', description: 'Maximum results to return (default 10, max 30).' },
       },
     },
@@ -521,13 +508,12 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: { type: 'string', description: 'Target book ID (optional if a book is open).' },
-        memory_id: {
-          type: 'string',
-          description: 'Existing memory ID to update (omit to create new).',
-        },
-        summary: stringToolParameter('create_memory.parameters.properties.summary'),
-        content: stringToolParameter('create_memory.parameters.properties.content'),
+        book_id: BOOK_ID_PROPERTY,
+        memory_id: sharedParameter('update_memory.memory_id', {
+          note: 'Give it to update that memory; omit to create a new one.',
+        }),
+        summary: sharedParameter('create_memory.summary'),
+        content: sharedParameter('create_memory.content'),
       },
       required: ['summary', 'content'],
     },
@@ -565,16 +551,12 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: { type: 'string', description: 'Target book ID (optional if a book is open).' },
-        limit: { type: 'number', description: 'Maximum memories to return (default 50, max 200).' },
-        offset: {
-          type: 'number',
-          description: 'Number of memories to skip; pass next_offset from the previous call.',
-        },
-        include_content: {
-          type: 'boolean',
-          description: 'Include the full content of each memory (default false: summaries only).',
-        },
+        book_id: BOOK_ID_PROPERTY,
+        limit: sharedParameter('list_memories.limit', { limits: { default: 50, max: 200 } }),
+        offset: sharedParameter('list_memories.offset', {
+          note: 'Pass next_offset from the previous call.',
+        }),
+        include_content: sharedParameter('list_memories.include_content'),
       },
     },
     execute: async (args, ctx) => {
@@ -615,20 +597,22 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     readOnlyHint: false,
     requiresBookStore: true,
     serializeWritesPerBook: true,
-    inputSchema: deleteIdsSchema('term_ids', 'terms'),
+    inputSchema: deleteIdsSchema('term_ids', 'terms', 'delete_term.term_id'),
     execute: (args, ctx) =>
       executeDeleteBatch(args, ctx, 'term_ids', (bookId, id) => removeEntity('term', bookId, id)),
   },
   {
     name: 'delete_characters',
-    description:
+    description: withBuiltinGuidance(
+      'delete_characters',
       'Delete character settings by ID (get IDs from list_characters). Existing translations are not changed. Confirm with the user before deleting.',
+    ),
     category: 'worldbuilding',
     permission: 'translate_and_edit',
     readOnlyHint: false,
     requiresBookStore: true,
     serializeWritesPerBook: true,
-    inputSchema: deleteIdsSchema('character_ids', 'characters'),
+    inputSchema: deleteIdsSchema('character_ids', 'characters', 'delete_character.character_id'),
     execute: (args, ctx) =>
       executeDeleteBatch(args, ctx, 'character_ids', (bookId, id) =>
         removeEntity('character', bookId, id),
@@ -644,7 +628,7 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     permission: 'translate_and_edit',
     readOnlyHint: false,
     requiresBookStore: true,
-    inputSchema: deleteIdsSchema('memory_ids', 'memories'),
+    inputSchema: deleteIdsSchema('memory_ids', 'memories', 'delete_memory.memory_id'),
     execute: (args, ctx) =>
       executeDeleteBatch(args, ctx, 'memory_ids', async (bookId, id) => {
         const result = await deleteMemory(bookId, id);
@@ -664,11 +648,8 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: { type: 'string', description: 'Target book ID (optional if a book is open).' },
-        chapter_id: {
-          type: 'string',
-          description: 'Optional chapter ID to include chapter-level instructions.',
-        },
+        book_id: BOOK_ID_PROPERTY,
+        chapter_id: sharedParameter('get_special_instructions.chapter_id'),
       },
     },
     execute: (args, ctx) => {
@@ -710,21 +691,21 @@ export const agentMcpWorldbuildingTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: { type: 'string', description: 'Target book ID (optional if a book is open).' },
+        book_id: BOOK_ID_PROPERTY,
         chapter_id: {
           type: 'string',
           description:
             'Optional chapter ID; if provided, updates chapter-level instructions instead of book-level.',
         },
-        translation_instructions: { type: 'string' },
-        polish_instructions: { type: 'string' },
-        proofreading_instructions: { type: 'string' },
-        mode: {
-          type: 'string',
-          enum: ['append', 'replace'],
-          description:
-            "replace (default) overwrites each given field with the new text (an empty string clears it); append adds the new text as a new line after that field's existing instructions, keeping them.",
-        },
+        // 站内用 task + instructions 一次改一类；外部三类各一个参数，可以一次改多类
+        translation_instructions: sharedParameter('update_special_instructions.instructions'),
+        polish_instructions: sharedParameter('update_special_instructions.instructions'),
+        proofreading_instructions: sharedParameter('update_special_instructions.instructions'),
+        // 站内默认 append，外部默认 replace
+        mode: sharedParameter('update_special_instructions.mode', {
+          values: { defaultMode: 'replace' },
+          note: 'Applies to every field given in this call.',
+        }),
       },
     },
     execute: async (args, ctx) => {

@@ -123,8 +123,15 @@ describe('基底 · 工具目录（站内工具与外部 Agent 工具的参数�
       audience: 'external',
       note: 'Omit to list all guides.',
     });
+    // 说明没有句末标点时先补句号，再接补充
     expect(noted.description).toBe(
-      `${describeTool('search_help_docs.parameters.properties.query')} Omit to list all guides.`,
+      `${describeTool('search_help_docs.parameters.properties.query')}。 Omit to list all guides.`,
+    );
+    expect(
+      catalogParameter('get_chapter_info.offset', { note: 'Ignored when from_end is true.' })
+        .description,
+    ).toBe(
+      `${describeTool('get_chapter_info.parameters.properties.offset')} Ignored when from_end is true.`,
     );
   });
 

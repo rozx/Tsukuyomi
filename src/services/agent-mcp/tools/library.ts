@@ -1,8 +1,5 @@
 import { moveBookChapters } from 'src/services/agent-base/chapters';
-import {
-  moveChaptersParameters,
-  readMoveChaptersRequest,
-} from 'src/services/agent-base/move-chapters';
+import { readMoveChaptersRequest } from 'src/services/agent-base/move-chapters';
 import type { MoveChaptersFailureCode } from 'src/services/agent-base/move-chapters';
 import {
   countChaptersInVolumes,
@@ -21,14 +18,18 @@ import {
   listRecentBooksWithProgress,
   type ChapterDraft,
 } from 'src/services/agent-base/library';
-import { describeTool } from 'src/services/agent-base/tool-descriptions';
 import { withBuiltinGuidance } from './shared-descriptions';
 import type { AppLocale } from 'src/models/locale';
 import { isAppLocale } from 'src/models/locale';
 import type { Novel, Volume } from 'src/models/novel';
 import { titleOriginal } from 'src/services/localization/title-edit';
 import { agentMcpError, type AgentMcpToolSpec } from '../types';
-import { resolveBookFromArgs } from './helpers';
+import {
+  BOOK_ID_PROPERTY,
+  resolveBookFromArgs,
+  sharedParameter,
+  sharedParameters,
+} from './helpers';
 import {
   parseLimit,
   parseNonNegativeInt,
@@ -221,10 +222,7 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: {
-          type: 'string',
-          description: 'Target book ID (optional if a book is currently open).',
-        },
+        book_id: BOOK_ID_PROPERTY,
         volume_id: {
           type: 'string',
           description: 'Only list the chapters of this volume (other volumes are summarized).',
@@ -331,11 +329,7 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
         author: { type: 'string', description: 'Author name.' },
         description: { type: 'string', description: 'Book synopsis.' },
         tags: { type: 'array', items: { type: 'string' }, description: 'Optional tags.' },
-        target_language: {
-          type: 'string',
-          enum: ['zh-CN', 'zh-TW', 'en-US'],
-          description: 'Target translation language (default zh-CN).',
-        },
+        target_language: sharedParameter('shared.target_language'),
         web_url: { type: 'string', description: 'Optional source URL (http or https).' },
         volume_title: {
           type: 'string',
@@ -405,10 +399,7 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: {
-          type: 'string',
-          description: 'Target book ID (optional if a book is currently open).',
-        },
+        book_id: BOOK_ID_PROPERTY,
         volume_id: {
           type: 'string',
           description: 'Existing volume ID to append chapters to.',
@@ -492,22 +483,15 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: {
-          type: 'string',
-          description: 'Target book ID (optional if a book is currently open).',
-        },
-        author: { type: 'string', description: 'Author name.' },
-        description: { type: 'string', description: 'Book synopsis.' },
-        tags: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Full list of tags (replaces the existing tags).',
-        },
-        alternate_titles: {
-          type: 'array',
-          items: { type: 'string' },
-          description: 'Full list of alternate titles (replaces the existing list).',
-        },
+        book_id: BOOK_ID_PROPERTY,
+        author: sharedParameter('update_book_info.author'),
+        description: sharedParameter('update_book_info.description'),
+        tags: sharedParameter('update_book_info.tags', {
+          note: 'Give the full list: it replaces the existing tags (an empty array clears them).',
+        }),
+        alternate_titles: sharedParameter('update_book_info.alternate_titles', {
+          note: 'Give the full list: it replaces the existing one (an empty array clears it).',
+        }),
       },
     },
     execute: async (args, ctx) => {
@@ -554,13 +538,8 @@ export const agentMcpLibraryTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: {
-          type: 'string',
-          description: 'Target book ID (optional if a book is currently open).',
-        },
-        ...moveChaptersParameters((name) =>
-          describeTool(`move_chapters.parameters.properties.${name}`),
-        ),
+        book_id: BOOK_ID_PROPERTY,
+        ...sharedParameters('move_chapters'),
       },
       required: ['chapter_ids'],
     },

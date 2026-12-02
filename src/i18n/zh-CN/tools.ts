@@ -6,11 +6,21 @@ export default {
     audience__builtin__historyTool: 'find_paragraph_by_keywords',
     audience__builtin__chapterReadTool: 'get_chapter_info',
     audience__builtin__instructionScope: '只影响全书时用 scope=book，只影响某章时用 scope=chapter',
+    audience__builtin__helpDocLookup: 'search_help_docs 或 list_help_docs',
+    audience__builtin__paragraphIdSource: 'chunk 中 [ID: xxx]',
+    audience__builtin__termLookup: 'get_term 或 list_terms',
+    audience__builtin__characterLookup: 'get_character 或 list_characters',
+    audience__builtin__memoryLookup: 'get_memory 或 search_memories',
     audience__external__entityLookup: 'list_characters 或 list_terms（带 keyword）',
     audience__external__historyTool: 'search_paragraphs',
     audience__external__chapterReadTool: 'get_chapter_paragraphs',
     audience__external__instructionScope:
       '只影响全书时不传 chapter_id，只影响某章时传入 chapter_id',
+    audience__external__helpDocLookup: 'search_help_docs',
+    audience__external__paragraphIdSource: 'get_translation_chunk 返回的 paragraphs[].id',
+    audience__external__termLookup: 'list_terms',
+    audience__external__characterLookup: 'list_characters',
+    audience__external__memoryLookup: 'list_memories 或 search_memories',
     // 条数的默认值与上限：数值由各通道在取用参数时给出，填进说明里的 limits 占位符
     limits__default: '默认 {value}',
     limits__defaultAll: '默认返回所有',
@@ -37,13 +47,13 @@ export default {
     get_term__parameters__properties__include_memory: '是否在响应中包含相关的记忆信息（默认 true）',
     update_term:
       '更新现有术语的翻译或描述。[警告] **重要**：当发现术语的翻译需要修正时（如翻译错误、格式错误等），**必须**使用此工具进行更新，而不是仅仅告诉用户问题所在。',
-    update_term__parameters__properties__term_id: '术语 ID（从 get_term 或 list_terms 获取）',
+    update_term__parameters__properties__term_id: '术语 ID（从 {termLookup} 获取）',
     update_term__parameters__properties__translation:
       '新的翻译文本（可选）。[警告] **重要**：每个术语只能有一个翻译，不要使用多个翻译（如"路人角色／龙套"），应选择一个最合适的翻译（如"龙套"）。如果发现现有翻译包含多个选项，必须更新为单一翻译。',
     update_term__parameters__properties__description:
       '新的描述（可选，设置为空字符串可删除描述）。[警告] **重要**：描述应该简短，只包含重要信息，避免冗长或不必要的细节。',
     delete_term: '删除术语。当确定某个术语不再需要时，可以使用此工具删除。',
-    delete_term__parameters__properties__term_id: '术语 ID（从 get_term 或 list_terms 获取）',
+    delete_term__parameters__properties__term_id: '术语 ID（从 {termLookup} 获取）',
     list_terms:
       '列出术语。可以通过 chapter_id 参数指定章节（只返回该章节中出现的术语），或设置 all_chapters=true 列出所有章节的术语。如果不提供 chapter_id 且 all_chapters 为 false，则返回所有术语。在翻译开始前，可以使用此工具获取相关术语，以便在翻译时保持一致性。',
     list_terms__parameters__properties__chapter_id:
@@ -93,8 +103,7 @@ export default {
       '是否在响应中包含相关的记忆信息（默认 true）',
     update_character:
       '更新现有角色的翻译、描述、性别或别名。[警告] **重要**：当发现角色的信息需要修正时（如格式错误、翻译错误、描述格式不符合要求等），**必须**使用此工具进行更新，而不是仅仅告诉用户问题所在。在更新别名时，必须确保提供的别名数组只包含该角色自己的别名，不能包含其他角色的名称或别名。在更新前，应使用 list_characters 或 get_character 工具检查每个别名是否属于其他角色。[禁止] **错误处理**：如果尝试添加的别名已属于其他角色（作为其他角色的主名称或别名），该别名将被**静默跳过**，不会添加到当前角色，也不会抛出错误。因此必须在更新前检查所有别名，避免无效操作。',
-    update_character__parameters__properties__character_id:
-      '角色 ID（从 get_character 或 list_characters 获取）',
+    update_character__parameters__properties__character_id: '角色 ID（从 {characterLookup} 获取）',
     update_character__parameters__properties__name:
       '新的角色原名（可选）。已知全名时使用全名，不得补全未知部分。',
     update_character__parameters__properties__translation: '新的翻译文本（可选）',
@@ -112,8 +121,7 @@ export default {
     update_character__parameters__properties__aliases:
       '替换别名数组（可选）。保留已有别名的稳定 ID，仅包含当前角色的别名；更新前用 list_characters 检查归属。属于其他角色主名或别名的冲突项会被静默跳过，不会出现在结果中。',
     delete_character: '删除角色设定。当确定某个角色不再需要时，可以使用此工具删除。',
-    delete_character__parameters__properties__character_id:
-      '角色 ID（从 get_character 或 list_characters 获取）',
+    delete_character__parameters__properties__character_id: '角色 ID（从 {characterLookup} 获取）',
     search_characters_by_keywords:
       '根据多个关键词搜索角色。可以搜索角色主名称、别名、翻译或说明。支持多个关键词，返回包含任一关键词的角色（OR 逻辑）。支持可选参数 translation_only 只返回有翻译的角色。[警告] **重要**：查询角色信息时，必须**先**使用此工具或 get_character 查询角色数据库，**只有在数据库中没有找到时**才可以使用 search_memories 搜索记忆。',
     search_characters_by_keywords__parameters__properties__keywords:
@@ -348,13 +356,11 @@ export default {
       '摘要/检索标题。包含可检索的原名、目标译名、别名、俗称和同义表达，以 / 分隔；摘要命中权重远高于 content。',
     update_memory:
       '更新指定的 Memory 记录（推荐）。当发现新信息或需要修正时，优先把新旧信息合并成更短、更清晰、可复用的规则/约定；避免重复创建多条相似记忆。summary 请保留可检索关键词，content 用少量要点表达。',
-    update_memory__parameters__properties__memory_id:
-      'Memory ID（从 get_memory 或 search_memories 获取）',
+    update_memory__parameters__properties__memory_id: 'Memory ID（从 {memoryLookup} 获取）',
     update_memory__parameters__properties__content: '更新后的实际内容',
     update_memory__parameters__properties__summary: '更新后的摘要（由 AI 生成，用于后续搜索）',
     delete_memory: '删除指定的 Memory 记录。当确定某个 Memory 不再需要时，可以使用此工具删除。',
-    delete_memory__parameters__properties__memory_id:
-      'Memory ID（从 get_memory 或 search_memories 获取）',
+    delete_memory__parameters__properties__memory_id: 'Memory ID（从 {memoryLookup} 获取）',
     navigate_to_chapter:
       '导航到指定的章节。将用户界面跳转到书籍详情页面并选中指定的章节。当用户需要查看或编辑特定章节时使用此工具。',
     navigate_to_chapter__parameters__properties__chapter_id: '要导航到的章节 ID',
@@ -432,7 +438,7 @@ export default {
     add_translation_batch__parameters__properties__paragraphs:
       '结果数组，常规最多{max}段，允许10%容差至{tolerance}段；当前 chunk 未提交段落至多{doubleMax}段时，可提交至多{doubleMax}段。必须用 paragraph_id，禁止 index。',
     add_translation_batch__parameters__properties__paragraphs__items__properties__paragraph_id:
-      '段落 ID（唯一提交标识，从 chunk 中 [ID: xxx] 获取）',
+      '段落 ID（唯一提交标识，从 {paragraphIdSource} 获取）',
     add_translation_batch__parameters__properties__paragraphs__items__properties__translated_text:
       '翻译/润色/校对后的文本',
     search_help_docs:
@@ -441,7 +447,7 @@ export default {
     search_help_docs__parameters__properties__fuzzy:
       '是否模糊匹配（默认 false，即精确包含）。为 true 时搜索词写得略有出入也能找到，结果按接近程度排序。',
     get_help_doc:
-      '获取指定帮助文档的完整内容。需要传入文档 ID（doc_id，可通过 search_help_docs 或 list_help_docs 获取）。返回文档的标题、分类和 Markdown 格式的完整内容。',
+      '获取指定帮助文档的完整内容。需要传入文档 ID（doc_id，可通过 {helpDocLookup} 获取）。返回文档的标题、分类和 Markdown 格式的完整内容。',
     get_help_doc__parameters__properties__doc_id:
       '帮助文档的唯一 ID（例如 "front-page"、"ai-models-guide"）',
     navigate_to_help_doc:

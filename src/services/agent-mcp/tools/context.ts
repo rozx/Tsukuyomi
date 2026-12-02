@@ -14,7 +14,7 @@ import { readTrimmedString } from 'src/services/agent-base/tool-args';
 import { buildAgentQuickStartGuide } from '../agent-quick-start';
 import { getWorkflowGuide, WORKFLOW_GUIDE_NAMES } from '../prompts';
 import { agentMcpError, type AgentMcpToolSpec } from '../types';
-import { resolveBookFromArgs } from './helpers';
+import { BOOK_ID_PROPERTY, resolveBookFromArgs, sharedParameter } from './helpers';
 
 /** 页面上划选的文字最多带回的长度 */
 const MAX_SELECTED_TEXT_LENGTH = 2000;
@@ -116,18 +116,14 @@ export const agentMcpContextTools: AgentMcpToolSpec[] = [
           enum: ['home', 'books', 'book', 'chapter', 'paragraph'],
           description: 'Destination view type.',
         },
-        book_id: {
-          type: 'string',
-          description: 'Target book ID (optional if a book is currently open).',
-        },
-        chapter_id: {
-          type: 'string',
-          description: 'Target chapter ID (required for chapter/paragraph navigation).',
-        },
-        paragraph_id: {
-          type: 'string',
-          description: 'Target paragraph ID (required for paragraph navigation).',
-        },
+        book_id: BOOK_ID_PROPERTY,
+        // 站内分成 navigate_to_chapter / navigate_to_paragraph 两个工具，参数是同一个
+        chapter_id: sharedParameter('navigate_to_chapter.chapter_id', {
+          note: 'Required when target is chapter or paragraph.',
+        }),
+        paragraph_id: sharedParameter('navigate_to_paragraph.paragraph_id', {
+          note: 'Required when target is paragraph.',
+        }),
       },
       required: ['target'],
     },

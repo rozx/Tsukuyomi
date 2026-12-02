@@ -52,10 +52,12 @@ import {
   type AgentMcpToolSpec,
 } from '../types';
 import {
+  BOOK_ID_PROPERTY,
   formatCharacterSummary,
   formatTermSummary,
   FUZZY_PROPERTY,
   resolveBookAndChapterFromArgs,
+  sharedParameter,
 } from './helpers';
 import {
   parseLimit,
@@ -1151,11 +1153,8 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: {
-          type: 'string',
-          description: 'Target book ID (optional if a book is currently open).',
-        },
-        chapter_id: { type: 'string', description: 'Target chapter ID.' },
+        book_id: BOOK_ID_PROPERTY,
+        chapter_id: sharedParameter('shared.chapter_id'),
         mode: {
           type: 'string',
           enum: ['untranslated', 'all'],
@@ -1219,24 +1218,23 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: {
-          type: 'string',
-          description: 'Target book ID (optional if a book is currently open).',
-        },
-        chapter_id: { type: 'string', description: 'Target chapter ID.' },
+        book_id: BOOK_ID_PROPERTY,
+        chapter_id: sharedParameter('shared.chapter_id'),
         paragraphs: {
           type: 'array',
           description: 'Translated paragraph items.',
           items: {
             type: 'object',
             properties: {
-              paragraph_id: { type: 'string' },
-              translated_text: { type: 'string' },
-              original_text_prefix: {
-                type: 'string',
-                description:
-                  'Required when book.enableOriginalTextValidation is true (leading 3-20 chars of original paragraph).',
-              },
+              paragraph_id: sharedParameter('add_translation_batch.paragraphs.paragraph_id'),
+              translated_text: sharedParameter('add_translation_batch.paragraphs.translated_text'),
+              original_text_prefix: sharedParameter(
+                'add_translation_batch.paragraphs.original_text_prefix',
+                {
+                  variant: 'enabled',
+                  note: 'Required when book.enableOriginalTextValidation is true; optional otherwise.',
+                },
+              ),
             },
             required: ['paragraph_id', 'translated_text'],
           },
@@ -1293,20 +1291,15 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: {
-          type: 'string',
-          description: 'Target book ID (optional if a book is currently open).',
-        },
-        chapter_id: { type: 'string', description: 'Target chapter ID.' },
-        start_index: {
-          type: 'number',
-          description:
-            'Starting paragraph index (default 0); pass next_start_index to continue. Ignored when from_end is true.',
-        },
-        limit: {
-          type: 'number',
-          description: 'Maximum paragraphs to return (default 50, max 200).',
-        },
+        book_id: BOOK_ID_PROPERTY,
+        chapter_id: sharedParameter('get_chapter_info.chapter_id'),
+        // 站内 get_chapter_info 叫 offset（默认每页 30 段），是同一个参数
+        start_index: sharedParameter('get_chapter_info.offset', {
+          note: 'Pass next_start_index to continue. Ignored when from_end is true.',
+        }),
+        limit: sharedParameter('get_chapter_info.limit', {
+          values: { limitDefault: 50, limitMax: 200 },
+        }),
         keyword: {
           type: 'string',
           description: 'Optional case-insensitive substring filter on original or translation.',
@@ -1421,11 +1414,8 @@ export const agentMcpTranslationTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: {
-          type: 'string',
-          description: 'Target book ID (optional if a book is currently open).',
-        },
-        chapter_id: { type: 'string', description: 'Target chapter ID.' },
+        book_id: BOOK_ID_PROPERTY,
+        chapter_id: sharedParameter('update_chapter_title.chapter_id'),
         title_translation: { type: 'string', description: 'Translated chapter title.' },
         model_label: { type: 'string', description: 'Optional external model/agent label.' },
       },

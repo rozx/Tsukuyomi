@@ -327,7 +327,10 @@ function describeParameter(
     ...(options.limits ? { limits: describeLimits(options.limits) } : {}),
     ...options.values,
   });
-  return options.note ? `${described} ${options.note}` : described;
+  if (!options.note) return described;
+  // 说明没有以句末标点收尾时补上句号，再接本通道的补充
+  const closed = /[。．.！？!?；;]$/.test(described) ? described : `${described}。`;
+  return `${closed} ${options.note}`;
 }
 
 /** 一组字段：按通道选项略去、改名，并给出本通道的必填项 */

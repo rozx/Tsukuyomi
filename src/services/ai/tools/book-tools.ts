@@ -1,7 +1,4 @@
-import {
-  moveChaptersParameters,
-  readMoveChaptersRequest,
-} from 'src/services/agent-base/move-chapters';
+import { readMoveChaptersRequest } from 'src/services/agent-base/move-chapters';
 import { parseLimit, parseNonNegativeInt } from 'src/services/agent-base/tool-args';
 import type { MessageKey } from 'src/i18n/types';
 import { AGENT_LOCALE, translateText } from 'src/i18n/translate';

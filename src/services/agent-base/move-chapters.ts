@@ -201,24 +201,3 @@ export function readMoveChaptersRequest(args: Record<string, unknown>): MoveChap
     position: args.position === 'start' ? 'start' : 'end',
   };
 }
-
-/** 站内与外部的 move_chapters 工具共用的参数定义；说明文字由调用方按各自的方式提供 */
-export function moveChaptersParameters(describe: (parameter: string) => string) {
-  const text = (name: string) => ({ type: 'string' as const, description: describe(name) });
-  return {
-    chapter_ids: {
-      type: 'array' as const,
-      items: { type: 'string' as const },
-      description: describe('chapter_ids'),
-    },
-    target_volume_id: text('target_volume_id'),
-    new_volume_title: text('new_volume_title'),
-    before_chapter_id: text('before_chapter_id'),
-    after_chapter_id: text('after_chapter_id'),
-    position: {
-      type: 'string' as const,
-      enum: ['start', 'end'],
-      description: describe('position'),
-    },
-  };
-}

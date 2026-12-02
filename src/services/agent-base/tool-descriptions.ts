@@ -6,16 +6,6 @@ import { TRANSLATION_BATCH_LIMITS } from 'src/services/ai/constants';
 
 /** 工具说明只给模型阅读，保持简中单源；缺失资源时拒绝。 */
 type DescriptionCatalog = 'aiTools' | 'aiImportTools';
-export function singleIdToolParameters(
-  name: string,
-  idField: string,
-): AITool['function']['parameters'] {
-  return {
-    type: 'object',
-    properties: { [idField]: stringToolParameter(name + '.parameters.properties.' + idField) },
-    required: [idField],
-  };
-}
 
 /**
  * 工具说明的使用方。部分说明由站内工具与外部 Agent（MCP）的工具共用同一份文字，

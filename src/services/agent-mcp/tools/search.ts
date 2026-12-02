@@ -30,7 +30,7 @@ import {
   type AgentMcpToolError,
   type AgentMcpToolSpec,
 } from '../types';
-import { FUZZY_PROPERTY, resolveBookFromArgs } from './helpers';
+import { BOOK_ID_PROPERTY, FUZZY_PROPERTY, resolveBookFromArgs, sharedParameter } from './helpers';
 import {
   parseLimit,
   parseNonNegativeInt,
@@ -339,11 +339,6 @@ async function executeSearchChapters(args: Record<string, unknown>, ctx: AgentMc
   return { book_id: book.id, query, chapters };
 }
 
-const BOOK_ID_PROPERTY = {
-  type: 'string',
-  description: 'Target book ID (optional if a book is currently open).',
-};
-
 export const agentMcpSearchTools: AgentMcpToolSpec[] = [
   {
     name: 'search_paragraphs',
@@ -376,10 +371,7 @@ export const agentMcpSearchTools: AgentMcpToolSpec[] = [
           enum: ['original', 'translation', 'both'],
           description: 'Which text to search (default both).',
         },
-        chapter_id: {
-          type: 'string',
-          description: 'Limit the search to one chapter (omit to search the whole book).',
-        },
+        chapter_id: sharedParameter('find_paragraph_by_keywords.chapter_id'),
         before_chapter_id: {
           type: 'string',
           description:
@@ -390,22 +382,20 @@ export const agentMcpSearchTools: AgentMcpToolSpec[] = [
           description:
             'Only search chapters of this volume (can be combined with before_chapter_id, not with chapter_id).',
         },
-        only_translated: {
-          type: 'boolean',
-          description:
-            'Only return paragraphs that already have a translation (default false). Applied before limit/offset.',
-        },
+        // 站内叫 only_with_translation / max_paragraphs（默认 1），是同一个参数
+        only_translated: sharedParameter('find_paragraph_by_keywords.only_with_translation', {
+          note: 'Applied before limit/offset.',
+        }),
         order: {
           type: 'string',
           enum: ['asc', 'desc'],
           description:
             'asc (default) returns matches in reading order from the first chapter; desc starts from the last searched chapter and goes backwards (within a chapter, later paragraphs first), so limit keeps the matches closest to the end. Keep the same order when paging with offset.',
         },
-        limit: { type: 'number', description: 'Maximum matches to return (default 20, max 100).' },
-        offset: {
-          type: 'number',
-          description: 'Number of matches to skip; pass next_offset from the previous call.',
-        },
+        limit: sharedParameter('find_paragraph_by_keywords.max_paragraphs', {
+          limits: { default: 20, max: 100 },
+        }),
+        offset: sharedParameter('shared.offset'),
       },
       required: ['query'],
     },
@@ -425,20 +415,17 @@ export const agentMcpSearchTools: AgentMcpToolSpec[] = [
       type: 'object',
       properties: {
         book_id: BOOK_ID_PROPERTY,
-        keywords: {
-          type: 'array',
-          items: { type: 'string' },
-          description: `Keywords to count (case-insensitive, at most ${MAX_KEYWORDS}).`,
-        },
+        keywords: sharedParameter('get_occurrences_by_keywords.keywords', {
+          note: `Case-insensitive, at most ${MAX_KEYWORDS}.`,
+        }),
         search_in: {
           type: 'string',
           enum: ['original', 'translation'],
           description: 'Which text to count in (default original).',
         },
-        fuzzy: {
-          ...FUZZY_PROPERTY,
-          description: `${FUZZY_PROPERTY.description} In fuzzy mode each matching paragraph counts once.`,
-        },
+        fuzzy: sharedParameter('get_occurrences_by_keywords.fuzzy', {
+          note: 'Keywords shorter than 4 characters still need an exact match.',
+        }),
         chapter_id: {
           type: 'string',
           description: 'Limit counting to one chapter (omit to count the whole book).',
@@ -475,19 +462,16 @@ export const agentMcpSearchTools: AgentMcpToolSpec[] = [
           type: 'boolean',
           description: 'Match the case of find exactly (default true).',
         },
-        chapter_id: {
-          type: 'string',
-          description: 'Limit the replacement to one chapter (omit for the whole book).',
-        },
+        chapter_id: sharedParameter('batch_replace_translations.chapter_id'),
         dry_run: {
           type: 'boolean',
           description: 'Preview only: report what would change without writing (default false).',
         },
-        max_paragraphs: {
-          type: 'number',
-          description:
-            'Maximum paragraphs to change in one call (default 200, max 1000). When has_more is true, call again with cursor set to the returned next_cursor.',
-        },
+        // 站内叫 max_replacements（默认 100），是同一个参数
+        max_paragraphs: sharedParameter('batch_replace_translations.max_replacements', {
+          limits: { default: 200, max: 1000 },
+          note: 'When has_more is true, call again with cursor set to the returned next_cursor.',
+        }),
         cursor: {
           type: 'string',
           description:
@@ -522,8 +506,8 @@ export const agentMcpSearchTools: AgentMcpToolSpec[] = [
       type: 'object',
       properties: {
         book_id: BOOK_ID_PROPERTY,
-        query: { type: 'string', description: 'Natural language description of what to find.' },
-        limit: { type: 'number', description: 'Maximum chapters to return (default 5, max 20).' },
+        query: sharedParameter('query_chapter.query'),
+        limit: sharedParameter('query_chapter.limit', { limits: { default: 5, max: 20 } }),
       },
       required: ['query'],
     },

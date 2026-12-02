@@ -6,7 +6,7 @@ import {
 } from 'src/services/agent-base/book-updates';
 import { agentMcpError, type AgentMcpToolError, type AgentMcpToolSpec } from '../types';
 import { formatBookProgress, LATEST_CHAPTER_COUNT } from './chapter-progress';
-import { describeChapters, resolveBookFromArgs } from './helpers';
+import { BOOK_ID_PROPERTY, describeChapters, resolveBookFromArgs } from './helpers';
 
 /**
  * check_book_updates / apply_book_updates：到来源站点检查与导入更新都在基底
@@ -64,10 +64,7 @@ export const agentMcpBookUpdateTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: {
-          type: 'string',
-          description: 'Book ID (optional if a book is currently open).',
-        },
+        book_id: BOOK_ID_PROPERTY,
         deep: {
           type: 'boolean',
           description:
@@ -130,10 +127,7 @@ export const agentMcpBookUpdateTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        book_id: {
-          type: 'string',
-          description: 'Book ID (optional if a book is currently open).',
-        },
+        book_id: BOOK_ID_PROPERTY,
         urls: {
           type: 'array',
           items: { type: 'string' },

@@ -4,7 +4,7 @@ import { listHelpDocs, readHelpDoc } from 'src/services/agent-base/help-docs';
 import { searchHelpDocs } from 'src/services/agent-base/help-search';
 import type { HelpDocument } from 'src/models/help';
 import { agentMcpError, type AgentMcpToolSpec } from '../types';
-import { FUZZY_PROPERTY } from './helpers';
+import { sharedParameter } from './helpers';
 import { readTrimmedString } from 'src/services/agent-base/tool-args';
 
 function summarizeDoc(doc: HelpDocument) {
@@ -30,11 +30,13 @@ export const agentMcpHelpTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        query: {
-          type: 'string',
-          description: 'Keyword to look for (case-insensitive). Omit to list all guides.',
-        },
-        fuzzy: FUZZY_PROPERTY,
+        // 站内必须给 query；外部不给时列出全部文档
+        query: sharedParameter('search_help_docs.query', {
+          note: 'Case-insensitive. Omit to list all guides.',
+        }),
+        fuzzy: sharedParameter('search_help_docs.fuzzy', {
+          note: 'About one differing character per 4 characters of query is tolerated; queries shorter than 4 characters still need an exact match.',
+        }),
       },
     },
     execute: async (args) => {
@@ -59,8 +61,10 @@ export const agentMcpHelpTools: AgentMcpToolSpec[] = [
   },
   {
     name: 'get_help_doc',
-    description:
+    description: withBuiltinGuidance(
+      'get_help_doc',
       "Read one built-in Tsukuyomi user guide in full (Markdown, in the user's UI language). Get doc_id from search_help_docs.",
+    ),
     category: 'context',
     permission: 'read_only',
     readOnlyHint: true,
@@ -68,7 +72,9 @@ export const agentMcpHelpTools: AgentMcpToolSpec[] = [
     inputSchema: {
       type: 'object',
       properties: {
-        doc_id: { type: 'string', description: 'Guide ID returned by search_help_docs.' },
+        doc_id: sharedParameter('get_help_doc.doc_id', {
+          note: 'Returned by search_help_docs.',
+        }),
       },
       required: ['doc_id'],
     },

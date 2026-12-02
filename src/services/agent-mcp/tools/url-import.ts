@@ -4,7 +4,7 @@ import { countChaptersInVolumes } from 'src/services/agent-base/book-info';
 import { readTrimmedString } from 'src/services/agent-base/tool-args';
 import { importBookFromUrl, type FailedChapterFetch } from 'src/services/agent-base/url-import';
 import { agentMcpError, type AgentMcpToolSpec } from '../types';
-import { describeChapters } from './helpers';
+import { describeChapters, sharedParameter } from './helpers';
 
 /**
  * import_book_from_url：抓目录、建书或并入已有的书、分批抓正文都在基底
@@ -72,11 +72,7 @@ export const importBookFromUrlTool: AgentMcpToolSpec = {
     type: 'object',
     properties: {
       url: { type: 'string', description: 'Novel index page URL.' },
-      target_language: {
-        type: 'string',
-        enum: ['zh-CN', 'zh-TW', 'en-US'],
-        description: 'Target translation language (default zh-CN).',
-      },
+      target_language: sharedParameter('shared.target_language'),
       max_chapters: {
         type: 'number',
         description:
