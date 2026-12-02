@@ -1,7 +1,7 @@
 import './setup';
 import { cloneDeep } from 'lodash';
 import { createPinia, setActivePinia } from 'pinia';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AIModel } from 'src/services/ai/types/ai-model';
 import type { Chapter, Novel, Paragraph, Translation } from 'src/models/novel';
 import {
@@ -17,6 +17,7 @@ import { BookService } from 'src/services/book-service';
 import { getLanguageTranslation } from 'src/services/localization/selection';
 import { useAIModelsStore } from 'src/stores/ai-models';
 import { useBooksStore } from 'src/stores/books';
+import { useContextStore } from 'src/stores/context';
 
 /**
  * 段落的译文版本（列出、追加、改写、选用、删除，以及撤销时的恢复）只在基底写一次，
@@ -192,6 +193,32 @@ describe('基底 · 段落的译文版本', () => {
         '下雨啦。',
       );
       expect(useBooksStore().getBookById(BOOK_ID)?.lastEdited).toBeDefined();
+    });
+
+    it('一次修改只写一次存储、只刷新一次书库', async () => {
+      const write = vi.spyOn(BookService, 'editParagraphTranslations');
+      const refresh = vi.spyOn(useBooksStore(), 'refreshBookFromStorage');
+      await updateTranslationVersion(BOOK_ID, 'zh-CN', {
+        paragraphId: 'p4',
+        translationId: 't4',
+        text: '下雨啦。',
+      });
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(refresh).toHaveBeenCalledTimes(1);
+    });
+
+    it('改的不是界面打开着的那一章：写入后书库里留的仍是打开的那一章', async () => {
+      useContextStore().setCurrentBook(BOOK_ID);
+      useContextStore().setCurrentChapter('c1');
+      const result = await updateTranslationVersion(BOOK_ID, 'zh-CN', {
+        paragraphId: 'p4',
+        translationId: 't4',
+        text: '下雨啦。',
+      });
+      expect(result.ok && result.paragraphs[0]!.translations[0]!.translation).toBe('下雨啦。');
+      const [first, second] = useBooksStore().getBookById(BOOK_ID)!.volumes![0]!.chapters!;
+      expect(first!.content?.map((item) => item.id)).toEqual(['p1', 'p2', 'p3']);
+      expect(second!.content).toBeUndefined();
     });
 
     it('空段落、没有任何版本、版本不存在、版本属于另一种语言时拒绝，不写入', async () => {

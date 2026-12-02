@@ -1,5 +1,5 @@
 import './setup';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Novel, Paragraph } from 'src/models/novel';
 import { buildTranslationEdit } from 'src/services/agent-base/translation-edit';
 import {
@@ -9,6 +9,7 @@ import {
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';
 import { useBooksStore } from 'src/stores/books';
+import { useContextStore } from 'src/stores/context';
 
 /**
  * 译文写入：把一批段落译文的修改写进章节并刷新书库。外部 Agent 的 submit_translations
@@ -226,5 +227,79 @@ describe('基底 · 提交一批译文（校验 → 写入 → 机械校验 → 
         { validation: {}, mode: 'append', modelId: 'm', expectedBookLanguage: 'en-US' },
       ),
     ).rejects.toThrow('BOOK_TARGET_LANGUAGE_CHANGED');
+  });
+});
+
+describe('基底 · 写入后书库里留哪一章的正文', () => {
+  const TWO = 'translation-write-two-chapters';
+  const twoChapterBook = (): Novel => {
+    const book = testBook();
+    const first = book.volumes![0]!.chapters![0]!;
+    return {
+      ...book,
+      id: TWO,
+      volumes: [
+        {
+          ...book.volumes![0]!,
+          chapters: [
+            { ...first, id: 'w1', content: [paragraph('a0', '一つ目')] },
+            { ...first, id: 'w2', content: [paragraph('b0', '別の章')] },
+          ],
+        },
+      ],
+    };
+  };
+  const loadedChapters = () =>
+    useBooksStore()
+      .getBookById(TWO)!
+      .volumes![0]!.chapters!.filter((chapter) => chapter.content !== undefined)
+      .map((chapter) => chapter.id);
+  const writeFirstChapter = () =>
+    saveParagraphTranslations(TWO, 'w1', 'zh-CN', [edit(paragraph('a0', '一つ目'), '第一段')], {
+      keepLoaded: 'openChapter',
+    });
+
+  beforeEach(async () => {
+    await useBooksStore().addBook(twoChapterBook());
+    useContextStore().setCurrentBook(null);
+  });
+
+  it('默认：写入的这一章留在书库里', async () => {
+    await saveParagraphTranslations(TWO, 'w1', 'zh-CN', [
+      edit(paragraph('a0', '一つ目'), '第一段'),
+    ]);
+    expect(loadedChapters()).toEqual(['w1']);
+  });
+
+  it('openChapter：界面打开着另一章时留的是打开的那一章，仍带回写入那一章的段落', async () => {
+    useContextStore().setCurrentBook(TWO);
+    useContextStore().setCurrentChapter('w2');
+
+    const updated = await writeFirstChapter();
+
+    expect(getLanguageTranslation(updated[0]!, 'zh-CN')?.translation).toBe('第一段');
+    expect(loadedChapters()).toEqual(['w2']);
+    const stored = (await ChapterContentService.loadChapterContent('w1'))!;
+    expect(getLanguageTranslation(stored[0]!, 'zh-CN')?.translation).toBe('第一段');
+  });
+
+  it('openChapter：没有打开这本书时书库里不留正文', async () => {
+    const updated = await writeFirstChapter();
+
+    expect(getLanguageTranslation(updated[0]!, 'zh-CN')?.translation).toBe('第一段');
+    expect(loadedChapters()).toEqual([]);
+  });
+
+  it('openChapter：打开着的就是写入的这一章时只刷新一次', async () => {
+    useContextStore().setCurrentBook(TWO);
+    useContextStore().setCurrentChapter('w1');
+    const refresh = vi.spyOn(useBooksStore(), 'refreshBookFromStorage');
+
+    await writeFirstChapter();
+
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(loadedChapters()).toEqual(['w1']);
+    const inLibrary = useBooksStore().getBookById(TWO)!.volumes![0]!.chapters![0]!.content!;
+    expect(getLanguageTranslation(inLibrary[0]!, 'zh-CN')?.translation).toBe('第一段');
   });
 });

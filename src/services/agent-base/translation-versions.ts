@@ -17,9 +17,9 @@ import {
   getLibraryBook,
   loadChapterParagraphs,
   loadStoredBook,
-  refreshBookKeepingOpenChapter,
 } from './book-access';
 import { locateParagraph } from './paragraphs';
+import { saveParagraphTranslations } from './translation-write';
 
 /**
  * 基底 · 段落的译文版本：列出一个段落在目标语言下的各个版本，追加、改写、选用、删除其中一个，
@@ -191,7 +191,10 @@ interface SavedEdit {
   paragraphs: Paragraph[];
 }
 
-/** 保存一条对段落译文的修改并刷新书库 */
+/**
+ * 保存一条对段落译文的修改并刷新书库。写入经由 translation-write 的 saveParagraphTranslations，
+ * 与提交译文、任务结果是同一条路径；书库里留的是界面打开着的那一章。
+ */
 async function saveEdit(
   bookId: string,
   language: AppLocale,
@@ -203,17 +206,13 @@ async function saveEdit(
     paragraphId: target.paragraph.id,
     originalText: target.options.expectedOriginalText ?? target.paragraph.text,
   };
-  const saved = await BookService.editParagraphTranslations(
-    bookId,
-    target.chapterId,
-    language,
-    [edit],
-    target.options.expectedBookLanguage,
-  );
-  await refreshBookKeepingOpenChapter(bookId);
+  const paragraphs = await saveParagraphTranslations(bookId, target.chapterId, language, [edit], {
+    expectedBookLanguage: target.options.expectedBookLanguage,
+    keepLoaded: 'openChapter',
+  });
   return {
-    paragraph: saved.content.find((paragraph) => paragraph.id === edit.paragraphId)!,
-    paragraphs: saved.content,
+    paragraph: paragraphs.find((paragraph) => paragraph.id === edit.paragraphId)!,
+    paragraphs,
   };
 }
 

@@ -1,8 +1,9 @@
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, Novel, Paragraph } from 'src/models/novel';
+import { BookService } from 'src/services/book-service';
 import type { ParagraphTranslationEdit } from 'src/services/localization/paragraph-edit';
 import { useBooksStore } from 'src/stores/books';
-import { loadChapterParagraphs } from './book-access';
+import { loadChapterParagraphs, refreshBookKeepingOpenChapter } from './book-access';
 import { updateChapterTitle } from './book-info';
 import { countChapterProgress, type ChapterProgress } from './chapter-progress';
 import { reviewChapterSubmission } from './translation-checks';
@@ -21,27 +22,48 @@ import {
 
 export interface ParagraphTranslationsSaveOptions {
   /** 要求书的目标语言仍是这个语言；写入前被改掉时拒绝写入 */
-  expectedBookLanguage?: AppLocale;
+  expectedBookLanguage?: AppLocale | undefined;
+  /**
+   * 写入后书库里留哪一章的正文。
+   * writtenChapter（默认）：写入的这一章（提交译文、任务结果：流程正在读写这一章）。
+   * openChapter：界面打开着的那一章（针对单个段落的版本操作：改的不一定是打开的那一章，
+   * 只留被改的章节会让界面上打开着的另一章失去正文）；没有打开这本书时不留正文。
+   */
+  keepLoaded?: 'writtenChapter' | 'openChapter';
 }
 
 /**
- * 把一批译文修改写进一章并刷新书库（这一章的正文保持已载入）。
+ * 把一批译文修改写进一章并刷新书库。段落译文的单章写入只有这一个入口：提交译文、任务结果与
+ * 译文版本的增改选删（translation-versions）都经由这里，写一次存储、刷新一次书库。
  * @returns 写入之后这一章的全部段落
  */
-export function saveParagraphTranslations(
+export async function saveParagraphTranslations(
   bookId: string,
   chapterId: string,
   language: AppLocale,
   edits: readonly ParagraphTranslationEdit[],
   options: ParagraphTranslationsSaveOptions = {},
 ): Promise<Paragraph[]> {
-  return useBooksStore().editParagraphTranslations(
+  if (options.keepLoaded !== 'openChapter') {
+    return useBooksStore().editParagraphTranslations(
+      bookId,
+      chapterId,
+      language,
+      edits,
+      options.expectedBookLanguage,
+    );
+  }
+  // 书库的写入动作固定留下被写入的那一章；要留打开着的那一章时在这里写入并按它刷新，
+  // 不为此多刷新一次
+  const saved = await BookService.editParagraphTranslations(
     bookId,
     chapterId,
     language,
     edits,
     options.expectedBookLanguage,
   );
+  await refreshBookKeepingOpenChapter(bookId);
+  return saved.content;
 }
 
 export interface ChapterSubmissionOptions {
