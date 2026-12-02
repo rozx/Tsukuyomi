@@ -156,23 +156,6 @@ describe('多语言原文编辑', () => {
     expect(removed[1]?.chapters).toEqual([]);
     expect(removed[0]?.chapters).toEqual([original.volumes![0]!.chapters![1]!]);
   });
-  it('合并和替换章节都不能保存修订原文的旧语言版本', () => {
-    const original = chapter('c1', [paragraph('p1'), paragraph('p2')]);
-    original.webUrl = 'https://example.com/1';
-    const incoming = {
-      ...original,
-      content: [{ ...original.content![0]!, text: '新原文' }, original.content![1]!],
-    };
-    for (const strategy of ['merge', 'replace'] as const) {
-      const result = ChapterService.mergeChapters([original], [incoming], strategy)[0]!;
-      expect(result.content?.[0]).toMatchObject({
-        translations: [],
-        selectedTranslationId: '',
-        selectedTranslations: {},
-      });
-      expect(result.content?.[1]).toEqual(original.content?.[1]);
-    }
-  });
   it('同 ID 原文修订清空所有语言，换序与范围外内容保留', () => {
     const first = paragraph('p1');
     const second = paragraph('p2');

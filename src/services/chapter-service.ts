@@ -260,12 +260,6 @@ function findParagraphInBatchLoadedChapters(
   return null;
 }
 
-function shouldPreserveExistingContent(existing: Chapter, incoming: Chapter): boolean {
-  if (existing.content === undefined || existing.content === null) return false;
-  if (incoming.content === undefined || incoming.content === null) return true;
-  return Array.isArray(incoming.content) && incoming.content.length === 0;
-}
-
 /** 原文修订使同 ID 的所有语言版本失效，换序和未修改段落不受影响。 */
 function invalidateRevisedParagraphs(existing: Chapter, content: Paragraph[]): Paragraph[] {
   const previous = new Map(existing.content?.map((paragraph) => [paragraph.id, paragraph.text]));
@@ -349,62 +343,6 @@ function findAdjacentAcrossVolumes(
     if (chapter) return { chapter, volume, volumeIndex: vIdx, chapterIndex: cIdx };
   }
   return null;
-}
-
-function applyChapterReplace(existing: Chapter, incoming: Chapter): Chapter {
-  const lastUpdated = incoming.lastUpdated ?? existing.lastUpdated;
-  const updated: Chapter = {
-    ...incoming,
-    id: existing.id,
-    createdAt: existing.createdAt,
-    lastEdited: new Date(),
-    ...(incoming.content
-      ? { content: invalidateRevisedParagraphs(existing, incoming.content) }
-      : {}),
-  };
-  if (lastUpdated !== undefined) updated.lastUpdated = lastUpdated;
-  return updated;
-}
-
-function applyChapterMerge(existing: Chapter, incoming: Chapter): Chapter {
-  const lastUpdated = incoming.lastUpdated ?? existing.lastUpdated;
-  const preserveContent = shouldPreserveExistingContent(existing, incoming);
-  const updated: Chapter = {
-    ...existing,
-    ...incoming,
-    id: existing.id,
-    createdAt: existing.createdAt,
-    lastEdited: new Date(),
-    ...(preserveContent
-      ? { content: existing.content }
-      : incoming.content
-        ? { content: invalidateRevisedParagraphs(existing, incoming.content) }
-        : {}),
-  };
-  if (lastUpdated !== undefined) updated.lastUpdated = lastUpdated;
-  return updated;
-}
-
-function mergeChapterInto(
-  mergedChapters: Chapter[],
-  newChapter: Chapter,
-  updateStrategy: 'replace' | 'merge',
-): void {
-  if (!newChapter.webUrl) {
-    mergedChapters.push(newChapter);
-    return;
-  }
-  const existingIndex = mergedChapters.findIndex((ch) => ch.webUrl === newChapter.webUrl);
-  if (existingIndex < 0) {
-    mergedChapters.push(newChapter);
-    return;
-  }
-  const existing = mergedChapters[existingIndex];
-  if (!existing) return;
-  mergedChapters[existingIndex] =
-    updateStrategy === 'replace'
-      ? applyChapterReplace(existing, newChapter)
-      : applyChapterMerge(existing, newChapter);
 }
 
 /**
@@ -584,25 +522,6 @@ export class ChapterService {
 
     // 回退：本地无 lastUpdated 时，对比远程 lastUpdated 与本地 createdAt（导入日期）
     return ChapterService.isRemoteNewer(chapter.lastUpdated, importedChapter.createdAt);
-  }
-
-  /**
-   * 合并章节到现有章节数组
-   * @param existingChapters 现有章节数组
-   * @param newChapters 新章节数组
-   * @param updateStrategy 更新策略：'replace' 替换整个章节，'merge' 合并章节属性（默认）
-   * @returns 合并后的章节数组
-   */
-  static mergeChapters(
-    existingChapters: Chapter[],
-    newChapters: Chapter[],
-    updateStrategy: 'replace' | 'merge' = 'merge',
-  ): Chapter[] {
-    const mergedChapters = [...existingChapters];
-    for (const newChapter of newChapters) {
-      mergeChapterInto(mergedChapters, newChapter, updateStrategy);
-    }
-    return mergedChapters;
   }
 
   /**
