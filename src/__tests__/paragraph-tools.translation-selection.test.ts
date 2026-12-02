@@ -80,6 +80,9 @@ const mockBooksStore: {
   getBookById: (id: string) => Novel | undefined;
   updateBook: (id: string, updates: Partial<Novel>) => Promise<void>;
   refreshBookFromStorage: (id: string, chapterId?: string) => Promise<Novel | undefined>;
+  editParagraphTranslations: (
+    ...args: Parameters<ReturnType<typeof BooksStore.useBooksStore>['editParagraphTranslations']>
+  ) => Promise<Paragraph[]>;
 } = {
   books: [],
   getBookById: (id: string) => mockBooksStore.books.find((book) => book.id === id),
@@ -88,6 +91,25 @@ const mockBooksStore: {
     const saved = await BookService.getBookById(id, true);
     if (saved) mockBooksStore.books = [saved];
     return saved;
+  },
+  // 与书库的写入动作同样的两步：写一次存储，再按要留的那一章刷新一次
+  editParagraphTranslations: async (
+    bookId,
+    chapterId,
+    language,
+    edits,
+    expectedBookLanguage,
+    keepLoadedChapterId = chapterId,
+  ) => {
+    const saved = await BookService.editParagraphTranslations(
+      bookId,
+      chapterId,
+      language,
+      edits,
+      expectedBookLanguage,
+    );
+    await mockBooksStore.refreshBookFromStorage(bookId, keepLoadedChapterId ?? undefined);
+    return saved.content;
   },
 };
 

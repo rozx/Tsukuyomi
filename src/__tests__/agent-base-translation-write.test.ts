@@ -6,6 +6,7 @@ import {
   saveParagraphTranslations,
   submitChapterTranslations,
 } from 'src/services/agent-base/translation/translation-write';
+import { BookService } from 'src/services/book-service';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';
 import { useBooksStore } from 'src/stores/books';
@@ -301,5 +302,81 @@ describe('基底 · 写入后书库里留哪一章的正文', () => {
     expect(loadedChapters()).toEqual(['w1']);
     const inLibrary = useBooksStore().getBookById(TWO)!.volumes![0]!.chapters![0]!.content!;
     expect(getLanguageTranslation(inLibrary[0]!, 'zh-CN')?.translation).toBe('第一段');
+  });
+
+  it('两种留法走同一条写入路径：都经由书库的写入动作，写一次存储、刷新一次书库', async () => {
+    useContextStore().setCurrentBook(TWO);
+    useContextStore().setCurrentChapter('w2');
+    const viaStore = vi.spyOn(useBooksStore(), 'editParagraphTranslations');
+    const write = vi.spyOn(BookService, 'editParagraphTranslations');
+    const refresh = vi.spyOn(useBooksStore(), 'refreshBookFromStorage');
+
+    await writeFirstChapter();
+
+    expect(viaStore).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(refresh.mock.calls).toEqual([[TWO, 'w2']]);
+  });
+});
+
+describe('书库的写入动作 · 写入后留哪一章的正文', () => {
+  const STORE_BOOK = 'books-store-keep-loaded';
+  const chapters = () => useBooksStore().getBookById(STORE_BOOK)!.volumes![0]!.chapters!;
+  const loaded = () =>
+    chapters()
+      .filter((chapter) => chapter.content !== undefined)
+      .map((chapter) => chapter.id);
+  const write = (...keep: [] | [string | null]) =>
+    useBooksStore().editParagraphTranslations(
+      STORE_BOOK,
+      'w1',
+      'zh-CN',
+      [edit(paragraph('a0', '一つ目'), '第一段')],
+      undefined,
+      ...keep,
+    );
+
+  beforeEach(async () => {
+    const book = testBook();
+    const first = book.volumes![0]!.chapters![0]!;
+    await useBooksStore().addBook({
+      ...book,
+      id: STORE_BOOK,
+      volumes: [
+        {
+          ...book.volumes![0]!,
+          chapters: [
+            { ...first, id: 'w1', content: [paragraph('a0', '一つ目')] },
+            { ...first, id: 'w2', content: [paragraph('b0', '別の章')] },
+          ],
+        },
+      ],
+    });
+  });
+
+  it('不指定时留写入的这一章，带回书库里这一章的段落', async () => {
+    const paragraphs = await write();
+    expect(loaded()).toEqual(['w1']);
+    expect(paragraphs).toEqual(chapters()[0]!.content);
+    expect(getLanguageTranslation(paragraphs[0]!, 'zh-CN')?.translation).toBe('第一段');
+  });
+
+  it('指定另一章时留那一章，仍带回写入那一章的段落', async () => {
+    const paragraphs = await write('w2');
+    expect(loaded()).toEqual(['w2']);
+    expect(paragraphs.map((item) => item.id)).toEqual(['a0']);
+    expect(getLanguageTranslation(paragraphs[0]!, 'zh-CN')?.translation).toBe('第一段');
+  });
+
+  it('指定 null 时不留正文，仍带回写入那一章的段落', async () => {
+    const paragraphs = await write(null);
+    expect(loaded()).toEqual([]);
+    expect(getLanguageTranslation(paragraphs[0]!, 'zh-CN')?.translation).toBe('第一段');
+  });
+
+  it('指定的就是写入的这一章时与不指定相同', async () => {
+    const paragraphs = await write('w1');
+    expect(loaded()).toEqual(['w1']);
+    expect(paragraphs).toEqual(chapters()[0]!.content);
   });
 });

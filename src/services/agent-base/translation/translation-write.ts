@@ -1,9 +1,8 @@
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, Novel, Paragraph } from 'src/models/novel';
-import { BookService } from 'src/services/book-service';
 import type { ParagraphTranslationEdit } from 'src/services/localization/paragraph-edit';
 import { useBooksStore } from 'src/stores/books';
-import { loadChapterParagraphs, refreshBookKeepingOpenChapter } from '../library/book-access';
+import { getOpenChapterId, loadChapterParagraphs } from '../library/book-access';
 import { updateChapterTitle } from '../library/book-info';
 import { countChapterProgress, type ChapterProgress } from '../chapters/chapter-progress';
 import { reviewChapterSubmission } from './translation-checks';
@@ -37,33 +36,21 @@ export interface ParagraphTranslationsSaveOptions {
  * 译文版本的增改选删（translation-versions）都经由这里，写一次存储、刷新一次书库。
  * @returns 写入之后这一章的全部段落
  */
-export async function saveParagraphTranslations(
+export function saveParagraphTranslations(
   bookId: string,
   chapterId: string,
   language: AppLocale,
   edits: readonly ParagraphTranslationEdit[],
   options: ParagraphTranslationsSaveOptions = {},
 ): Promise<Paragraph[]> {
-  if (options.keepLoaded !== 'openChapter') {
-    return useBooksStore().editParagraphTranslations(
-      bookId,
-      chapterId,
-      language,
-      edits,
-      options.expectedBookLanguage,
-    );
-  }
-  // 书库的写入动作固定留下被写入的那一章；要留打开着的那一章时在这里写入并按它刷新，
-  // 不为此多刷新一次
-  const saved = await BookService.editParagraphTranslations(
+  return useBooksStore().editParagraphTranslations(
     bookId,
     chapterId,
     language,
     edits,
     options.expectedBookLanguage,
+    options.keepLoaded === 'openChapter' ? getOpenChapterId(bookId) : chapterId,
   );
-  await refreshBookKeepingOpenChapter(bookId);
-  return saved.content;
 }
 
 export interface ChapterSubmissionOptions {

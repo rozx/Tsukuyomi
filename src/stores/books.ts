@@ -13,7 +13,7 @@ import { ChapterContentService } from 'src/services/chapter-content-service';
 import { useSettingsStore } from 'src/stores/settings';
 import { ImportLibraryReader } from 'src/services/import/import-library-reader';
 import { deleteCacheEntry } from 'src/utils/chapter-content-loader';
-import { indexLoadedChapters } from 'src/utils/book-chapters';
+import { findChapterById, indexLoadedChapters } from 'src/utils/book-chapters';
 import type { AppLocale } from 'src/models/locale';
 import type { ParagraphTranslationEdit } from 'src/services/localization/paragraph-edit';
 import type { TitleEdit } from 'src/services/localization/title-edit';
@@ -345,26 +345,31 @@ export const useBooksStore = defineStore('books', {
       await BookService.editTitle(bookId, language, edit, expectedBookLanguage);
       await this.refreshBookFromStorage(bookId);
     },
+    /**
+     * 把一批译文修改写进一章，再从存储刷新这本书（写一次、刷新一次）。
+     * @param keepLoadedChapterId 刷新后书库里留哪一章的正文：省略时是写入的这一章；
+     *   null 表示不留正文
+     * @returns 写入之后这一章的全部段落
+     */
     async editParagraphTranslations(
       bookId: string,
       chapterId: string,
       language: AppLocale,
       edits: readonly ParagraphTranslationEdit[],
       expectedBookLanguage?: AppLocale,
+      keepLoadedChapterId: string | null = chapterId,
     ): Promise<Paragraph[]> {
-      await BookService.editParagraphTranslations(
+      const saved = await BookService.editParagraphTranslations(
         bookId,
         chapterId,
         language,
         edits,
         expectedBookLanguage,
       );
-      const fresh = await this.refreshBookFromStorage(bookId, chapterId);
-      return (
-        fresh?.volumes
-          ?.flatMap((volume) => volume.chapters ?? [])
-          .find((chapter) => chapter.id === chapterId)?.content ?? []
-      );
+      const fresh = await this.refreshBookFromStorage(bookId, keepLoadedChapterId ?? undefined);
+      // 写入的这一章没有留在书库里时，带回的是刚写入的那份
+      if (keepLoadedChapterId !== chapterId) return saved.content;
+      return findChapterById(fresh, chapterId)?.chapter.content ?? [];
     },
     async rollbackBooks(books: Novel[]): Promise<void> {
       await BookService.rollbackBooks(books);

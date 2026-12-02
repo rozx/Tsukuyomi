@@ -51,14 +51,17 @@ export function refreshBookWithChapter(
   return useBooksStore().refreshBookFromStorage(bookId, chapterId);
 }
 
+/** 界面上正打开着这本书的哪一章；没有打开这本书、或没有打开章节时为 null */
+export function getOpenChapterId(bookId: string): string | null {
+  const contextStore = useContextStore();
+  return contextStore.currentBookId === bookId ? contextStore.currentChapterId : null;
+}
+
 /**
  * 从存储重新读取一本书并更新书库（工具写入之后刷新界面用）。
  * 用户正打开这本书的某一章时保持该章正文已加载：只按被修改的章节去刷新，
  * 会让界面上打开着的另一章失去正文。
  */
 export async function refreshBookKeepingOpenChapter(bookId: string): Promise<Novel | undefined> {
-  const contextStore = useContextStore();
-  const openChapterId =
-    contextStore.currentBookId === bookId ? contextStore.currentChapterId : null;
-  return useBooksStore().refreshBookFromStorage(bookId, openChapterId ?? undefined);
+  return useBooksStore().refreshBookFromStorage(bookId, getOpenChapterId(bookId) ?? undefined);
 }
