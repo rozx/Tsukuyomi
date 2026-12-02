@@ -12,6 +12,14 @@ import { checkRelayLink, type RelayLinkStatus } from './relay-link';
 /** 开启后隔多久做第一次检查（给中继组件留出自己连接的时间），以及之后的复查间隔 */
 const RELAY_LINK_FIRST_CHECK_MS = 2500;
 const RELAY_LINK_POLL_MS = 15000;
+/** 首次发现中继运行但本页尚未接入时的短延迟复查（兜住刚撞上组件扫端口或握手尚未完成） */
+const RELAY_LINK_FOLLOW_UP_MS = 4000;
+
+interface RelayVisibilitySource {
+  readonly visibilityState: string;
+  addEventListener: (type: 'visibilitychange', listener: () => void) => void;
+  removeEventListener: (type: 'visibilitychange', listener: () => void) => void;
+}
 
 export interface RelayLinkMonitor {
   /** 开始定时检查；已经在检查时不重复开始 */
@@ -32,26 +40,49 @@ export interface CreateRelayLinkMonitorOptions {
   onChange?: (status: RelayLinkStatus | null) => void;
   /** 探测中继的实现，测试时替换 */
   check?: typeof checkRelayLink;
+  /** 页面可见性事件源；切回前台时立即检查并唤醒组件 */
+  visibilitySource?: RelayVisibilitySource | null;
 }
 
 export function createRelayLinkMonitor(options: CreateRelayLinkMonitorOptions): RelayLinkMonitor {
   const check = options.check ?? checkRelayLink;
   let firstTimer: ReturnType<typeof setTimeout> | null = null;
+  let followUpTimer: ReturnType<typeof setTimeout> | null = null;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
   let running = false;
   /** 每次停止加一：检查途中发现它变了，说明结果已经过时 */
   let generation = 0;
-  /** 上一次检查时中继是否在运行；只在「从无到有」时叫醒组件 */
-  let relaySeen = false;
+  /** 上一次检查的状态；只在首次进入 not-linked 时安排一次短延迟复查 */
+  let lastState: RelayLinkStatus['state'] | null = null;
+
+  const clearFollowUp = (): void => {
+    if (followUpTimer !== null) {
+      clearTimeout(followUpTimer);
+      followUpTimer = null;
+    }
+  };
 
   const performCheck = async (): Promise<RelayLinkStatus | null> => {
     const startedAt = generation;
     const status = await check({ origin: options.origin, storage: options.storage });
     if (!running || startedAt !== generation) return null;
-    const relayRunning = status.state !== 'not-found';
-    // 组件已经连着时这条通知不起作用；它正在休眠或等待重试时会立即重新寻找中继
-    if (relayRunning && !relaySeen) options.wake();
-    relaySeen = relayRunning;
+    const prevState = lastState;
+    lastState = status.state;
+    if (status.state !== 'not-found') {
+      // 中继组件已连着或正在扫端口时这条通知是空操作；持续通知可兜住：
+      // 1) 上一次唤醒恰好撞上组件 32 端口扫描被忽略；2) 冷启动时 iframe 尚未就绪；
+      // 3) 中继在轮询间隙快速重启，旧 sessionStorage 记录使探测仍显示 connected。
+      options.wake();
+    }
+    if (status.state === 'not-linked' && prevState !== 'not-linked') {
+      clearFollowUp();
+      followUpTimer = setTimeout(() => {
+        followUpTimer = null;
+        runScheduledCheck();
+      }, RELAY_LINK_FOLLOW_UP_MS);
+    } else if (status.state !== 'not-linked') {
+      clearFollowUp();
+    }
     options.onChange?.(status);
     return status;
   };
@@ -73,28 +104,37 @@ export function createRelayLinkMonitor(options: CreateRelayLinkMonitorOptions): 
     void runCheck().catch(() => undefined);
   };
 
+  const onVisibilityChange = (): void => {
+    if (options.visibilitySource?.visibilityState === 'visible') {
+      runScheduledCheck();
+    }
+  };
+
   return {
     start: () => {
       if (running) return;
       running = true;
       firstTimer = setTimeout(runScheduledCheck, RELAY_LINK_FIRST_CHECK_MS);
       pollTimer = setInterval(runScheduledCheck, RELAY_LINK_POLL_MS);
+      options.visibilitySource?.addEventListener('visibilitychange', onVisibilityChange);
     },
     stop: () => {
       if (!running) return;
       running = false;
       generation += 1;
-      relaySeen = false;
+      lastState = null;
       // 还没返回的检查已经作废，重新开始后不等它
       inFlight = null;
       if (firstTimer !== null) {
         clearTimeout(firstTimer);
         firstTimer = null;
       }
+      clearFollowUp();
       if (pollTimer !== null) {
         clearInterval(pollTimer);
         pollTimer = null;
       }
+      options.visibilitySource?.removeEventListener('visibilitychange', onVisibilityChange);
       options.onChange?.(null);
     },
     checkNow: runCheck,
