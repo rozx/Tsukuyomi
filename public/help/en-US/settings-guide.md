@@ -74,7 +74,7 @@ Configure the CORS proxy used for Web page access.
 
 ### Enable proxy {#settings-guide-section-8}
 
-- **Enable proxy** makes scrapers and network tools prefer proxy access.
+- **Enable proxy** makes scrapers and network tools prefer proxy access. AI model requests with CORS proxy enabled (including their API keys) also go through the selected proxy server, so only use a proxy you trust.
 
 > Automatic cycling through the proxy list was removed. Failed requests use Firecrawl fallback instead; see API keys and Website mappings.
 
@@ -156,9 +156,11 @@ Configure and run Gist sync.
 - Enable Gist sync
 - GitHub username
 - GitHub Personal Access Token
-- Gist ID (optional; upload can create one)
+- Gist ID (optional; upload can create one; letters, digits, `_` and `-` only)
 
 > ⚠️ **Sync includes API keys**: model, Tavily, and Firecrawl keys are uploaded in plaintext. Created Gists are secret, but anyone with their URL can read them. Do not share the link. The GitHub token is not uploaded. Leave sync off if keys must stay on this device.
+>
+> Sync only works with secret Gists: if the Gist ID you enter points to a public Gist, upload and download are refused. Leave the field empty to let the app create one, or use a secret Gist.
 
 ### Actions {#settings-guide-section-21}
 

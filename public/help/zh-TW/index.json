@@ -553,6 +553,15 @@
     }
   },
   {
+    "id": "v0.21.0",
+    "title": "v0.21.0",
+    "file": "RELEASE_NOTES_v0.21.0.md",
+    "path": "releaseNotes",
+    "category": "更新紀錄",
+    "description": "記憶相關度改為取語意與字面證據中較強的一項，原文寫法一出現就帶出，無嵌入時也按正文召回；外部 Agent 取塊按回應位元組收口、提交可帶回下一塊並做機械校驗；手動編輯與 Agent 共用一套校驗；桌面版、爬蟲、MCP 服務與 Gist 同步安全強化；修正平板工具列彈出層閃退等問題",
+    "categoryId": "release-notes"
+  },
+  {
     "id": "v0.20.0",
     "title": "v0.20.0",
     "file": "RELEASE_NOTES_v0.20.0.md",

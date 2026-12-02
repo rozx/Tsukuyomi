@@ -78,7 +78,7 @@
 
 ### 基础开关 {#settings-guide-section-8}
 
-- **启用代理**：开启后，爬虫和网络工具会优先走代理。
+- **启用代理**：开启后，爬虫和网络工具会优先走代理；已开启 CORS 代理的 AI 模型请求（包含 API Key）也会经过所选代理服务器，请只使用可信的代理。
 
 > 旧版的「自动切换代理服务」已移除：请求失败时不再依次尝试列表中的其他代理，而是由 Firecrawl 回退兜底（见「API Keys」与「网站映射」）。
 
@@ -161,9 +161,11 @@
 - 启用 Gist 同步
 - GitHub 用户名
 - GitHub Personal Access Token
-- Gist ID（可选，留空可在上传时创建）
+- Gist ID（可选，留空可在上传时创建；只能由字母、数字、`_` 与 `-` 组成）
 
 > ⚠️ **同步内容包含 API Key**：AI 模型的 API Key、Tavily API Key 与 Firecrawl API Key 会以明文随配置上传到 Gist。应用创建的 Gist 为 secret（不公开列出），但任何拿到链接的人都能查看，请勿分享 Gist 链接。GitHub Token 本身不会上传。如不希望密钥离开本设备，请不要开启 Gist 同步。
+>
+> 同步只能使用 secret Gist：填写的 Gist ID 指向公开 Gist 时，上传和下载都会被拒绝。请留空让应用新建，或换成 secret Gist。
 
 ### 操作按钮 {#settings-guide-section-21}
 

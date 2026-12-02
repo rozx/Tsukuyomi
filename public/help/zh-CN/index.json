@@ -553,6 +553,15 @@
     }
   },
   {
+    "id": "v0.21.0",
+    "title": "v0.21.0",
+    "file": "RELEASE_NOTES_v0.21.0.md",
+    "path": "releaseNotes",
+    "category": "更新日志",
+    "description": "记忆相关度改为取语义与字面证据中较强的一项，原文写法一出现就带出，无嵌入时也按正文召回；外部 Agent 取块按响应字节收口、提交可带回下一块并做机械校验；手动编辑与 Agent 共用一套校验；桌面版、爬虫、MCP 服务与 Gist 同步安全加固；修复平板工具栏弹层闪退等问题",
+    "categoryId": "release-notes"
+  },
+  {
     "id": "v0.20.0",
     "title": "v0.20.0",
     "file": "RELEASE_NOTES_v0.20.0.md",

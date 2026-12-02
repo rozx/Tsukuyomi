@@ -96,15 +96,14 @@ Data lives in IndexedDB on your device, so saved content can be read and edited 
 
 The web app and the Windows, macOS, and Linux desktop builds share one codebase, with dedicated layouts for desktop, tablet, and phone. The interface and help are available in Simplified Chinese, Traditional Chinese, and English.
 
-## 🆕 What’s new in v0.20
+## 🆕 What’s new in v0.21
 
-- **Task center and global task queue**: whole-chapter translation, polishing, and proofreading share one queue, with progress always visible in the top system bar. Chapters can be started in batches, and the concurrency limit is configurable.
-- **External Agent workspace**: the desktop app ships a local MCP server, and the web app connects through a local WebMCP relay. Three permission levels (Read only, Translate and edit, Full control) and a quick-start guide written for the agent are included.
-- **Three-step import**: the import page now walks through Source → Organize → Import, and on phones it can be opened from Home and the library.
-- **Refreshed interface**: page headers, buttons, and the settings page share one style on desktop and tablet, the assistant moved to the top system bar, and a Tsukuyomi desk pet sits in the bottom-right corner on desktop.
-- **And more**: model details are looked up from the latest online catalog, the sidebar has a Report an issue entry, and external links in the desktop app open in your system browser.
+- **Reworked memory recall**: relevance is the stronger of semantic and literal evidence, and a source spelling written on its own in a memory always brings that memory in. Without local embeddings, memories are still recalled from the chapter text.
+- **Fewer round trips for external agents**: chunks are sized to the response in bytes, a submit can return the next chunk, and submitted translations get mechanical checks. `list_books` reports local translation progress for several books at once.
+- **One set of editing rules**: manual edits, built-in translation, AI import, and external agents share the same validation and writes; search and replace now inserts text literally.
+- **Security hardening**: the desktop app boundary, private-network blocking for scrapers, the local MCP server, Gist sync, and secret redaction were all tightened.
 
-[Read the v0.20.0 release notes (Chinese)](public/releaseNotes/RELEASE_NOTES_v0.20.0.md) · [Full changelog](https://github.com/rozx/Tsukuyomi/releases)
+[Read the v0.21.0 release notes (Chinese)](public/releaseNotes/RELEASE_NOTES_v0.21.0.md) · [Full changelog](https://github.com/rozx/Tsukuyomi/releases)
 
 ## 🚀 Quick start
 
