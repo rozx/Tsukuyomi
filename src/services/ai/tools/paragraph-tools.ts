@@ -36,46 +36,7 @@ import {
 import type { Translation, Chapter, Novel, Paragraph } from 'src/models/novel';
 import type { ToolDefinition, ToolHandler, ActionInfo, ToolContext } from './types';
 import { findRelatedMemories } from 'src/services/agent-base/memories';
-
-/**
- * 从段落文本中提取关键词（用于记忆搜索）
- * 提取前几个有意义的词，跳过标点和助词
- * @param text 段落文本
- * @param maxLength 最大长度（默认 20 个字符）
- * @returns 关键词数组
- */
-function extractKeywordsFromParagraph(text: string, maxLength: number = 20): string[] {
-  if (!text || text.trim().length === 0) {
-    return [];
-  }
-
-  // 关键词截取按 Unicode 码点及其组合符分组，不切断代理对或重音/浊音。
-  const truncated = (text.trim().match(/\P{M}\p{M}*/gu) ?? []).slice(0, maxLength).join('');
-
-  // 先按常见分隔符分割（如空格、标点等），然后再清理每个部分
-  const parts = truncated.split(/[\s、。，．！？]+/).filter((p) => p.length > 0);
-
-  if (parts.length === 0) {
-    return [];
-  }
-
-  // 清理每个部分（移除残留的标点符号和空白字符）
-  const cleanedParts = parts
-    .map((p) => p.replace(/[、。，．！？\s]+/g, '').trim())
-    .filter((p) => p.length > 0);
-
-  if (cleanedParts.length === 0) {
-    return [];
-  }
-
-  // 如果只有一个部分，直接返回
-  if (cleanedParts.length === 1) {
-    return [cleanedParts[0]!];
-  }
-
-  // 返回前几个部分（最多3个）
-  return cleanedParts.slice(0, 3);
-}
+import { findParagraphRelatedMemories } from 'src/services/agent-base/related-memories';
 
 /**
  * 将段落索引转换为展示索引（从 1 开始）
@@ -250,7 +211,8 @@ function buildParagraphPayload(
 }
 
 /**
- * 从首个命中段落中提取关键词，搜索相关记忆；返回空数组表示无需附加。
+ * 与首个命中段落相关的记忆（拿段落的什么去找在基底的 findParagraphRelatedMemories）；
+ * 这里只决定带不带、带几条。返回空数组表示无需附加。
  * 共用于 get_previous_paragraphs / get_next_paragraphs 等 tool 的 related_memories 分支。
  */
 async function loadRelatedMemoriesFromFirstParagraph(
@@ -259,12 +221,8 @@ async function loadRelatedMemoriesFromFirstParagraph(
   firstParagraphText: string | undefined,
   language: AppLocale,
 ): Promise<Array<{ id: string; summary: string }>> {
-  if (!includeMemory || !bookId || !firstParagraphText) {
-    return [];
-  }
-  const keywords = extractKeywordsFromParagraph(firstParagraphText, 20);
-  if (keywords.length === 0) return [];
-  return findRelatedMemories(bookId, keywords, 5, language);
+  if (!includeMemory || !bookId) return [];
+  return findParagraphRelatedMemories(bookId, firstParagraphText, language, 5);
 }
 
 /**

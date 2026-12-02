@@ -37,11 +37,13 @@ import { catalogTool } from 'src/services/agent-base/tool-catalog';
 import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import { describeTool } from 'src/services/agent-base/tool-descriptions';
 import { getLanguageTranslation } from 'src/services/localization/selection';
-import { titleOriginal } from 'src/services/localization/title-edit';
 import { findChapterById, getChapterDisplayTitle } from 'src/utils/novel-utils';
 import { parseToolArgs, type ToolDefinition, type ToolContext } from './types';
 import type { Chapter, Novel, Paragraph, Volume } from 'src/models/novel';
-import { findRelatedMemories } from 'src/services/agent-base/memories';
+import {
+  findBookRelatedMemories,
+  findChapterRelatedMemories,
+} from 'src/services/agent-base/related-memories';
 import type { MoveChaptersFailure } from 'src/services/agent-base/move-chapters';
 
 /**
@@ -96,7 +98,7 @@ function formatVolumeResponse(
 }
 
 /**
- * 使用章节标题做一次混合记忆搜索（若启用 include_memory）
+ * 与章节相关的记忆（若启用 include_memory）；拿章节的什么去找在基底
  */
 async function fetchChapterRelatedMemories(
   bookId: string,
@@ -105,8 +107,7 @@ async function fetchChapterRelatedMemories(
   language: AppLocale,
 ): Promise<Array<{ id: string; summary: string }>> {
   if (!includeMemory || !bookId) return [];
-  const original = titleOriginal(chapter.title);
-  return findRelatedMemories(bookId, original ? [original] : [], 5, language);
+  return findChapterRelatedMemories(bookId, chapter, language, 5);
 }
 
 function summarizeVolumeForBookInfo(
@@ -192,7 +193,7 @@ function buildGetBookInfoPayload(
 }
 
 /**
- * 若开启 include_memory 则按书名/作者拉一次混合记忆搜索,否则返回空数组
+ * 若开启 include_memory 则带上与这本书相关的记忆（拿书的什么去找在基底）,否则返回空数组
  */
 async function maybeFetchBookRelatedMemories(
   book: Novel,
@@ -201,10 +202,11 @@ async function maybeFetchBookRelatedMemories(
   language: AppLocale,
 ): Promise<Array<{ id: string; summary: string }>> {
   if (!includeMemory || !bookId) return [];
-  const keywords: string[] = [];
-  if (book.title) keywords.push(book.title);
-  if (book.author) keywords.push(book.author);
-  return findRelatedMemories(bookId, keywords, 5, language);
+  return findBookRelatedMemories(
+    { id: bookId, title: book.title, author: book.author },
+    language,
+    5,
+  );
 }
 
 /**
