@@ -23,7 +23,7 @@ import { catalogTool } from 'src/services/agent-base/tool-catalog';
 import { toolDefinition } from 'src/services/agent-base/tool-descriptions';
 import { describeTool } from 'src/services/agent-base/tool-descriptions';
 import type { AppLocale } from 'src/models/locale';
-import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';
+import { getLanguageTranslation } from 'src/services/localization/selection';
 import { getChapterDisplayTitle } from 'src/utils/novel-utils';
 import {
   resolveChapterScope,
@@ -37,6 +37,7 @@ import type { Translation, Chapter, Novel, Paragraph } from 'src/models/novel';
 import type { ToolDefinition, ToolHandler, ActionInfo, ToolContext } from './types';
 import { findRelatedMemories } from 'src/services/agent-base/memories';
 import { findParagraphRelatedMemories } from 'src/services/agent-base/related-memories';
+import { formatTitle } from 'src/services/agent-base/book-info';
 
 /**
  * 将段落索引转换为展示索引（从 1 开始）
@@ -178,31 +179,22 @@ function buildParagraphPayload(
   chapter_index: number;
   volume_index: number;
 } {
+  // 标题的原文与目标语言的译文取自基底的 formatTitle
+  const chapterTitle = formatTitle(result.chapter.title, language);
+  const volumeTitle = formatTitle(result.volume.title, language);
   return {
     id: result.paragraph.id,
     text: result.paragraph.text,
     translation: resolveSelectedTranslationText(result.paragraph, language),
     chapter: {
       id: result.chapter.id,
-      title:
-        typeof result.chapter.title === 'string'
-          ? result.chapter.title
-          : result.chapter.title.original,
-      title_translation:
-        typeof result.chapter.title === 'string'
-          ? ''
-          : (getNameTranslation(result.chapter.title, language)?.translation ?? ''),
+      title: chapterTitle.original,
+      title_translation: chapterTitle.translation,
     },
     volume: {
       id: result.volume.id,
-      title:
-        typeof result.volume.title === 'string'
-          ? result.volume.title
-          : result.volume.title.original,
-      title_translation:
-        typeof result.volume.title === 'string'
-          ? ''
-          : (getNameTranslation(result.volume.title, language)?.translation ?? ''),
+      title: volumeTitle.original,
+      title_translation: volumeTitle.translation,
     },
     paragraph_index: toDisplayParagraphIndex(result.paragraphIndex),
     chapter_index: result.chapterIndex,
@@ -568,6 +560,8 @@ export const paragraphTools: ToolDefinition[] = [
       const { paragraph_id, include_memory, location } = readArgs;
       const { paragraph, chapter, volume } = location;
       const chapterTitle = getChapterDisplayTitle(chapter, undefined, language);
+      const chapterTitleParts = formatTitle(chapter.title, language);
+      const volumeTitleParts = volume ? formatTitle(volume.title, language) : null;
 
       // 报告读取操作
       if (onAction) {
@@ -604,24 +598,17 @@ export const paragraphTools: ToolDefinition[] = [
           chapter: {
             id: chapter.id,
             title: chapterTitle,
-            title_original:
-              typeof chapter.title === 'string' ? chapter.title : chapter.title.original,
-            title_translation:
-              typeof chapter.title === 'string'
-                ? ''
-                : (getNameTranslation(chapter.title, language)?.translation ?? ''),
+            title_original: chapterTitleParts.original,
+            title_translation: chapterTitleParts.translation,
           },
-          volume: volume
-            ? {
-                id: volume.id,
-                title:
-                  typeof volume.title === 'string' ? volume.title : volume.title.original || '',
-                title_translation:
-                  typeof volume.title === 'string'
-                    ? ''
-                    : (getNameTranslation(volume.title, language)?.translation ?? ''),
-              }
-            : null,
+          volume:
+            volume && volumeTitleParts
+              ? {
+                  id: volume.id,
+                  title: volumeTitleParts.original,
+                  title_translation: volumeTitleParts.translation,
+                }
+              : null,
           paragraphIndex: toDisplayParagraphIndex(location.paragraphIndex),
           chapterIndex: location.chapterIndex,
           volumeIndex: location.volumeIndex,
