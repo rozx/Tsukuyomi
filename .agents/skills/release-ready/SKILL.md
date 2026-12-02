@@ -4,7 +4,7 @@ description: Prepare a release by verifying version consistency, generating rele
 license: MIT
 metadata:
   author: rozx
-  version: '1.3'
+  version: '1.4'
 ---
 
 Prepare the current branch for release. This is a multi-step workflow that ensures version consistency, generates documentation, and validates code quality.
@@ -26,6 +26,8 @@ When quoting UI labels, use the exact text from that language's resources in `sr
 1. Determine the **current branch name** using `git branch --show-current`.
    - Expected branch format: `release/vX.X.X` (e.g., `release/v0.16.2`). Older branches used `vX.X.X-release`; accept either.
    - Extract the target version from the branch name (e.g., `0.16.2`).
+   - **Not on a release branch** (e.g. `main`, a feature branch, or a session branch such as `claude/...`): the release PR must come from `release/vX.X.X`, because `.github/workflows/release.yml` reads the version from the PR's head branch name. Take the version from the user's request (ask if none was given), create the branch from the current HEAD with `git checkout -b release/vX.X.X`, and make every later commit on it. If the session or environment says to push only to some other branch, ask the user to approve pushing `release/vX.X.X` before starting; do not prepare the release on the other branch and mention the mismatch afterwards.
+   - **Version changes during the prep** (e.g. a patch release becomes a minor one): rename the branch before pushing (`git branch -m release/vNEW`). If the old branch is already pushed or its PR already open, push the new branch, open the PR from it, and close the old PR as superseded (GitHub cannot change a PR's head branch).
 
 2. Read `package.json` and check the `version` field.
 
@@ -283,7 +285,7 @@ Update the READMEs when the release changes something they describe (feature sum
 
 Do not commit or open a PR unless the user asks. When they do:
 
-1. **Commit** the release-prep files with a one-line message (e.g. `chore(release): prepare vX.X.X release notes and help docs`) and push the branch.
+1. **Commit** the release-prep files with a one-line message (e.g. `chore(release): prepare vX.X.X release notes and help docs`) and push `release/vX.X.X` (never a differently named branch; see Step 1).
 
 2. **Match the previous release PR.** Check it first:
 
