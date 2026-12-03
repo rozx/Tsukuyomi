@@ -8,10 +8,13 @@ import {
 import { mergeBookEntityState } from './localization/entities';
 import { mergeTitlePreservingTranslation } from './localization/title-merge';
 import {
+  bookRestoreSignature,
   completeRestoreOperation,
+  discardFinishedBookRestores,
   prepareBookRestore,
   resetRestoreCompletion,
   restoreOperationApplied,
+  snapshotBooksOperation,
 } from './localization/restore';
 import { completeIdbTransaction } from 'src/utils/complete-idb-transaction';
 import { createRestoreSignature } from './localization/restore-signature';
@@ -854,6 +857,19 @@ function dedupeCoverHistoryByUrl(
  * 合并快速开始关闭状态（单调语义）
  * 规则：任一端为 true，合并结果即为 true，避免“已关闭”回退为“未关闭”。
  */
+/** 导入 / 恢复 / 合并写入记忆时保留的内容时间与设备访问时间 */
+function importedMemoryTimestamps(memory: Memory): {
+  createdAt: number;
+  lastAccessedAt: number;
+  updatedAt: number;
+} {
+  return {
+    createdAt: memory.createdAt,
+    lastAccessedAt: memory.lastAccessedAt,
+    updatedAt: memoryModifiedAt(memory),
+  };
+}
+
 function mergeQuickStartDismissedFlag(
   localAppSettings: { quickStartDismissed?: unknown } | null | undefined,
   remoteAppSettings: { quickStartDismissed?: unknown } | null | undefined,
@@ -921,9 +937,13 @@ export class SyncDataService {
     const books = useBooksStore();
     const covers = useCoverHistoryStore();
     const db = await getDB();
-    const signature = createRestoreSignature(data);
+    // 各本书的签名只算这一次：整份导入的签名由它们组成，书库替换与逐本回执沿用同一批
+    const bookSignatures = data.novels?.map(bookRestoreSignature);
+    const signature = createRestoreSignature(
+      bookSignatures ? { ...data, novels: bookSignatures } : data,
+    );
     const scopeId = `settings:${operationId}`;
-    const bookScope = `${scopeId}:books`;
+    const bookScope = snapshotBooksOperation(scopeId);
     if (
       await restoreOperationApplied(
         { get: (id) => db.get('entity-operations', id) },
@@ -942,7 +962,7 @@ export class SyncDataService {
       }
       if (data.novels !== undefined) {
         onProgress?.('novels');
-        await books.replaceBooks(data.novels, bookScope);
+        await books.replaceBooks(data.novels, bookScope, bookSignatures);
       }
       // 按导入记录原样写入（保留 id 与添加时间），同一 URL 只留最新一条
       if (data.coverHistory !== undefined) {
@@ -958,12 +978,26 @@ export class SyncDataService {
       onProgress?.('finalize');
       const tx = db.transaction('entity-operations', 'readwrite');
       await completeIdbTransaction(tx, () =>
-        completeRestoreOperation(tx.store, 'snapshot', scopeId, signature, []),
+        completeRestoreOperation(tx.store, 'snapshot', scopeId, signature),
       );
     } catch (error) {
       await SyncDataService.restoreFromBackup(backup);
-      await resetRestoreCompletion(db, bookScope, data.novels?.map((book) => book.id) ?? []);
+      await resetRestoreCompletion(db, bookScope);
       throw error;
+    }
+    await SyncDataService.discardFinishedRestoreReceipts();
+  }
+
+  /**
+   * 整份导入 / 恢复完成后，清掉逐本书的恢复回执（各带一整本书的正文）。
+   * 清不掉只是多占空间，不影响已经完成的操作。
+   */
+  private static async discardFinishedRestoreReceipts(): Promise<void> {
+    try {
+      const tx = (await getDB()).transaction('entity-operations', 'readwrite');
+      await completeIdbTransaction(tx, () => discardFinishedBookRestores(tx.store));
+    } catch (error) {
+      console.warn('[SyncDataService] 清理恢复回执失败:', error);
     }
   }
 
@@ -2045,7 +2079,7 @@ export class SyncDataService {
    * 不返回 RestorableItem。执行流程：
    *   1. 校验远程数据；失败直接抛错
    *   2. 创建本地备份（失败时用于回滚）
-   *   3. 清空：books（含章节内容）、AI 模型、封面历史、所有书籍的 memories
+   *   3. 清空：books（含章节内容）、AI 模型、封面历史、全部 memories
    *   4. 按快照批量写入 novels / aiModels / coverHistory / memories
    *   5. 导入 appSettings，但保留本地当前 Gist 同步配置（凭据、enabled、lastSyncTime）
    *   6. 清空 deletedNovelIds / deletedModelIds 删除记录
@@ -2071,7 +2105,10 @@ export class SyncDataService {
     }
 
     const db = await getDB();
-    const signature = createRestoreSignature(remoteData);
+    const snapshotBooks = (remoteData.novels ?? []) as Novel[];
+    // 各本书的签名只算这一次：整次恢复的签名由它们组成，逐本回执沿用同一批
+    const bookSignatures = snapshotBooks.map(bookRestoreSignature);
+    const signature = createRestoreSignature({ ...remoteData, novels: bookSignatures });
     if (
       await restoreOperationApplied(
         { get: (id) => db.get('entity-operations', id) },
@@ -2086,29 +2123,25 @@ export class SyncDataService {
 
     try {
       const novels: Novel[] = [];
-      for (const book of remoteData.novels ?? []) {
+      for (const [index, book] of snapshotBooks.entries()) {
         novels.push(
           await prepareBookRestore(
             db,
-            book as Novel,
-            backup.books.find((previous) => previous.id === (book as Novel).id),
+            book,
+            backup.books.find((previous) => previous.id === book.id),
             operationId,
+            bookSignatures[index],
           ),
         );
       }
-      await SyncDataService.clearLocalSyncedData(backup);
+      await SyncDataService.clearLocalSyncedData();
       await SyncDataService.writeSnapshotData({ ...remoteData, novels });
       await SyncDataService.restoreGistSyncConfigAfterSnapshot(remoteData.appSettings);
       const completed = db.transaction('entity-operations', 'readwrite');
       await completeIdbTransaction(completed, () =>
-        completeRestoreOperation(
-          completed.store,
-          'snapshot',
-          operationId,
-          signature,
-          novels.map((book) => book.id),
-        ),
+        completeRestoreOperation(completed.store, 'snapshot', operationId, signature),
       );
+      await SyncDataService.discardFinishedRestoreReceipts();
     } catch (error) {
       console.error('[SyncDataService] 覆盖快照时发生错误，正在回滚:', error);
       await SyncDataService.rollbackWithBackupOrThrow(
@@ -2119,32 +2152,16 @@ export class SyncDataService {
     }
   }
 
-  /** 清空本地已同步数据：逐本书删除旧 memories，然后清空 books / aiModels / coverHistory */
-  private static async clearLocalSyncedData(backup: DataBackup): Promise<void> {
-    const aiModelsStore = useAIModelsStore();
-    const booksStore = useBooksStore();
-    const coverHistoryStore = useCoverHistoryStore();
-
-    // 删除所有书籍旧 memories（使用备份的书籍列表，避免与 clearBooks 竞态）
-    for (const oldBook of backup.books) {
-      let oldMemories: Memory[] = [];
-      try {
-        oldMemories = await MemoryService.getAllMemories(oldBook.id);
-      } catch (error) {
-        console.warn(`[SyncDataService] 读取书籍 ${oldBook.id} 的旧 Memory 失败:`, error);
-      }
-      for (const memory of oldMemories) {
-        try {
-          await MemoryService.deleteMemory(oldBook.id, memory.id);
-        } catch (error) {
-          console.warn(`[SyncDataService] 删除旧 Memory ${memory.id} 失败:`, error);
-        }
-      }
-    }
-
-    await booksStore.clearBooks();
-    await aiModelsStore.clearModels();
-    await coverHistoryStore.clearHistory();
+  /**
+   * 清空本地已同步数据：memories / books / aiModels / coverHistory。
+   * 旧记忆一次清空，不逐条删除：逐条删除会每条写一次删除记录，而这些记录在覆盖完成后
+   * 本来就要整体清掉（见 restoreGistSyncConfigAfterSnapshot）；失败时由备份整体还原。
+   */
+  private static async clearLocalSyncedData(): Promise<void> {
+    await MemoryService.clearAllMemories();
+    await useBooksStore().clearBooks();
+    await useAIModelsStore().clearModels();
+    await useCoverHistoryStore().clearHistory();
   }
 
   /** 按快照写入书籍 / 模型 / 封面 / memories */
@@ -2176,9 +2193,22 @@ export class SyncDataService {
     const remoteCovers = Array.isArray(remoteData.coverHistory) ? remoteData.coverHistory : [];
     await coverHistoryStore.replaceHistory(dedupeCoverHistoryByUrl(remoteCovers));
 
-    const remoteMemories = Array.isArray(remoteData.memories) ? remoteData.memories : [];
-    for (const memory of remoteMemories) {
-      await SyncDataService.writeImportedMemory(memory);
+    const remoteMemories: Memory[] = Array.isArray(remoteData.memories) ? remoteData.memories : [];
+    try {
+      // 一批一次事务写入；快照里的记录可能含空摘要，与逐条写入时一样放行
+      await MemoryService.createMemoriesWithIds(
+        remoteMemories.map((memory) => ({
+          bookId: memory.bookId,
+          id: memory.id,
+          content: memory.content,
+          summary: memory.summary,
+          timestamps: importedMemoryTimestamps(memory),
+        })),
+        { allowEmptyText: true },
+      );
+    } catch (error) {
+      console.warn('[SyncDataService] 写入快照 Memory 失败:', error);
+      throw error;
     }
   }
 
@@ -2191,11 +2221,7 @@ export class SyncDataService {
         memory.id,
         memory.content,
         memory.summary,
-        {
-          createdAt: memory.createdAt,
-          lastAccessedAt: memory.lastAccessedAt,
-          updatedAt: memoryModifiedAt(memory),
-        },
+        importedMemoryTimestamps(memory),
         { allowEmptyText: true },
       );
     } catch (error) {

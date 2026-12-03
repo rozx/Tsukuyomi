@@ -14,6 +14,11 @@ import { chapterStructureHash } from 'src/utils/chapter-structure-hash';
 import { getDB } from 'src/utils/indexed-db';
 import type { Novel, Paragraph } from 'src/models/novel';
 import type { AppSettings } from '../models/settings';
+import * as ChapterLayout from '../services/sync-chapter-layout';
+import { chapterGroupId } from '../services/sync-chapter-layout';
+import { chapterGroupEntryKey } from '../models/manifest';
+import { hashString } from '../utils/content-hash';
+import { decompressString } from '../utils/compression';
 
 /**
  * 执行器写入章节结构基准的时机：
@@ -52,14 +57,10 @@ const makeMockSettingsStore = () => ({
   },
   getAllSettings: () => ({ lastEdited: new Date(0) }),
   updateSyncProgress: () => {},
-  updateLastRemoteETag: () => Promise.resolve(),
-  updateKnownRemoteHashes: (hashes: Record<string, string>) => {
-    state.knownRemoteHashes = hashes;
+  recordRemoteSyncState: (remote: { hashes?: Record<string, string> }) => {
+    if (remote.hashes) state.knownRemoteHashes = remote.hashes;
     return Promise.resolve();
   },
-  updateKnownRemoteEntries: () => Promise.resolve(),
-  updateKnownRemoteSchemaVersion: () => Promise.resolve(),
-  updateKnownRemoteTombstones: () => Promise.resolve(),
   updateLastSyncTime: () => Promise.resolve(),
   cleanupOldDeletionRecords: () => Promise.resolve(),
   updateForceSyncMode: () => Promise.resolve(),
@@ -212,6 +213,51 @@ describe('执行器写入章节结构基准', () => {
     expect(payload.appSettings.memoryInjection!.charBudget).toBe(1000);
     expect(payload.appSettings.lastEdited).toBeInstanceOf(Date);
     expect(localSettings.memoryInjection!.charBudget).toBe(2000);
+  });
+  it('伪 CAS 等待期间编辑书籍的嵌套元数据与正文，写上去的仍是已经哈希的那一份', async () => {
+    const local = { ...book('b1', [p('p1', '正文')]), tags: ['原标签'] };
+    mockBooksStore.books = [local];
+    stubDownloadNoChanges();
+    spyOn(GistSyncService.prototype, 'verifyRemoteUnchanged').mockImplementation(() => {
+      local.tags.push('后来加的标签');
+      local.volumes![0]!.chapters![0]!.content![0]!.text = '后来改的正文';
+      return Promise.resolve({ status: 'unchanged', etag: 'etag' });
+    });
+    const files: Record<string, { content: string } | null> = {};
+    const octokit = {
+      rest: {
+        gists: {
+          update: (params: { files: Record<string, { content: string } | null> }) => {
+            Object.assign(files, params.files);
+            return Promise.resolve({ headers: { etag: 'new-etag' }, data: {} });
+          },
+        },
+      },
+    } as unknown as Octokit;
+    const split = spyOn(ChapterLayout, 'splitBookForSync');
+    spyOn(GistSyncService.prototype, 'uploadToGistIncremental').mockImplementation(
+      (config, payload, remote, progress, options) =>
+        uploadIncremental(octokit, config, payload, remote, progress, 'zh-CN', options),
+    );
+
+    const result = await useSyncExecutor().executeSync(callbacks);
+
+    expect(result.success).toBe(true);
+    const manifest = JSON.parse(files['manifest.json']!.content) as {
+      entries: Record<string, { hash: string }>;
+    };
+    const read = async (name: string) =>
+      decompressString((JSON.parse(files[name]!.content) as { data: string }).data);
+    const metadata = await read('book-b1.json');
+    const group = await read(`chapters-b1_${chapterGroupId('b1-c1')}.json`);
+    expect(metadata).not.toContain('后来加的标签');
+    expect(group).not.toContain('后来改的正文');
+    expect(await hashString(metadata)).toBe(manifest.entries['novel:b1']!.hash);
+    expect(await hashString(group)).toBe(
+      manifest.entries[chapterGroupEntryKey('b1', chapterGroupId('b1-c1'))]!.hash,
+    );
+    // 每本书只拆分、序列化一次：上传不再把书重新拆一遍
+    expect(split).toHaveBeenCalledTimes(1);
   });
   it('普通同步应复用本轮 manifest，上传时不再次遍历并哈希整个书库', async () => {
     mockBooksStore.books = [book('b1', [p('p1', '正文')])];
@@ -431,6 +477,9 @@ describe('上传期间的并发冲突提示', () => {
         }),
       );
       const onError = vi.fn();
+      // 伪 CAS 之后准备上传花了一段时间：首批不再沿用那次检查，会重新确认远端
+      let now = Date.now();
+      spyOn(Date, 'now').mockImplementation(() => (now += 10_000));
 
       const result = await useSyncExecutor().executeSync({ ...callbacks, onError });
 

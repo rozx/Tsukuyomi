@@ -72,7 +72,8 @@ describe('云同步整体进度', () => {
       },
     );
     let percentageAtSave = -1;
-    spyOn(store, 'updateLastSyncTime').mockImplementation(() => {
+    // 上传后的远端状态（含同步时间）一次写入
+    spyOn(store, 'recordRemoteSyncState').mockImplementation(() => {
       percentageAtSave = store.syncProgress.percentage;
       return Promise.resolve();
     });

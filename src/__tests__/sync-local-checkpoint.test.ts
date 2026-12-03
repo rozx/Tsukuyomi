@@ -158,7 +158,8 @@ describe('无变更同步的本地快照检查', () => {
     ['同步目标', () => useSettingsStore().updateGistSync({ syncParams: { gistId: 'other-gist' } })],
     [
       '协议版本',
-      () => useSettingsStore().updateKnownRemoteSchemaVersion(MANIFEST_SCHEMA_VERSION - 1),
+      () =>
+        useSettingsStore().recordRemoteSyncState({ schemaVersion: MANIFEST_SCHEMA_VERSION - 1 }),
     ],
     [
       '损坏的检查点',
@@ -168,12 +169,16 @@ describe('无变更同步的本地快照检查', () => {
         } as never),
     ],
   ] as const) {
-    it(`${label}变化必须回到完整同步`, async () => {
+    // 与书无关的变化（设置、模型、封面、检查点本身）要重新计算 manifest，但不必重读书籍正文
+    const rereadsBooks = !['设置', 'AI 模型', '封面', '损坏的检查点'].includes(label);
+    it(`${label}变化不能走无变更捷径${rereadsBooks ? '，并重读这本书' : '，但不重读书籍正文'}`, async () => {
       expect((await useSyncExecutor().executeSync(callbacks)).success).toBe(true);
       await change();
       const load = spyOn(ChapterContentService, 'loadAllChapterContentsForNovels');
+      const build = spyOn(ManifestBuilder, 'buildLocalManifest');
       expect((await useSyncExecutor().executeSync(callbacks)).success).toBe(true);
-      expect(load).toHaveBeenCalledTimes(1);
+      expect(build).toHaveBeenCalledTimes(1);
+      expect(load).toHaveBeenCalledTimes(rereadsBooks ? 1 : 0);
     });
   }
 

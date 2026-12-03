@@ -376,8 +376,13 @@ export const useBooksStore = defineStore('books', {
       this.books = await BookService.getAllBooks();
     },
 
-    async replaceBooks(books: Novel[], operationId: string): Promise<void> {
-      await BookService.replaceBooks(books, operationId);
+    /** @param knownSignatures 调用方已算好的各本书恢复签名，与 books 一一对应 */
+    async replaceBooks(
+      books: Novel[],
+      operationId: string,
+      knownSignatures?: readonly string[],
+    ): Promise<void> {
+      await BookService.replaceBooks(books, operationId, knownSignatures);
       this.books = await BookService.getAllBooks();
     },
 

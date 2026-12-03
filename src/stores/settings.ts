@@ -1279,51 +1279,49 @@ export const useSettingsStore = defineStore('settings', {
     },
 
     /**
-     * 更新上次远程 Gist 响应的 ETag（用于条件 GET 与伪 CAS）
+     * 一次写入本设备已知的远端同步状态，只写给出的字段：
+     *   - etag：远端 Gist 响应的 ETag（条件 GET 与伪 CAS 用）
+     *   - hashes / entries：远端 manifest 各条目的哈希，以及带 chunks 数的条目元数据
+     *     （上传时用 entries 枚举一个条目在 Gist 上的全部文件名）
+     *   - schemaVersion：远端 manifest 的协议版本
+     *   - tombstones：远端 manifest 的墓碑（entryKey -> deletedAt ISO）
+     *   - lastSyncTime：本地快照的构建时刻
+     *
+     * 这些字段互相依赖（ETag 说明远端没变，哈希说明没变的是什么），必须同一次事务落盘；
+     * 分开写既会让每次同步把整份配置保存好几遍，中途失败还会留下互相矛盾的状态。
      */
-    async updateLastRemoteETag(etag: string): Promise<void> {
-      const gistId = this.gistSync.syncParams.gistId?.trim();
-      const verifiedUpdate =
-        gistId && isPrivateGistVerified(gistId) ? { verifiedPrivateGistId: gistId } : {};
-      await this.updateGistSync({ lastRemoteETag: etag, ...verifiedUpdate });
-    },
-
-    /**
-     * 更新已知的远程 manifest 哈希表（entryKey -> hash）
-     */
-    async updateKnownRemoteHashes(hashes: Record<string, string>): Promise<void> {
-      await this.updateGistSync({ knownRemoteHashes: hashes });
+    async recordRemoteSyncState(state: {
+      etag?: string;
+      hashes?: Record<string, string>;
+      entries?: Record<string, { hash: string; chunks?: number }>;
+      schemaVersion?: number;
+      tombstones?: Record<string, string>;
+      lastSyncTime?: number;
+    }): Promise<void> {
+      if (
+        state.schemaVersion !== undefined &&
+        (!Number.isSafeInteger(state.schemaVersion) || state.schemaVersion < 1)
+      )
+        throw new Error('INVALID_MANIFEST_VERSION');
+      const updates: Partial<SyncConfig> = {};
+      if (state.etag !== undefined) {
+        updates.lastRemoteETag = state.etag;
+        const gistId = this.gistSync.syncParams.gistId?.trim();
+        if (gistId && isPrivateGistVerified(gistId)) updates.verifiedPrivateGistId = gistId;
+      }
+      if (state.hashes !== undefined) updates.knownRemoteHashes = state.hashes;
+      if (state.entries !== undefined) updates.knownRemoteEntries = state.entries;
+      if (state.schemaVersion !== undefined) updates.knownRemoteSchemaVersion = state.schemaVersion;
+      if (state.tombstones !== undefined) updates.knownRemoteTombstones = state.tombstones;
+      if (state.lastSyncTime !== undefined) updates.lastSyncTime = state.lastSyncTime;
+      if (Object.keys(updates).length === 0) return;
+      await this.updateGistSync(updates);
     },
 
     async updateLocalSyncCheckpoint(
       checkpoint: NonNullable<SyncConfig['localSyncCheckpoint']>,
     ): Promise<void> {
       await this.updateGistSync({ localSyncCheckpoint: checkpoint });
-    },
-
-    async updateKnownRemoteSchemaVersion(version: number): Promise<void> {
-      if (!Number.isSafeInteger(version) || version < 1)
-        throw new Error('INVALID_MANIFEST_VERSION');
-      await this.updateGistSync({ knownRemoteSchemaVersion: version });
-    },
-
-    /**
-     * 更新已知的远程 manifest 条目元数据（entryKey -> { hash, chunks }）
-     *
-     * 与 updateKnownRemoteHashes 相比，额外记录每条目的 chunks 数；
-     * 上传流程用它枚举每个 entry 在 Gist 上的所有文件名，避免删除/chunk 迁移后留下孤儿文件。
-     */
-    async updateKnownRemoteEntries(
-      entries: Record<string, { hash: string; chunks?: number }>,
-    ): Promise<void> {
-      await this.updateGistSync({ knownRemoteEntries: entries });
-    },
-
-    /**
-     * 更新已知的远程 manifest 墓碑表（entryKey -> deletedAt ISO）
-     */
-    async updateKnownRemoteTombstones(tombstones: Record<string, string>): Promise<void> {
-      await this.updateGistSync({ knownRemoteTombstones: tombstones });
     },
 
     /**

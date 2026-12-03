@@ -1,4 +1,4 @@
-import type { Novel } from 'src/models/novel';
+import type { Novel, Paragraph } from 'src/models/novel';
 import { chapterStructureHash } from 'src/utils/chapter-structure-hash';
 import { getDB } from 'src/utils/indexed-db';
 
@@ -46,27 +46,34 @@ export async function putChapterBaselines(entries: readonly ChapterBaselineInput
 /**
  * 以书籍内联正文计算各章结构指纹并写入基准，只写还没有基准或基准不同的章节。
  * 没有内联正文的章节不写；显式空数组也是已确认的空结构。
+ *
+ * `trustExisting`：上次同步已经确认过、此后本地与远端都没动过的章节。它们的基准只要还在
+ * 就仍然有效，不必重算指纹；基准不在了（例如章节删除后又恢复）才补写。
+ *
  * 写入失败只记录日志，不影响同步。
  */
-export async function recordStructureBaselines(novels: readonly Novel[]): Promise<boolean> {
+export async function recordStructureBaselines(
+  novels: readonly Novel[],
+  options: { trustExisting?: ReadonlySet<string> } = {},
+): Promise<boolean> {
   try {
-    const entries: ChapterBaselineInput[] = [];
+    const candidates: Array<{ chapterId: string; bookId: string; content: Paragraph[] }> = [];
     for (const novel of novels) {
       for (const volume of novel.volumes ?? []) {
         for (const chapter of volume.chapters ?? []) {
           if (!Array.isArray(chapter.content)) continue;
-          entries.push({
-            chapterId: chapter.id,
-            bookId: novel.id,
-            hash: await chapterStructureHash(chapter.content),
-          });
+          candidates.push({ chapterId: chapter.id, bookId: novel.id, content: chapter.content });
         }
       }
     }
-    const existing = await getChapterBaselines(entries.map((entry) => entry.chapterId));
-    await putChapterBaselines(
-      entries.filter((entry) => existing.get(entry.chapterId) !== entry.hash),
-    );
+    const existing = await getChapterBaselines(candidates.map((entry) => entry.chapterId));
+    const entries: ChapterBaselineInput[] = [];
+    for (const { chapterId, bookId, content } of candidates) {
+      if (options.trustExisting?.has(chapterId) && existing.has(chapterId)) continue;
+      const hash = await chapterStructureHash(content);
+      if (existing.get(chapterId) !== hash) entries.push({ chapterId, bookId, hash });
+    }
+    await putChapterBaselines(entries);
     return true;
   } catch (error) {
     console.warn('[sync-chapter-baselines] 写入章节结构基准失败，下次同步按没有基准处理:', error);

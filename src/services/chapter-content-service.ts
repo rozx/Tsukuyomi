@@ -5,6 +5,7 @@ import type { Paragraph, Novel } from 'src/models/novel';
 import {
   loadChapterContent as loaderLoadChapterContent,
   loadChapterContentsBatch as loaderLoadChapterContentsBatch,
+  readChapterContentsUncached,
   peekCacheEntry,
   setCacheEntry,
   setCacheMiss,
@@ -209,8 +210,9 @@ export class ChapterContentService {
         }
       }
     }
-    // 复用单事务批量加载器，不为每章单独开启事务；已内联的正文保持原样。
-    const contents = await ChapterContentService.loadChapterContentsBatch([...missingIds]);
+    // 单事务读出且不写入章节缓存：整本内容用完即弃，不该挤掉正在阅读的章节。
+    // 已内联的正文保持原样。
+    const contents = await readChapterContentsUncached([...missingIds]);
     return novels.map((novel) => {
       if (!novel.volumes) return novel;
       return {

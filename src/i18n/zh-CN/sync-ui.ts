@@ -94,6 +94,8 @@ export default {
     },
     incremental: {
       unknownEntry: '未知的 entry key: {key}',
+      localChanged: '本地数据在同步期间发生变化，已停止上传，请重新同步',
+      payloadIncomplete: '本次同步缺少「{key}」的本地数据，已停止上传，请重新同步',
       apiError: 'GitHub Gist API 错误 {status}: {detail}',
       gistTruncated:
         'GitHub 返回的文件列表被截断（最多 300 个文件），且无法读取该修订的完整同步清单。已停止同步，避免遗漏或误删数据。',

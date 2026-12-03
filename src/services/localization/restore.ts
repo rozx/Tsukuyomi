@@ -69,9 +69,9 @@ export async function completeRestoreOperation(
   scope: 'library' | 'snapshot',
   operationId: string,
   signature: string,
-  bookIds: string[],
 ): Promise<void> {
-  for (const bookId of bookIds) await markBookRestoreApplied(store, operationId, bookId);
+  // 逐本书的回执不在这里改状态：它们各带一整本书的正文，重写一遍就是把全书再读写一次。
+  // 这条完成标记已经足以让同一操作的重试直接返回。
   await store.put({
     id: restoreOperationKey(scope, operationId),
     scope,
@@ -80,21 +80,68 @@ export async function completeRestoreOperation(
   });
 }
 
-/** 外层整体回滚后保留已分配的身份，撤销子操作的完成标记。 */
+/**
+ * 外层整体回滚后撤销书库替换的完成标记。逐本书的回执（已分配的身份和版本）留着，
+ * 用同一操作重试时沿用。
+ */
 export async function resetRestoreCompletion(
   db: IDBPDatabase<TsukuyomiDB>,
   operationId: string,
-  bookIds: string[],
 ): Promise<void> {
-  const tx = db.transaction('entity-operations', 'readwrite');
-  await completeIdbTransaction(tx, async () => {
-    await tx.store.delete(restoreOperationKey('library', operationId));
-    for (const bookId of bookIds) {
-      const key = restoreOperationKey('book', operationId, bookId);
-      const receipt = await tx.store.get(key);
-      if (receipt) await tx.store.put({ ...receipt, state: 'prepared' });
+  await db.delete('entity-operations', restoreOperationKey('library', operationId));
+}
+
+const BOOKS_OPERATION_SUFFIX = ':books';
+
+/** 整份导入里书库替换（及其逐本书回执）所用的操作 ID */
+export function snapshotBooksOperation(snapshotOperationId: string): string {
+  return `${snapshotOperationId}${BOOKS_OPERATION_SUFFIX}`;
+}
+
+interface ReceiptCleanupStore {
+  getAllKeys(): Promise<string[]>;
+  get(id: string): Promise<EntityRestoreOperation | undefined>;
+  delete(id: string): Promise<void>;
+}
+
+/** 逐本书回执的键里记着的操作 ID；不是这种回执时返回 undefined */
+function bookReceiptOperation(key: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(key);
+    if (Array.isArray(parsed) && parsed[0] === 'book' && typeof parsed[1] === 'string')
+      return parsed[1];
+  } catch {
+    // 不是本模块写下的键
+  }
+  return undefined;
+}
+
+/**
+ * 清掉已经完成的整份导入 / 恢复留下的逐本书回执。
+ * 这种回执带着一整本书的正文，只在操作中途失败、用同一操作重试时才用得上；整份操作的
+ * 完成标记写下之后，重试直接返回，它们就只占空间。以前完成的操作留下的也一并清掉。
+ * 没有完成标记的（中途失败待重试、撤销术语 / 角色删除、导入撤销）不动。
+ */
+export async function discardFinishedBookRestores(store: ReceiptCleanupStore): Promise<void> {
+  const finished = new Map<string, boolean>();
+  const isFinished = async (operationId: string): Promise<boolean> => {
+    let known = finished.get(operationId);
+    if (known === undefined) {
+      const receipt = await store.get(restoreOperationKey('snapshot', operationId));
+      known = receipt?.scope === 'snapshot' && receipt.state === 'applied';
+      finished.set(operationId, known);
     }
-  });
+    return known;
+  };
+  for (const key of await store.getAllKeys()) {
+    const operationId = bookReceiptOperation(key);
+    if (operationId === undefined) continue;
+    const outer = operationId.endsWith(BOOKS_OPERATION_SUFFIX)
+      ? operationId.slice(0, -BOOKS_OPERATION_SUFFIX.length)
+      : undefined;
+    if ((await isFinished(operationId)) || (outer !== undefined && (await isFinished(outer))))
+      await store.delete(key);
+  }
 }
 const RESTORE_NAMESPACE = '1f5afad0-c3ce-4e14-9d1e-26ae2b9ba514';
 
@@ -185,18 +232,30 @@ function restoreBook(
   return { ...result, entityTombstones: tombstones };
 }
 
-/** 固定操作回执保留分配结果；业务回滚后重试沿用原来的身份和版本。 */
+/**
+ * 一本待恢复的书的签名，与 prepareBookRestore 写进回执的相同。
+ * 签名要把整本正文哈希一遍；外层操作自己的签名由各本书的签名组成，算一次后一路传下去。
+ */
+export function bookRestoreSignature(snapshot: Novel): string {
+  return createRestoreSignature(normalizeBookLanguages(snapshot));
+}
+
+/**
+ * 固定操作回执保留分配结果；业务回滚后重试沿用原来的身份和版本。
+ * @param knownSignature 调用方已用 bookRestoreSignature 算好的 snapshot 签名
+ */
 export async function prepareBookRestore(
   db: IDBPDatabase<TsukuyomiDB>,
   snapshot: Novel,
   current: Novel | undefined,
   operationId: string,
+  knownSignature?: string,
 ): Promise<Novel> {
   if (!operationId.trim()) throw new Error('INVALID_RESTORE_OPERATION');
   const desired = normalizeBookLanguages(snapshot);
   const previous = current ? normalizeBookLanguages(current) : undefined;
   const key = restoreOperationKey('book', operationId, snapshot.id);
-  const signature = createRestoreSignature(desired);
+  const signature = knownSignature ?? createRestoreSignature(desired);
   const sourceSignature = createRestoreSignature(previous ?? null);
   const cached = await db.get('entity-operations', key);
   const readReceipt = (receipt: EntityRestoreOperation) => {

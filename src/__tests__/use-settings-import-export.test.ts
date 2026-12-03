@@ -155,7 +155,7 @@ describe('导出资料', () => {
   it('导出期间显示状态（进度不确定），结束后恢复空闲并提示成功', async () => {
     const load = deferred<{ novelsWithContent: never[]; memories: never[] }>();
     vi.spyOn(electronSettings, 'loadBooksWithContentAndMemories').mockReturnValue(load.promise);
-    vi.spyOn(SettingsService, 'exportSettings').mockReturnValue({ success: true });
+    vi.spyOn(SettingsService, 'exportSettings').mockResolvedValue({ success: true });
     const s = useSettingsImportExport();
 
     const running = s.exportSettings();
@@ -240,12 +240,12 @@ describe('结果状态', () => {
       novelsWithContent: [],
       memories: [],
     });
-    vi.spyOn(SettingsService, 'exportSettings').mockReturnValue({ success: true });
+    vi.spyOn(SettingsService, 'exportSettings').mockResolvedValue({ success: true });
     const s = useSettingsImportExport();
     await s.exportSettings();
     expect(s.lastResult.value).toMatchObject({ kind: 'export', ok: true });
 
-    vi.spyOn(SettingsService, 'exportSettings').mockReturnValue({
+    vi.spyOn(SettingsService, 'exportSettings').mockResolvedValue({
       success: false,
       error: '写入失败',
     });

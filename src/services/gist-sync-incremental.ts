@@ -12,6 +12,7 @@ import {
   parseMemoriesEntryKey,
   parseNovelEntryKey,
   parseChapterGroupEntryKey,
+  entryKeyBookId,
   novelEntryKey,
   type ChapterGroupPayload,
   type GistManifest,
@@ -68,7 +69,7 @@ import { normalizeBookLanguages } from './localization/normalize';
 import { compressString, decompressString } from 'src/utils/compression';
 import { deserializeDates } from 'src/utils/serialize-dates';
 import { canonicalStringify } from 'src/utils/canonical-json';
-import { hashJson } from 'src/utils/content-hash';
+import { hashJson, hashString } from 'src/utils/content-hash';
 import {
   assembleChapterGroups,
   missingLocalChapterGroups,
@@ -168,6 +169,11 @@ export interface UploadPayload {
    * 支持 `novel:<id>` 与 `memories:<id>` 两种形式（v3+）。
    */
   tombstones?: Record<string, string>;
+  /**
+   * 本地没变、所以没有读正文与记忆的书：`novels` / `memoriesByBook` 里没有它们。
+   * 需要上传的条目若属于这些书，上传会直接报错而不是写出空内容。
+   */
+  unloadedBookIds?: readonly string[];
 }
 
 /**
@@ -327,21 +333,20 @@ function splitIntoChunks(content: string): string[] {
 }
 
 /**
- * 将条目 payload 序列化为 Gist 文件。
+ * 将条目的规范 JSON 写成 Gist 文件。
  * 返回：要写入的文件字典 + 实际 chunk 数（0 表示单文件）
+ *
+ * `json` 必须是算哈希用的那一段规范 JSON（键按字典序排序 + Date → ISO），这样上传字节
+ * 与 manifest 里的哈希完全一致——否则接收方读回后算出的哈希不同，会无限触发空转上传。
  */
 async function serializeEntry(
   entryKey: string,
-  payload: unknown,
+  json: string,
 ): Promise<{
   files: Record<string, { content: string }>;
   chunks: number;
   filenamesForCleanup: string[]; // 该 entry 的全部文件名（用于替换旧 chunk 数时删除多余文件）
 }> {
-  // 用 canonicalStringify：键按字典序排序 + Date → ISO，确保上传字节与
-  // `hashJson` 计算哈希时使用的字节完全一致——否则一旦接收方读回 JSON
-  // 时键顺序不同，就会无限触发空转上传
-  const json = canonicalStringify(payload);
   const compressed = await compressForUpload(json);
 
   const files: Record<string, { content: string }> = {};
@@ -1345,6 +1350,16 @@ export async function uploadIncremental(
     checkConcurrency?: boolean;
     preparedManifest?: GistManifest;
     overwrite?: boolean;
+    /**
+     * 与 preparedManifest 同一轮算出的各条目规范 JSON（算哈希用的那一段）。
+     * 有的条目直接写上去；没有的从 payload 序列化，并核对哈希仍与 preparedManifest 一致。
+     */
+    preparedJson?: ReadonlyMap<string, string>;
+    /**
+     * 调用方用 `config.lastRemoteETag` 确认远端未变的时刻（毫秒）。
+     * 首批 PATCH 紧随其后时不再重复同一个条件 GET；隔得久了仍重新检查。
+     */
+    remoteVerifiedAt?: number;
   } = {},
 ): Promise<IncrementalUploadResult> {
   const gistId = config.syncParams.gistId;
@@ -1444,6 +1459,7 @@ export async function uploadIncremental(
   await serializeEntriesIntoFiles(
     toUpload,
     payload,
+    options.preparedManifest ? (options.preparedJson ?? new Map()) : undefined,
     allFiles,
     localManifest,
     resolveStaleFilenames,
@@ -1488,6 +1504,7 @@ export async function uploadIncremental(
     onProgress,
     locale,
     options.checkConcurrency ? config : undefined,
+    options.remoteVerifiedAt,
   );
 
   onProgress?.({
@@ -1515,6 +1532,8 @@ export async function uploadIncremental(
 async function serializeEntriesIntoFiles(
   toUpload: string[],
   payload: UploadPayload,
+  /** 调用方随 manifest 一起算好的规范 JSON；undefined 表示 manifest 是刚从 payload 算出来的 */
+  preparedJson: ReadonlyMap<string, string> | undefined,
   allFiles: Record<string, { content: string } | null>,
   localManifest: GistManifest,
   resolveStaleFilenames: (entryKey: string) => string[],
@@ -1523,11 +1542,19 @@ async function serializeEntriesIntoFiles(
   onProgress: SyncProgress | undefined,
   locale: AppLocale,
 ): Promise<void> {
-  const bookEntries = new Map(payload.novels.flatMap((book) => [...splitBookForSync(book)]));
+  const jsonFromPayload = payloadEntrySerializer(payload);
   for (let i = 0; i < toUpload.length; i++) {
     const entryKey = toUpload[i]!;
-    const payloadValue = bookEntries.get(entryKey) ?? getPayloadForEntry(entryKey, payload);
-    if (payloadValue === null) continue;
+    let json = preparedJson?.get(entryKey);
+    if (json === undefined) {
+      json = jsonFromPayload(entryKey);
+      if (json === undefined) continue;
+      // manifest 是调用方先前算好的：这里重新序列化的内容必须仍是算哈希时的那一份，
+      // 否则写上去的字节与 manifest 的哈希对不上，其它设备会读不了这个条目。
+      if (preparedJson && (await hashString(json)) !== localManifest.entries[entryKey]?.hash) {
+        throw syncError('SYNC_LOCAL_CHANGED', 'syncUi.incremental.localChanged');
+      }
+    }
 
     // manifest 阶段占 5%；序列化线性占 5→PREP_END
     const serializeFraction = toUpload.length > 0 ? i / toUpload.length : 1;
@@ -1536,7 +1563,7 @@ async function serializeEntriesIntoFiles(
       total: PROGRESS_TOTAL,
       message: progressText(locale, 'preparingEntry', { key: entryKey }),
     });
-    const { files, chunks } = await serializeEntry(entryKey, payloadValue);
+    const { files, chunks } = await serializeEntry(entryKey, json);
 
     // 更新 manifest 中该 entry 的 chunks 字段（反映实际上传布局）
     const entry = localManifest.entries[entryKey];
@@ -1586,7 +1613,13 @@ function preserveLegacyFileIndex(
 }
 
 /**
- * 协议升级的批次：整个书库装得进一个字节预算时仍一次原子 PATCH（不受文件数限制）。
+ * 调用方的远端检查在这段时间内视为仍然有效：足够覆盖「检查 → 序列化少量条目 → 首批 PATCH」，
+ * 序列化大量内容耗时更久时则重新检查。
+ */
+const REMOTE_CHECK_REUSE_MS = 3000;
+
+/**
+ * 协议升级的批次：整个书库装得进一个字节预算时一次原子 PATCH。
  * 装不下且远端已有 manifest 时，先单独写入升级围栏 manifest——旧版客户端看到新
  * schemaVersion 即停止同步，新版客户端按旧协议读取并接手完成升级——再按普通预算
  * 分批上传内容，正式 manifest 与删除由调用方追加到最后一批。
@@ -1596,10 +1629,8 @@ function buildUpgradeBatches(
   allFiles: Record<string, { content: string } | null>,
   remoteManifest: GistManifest | undefined,
 ): Array<Record<string, { content: string } | null>> {
-  const single = buildAdditionBatches(allFiles, Number.POSITIVE_INFINITY);
-  if (single.length <= 1) return single;
   const batches = buildAdditionBatches(allFiles);
-  if (!remoteManifest) return batches;
+  if (batches.length <= 1 || !remoteManifest) return batches;
   const fence: GistManifest = {
     ...remoteManifest,
     schemaVersion: MANIFEST_SCHEMA_VERSION,
@@ -1610,14 +1641,14 @@ function buildUpgradeBatches(
 }
 
 /**
- * 把 allFiles 中的新增/变更按字节预算 + 文件数双重上限切分为多个 PATCH 批次。
+ * 把 allFiles 中的新增/变更按字节预算切分为多个 PATCH 批次。
  *
- * 大 chunk 文件（接近 MAX_FILE_SIZE）单靠文件数截断容易凑出 ~9 MB 的巨型 PATCH 触发 409，
- * 所以必须加字节预算上限。
+ * 只限字节、不限文件数：过大的 PATCH（~9 MB）会触发 409，所以要有字节预算；
+ * 而每个 PATCH 的响应都带回整个 Gist 的全部文件，批次越多下载越多——一本书就有
+ * 17 个条目，按文件数切批会把小改动也拆成好几次请求。
  */
 function buildAdditionBatches(
   allFiles: Record<string, { content: string } | null>,
-  BATCH_SIZE = 10,
 ): Array<Record<string, { content: string } | null>> {
   const additions = Object.entries(allFiles).filter(
     (kv): kv is [string, { content: string }] => kv[1] !== null,
@@ -1630,9 +1661,7 @@ function buildAdditionBatches(
 
   for (const [name, file] of additions) {
     const itemBytes = file.content.length + name.length;
-    const wouldOverflowBytes = currentBytes + itemBytes > BATCH_BYTE_BUDGET;
-    const wouldOverflowCount = currentCount >= BATCH_SIZE;
-    if (currentCount > 0 && (wouldOverflowBytes || wouldOverflowCount)) {
+    if (currentCount > 0 && currentBytes + itemBytes > BATCH_BYTE_BUDGET) {
       additionBatches.push(current);
       current = {};
       currentBytes = 0;
@@ -1683,6 +1712,7 @@ async function executePatchBatches(
   onProgress: SyncProgress | undefined,
   locale: AppLocale,
   guardedConfig?: SyncConfig,
+  remoteVerifiedAt?: number,
 ): Promise<{ etag: string; htmlUrl: string | undefined; updatedAt: string }> {
   let newETag = '';
   let htmlUrl: string | undefined;
@@ -1694,7 +1724,13 @@ async function executePatchBatches(
     batch: Record<string, { content: string } | null>,
     isFirst: boolean,
   ): Promise<void> => {
-    if (guardedConfig) {
+    // 调用方刚用同一个 ETag 确认过远端未变时，首批不再重复这次条件 GET。
+    const verifiedByCaller =
+      isFirst &&
+      !!expectedETag &&
+      remoteVerifiedAt !== undefined &&
+      Date.now() - remoteVerifiedAt <= REMOTE_CHECK_REUSE_MS;
+    if (guardedConfig && !verifiedByCaller) {
       // Gist PATCH 没有条件写入；每批写入前重查，发现变化立即停止。
       const token = resolveGistToken(guardedConfig);
       const current = await conditionalGetGist(token, gistId, expectedETag);
@@ -1761,6 +1797,37 @@ async function executePatchBatches(
   }
 
   return { etag: newETag, htmlUrl, updatedAt: newUpdatedAt };
+}
+
+/**
+ * 按需把 payload 里的条目序列化成规范 JSON：一本书只在第一次用到时拆分一次。
+ * 要的条目属于没装进 payload 的书（`unloadedBookIds`）时直接报错——
+ * 那本书没读正文，照常序列化只会写出空内容。
+ */
+function payloadEntrySerializer(payload: UploadPayload): (entryKey: string) => string | undefined {
+  const books = new Map(payload.novels.map((book) => [book.id, book]));
+  const unloaded = new Set(payload.unloadedBookIds ?? []);
+  const split = new Map<string, Map<string, unknown>>();
+  return (entryKey) => {
+    const bookId = entryKeyBookId(entryKey);
+    if (bookId !== null && unloaded.has(bookId)) {
+      throw syncError('SYNC_PAYLOAD_INCOMPLETE', 'syncUi.incremental.payloadIncomplete', {
+        key: entryKey,
+      });
+    }
+    const book = bookId !== null ? books.get(bookId) : undefined;
+    if (book && parseMemoriesEntryKey(entryKey) === null) {
+      let entries = split.get(book.id);
+      if (!entries) {
+        entries = splitBookForSync(book);
+        split.set(book.id, entries);
+      }
+      const value = entries.get(entryKey);
+      if (value !== undefined) return canonicalStringify(value);
+    }
+    const value = getPayloadForEntry(entryKey, payload);
+    return value === null ? undefined : canonicalStringify(value);
+  };
 }
 
 /**

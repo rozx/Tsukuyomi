@@ -13,6 +13,7 @@ import {
 import type { AppLocale } from 'src/models/locale';
 import { translateText } from 'src/i18n/translate';
 import { LocalizedError, localizedErrorMessage } from 'src/utils/localized-error';
+import { prettyJsonBlob } from 'src/utils/json-blob';
 
 /**
  * 设置服务
@@ -152,7 +153,10 @@ function hasImportedContent(sections: ParsedImportSections): boolean {
 export class SettingsService {
   static downloadJson(data: unknown, filename: string): void {
     const jsonString = JSON.stringify(data, null, 2);
-    const blob = new Blob([jsonString], { type: 'application/json' });
+    this.downloadBlob(new Blob([jsonString], { type: 'application/json' }), filename);
+  }
+
+  private static downloadBlob(blob: Blob, filename: string): void {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -173,10 +177,17 @@ export class SettingsService {
     return JSON.parse(content);
   }
 
-  static exportSettings(settings: Settings, locale: AppLocale = 'zh-CN'): ExportResult {
+  /**
+   * 导出整份备份。文件内容与 downloadJson 的格式相同，但按记录分块生成：
+   * 整个书库不会被序列化成一个字符串，段与段之间让出主线程。
+   */
+  static async exportSettings(
+    settings: Settings,
+    locale: AppLocale = 'zh-CN',
+  ): Promise<ExportResult> {
     try {
       const filename = `tsukuyomi-settings-${new Date().toISOString().split('T')[0]}.json`;
-      this.downloadJson(settings, filename);
+      this.downloadBlob(await prettyJsonBlob(settings), filename);
       return {
         success: true,
         message: translateText(locale, 'settingsUi.backup.exported'),

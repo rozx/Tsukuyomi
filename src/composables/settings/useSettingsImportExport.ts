@@ -157,13 +157,13 @@ export function useSettingsImportExport() {
   function exportSettings(): Promise<void> {
     return run('export', async () => {
       stage.value = 'exporting';
-      let result: ReturnType<typeof SettingsService.exportSettings>;
+      let result: Awaited<ReturnType<typeof SettingsService.exportSettings>>;
       try {
         const { novelsWithContent, memories } = await loadBooksWithContentAndMemories(
           booksStore.books,
         );
         const exportableAppSettings = stripAgentMcpFromAppSettings(settingsStore.getAllSettings());
-        result = SettingsService.exportSettings(
+        result = await SettingsService.exportSettings(
           {
             aiModels: [...aiModelsStore.models],
             sync: [...settingsStore.syncs],

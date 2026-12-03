@@ -105,6 +105,22 @@ interface MemoryStorage {
   embeddingModel?: string;
 }
 
+/** createMemoryWithId / createMemoriesWithIds 的一条输入 */
+export interface MemoryWithIdInput {
+  bookId: string;
+  id: string;
+  content: string;
+  summary: string;
+  timestamps?: MemoryTimestamps;
+}
+
+/** 事务里写下一条带固定 ID 的 Memory 后，留给提交后收尾用的结果 */
+interface WrittenMemoryWithId {
+  existing: MemoryStorage | undefined;
+  memory: MemoryStorage;
+  evictedId: string | undefined;
+}
+
 interface SyncEmbeddingDecision {
   embeddings?: number[][];
   embeddingModel?: string;
@@ -580,65 +596,11 @@ export class MemoryService {
     options?: { allowEmptyText?: boolean },
   ): Promise<Memory> {
     this.assertMemoryFields(bookId, memoryId, content, summary, options?.allowEmptyText);
+    const input: MemoryWithIdInput = { bookId, id: memoryId, content, summary, timestamps };
 
     try {
-      const { existing, memory, evictedId } = await withMemoryWrite(async (store) => {
-        const existing = await store.get(memoryId);
-        if (existing && existing.bookId !== bookId)
-          throw new LocalizedError('MEMORY_ID_CONFLICT', 'aiEntityFeedback.memoryIdConflict', {
-            id: memoryId,
-          });
-        const evictedId = existing
-          ? undefined
-          : await this.evictOldestMemoryIfAtCapacity(store, store.index('by-bookId'), bookId);
-        const textChanged = Boolean(
-          existing && (existing.content !== content || existing.summary !== summary),
-        );
-        const baseExisting = existing
-          ? (() => {
-              if (!textChanged) return existing;
-              const {
-                embeddings: _oldEmbeddings,
-                embeddingModel: _oldModel,
-                embedding: _legacyEmbedding,
-                ...cleanExisting
-              } = existing as MemoryStorage & { embedding?: number[] };
-              return cleanExisting;
-            })()
-          : undefined;
-        const memory: MemoryStorage = baseExisting
-          ? {
-              ...baseExisting,
-              content,
-              summary,
-              ...mergeTimestampsForUpdate(existing!, timestamps),
-              updatedAt:
-                timestamps?.updatedAt ??
-                (textChanged
-                  ? (timestamps?.lastAccessedAt ?? Date.now())
-                  : memoryModifiedAt(existing!)),
-            }
-          : {
-              id: memoryId,
-              bookId,
-              content,
-              summary,
-              ...buildNewMemoryTimestamps(timestamps, Date.now()),
-              updatedAt:
-                timestamps?.updatedAt ??
-                timestamps?.lastAccessedAt ??
-                timestamps?.createdAt ??
-                Date.now(),
-            };
-        await store.put(memory);
-        return { existing, memory, evictedId };
-      });
-      if (evictedId) this.memoryCache.delete(this.getCacheKey(bookId, evictedId));
-      if (!existing) return this.finalizeMemoryPersistence(memory, 'imported');
-      const result = this.syncCachesAfterMutation(bookId, memoryId, memory, 'imported');
-      if (existing.content !== content || existing.summary !== summary)
-        EmbeddingQueue.enqueue(memoryId, bookId);
-      return result;
+      const written = await withMemoryWrite((store) => this.putMemoryWithId(store, input));
+      return this.finishMemoryWithId(input, written);
     } catch (error) {
       console.error('Failed to create memory with id:', error);
       if (error instanceof Error) {
@@ -646,6 +608,102 @@ export class MemoryService {
       }
       throw new LocalizedError('MEMORY_CREATE_FAILED', 'aiEntityFeedback.memoryCreateFailed');
     }
+  }
+
+  /**
+   * 一批带固定 ID 的 Memory 在一次事务里写入（整份导入 / 恢复用）。
+   * 每条的规则与 createMemoryWithId 相同（保留时间、同 ID 更新、容量淘汰、缓存、变更事件、
+   * 嵌入队列）；任何一条不合法或写入失败，整批都不写入。逐条各开一个事务时，几百上千条
+   * 记忆要提交同样多次事务，每次还各推进一遍书籍序号。
+   */
+  static async createMemoriesWithIds(
+    inputs: readonly MemoryWithIdInput[],
+    options?: { allowEmptyText?: boolean },
+  ): Promise<void> {
+    for (const input of inputs)
+      this.assertMemoryFields(
+        input.bookId,
+        input.id,
+        input.content,
+        input.summary,
+        options?.allowEmptyText,
+      );
+    if (inputs.length === 0) return;
+    const written = await withMemoryWrite(async (store) => {
+      const results: WrittenMemoryWithId[] = [];
+      for (const input of inputs) results.push(await this.putMemoryWithId(store, input));
+      return results;
+    });
+    inputs.forEach((input, index) => this.finishMemoryWithId(input, written[index]!));
+  }
+
+  /** 在调用方的事务里写入一条带固定 ID 的 Memory：已有同 ID 则更新，否则新建（必要时先淘汰）。 */
+  private static async putMemoryWithId(
+    store: MemoryStore,
+    { bookId, id: memoryId, content, summary, timestamps }: MemoryWithIdInput,
+  ): Promise<WrittenMemoryWithId> {
+    const existing = await store.get(memoryId);
+    if (existing && existing.bookId !== bookId)
+      throw new LocalizedError('MEMORY_ID_CONFLICT', 'aiEntityFeedback.memoryIdConflict', {
+        id: memoryId,
+      });
+    const evictedId = existing
+      ? undefined
+      : await this.evictOldestMemoryIfAtCapacity(store, store.index('by-bookId'), bookId);
+    const textChanged = Boolean(
+      existing && (existing.content !== content || existing.summary !== summary),
+    );
+    const baseExisting = existing
+      ? (() => {
+          if (!textChanged) return existing;
+          const {
+            embeddings: _oldEmbeddings,
+            embeddingModel: _oldModel,
+            embedding: _legacyEmbedding,
+            ...cleanExisting
+          } = existing as MemoryStorage & { embedding?: number[] };
+          return cleanExisting;
+        })()
+      : undefined;
+    const memory: MemoryStorage = baseExisting
+      ? {
+          ...baseExisting,
+          content,
+          summary,
+          ...mergeTimestampsForUpdate(existing!, timestamps),
+          updatedAt:
+            timestamps?.updatedAt ??
+            (textChanged
+              ? (timestamps?.lastAccessedAt ?? Date.now())
+              : memoryModifiedAt(existing!)),
+        }
+      : {
+          id: memoryId,
+          bookId,
+          content,
+          summary,
+          ...buildNewMemoryTimestamps(timestamps, Date.now()),
+          updatedAt:
+            timestamps?.updatedAt ??
+            timestamps?.lastAccessedAt ??
+            timestamps?.createdAt ??
+            Date.now(),
+        };
+    await store.put(memory);
+    return { existing, memory, evictedId };
+  }
+
+  /** putMemoryWithId 所在事务提交后的收尾：缓存、变更事件、嵌入队列。 */
+  private static finishMemoryWithId(
+    { bookId, id: memoryId, content, summary }: MemoryWithIdInput,
+    { existing, memory, evictedId }: WrittenMemoryWithId,
+  ): Memory {
+    if (evictedId) this.memoryCache.delete(this.getCacheKey(bookId, evictedId));
+    if (!existing) return this.finalizeMemoryPersistence(memory, 'imported');
+    const result = this.syncCachesAfterMutation(bookId, memoryId, memory, 'imported');
+    if (existing.content !== content || existing.summary !== summary)
+      EmbeddingQueue.enqueue(memoryId, bookId);
+    return result;
   }
 
   private static async touchMemoryRecords(
@@ -871,7 +929,9 @@ export class MemoryService {
           content,
           summary,
           lastAccessedAt: preserveLastAccessedAt ?? Date.now(),
-          updatedAt: textChanged ? (preserveLastAccessedAt ?? Date.now()) : memoryModifiedAt(memory),
+          updatedAt: textChanged
+            ? (preserveLastAccessedAt ?? Date.now())
+            : memoryModifiedAt(memory),
         };
         await store.put(updatedMemory);
         return { memory, updatedMemory };

@@ -156,6 +156,13 @@ export function parseMemoriesEntryKey(key: string): string | null {
     : null;
 }
 
+/** 条目所属的书；设置、AI 模型、封面历史这类不属于任何一本书的条目返回 null */
+export function entryKeyBookId(key: string): string | null {
+  return (
+    parseNovelEntryKey(key) ?? parseChapterGroupEntryKey(key)?.bookId ?? parseMemoriesEntryKey(key)
+  );
+}
+
 /**
  * manifest diff 结果：三组 entry key
  * - `changed`：双方都有，但 hash 不同

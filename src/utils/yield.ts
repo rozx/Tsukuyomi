@@ -9,7 +9,7 @@
  * @param ms 延迟时间（毫秒），默认 0
  * @returns Promise，在指定时间后解析
  */
-function yieldToEventLoop(ms: number = 0): Promise<void> {
+export function yieldToEventLoop(ms: number = 0): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
@@ -31,22 +31,21 @@ export async function processItemsInBatches<T, R>(
   yieldMs: number = 0,
 ): Promise<R[]> {
   const results: R[] = [];
-  
+
   for (let i = 0; i < items.length; i += batchSize) {
     const batch = items.slice(i, i + batchSize);
-    
+
     const batchResults = await Promise.all(
-      batch.map((item, batchIndex) => processor(item, i + batchIndex))
+      batch.map((item, batchIndex) => processor(item, i + batchIndex)),
     );
-    
+
     results.push(...batchResults);
-    
+
     // 如果不是最后一批，让出主线程
     if (i + batchSize < items.length) {
       await yieldToEventLoop(yieldMs);
     }
   }
-  
+
   return results;
 }
-

@@ -18,7 +18,7 @@ import {
   type MemoryTombstone,
   type Tombstone,
 } from 'src/models/manifest';
-import { hashJson, hashString } from 'src/utils/content-hash';
+import { hashString } from 'src/utils/content-hash';
 import { memoryModifiedAt } from 'src/utils/memory-timestamps';
 import { normalizeMemoriesForSync } from 'src/utils/sync-strip';
 import { splitBookForSync } from './sync-chapter-layout';
@@ -89,58 +89,119 @@ function maxDate(dates: Array<Date | number | string | undefined>): string {
   return new Date(maxMs).toISOString();
 }
 
+/** 一个条目算哈希用的规范 JSON 与它的编辑时间 */
+interface SerializedEntry {
+  key: string;
+  json: string;
+  lastEdited: string;
+}
+
+/**
+ * 把一本书拆成元数据与各正文组，并在同一时刻全部序列化成规范 JSON。
+ * 拆分与序列化之间没有 await：整本书的各条目取自同一个瞬间，之后界面再改这本书
+ * 也不会让某个条目的哈希与内容对不上。
+ */
+function serializeBookEntries(novel: Novel): SerializedEntry[] {
+  const lastEdited = new Date(novel.lastEdited ?? 0).toISOString();
+  return [...splitBookForSync(novel)].map(([key, value]) => ({
+    key,
+    json: canonicalStringify(value),
+    lastEdited,
+  }));
+}
+
+/**
+ * 一本书的 memories 条目：始终序列化为 envelope 形式。
+ * memories 与单条墓碑都为空时没有条目（让远端按「消失」应用整本删除）。
+ */
+function serializeMemoriesEntry(
+  bookId: string,
+  memories: Memory[],
+  tombstones: MemoryTombstone[],
+): SerializedEntry | undefined {
+  if (memories.length === 0 && tombstones.length === 0) return undefined;
+  return {
+    key: memoriesEntryKey(bookId),
+    json: canonicalStringify(buildMemoriesPayload(memories, tombstones)),
+    lastEdited: maxDate([...memories.map(memoryModifiedAt), ...tombstones.map((t) => t.deletedAt)]),
+  };
+}
+
+export interface LocalManifestOptions {
+  /**
+   * 接收条目的规范 JSON（算哈希用的那一段），上传时原样使用，不必重新拆分、序列化。
+   * 只收 `retain` 返回 true 的条目；不给 `retain` 时全部保留。
+   */
+  serialized?: Map<string, string>;
+  retain?: (entryKey: string, hash: string, json: string) => boolean;
+  /**
+   * 已经算好的条目（本地没变的书沿用上次的哈希）。这些条目原样写进 manifest；
+   * `input` 里只需要给出其余的书与记忆。
+   */
+  reused?: Record<string, ManifestEntry>;
+}
+
 /**
  * 基于本地数据构造 manifest。
- * 每个条目的哈希基于压缩前的 JSON 字符串计算（经 serializeDates 规范化）。
+ * 每个条目的哈希基于压缩前的规范 JSON 字符串计算；每个条目只序列化一次。
  * `chunks` 字段由上传路径在决定实际文件布局时补齐，builder 输出不包含。
  */
-export async function buildLocalManifest(input: LocalManifestInput): Promise<GistManifest> {
+export async function buildLocalManifest(
+  input: LocalManifestInput,
+  options: LocalManifestOptions = {},
+): Promise<GistManifest> {
   const entries: Record<string, ManifestEntry> = {};
-
-  // settings
-  entries[ENTRY_KEYS.SETTINGS] = {
-    hash: await hashJson(input.appSettings),
-    lastEdited: new Date(input.appSettings.lastEdited ?? 0).toISOString(),
-  };
-
-  // ai-models（聚合条目）
-  entries[ENTRY_KEYS.AI_MODELS] = {
-    hash: await hashJson(input.aiModels),
-    lastEdited: maxDate(input.aiModels.map((m) => m.lastEdited)),
-  };
-
-  // cover-history（聚合条目）
-  entries[ENTRY_KEYS.COVER_HISTORY] = {
-    hash: await hashJson(input.coverHistory),
-    lastEdited: maxDate(input.coverHistory.map((c) => c.addedAt)),
-  };
-
-  // 每本书
-  for (const novel of input.novels) {
-    for (const [key, value] of splitBookForSync(novel)) {
-      entries[key] = {
-        hash: await hashJson(value),
-        lastEdited: new Date(novel.lastEdited ?? 0).toISOString(),
-      };
+  const record = async (entry: SerializedEntry): Promise<void> => {
+    const hash = await hashString(entry.json);
+    entries[entry.key] = { hash, lastEdited: entry.lastEdited };
+    if (options.serialized && (options.retain?.(entry.key, hash, entry.json) ?? true)) {
+      options.serialized.set(entry.key, entry.json);
     }
+  };
+
+  // 设置、AI 模型与封面历史：先同步取下三份快照，再逐个算哈希
+  const aggregates: SerializedEntry[] = [
+    {
+      key: ENTRY_KEYS.SETTINGS,
+      json: canonicalStringify(input.appSettings),
+      lastEdited: new Date(input.appSettings.lastEdited ?? 0).toISOString(),
+    },
+    {
+      key: ENTRY_KEYS.AI_MODELS,
+      json: canonicalStringify(input.aiModels),
+      lastEdited: maxDate(input.aiModels.map((m) => m.lastEdited)),
+    },
+    {
+      key: ENTRY_KEYS.COVER_HISTORY,
+      json: canonicalStringify(input.coverHistory),
+      lastEdited: maxDate(input.coverHistory.map((c) => c.addedAt)),
+    },
+  ];
+  for (const entry of aggregates) await record(entry);
+
+  // 每本书：元数据与各正文组在同一时刻序列化，再逐个算哈希
+  for (const novel of input.novels) {
+    for (const entry of serializeBookEntries(novel)) await record(entry);
   }
 
-  // 每本书的 memories：始终序列化为 envelope 形式，hash 基于 envelope。
-  // memories 与 tombstones 均空时跳过 entry，让远端按"消失"应用 collection 级删除。
+  // 每本书的 memories
   const memoryTombstones = input.memoryTombstonesByBook ?? {};
   const memoryBookIds = new Set<string>([
     ...Object.keys(input.memoriesByBook),
     ...Object.keys(memoryTombstones),
   ]);
   for (const bookId of memoryBookIds) {
-    const memories = input.memoriesByBook[bookId] ?? [];
-    const tombs = memoryTombstones[bookId] ?? [];
-    if (memories.length === 0 && tombs.length === 0) continue;
-    const envelope = buildMemoriesPayload(memories, tombs);
-    entries[memoriesEntryKey(bookId)] = {
-      hash: await hashJson(envelope),
-      lastEdited: maxDate([...memories.map(memoryModifiedAt), ...tombs.map((t) => t.deletedAt)]),
-    };
+    const entry = serializeMemoriesEntry(
+      bookId,
+      input.memoriesByBook[bookId] ?? [],
+      memoryTombstones[bookId] ?? [],
+    );
+    if (entry) await record(entry);
+  }
+
+  // 本地没变的书：沿用已经算好的条目
+  for (const [key, entry] of Object.entries(options.reused ?? {})) {
+    entries[key] = { hash: entry.hash, lastEdited: entry.lastEdited };
   }
 
   // 构造 manifest 级墓碑：

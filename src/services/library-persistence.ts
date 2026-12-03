@@ -21,6 +21,7 @@ import {
 import type { EntityUpdates } from './localization/entity-edit';
 import { observeSyncRevisions, reserveSyncRevision } from './localization/clock';
 import {
+  bookRestoreSignature,
   completeRestoreOperation,
   markBookRestoreApplied,
   prepareBookRestore,
@@ -495,13 +496,20 @@ export class LibraryPersistence {
     });
   }
 
-  /** 显式书库覆盖先准备所有恢复回执，再在一个事务中替换书籍和正文。 */
+  /**
+   * 显式书库覆盖先准备所有恢复回执，再在一个事务中替换书籍和正文。
+   * @param knownSignatures 调用方已算好的各本书签名（与 snapshots 一一对应），省去再哈希一遍正文
+   */
   static async replaceBooks(
     db: IDBPDatabase<TsukuyomiDB>,
     snapshots: Novel[],
     operationId: string,
+    knownSignatures?: readonly string[],
   ): Promise<void> {
-    const signature = createRestoreSignature(snapshots.map(normalizeBookLanguages));
+    const signatures = knownSignatures ?? snapshots.map(bookRestoreSignature);
+    if (signatures.length !== snapshots.length) throw new Error('INVALID_RESTORE_SIGNATURES');
+    // 整次操作的签名由各本书的签名按顺序组成，正文只在算各本书签名时哈希一遍
+    const signature = createRestoreSignature(signatures);
     if (
       await restoreOperationApplied(
         { get: (id) => db.get('entity-operations', id) },
@@ -527,10 +535,18 @@ export class LibraryPersistence {
     }
     const prepared: Novel[] = [];
     const ids = new Set<string>();
-    for (const snapshot of snapshots) {
+    for (const [index, snapshot] of snapshots.entries()) {
       if (!snapshot.id || ids.has(snapshot.id)) throw new Error('INVALID_BOOK_ID');
       ids.add(snapshot.id);
-      prepared.push(await prepareBookRestore(db, snapshot, current.get(snapshot.id), operationId));
+      prepared.push(
+        await prepareBookRestore(
+          db,
+          snapshot,
+          current.get(snapshot.id),
+          operationId,
+          signatures[index],
+        ),
+      );
     }
     await transaction(db, async (tx) => {
       if (
@@ -559,7 +575,6 @@ export class LibraryPersistence {
         'library',
         operationId,
         signature,
-        prepared.map((book) => book.id),
       );
     });
   }

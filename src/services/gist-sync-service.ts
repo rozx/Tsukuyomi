@@ -2579,8 +2579,17 @@ export class GistSyncService {
       }
     >,
     onProgress?: (progress: { current: number; total: number; message: string }) => void,
-    /** preparedManifest 必须对应本次 payload；强制同步修改 payload 后不能复用。 */
-    options: { skipConcurrencyCheck?: boolean; preparedManifest?: GistManifest } = {},
+    /**
+     * preparedManifest 必须对应本次 payload；强制同步修改 payload 后不能复用。
+     * preparedJson 是与 preparedManifest 同一轮算出的条目规范 JSON，上传时原样使用。
+     * remoteVerifiedAt 是调用方用 config.lastRemoteETag 完成伪 CAS 的时刻，首批据此省去重复检查。
+     */
+    options: {
+      skipConcurrencyCheck?: boolean;
+      preparedManifest?: GistManifest;
+      preparedJson?: ReadonlyMap<string, string>;
+      remoteVerifiedAt?: number;
+    } = {},
   ): Promise<IncrementalUploadResult> {
     this.validateConfig(config);
     this.initializeOctokit(config);
@@ -2598,6 +2607,10 @@ export class GistSyncService {
         checkConcurrency: !options.skipConcurrencyCheck,
         overwrite: options.skipConcurrencyCheck === true,
         ...(options.preparedManifest ? { preparedManifest: options.preparedManifest } : {}),
+        ...(options.preparedJson ? { preparedJson: options.preparedJson } : {}),
+        ...(options.remoteVerifiedAt !== undefined
+          ? { remoteVerifiedAt: options.remoteVerifiedAt }
+          : {}),
       },
     );
   }

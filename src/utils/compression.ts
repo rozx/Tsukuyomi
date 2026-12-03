@@ -1,4 +1,3 @@
-
 /**
  * 压缩工具函数
  * 使用 gzip 压缩字符串并转换为 base64
@@ -80,12 +79,13 @@ export async function decompressString(input: string): Promise<string> {
 // Base64 转换辅助函数
 // 使用 btoa/atob 处理 base64，但需要注意二进制数据的处理
 function uint8ArrayToBase64(bytes: Uint8Array): string {
-  let binary = '';
-  const len = bytes.byteLength;
-  for (let i = 0; i < len; i++) {
-    binary += String.fromCharCode(bytes[i]!);
+  // 分块转换：逐字节拼接字符串在几 MB 的条目上明显更慢；一次性展开整个数组又会超出参数上限
+  const CHUNK = 0x8000;
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.byteLength; i += CHUNK) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + CHUNK)));
   }
-  return btoa(binary);
+  return btoa(parts.join(''));
 }
 
 function base64ToUint8Array(base64: string): Uint8Array {
