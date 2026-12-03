@@ -101,6 +101,9 @@ export default {
     },
     incremental: {
       unknownEntry: 'Unknown entry key: {key}',
+      localChanged: 'Local data changed during sync. Upload stopped; sync again.',
+      payloadIncomplete:
+        'Local data for "{key}" is missing from this sync. Upload stopped; sync again.',
       apiError: 'GitHub Gist API error {status}: {detail}',
       gistTruncated:
         'GitHub truncated the file listing (at most 300 files), and the complete sync manifest for that revision could not be read. Sync stopped to avoid missing or deleting data.',

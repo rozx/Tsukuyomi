@@ -50,6 +50,7 @@ import type { MessageKey } from 'src/i18n/types';
 import { translateText } from 'src/i18n/translate';
 import { LocalizedError, localizedErrorMessage } from 'src/utils/localized-error';
 import { cloneDeep } from 'lodash';
+import { toRaw } from 'vue';
 import { canonicalStringify } from 'src/utils/canonical-json';
 import {
   captureSyncLocalState,
@@ -57,6 +58,9 @@ import {
   syncLocalStateMatchesPayload,
   type SyncLocalState,
 } from 'src/services/sync-local-checkpoint';
+
+/** 一轮同步里留在内存中、交给上传原样使用的条目 JSON 的字符数上限 */
+const SERIALIZED_KEEP_CHARS = 32 * 1024 * 1024;
 
 /** downloadFromGistWithManifest 的非跳过分支（含 changedEntries/manifest 等字段） */
 type DownloadResult = Awaited<ReturnType<GistSyncService['downloadFromGistWithManifest']>>;
@@ -283,7 +287,12 @@ export function useSyncExecutor() {
    * 让本地 deleted*Ids 与下面构造的 `tombstones` 在同一时间锚点上完成 TTL 过滤，
    * 避免 builder 端的"再过滤"和上传后清理这两层窗口出现 1ms 级漂移。
    */
-  const buildLocalSyncBundle = async (config: SyncConfig, localState?: SyncLocalState) => {
+  const buildLocalSyncBundle = async (
+    config: SyncConfig,
+    localState?: SyncLocalState,
+    /** 强制推送会在上传前改写书籍，算好的 JSON 用不上，不必留着占内存 */
+    keepSerialized = true,
+  ) => {
     // 先修剪本地 deleted*Ids；buildLocalManifest 会再做一次墓碑级过滤兜底。
     try {
       await settingsStore.cleanupOldDeletionRecords();
@@ -292,15 +301,17 @@ export function useSyncExecutor() {
     }
     // 修剪后重新读取最新 config（上面 await 期间 store 已更新）
     const freshConfig: SyncConfig = settingsStore.gistSync ?? config;
+    // toRaw：整本书的遍历不必经过响应式代理
     const novelsLoaded = await ChapterContentService.loadAllChapterContentsForNovels(
-      booksStore.books,
+      toRaw(booksStore.books),
     );
     const rawMemoriesByBook = await collectMemoriesByBook();
 
-    // 深拷贝为上传用的普通数据，让哈希与上传共用同一份快照，保留 Date 类型。
-    // 仅浅拷贝会保留 Pinia 内嵌对象的引用，伪 CAS 等待期间的编辑可能使正文与哈希不一致。
-    const novelsWithContent = cloneDeep(novelsLoaded.map(stripNovelLocalFields));
-    const memoriesByBook = cloneDeep(normalizeMemoriesForSync(rawMemoriesByBook));
+    // 书籍与记忆不再整份深拷贝：buildLocalManifest 把每个条目只序列化一次，
+    // 算哈希的那段 JSON 原样交给上传（见 `serialized`），所以伪 CAS 等待期间界面再怎么改，
+    // 写上去的字节也一定对得上哈希。设置、模型与封面很小，仍深拷贝成独立快照。
+    const novelsWithContent = novelsLoaded.map(stripNovelLocalFields);
+    const memoriesByBook = normalizeMemoriesForSync(rawMemoriesByBook);
     const aiModelsForSync = cloneDeep(sortAIModelsById(aiModelsStore.models));
     const coverHistoryForSync = cloneDeep(sortCoversById(coverHistoryStore.covers));
     const appSettingsForSync = cloneDeep(
@@ -335,19 +346,36 @@ export function useSyncExecutor() {
       list.push({ id: record.id, deletedAt: record.deletedAt });
     }
 
-    const localManifest = await buildLocalManifest({
-      appSettings: appSettingsForSync,
-      aiModels: aiModelsForSync,
-      coverHistory: coverHistoryForSync,
-      novels: novelsWithContent,
-      memoriesByBook,
-      memoryTombstonesByBook,
-      tombstones,
-    });
+    // 只留与已知远端不同的条目（也就是这一轮要上传的）；总量过大时其余的由上传从载荷
+    // 重新序列化并核对哈希，避免整个书库的 JSON 同时留在内存里。
+    const knownHashes = freshConfig.knownRemoteHashes ?? {};
+    const serialized = new Map<string, string>();
+    let serializedChars = 0;
+    const localManifest = await buildLocalManifest(
+      {
+        appSettings: appSettingsForSync,
+        aiModels: aiModelsForSync,
+        coverHistory: coverHistoryForSync,
+        novels: novelsWithContent,
+        memoriesByBook,
+        memoryTombstonesByBook,
+        tombstones,
+      },
+      {
+        serialized,
+        retain: (key, hash, json) => {
+          if (!keepSerialized || knownHashes[key] === hash) return false;
+          if (serializedChars + json.length > SERIALIZED_KEEP_CHARS) return false;
+          serializedChars += json.length;
+          return true;
+        },
+      },
+    );
 
     return {
       localState,
       localManifest,
+      serialized,
       appSettingsForSync,
       aiModelsForSync,
       coverHistoryForSync,
@@ -869,6 +897,7 @@ export function useSyncExecutor() {
         makeUploadProgressHandler(prefixMsg),
         {
           preparedManifest: bundle.localManifest,
+          preparedJson: bundle.serialized,
           ...(remoteVerifiedAt !== undefined ? { remoteVerifiedAt } : {}),
         },
       );
@@ -1233,7 +1262,7 @@ export function useSyncExecutor() {
     const syncSnapshotTime = Date.now();
     let bundle: Awaited<ReturnType<typeof buildLocalSyncBundle>>;
     try {
-      bundle = await buildLocalSyncBundle(config);
+      bundle = await buildLocalSyncBundle(config, undefined, false);
       const prepared = await BookService.prepareForceBooks(
         bundle.novelsWithContent,
         remoteBooks,

@@ -94,6 +94,8 @@ export default {
     },
     incremental: {
       unknownEntry: '未知的 entry key：{key}',
+      localChanged: '本機資料在同步期間發生變更，已停止上傳，請重新同步',
+      payloadIncomplete: '本次同步缺少「{key}」的本機資料，已停止上傳，請重新同步',
       apiError: 'GitHub Gist API 錯誤 {status}：{detail}',
       gistTruncated:
         'GitHub 回傳的檔案清單被截斷（最多 300 個檔案），且無法讀取該修訂的完整同步清單。已停止同步，避免遺漏或誤刪資料。',

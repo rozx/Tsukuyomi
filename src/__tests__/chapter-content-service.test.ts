@@ -584,6 +584,49 @@ describe('ChapterContentService', () => {
       expect(result[1]?.volumes?.[0]?.chapters?.[0]?.content).toBeDefined();
       expect(result[1]?.volumes?.[0]?.chapters?.[0]?.content?.length).toBe(content1.length);
     });
+
+    it('整本读取不占用章节缓存，也不挤掉正在阅读的章节', async () => {
+      const reading = [createTestParagraph('reading')];
+      await ChapterContentService.saveChapterContent('reading', reading, { bookId: TEST_BOOK_ID });
+      const db = await getDB();
+      const tx = db.transaction('chapter-contents', 'readwrite');
+      await Promise.all(
+        Array.from({ length: 150 }, (_, i) =>
+          tx.store.put({
+            chapterId: `bulk-${i}`,
+            content: JSON.stringify([createTestParagraph(`bulk-paragraph-${i}`)]),
+            lastModified: new Date(0).toISOString(),
+          }),
+        ),
+      );
+      await tx.done;
+      ChapterContentService.clearAllCache();
+      await ChapterContentService.loadChapterContent('reading');
+      const novel = createTestNovel([
+        {
+          id: 'bulk-volume',
+          title: '卷',
+          chapters: [
+            createTestChapter('reading'),
+            ...Array.from({ length: 150 }, (_, i) => createTestChapter(`bulk-${i}`)),
+            createTestChapter('bulk-missing'),
+          ],
+        },
+      ]);
+
+      const [loaded] = await ChapterContentService.loadAllChapterContentsForNovels([novel]);
+
+      const chapters = loaded!.volumes![0]!.chapters!;
+      expect(chapters[0]!.content?.[0]?.id).toBe('reading');
+      expect(chapters[1]!.content?.[0]?.id).toBe('bulk-paragraph-0');
+      expect(chapters[150]!.content?.[0]?.id).toBe('bulk-paragraph-149');
+      expect(chapters[151]!.content).toEqual([]);
+      // 150 章超过缓存上限（100）：灌进缓存会把正在阅读的章节挤掉
+      expect(peekCacheEntry('reading')).toBeTruthy();
+      expect(peekCacheEntry('bulk-0')).toBeUndefined();
+      expect(peekCacheEntry('bulk-149')).toBeUndefined();
+      expect(peekCacheEntry('bulk-missing')).toBeUndefined();
+    });
   });
 
   describe('loadAllChapterContents', () => {

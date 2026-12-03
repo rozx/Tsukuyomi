@@ -68,7 +68,7 @@ import { normalizeBookLanguages } from './localization/normalize';
 import { compressString, decompressString } from 'src/utils/compression';
 import { deserializeDates } from 'src/utils/serialize-dates';
 import { canonicalStringify } from 'src/utils/canonical-json';
-import { hashJson } from 'src/utils/content-hash';
+import { hashJson, hashString } from 'src/utils/content-hash';
 import {
   assembleChapterGroups,
   missingLocalChapterGroups,
@@ -168,6 +168,11 @@ export interface UploadPayload {
    * 支持 `novel:<id>` 与 `memories:<id>` 两种形式（v3+）。
    */
   tombstones?: Record<string, string>;
+  /**
+   * 给出时表示 `novels` / `memoriesByBook` 只装了这些书（其余的书本地没变，没有读正文）。
+   * 需要上传的条目若属于没装进来的书，上传会直接报错而不是写出空内容。
+   */
+  loadedBookIds?: readonly string[];
 }
 
 /**
@@ -327,21 +332,20 @@ function splitIntoChunks(content: string): string[] {
 }
 
 /**
- * 将条目 payload 序列化为 Gist 文件。
+ * 将条目的规范 JSON 写成 Gist 文件。
  * 返回：要写入的文件字典 + 实际 chunk 数（0 表示单文件）
+ *
+ * `json` 必须是算哈希用的那一段规范 JSON（键按字典序排序 + Date → ISO），这样上传字节
+ * 与 manifest 里的哈希完全一致——否则接收方读回后算出的哈希不同，会无限触发空转上传。
  */
 async function serializeEntry(
   entryKey: string,
-  payload: unknown,
+  json: string,
 ): Promise<{
   files: Record<string, { content: string }>;
   chunks: number;
   filenamesForCleanup: string[]; // 该 entry 的全部文件名（用于替换旧 chunk 数时删除多余文件）
 }> {
-  // 用 canonicalStringify：键按字典序排序 + Date → ISO，确保上传字节与
-  // `hashJson` 计算哈希时使用的字节完全一致——否则一旦接收方读回 JSON
-  // 时键顺序不同，就会无限触发空转上传
-  const json = canonicalStringify(payload);
   const compressed = await compressForUpload(json);
 
   const files: Record<string, { content: string }> = {};
@@ -1346,6 +1350,11 @@ export async function uploadIncremental(
     preparedManifest?: GistManifest;
     overwrite?: boolean;
     /**
+     * 与 preparedManifest 同一轮算出的各条目规范 JSON（算哈希用的那一段）。
+     * 有的条目直接写上去；没有的从 payload 序列化，并核对哈希仍与 preparedManifest 一致。
+     */
+    preparedJson?: ReadonlyMap<string, string>;
+    /**
      * 调用方用 `config.lastRemoteETag` 确认远端未变的时刻（毫秒）。
      * 首批 PATCH 紧随其后时不再重复同一个条件 GET；隔得久了仍重新检查。
      */
@@ -1449,6 +1458,7 @@ export async function uploadIncremental(
   await serializeEntriesIntoFiles(
     toUpload,
     payload,
+    options.preparedManifest ? (options.preparedJson ?? new Map()) : undefined,
     allFiles,
     localManifest,
     resolveStaleFilenames,
@@ -1521,6 +1531,8 @@ export async function uploadIncremental(
 async function serializeEntriesIntoFiles(
   toUpload: string[],
   payload: UploadPayload,
+  /** 调用方随 manifest 一起算好的规范 JSON；undefined 表示 manifest 是刚从 payload 算出来的 */
+  preparedJson: ReadonlyMap<string, string> | undefined,
   allFiles: Record<string, { content: string } | null>,
   localManifest: GistManifest,
   resolveStaleFilenames: (entryKey: string) => string[],
@@ -1529,11 +1541,19 @@ async function serializeEntriesIntoFiles(
   onProgress: SyncProgress | undefined,
   locale: AppLocale,
 ): Promise<void> {
-  const bookEntries = new Map(payload.novels.flatMap((book) => [...splitBookForSync(book)]));
+  const jsonFromPayload = payloadEntrySerializer(payload);
   for (let i = 0; i < toUpload.length; i++) {
     const entryKey = toUpload[i]!;
-    const payloadValue = bookEntries.get(entryKey) ?? getPayloadForEntry(entryKey, payload);
-    if (payloadValue === null) continue;
+    let json = preparedJson?.get(entryKey);
+    if (json === undefined) {
+      json = jsonFromPayload(entryKey);
+      if (json === undefined) continue;
+      // manifest 是调用方先前算好的：这里重新序列化的内容必须仍是算哈希时的那一份，
+      // 否则写上去的字节与 manifest 的哈希对不上，其它设备会读不了这个条目。
+      if (preparedJson && (await hashString(json)) !== localManifest.entries[entryKey]?.hash) {
+        throw syncError('SYNC_LOCAL_CHANGED', 'syncUi.incremental.localChanged');
+      }
+    }
 
     // manifest 阶段占 5%；序列化线性占 5→PREP_END
     const serializeFraction = toUpload.length > 0 ? i / toUpload.length : 1;
@@ -1542,7 +1562,7 @@ async function serializeEntriesIntoFiles(
       total: PROGRESS_TOTAL,
       message: progressText(locale, 'preparingEntry', { key: entryKey }),
     });
-    const { files, chunks } = await serializeEntry(entryKey, payloadValue);
+    const { files, chunks } = await serializeEntry(entryKey, json);
 
     // 更新 manifest 中该 entry 的 chunks 字段（反映实际上传布局）
     const entry = localManifest.entries[entryKey];
@@ -1776,6 +1796,46 @@ async function executePatchBatches(
   }
 
   return { etag: newETag, htmlUrl, updatedAt: newUpdatedAt };
+}
+
+/** 条目所属的书；设置、AI 模型、封面历史这类不属于任何一本书的条目返回 null */
+function entryBookId(entryKey: string): string | null {
+  return (
+    parseNovelEntryKey(entryKey) ??
+    parseChapterGroupEntryKey(entryKey)?.bookId ??
+    parseMemoriesEntryKey(entryKey)
+  );
+}
+
+/**
+ * 按需把 payload 里的条目序列化成规范 JSON：一本书只在第一次用到时拆分一次。
+ * payload 只装了部分书（`loadedBookIds`）而要的条目属于别的书时直接报错——
+ * 那本书没读正文，照常序列化只会写出空内容。
+ */
+function payloadEntrySerializer(payload: UploadPayload): (entryKey: string) => string | undefined {
+  const books = new Map(payload.novels.map((book) => [book.id, book]));
+  const loaded = payload.loadedBookIds ? new Set(payload.loadedBookIds) : undefined;
+  const split = new Map<string, Map<string, unknown>>();
+  return (entryKey) => {
+    const bookId = entryBookId(entryKey);
+    if (bookId !== null && loaded && !loaded.has(bookId)) {
+      throw syncError('SYNC_PAYLOAD_INCOMPLETE', 'syncUi.incremental.payloadIncomplete', {
+        key: entryKey,
+      });
+    }
+    const book = bookId !== null ? books.get(bookId) : undefined;
+    if (book && parseMemoriesEntryKey(entryKey) === null) {
+      let entries = split.get(book.id);
+      if (!entries) {
+        entries = splitBookForSync(book);
+        split.set(book.id, entries);
+      }
+      const value = entries.get(entryKey);
+      if (value !== undefined) return canonicalStringify(value);
+    }
+    const value = getPayloadForEntry(entryKey, payload);
+    return value === null ? undefined : canonicalStringify(value);
+  };
 }
 
 /**

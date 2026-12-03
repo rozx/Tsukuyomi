@@ -175,6 +175,53 @@ export async function loadChapterContentsBatch(
 }
 
 /**
+ * 整本 / 整库读取（同步、备份等一次过的遍历）：单事务读出，不写入缓存。
+ *
+ * 缓存只有 100 条，一次读几百章会把正在阅读的章节全部挤掉；写入缓存还要为每章
+ * 多做一遍规范化序列化，而这些内容用完即弃。已在缓存里的章节直接取用（写入路径
+ * 保证缓存与数据库一致），不改变它们的访问顺序。读不到的章节返回 undefined。
+ */
+export async function readChapterContentsUncached(
+  chapterIds: string[],
+): Promise<Map<string, Paragraph[] | undefined>> {
+  const result = new Map<string, Paragraph[] | undefined>();
+  const uncachedIds: string[] = [];
+  for (const chapterId of chapterIds) {
+    const cached = contentCache.get(chapterId);
+    if (cached) result.set(chapterId, cached.parsed);
+    else uncachedIds.push(chapterId);
+  }
+  if (uncachedIds.length === 0) return result;
+
+  const parse = (chapterId: string, raw: string | undefined): Paragraph[] | undefined => {
+    if (!raw) return undefined;
+    try {
+      return normalizeChapterLanguages(JSON.parse(raw));
+    } catch (error) {
+      console.error(`Failed to load chapter content for ${chapterId}:`, error);
+      return undefined;
+    }
+  };
+
+  const db = await getDB();
+  try {
+    const tx = db.transaction('chapter-contents', 'readonly');
+    const records = await Promise.all(uncachedIds.map((chapterId) => tx.store.get(chapterId)));
+    await tx.done;
+    uncachedIds.forEach((chapterId, index) => {
+      result.set(chapterId, parse(chapterId, records[index]?.content));
+    });
+  } catch (error) {
+    console.error('Failed to batch load chapter contents:', error);
+    for (const chapterId of uncachedIds) {
+      const record = await db.get('chapter-contents', chapterId).catch(() => undefined);
+      result.set(chapterId, parse(chapterId, record?.content));
+    }
+  }
+  return result;
+}
+
+/**
  * 读缓存条目（用于 hasContentChanged 的 serialized 对比）
  */
 export function peekCacheEntry(chapterId: string): CacheValue | undefined {
