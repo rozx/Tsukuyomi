@@ -52,14 +52,10 @@ const makeMockSettingsStore = () => ({
   },
   getAllSettings: () => ({ lastEdited: new Date(0) }),
   updateSyncProgress: () => {},
-  updateLastRemoteETag: () => Promise.resolve(),
-  updateKnownRemoteHashes: (hashes: Record<string, string>) => {
-    state.knownRemoteHashes = hashes;
+  recordRemoteSyncState: (remote: { hashes?: Record<string, string> }) => {
+    if (remote.hashes) state.knownRemoteHashes = remote.hashes;
     return Promise.resolve();
   },
-  updateKnownRemoteEntries: () => Promise.resolve(),
-  updateKnownRemoteSchemaVersion: () => Promise.resolve(),
-  updateKnownRemoteTombstones: () => Promise.resolve(),
   updateLastSyncTime: () => Promise.resolve(),
   cleanupOldDeletionRecords: () => Promise.resolve(),
   updateForceSyncMode: () => Promise.resolve(),

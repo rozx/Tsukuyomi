@@ -58,11 +58,7 @@ const makeMockSettingsStore = () => ({
   },
   getAllSettings: () => ({ lastEdited: new Date(0) }),
   updateSyncProgress: () => {},
-  updateLastRemoteETag: () => Promise.resolve(),
-  updateKnownRemoteHashes: () => Promise.resolve(),
-  updateKnownRemoteEntries: () => Promise.resolve(),
-  updateKnownRemoteSchemaVersion: () => Promise.resolve(),
-  updateKnownRemoteTombstones: () => Promise.resolve(),
+  recordRemoteSyncState: () => Promise.resolve(),
   updateLastSyncTime: () => Promise.resolve(),
   cleanupOldDeletionRecords: () => Promise.resolve(),
   setGistId: (id: string) => {

@@ -502,9 +502,11 @@ export function useSyncExecutor() {
 
     // 清空 knownRemoteHashes/Entries，使后续 uploadToGistIncremental 将所有条目视为新增
     try {
-      await settingsStore.updateLastRemoteETag(downloadResult.remoteETag);
-      await settingsStore.updateKnownRemoteHashes({});
-      await settingsStore.updateKnownRemoteEntries({});
+      await settingsStore.recordRemoteSyncState({
+        etag: downloadResult.remoteETag,
+        hashes: {},
+        entries: {},
+      });
     } catch (error) {
       console.error('[useSyncExecutor] 保存迁移状态失败:', error);
     }
@@ -519,17 +521,27 @@ export function useSyncExecutor() {
   };
 
   /**
-   * 阶段 2：应用 changedEntries 并持久化已知远端状态。失败时调用 onError 并返回 false。
+   * 下载并应用成功后记下新的远端状态。哈希、条目、协议版本、墓碑与 ETag 一次写入：
+   * 写入失败时一个字段都不推进，下一轮仍会重拉远端。
    */
-  const persistDownloadedManifest = async (downloadResult: DownloadResultActive) => {
-    if (!downloadResult.manifest) return;
-    await settingsStore.updateKnownRemoteHashes(manifestToHashes(downloadResult.manifest));
-    await settingsStore.updateKnownRemoteEntries(manifestToEntries(downloadResult.manifest));
-    await settingsStore.updateKnownRemoteSchemaVersion(
-      effectiveSchemaVersion(downloadResult.manifest),
-    );
+  const persistDownloadedState = async (downloadResult: DownloadResultActive) => {
+    const manifest = downloadResult.manifest;
+    await settingsStore.recordRemoteSyncState({
+      etag: downloadResult.remoteETag,
+      tombstones: downloadResult.remoteTombstones,
+      ...(manifest
+        ? {
+            hashes: manifestToHashes(manifest),
+            entries: manifestToEntries(manifest),
+            schemaVersion: effectiveSchemaVersion(manifest),
+          }
+        : {}),
+    });
   };
 
+  /**
+   * 阶段 2：应用 changedEntries 并持久化已知远端状态。失败时调用 onError 并返回 false。
+   */
   const runApplyPhase = async (
     downloadResult: DownloadResultActive,
     prefixMsg: (m: string) => string,
@@ -552,10 +564,7 @@ export function useSyncExecutor() {
       if (downloadResult.deletedEntries.length > 0) {
         await SyncDataService.applyRemoteDeletions(downloadResult.deletedEntries);
       }
-      await persistDownloadedManifest(downloadResult);
-      await settingsStore.updateKnownRemoteTombstones(downloadResult.remoteTombstones);
-      // 最后推进 ETag；前面的下载、应用或持久化失败时，下一轮仍会重拉远端。
-      await settingsStore.updateLastRemoteETag(downloadResult.remoteETag);
+      await persistDownloadedState(downloadResult);
     } catch (error) {
       const errorMsg = errText(error, 'applyUnknown');
       console.error('[useSyncExecutor] 应用失败:', errorMsg);
@@ -798,7 +807,7 @@ export function useSyncExecutor() {
   };
 
   /**
-   * 上传成功后持久化新的远端状态（ETag / hashes / entries / tombstones / lastSyncTime）。
+   * 上传成功后一次写入新的远端状态（ETag / hashes / entries / tombstones / lastSyncTime）。
    * 整块独立 try/catch：持久化失败不应影响"上传已成功"的返回值。
    */
   const persistUploadState = async (
@@ -806,19 +815,21 @@ export function useSyncExecutor() {
     syncSnapshotTime: number,
   ): Promise<void> => {
     try {
-      await settingsStore.updateLastRemoteETag(uploadResult.remoteETag);
-      await settingsStore.updateKnownRemoteHashes(manifestToHashes(uploadResult.manifest));
-      await settingsStore.updateKnownRemoteEntries(manifestToEntries(uploadResult.manifest));
-      await settingsStore.updateKnownRemoteSchemaVersion(uploadResult.manifest.schemaVersion);
       const uploadedTombstones: Record<string, string> = {};
       for (const [k, v] of Object.entries(uploadResult.manifest.tombstones ?? {})) {
         uploadedTombstones[k] = v.deletedAt;
       }
-      await settingsStore.updateKnownRemoteTombstones(uploadedTombstones);
-      // lastSyncTime 必须锚定到本地快照构建时刻：上传期间的本地新增/编辑
-      // 不在本次 bundle 中，其 lastEdited 必须大于 lastSyncTime 才能在
-      // 下轮合并的"本地独有项"判定中存活
-      await settingsStore.updateLastSyncTime(syncSnapshotTime);
+      await settingsStore.recordRemoteSyncState({
+        etag: uploadResult.remoteETag,
+        hashes: manifestToHashes(uploadResult.manifest),
+        entries: manifestToEntries(uploadResult.manifest),
+        schemaVersion: uploadResult.manifest.schemaVersion,
+        tombstones: uploadedTombstones,
+        // lastSyncTime 必须锚定到本地快照构建时刻：上传期间的本地新增/编辑
+        // 不在本次 bundle 中，其 lastEdited 必须大于 lastSyncTime 才能在
+        // 下轮合并的"本地独有项"判定中存活
+        lastSyncTime: syncSnapshotTime,
+      });
       await settingsStore.cleanupOldDeletionRecords();
     } catch (error) {
       console.error('[useSyncExecutor] 更新同步状态失败:', error);

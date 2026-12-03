@@ -1,6 +1,7 @@
 import './setup';
 import { afterEach, beforeEach, describe, expect, it, mock, spyOn } from 'bun:test';
-import { reactive } from 'vue';
+import { nextTick, reactive } from 'vue';
+import { vi } from 'vitest';
 import * as SettingsStore from 'src/stores/settings';
 import * as SyncExecutorModule from 'src/composables/useSyncExecutor';
 import { SyncType } from 'src/models/sync';
@@ -12,6 +13,7 @@ describe('useAutoSync', () => {
   let autoSync: ReturnType<typeof useAutoSync>;
   let consoleWarnSpy: ReturnType<typeof spyOn>;
   let settingsStore: {
+    uiLocale: string;
     gistSync: {
       enabled: boolean;
       lastSyncTime: number;
@@ -31,6 +33,7 @@ describe('useAutoSync', () => {
     executeSyncMock = mock(() => Promise.resolve({ success: true, restorableItems: [] }));
     consoleWarnSpy = spyOn(console, 'warn').mockImplementation(() => {});
     settingsStore = reactive({
+      uiLocale: 'zh-CN',
       gistSync: {
         enabled: true,
         lastSyncTime: 0,
@@ -69,6 +72,48 @@ describe('useAutoSync', () => {
 
     expect(executeSyncMock).not.toHaveBeenCalled();
     expect(settingsStore.setSyncing).not.toHaveBeenCalled();
-    expect(consoleWarnSpy).toHaveBeenCalledWith('[useAutoSync] 修订版本恢复进行中，跳过此次自动同步');
+    expect(consoleWarnSpy).toHaveBeenCalledWith(
+      '[useAutoSync] 修订版本恢复进行中，跳过此次自动同步',
+    );
+  });
+
+  describe('定时器', () => {
+    beforeEach(() => {
+      vi.useFakeTimers();
+      settingsStore.isRestoringSyncSnapshot = false;
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it('同步状态字段变化（同步时间、已知哈希等）不重置定时器', async () => {
+      autoSync.setupAutoSync();
+      await vi.advanceTimersByTimeAsync(200000);
+      // 每次同步都会改这些字段；若因此重置定时器，下一次自动同步会被一再推迟
+      settingsStore.gistSync.lastSyncTime = 123;
+      (settingsStore.gistSync as Record<string, unknown>).knownRemoteHashes = { a: 'h' };
+      await nextTick();
+      await vi.advanceTimersByTimeAsync(100000);
+
+      expect(executeSyncMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('同步间隔变化后按新间隔重新计时', async () => {
+      autoSync.setupAutoSync();
+      settingsStore.gistSync.syncInterval = 60000;
+      await nextTick();
+      await vi.advanceTimersByTimeAsync(60000);
+
+      expect(executeSyncMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('关闭同步后不再触发', async () => {
+      autoSync.setupAutoSync();
+      settingsStore.gistSync.enabled = false;
+      await nextTick();
+      await vi.advanceTimersByTimeAsync(600000);
+
+      expect(executeSyncMock).not.toHaveBeenCalled();
+    });
   });
 });

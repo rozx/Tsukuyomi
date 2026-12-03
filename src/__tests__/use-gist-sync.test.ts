@@ -35,6 +35,16 @@ function createSyncConfig(overrides: Partial<SyncConfig> = {}): SyncConfig {
   };
 }
 
+/** recordRemoteSyncState 的参数：一次写入的远端同步状态 */
+interface RemoteSyncState {
+  etag?: string;
+  hashes?: Record<string, string>;
+  entries?: Record<string, { hash: string; chunks?: number }>;
+  schemaVersion?: number;
+  tombstones?: Record<string, string>;
+  lastSyncTime?: number;
+}
+
 function createSyncConfigWithoutGistId(): SyncConfig {
   return createSyncConfig({
     syncParams: { token: 'test-token', username: 'test-user' },
@@ -53,11 +63,7 @@ function createMockSettingsStore(overrides: Record<string, unknown> = {}) {
     resetSyncProgress: mock(() => {}),
     setGistId: mock(() => Promise.resolve()),
     updateLastSyncTime: mock(() => Promise.resolve()),
-    updateLastRemoteETag: mock(() => Promise.resolve()),
-    updateKnownRemoteHashes: mock(() => Promise.resolve()),
-    updateKnownRemoteSchemaVersion: mock((_version: number) => Promise.resolve()),
-    updateKnownRemoteEntries: mock(() => Promise.resolve()),
-    updateKnownRemoteTombstones: mock(() => Promise.resolve()),
+    recordRemoteSyncState: mock((_state: RemoteSyncState) => Promise.resolve()),
     cleanupOldDeletionRecords: mock(() => Promise.resolve()),
     getAllSettings: mock(() => ({ lastEdited: new Date(0) })),
     updateGistSync: mock(() => Promise.resolve()),
@@ -213,8 +219,9 @@ describe('useGistSync (manifest-driven flow)', () => {
         expect.objectContaining({ [novelEntryKey('book-1')]: expect.any(Object) }),
         expect.objectContaining({ structureConflicts: expect.any(Array) }),
       );
-      expect(mockSettingsStore.updateLastRemoteETag).toHaveBeenCalledWith('etag-v2');
-      expect(mockSettingsStore.updateKnownRemoteHashes).toHaveBeenCalled();
+      expect(mockSettingsStore.recordRemoteSyncState).toHaveBeenCalledWith(
+        expect.objectContaining({ etag: 'etag-v2', hashes: expect.any(Object) }),
+      );
     });
 
     it('remote deletion with tombstone: propagates with deletedAt timestamp', async () => {
@@ -240,9 +247,11 @@ describe('useGistSync (manifest-driven flow)', () => {
       expect(deleteSpy).toHaveBeenCalledWith([
         { key: novelEntryKey('book-2'), deletedAt: '2026-04-15T12:00:00Z' },
       ]);
-      expect(mockSettingsStore.updateKnownRemoteTombstones).toHaveBeenCalledWith({
-        [novelEntryKey('book-2')]: '2026-04-15T12:00:00Z',
-      });
+      expect(mockSettingsStore.recordRemoteSyncState).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tombstones: { [novelEntryKey('book-2')]: '2026-04-15T12:00:00Z' },
+        }),
+      );
     });
 
     it('remote deletion empty: skips applyRemoteDeletions entirely', async () => {
@@ -395,8 +404,9 @@ describe('useGistSync (manifest-driven flow)', () => {
       await sync();
 
       expect(uploadSpy).toHaveBeenCalled();
-      expect(mockSettingsStore.updateLastRemoteETag).toHaveBeenCalledWith('etag-v2');
-      expect(mockSettingsStore.updateKnownRemoteHashes).toHaveBeenCalled();
+      expect(mockSettingsStore.recordRemoteSyncState).toHaveBeenCalledWith(
+        expect.objectContaining({ etag: 'etag-v2', hashes: expect.any(Object) }),
+      );
     });
 
     it('cold start sync loads stores before uploading ai models and memories', async () => {
@@ -724,7 +734,9 @@ describe('useGistSync (manifest-driven flow)', () => {
       expect(legacyDownloadSpy).toHaveBeenCalled();
       expect(applySpy).toHaveBeenCalled();
       // After migration, knownRemoteHashes is cleared to trigger full upload
-      expect(mockSettingsStore.updateKnownRemoteHashes).toHaveBeenCalledWith({});
+      expect(mockSettingsStore.recordRemoteSyncState).toHaveBeenCalledWith(
+        expect.objectContaining({ hashes: {}, entries: {} }),
+      );
       expect(uploadSpy).toHaveBeenCalled();
     });
 
@@ -786,9 +798,9 @@ describe('useGistSync (manifest-driven flow)', () => {
       const { sync } = useGistSync();
       await sync();
 
-      const timestampArg = (
-        mockSettingsStore.updateLastSyncTime.mock.calls[0] as unknown as unknown[] | undefined
-      )?.[0] as number | undefined;
+      const timestampArg = mockSettingsStore.recordRemoteSyncState.mock.calls
+        .map((call) => call[0].lastSyncTime)
+        .find((value) => value !== undefined);
       expect(timestampArg).toBeDefined();
       expect(timestampArg!).toBeLessThan(uploadFinishedAt);
     });
@@ -796,14 +808,11 @@ describe('useGistSync (manifest-driven flow)', () => {
     it('传入 configOverride 时，上传阶段必须读取 apply 阶段刚持久化的最新 ETag/哈希', async () => {
       // 场景：设置页手动同步传入点击时刻的浅拷贝配置；阶段 2 应用远端数据后
       // 持久化了新 ETag/哈希，阶段 4 的伪 CAS 若仍读冻结副本会误报"同步冲突"。
-      mockSettingsStore.updateLastRemoteETag = mock((etag: string) => {
-        mockSettingsStore.gistSync.lastRemoteETag = etag;
+      mockSettingsStore.recordRemoteSyncState = mock((state: RemoteSyncState) => {
+        if (state.etag !== undefined) mockSettingsStore.gistSync.lastRemoteETag = state.etag;
+        if (state.hashes) mockSettingsStore.gistSync.knownRemoteHashes = state.hashes;
         return Promise.resolve();
-      }) as unknown as typeof mockSettingsStore.updateLastRemoteETag;
-      mockSettingsStore.updateKnownRemoteHashes = mock((hashes: Record<string, string>) => {
-        mockSettingsStore.gistSync.knownRemoteHashes = hashes;
-        return Promise.resolve();
-      }) as unknown as typeof mockSettingsStore.updateKnownRemoteHashes;
+      });
 
       const staleOverride = createSyncConfig(); // 冻结的 etag-v1 / old-hash 副本
 
@@ -860,8 +869,7 @@ describe('useGistSync (manifest-driven flow)', () => {
       const { sync } = useGistSync();
       await sync();
 
-      expect(mockSettingsStore.updateLastRemoteETag).not.toHaveBeenCalled();
-      expect(mockSettingsStore.updateKnownRemoteHashes).not.toHaveBeenCalled();
+      expect(mockSettingsStore.recordRemoteSyncState).not.toHaveBeenCalled();
       expect(upload).not.toHaveBeenCalled();
       expect(mockToastAdd).toHaveBeenCalledWith(expect.objectContaining({ severity: 'error' }));
     });
@@ -891,8 +899,7 @@ describe('useGistSync (manifest-driven flow)', () => {
       const { sync } = useGistSync();
       await sync();
 
-      expect(mockSettingsStore.updateLastRemoteETag).not.toHaveBeenCalled();
-      expect(mockSettingsStore.updateKnownRemoteHashes).not.toHaveBeenCalled();
+      expect(mockSettingsStore.recordRemoteSyncState).not.toHaveBeenCalled();
       expect(mockToastAdd).toHaveBeenCalledWith(expect.objectContaining({ severity: 'error' }));
     });
 

@@ -110,14 +110,15 @@ export function useAutoSync() {
     syncLock = false;
   };
 
-  // 只在第一次调用时设置 watch（单例模式）
+  // 只在第一次调用时设置 watch（单例模式）。
+  // 只看决定定时器的两个字段：每次同步都会改写同步时间、已知哈希等状态，
+  // 深度监听整份配置会在每次写入时遍历全部哈希并重置定时器。
   if (!watchStopHandle) {
     watchStopHandle = watch(
-      () => settingsStore.gistSync,
+      () => [settingsStore.gistSync.enabled, settingsStore.gistSync.syncInterval],
       () => {
         setupAutoSync();
       },
-      { deep: true },
     );
   }
 

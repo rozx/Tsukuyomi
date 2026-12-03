@@ -158,7 +158,8 @@ describe('无变更同步的本地快照检查', () => {
     ['同步目标', () => useSettingsStore().updateGistSync({ syncParams: { gistId: 'other-gist' } })],
     [
       '协议版本',
-      () => useSettingsStore().updateKnownRemoteSchemaVersion(MANIFEST_SCHEMA_VERSION - 1),
+      () =>
+        useSettingsStore().recordRemoteSyncState({ schemaVersion: MANIFEST_SCHEMA_VERSION - 1 }),
     ],
     [
       '损坏的检查点',
