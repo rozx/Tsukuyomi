@@ -168,7 +168,7 @@ describe('agentMcp 本机配置与同步隔离', () => {
       novelsWithContent: [],
       memories: [],
     });
-    const exportSpy = vi.spyOn(SettingsService, 'exportSettings').mockReturnValue({
+    const exportSpy = vi.spyOn(SettingsService, 'exportSettings').mockResolvedValue({
       success: true,
       message: 'ok',
     });
