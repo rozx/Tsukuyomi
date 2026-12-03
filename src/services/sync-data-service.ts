@@ -10,9 +10,11 @@ import { mergeTitlePreservingTranslation } from './localization/title-merge';
 import {
   bookRestoreSignature,
   completeRestoreOperation,
+  discardFinishedBookRestores,
   prepareBookRestore,
   resetRestoreCompletion,
   restoreOperationApplied,
+  snapshotBooksOperation,
 } from './localization/restore';
 import { completeIdbTransaction } from 'src/utils/complete-idb-transaction';
 import { createRestoreSignature } from './localization/restore-signature';
@@ -928,7 +930,7 @@ export class SyncDataService {
       bookSignatures ? { ...data, novels: bookSignatures } : data,
     );
     const scopeId = `settings:${operationId}`;
-    const bookScope = `${scopeId}:books`;
+    const bookScope = snapshotBooksOperation(scopeId);
     if (
       await restoreOperationApplied(
         { get: (id) => db.get('entity-operations', id) },
@@ -963,12 +965,26 @@ export class SyncDataService {
       onProgress?.('finalize');
       const tx = db.transaction('entity-operations', 'readwrite');
       await completeIdbTransaction(tx, () =>
-        completeRestoreOperation(tx.store, 'snapshot', scopeId, signature, []),
+        completeRestoreOperation(tx.store, 'snapshot', scopeId, signature),
       );
     } catch (error) {
       await SyncDataService.restoreFromBackup(backup);
-      await resetRestoreCompletion(db, bookScope, data.novels?.map((book) => book.id) ?? []);
+      await resetRestoreCompletion(db, bookScope);
       throw error;
+    }
+    await SyncDataService.discardFinishedRestoreReceipts();
+  }
+
+  /**
+   * 整份导入 / 恢复完成后，清掉逐本书的恢复回执（各带一整本书的正文）。
+   * 清不掉只是多占空间，不影响已经完成的操作。
+   */
+  private static async discardFinishedRestoreReceipts(): Promise<void> {
+    try {
+      const tx = (await getDB()).transaction('entity-operations', 'readwrite');
+      await completeIdbTransaction(tx, () => discardFinishedBookRestores(tx.store));
+    } catch (error) {
+      console.warn('[SyncDataService] 清理恢复回执失败:', error);
     }
   }
 
@@ -2110,14 +2126,9 @@ export class SyncDataService {
       await SyncDataService.restoreGistSyncConfigAfterSnapshot(remoteData.appSettings);
       const completed = db.transaction('entity-operations', 'readwrite');
       await completeIdbTransaction(completed, () =>
-        completeRestoreOperation(
-          completed.store,
-          'snapshot',
-          operationId,
-          signature,
-          novels.map((book) => book.id),
-        ),
+        completeRestoreOperation(completed.store, 'snapshot', operationId, signature),
       );
+      await SyncDataService.discardFinishedRestoreReceipts();
     } catch (error) {
       console.error('[SyncDataService] 覆盖快照时发生错误，正在回滚:', error);
       await SyncDataService.rollbackWithBackupOrThrow(

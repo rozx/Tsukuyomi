@@ -16,7 +16,7 @@ beforeEach(() => {
   const encode = Object.getOwnPropertyDescriptor(TextEncoder.prototype, 'encode')!.value as (
     this: TextEncoder,
     text?: string,
-  ) => Uint8Array;
+  ) => ReturnType<TextEncoder['encode']>;
   vi.spyOn(TextEncoder.prototype, 'encode').mockImplementation(function (
     this: TextEncoder,
     text?: string,

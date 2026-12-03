@@ -575,7 +575,6 @@ export class LibraryPersistence {
         'library',
         operationId,
         signature,
-        prepared.map((book) => book.id),
       );
     });
   }
