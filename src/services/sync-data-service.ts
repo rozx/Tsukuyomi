@@ -2045,7 +2045,7 @@ export class SyncDataService {
    * 不返回 RestorableItem。执行流程：
    *   1. 校验远程数据；失败直接抛错
    *   2. 创建本地备份（失败时用于回滚）
-   *   3. 清空：books（含章节内容）、AI 模型、封面历史、所有书籍的 memories
+   *   3. 清空：books（含章节内容）、AI 模型、封面历史、全部 memories
    *   4. 按快照批量写入 novels / aiModels / coverHistory / memories
    *   5. 导入 appSettings，但保留本地当前 Gist 同步配置（凭据、enabled、lastSyncTime）
    *   6. 清空 deletedNovelIds / deletedModelIds 删除记录
@@ -2096,7 +2096,7 @@ export class SyncDataService {
           ),
         );
       }
-      await SyncDataService.clearLocalSyncedData(backup);
+      await SyncDataService.clearLocalSyncedData();
       await SyncDataService.writeSnapshotData({ ...remoteData, novels });
       await SyncDataService.restoreGistSyncConfigAfterSnapshot(remoteData.appSettings);
       const completed = db.transaction('entity-operations', 'readwrite');
@@ -2119,32 +2119,16 @@ export class SyncDataService {
     }
   }
 
-  /** 清空本地已同步数据：逐本书删除旧 memories，然后清空 books / aiModels / coverHistory */
-  private static async clearLocalSyncedData(backup: DataBackup): Promise<void> {
-    const aiModelsStore = useAIModelsStore();
-    const booksStore = useBooksStore();
-    const coverHistoryStore = useCoverHistoryStore();
-
-    // 删除所有书籍旧 memories（使用备份的书籍列表，避免与 clearBooks 竞态）
-    for (const oldBook of backup.books) {
-      let oldMemories: Memory[] = [];
-      try {
-        oldMemories = await MemoryService.getAllMemories(oldBook.id);
-      } catch (error) {
-        console.warn(`[SyncDataService] 读取书籍 ${oldBook.id} 的旧 Memory 失败:`, error);
-      }
-      for (const memory of oldMemories) {
-        try {
-          await MemoryService.deleteMemory(oldBook.id, memory.id);
-        } catch (error) {
-          console.warn(`[SyncDataService] 删除旧 Memory ${memory.id} 失败:`, error);
-        }
-      }
-    }
-
-    await booksStore.clearBooks();
-    await aiModelsStore.clearModels();
-    await coverHistoryStore.clearHistory();
+  /**
+   * 清空本地已同步数据：memories / books / aiModels / coverHistory。
+   * 旧记忆一次清空，不逐条删除：逐条删除会每条写一次删除记录，而这些记录在覆盖完成后
+   * 本来就要整体清掉（见 restoreGistSyncConfigAfterSnapshot）；失败时由备份整体还原。
+   */
+  private static async clearLocalSyncedData(): Promise<void> {
+    await MemoryService.clearAllMemories();
+    await useBooksStore().clearBooks();
+    await useAIModelsStore().clearModels();
+    await useCoverHistoryStore().clearHistory();
   }
 
   /** 按快照写入书籍 / 模型 / 封面 / memories */

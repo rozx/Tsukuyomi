@@ -3524,17 +3524,16 @@ describe('数据同步服务 (SyncDataService)', () => {
         memories: [] as any[],
       };
 
+      const clearAllMemories = spyOn(MemoryService, 'clearAllMemories');
       await SyncDataService.overwriteFromSnapshot(remoteData);
 
       // 本地数据被清空
       expect(mockBooksStore.clearBooks).toHaveBeenCalled();
       expect(mockAIModelsStore.clearModels).toHaveBeenCalled();
       expect(mockCoverHistoryStore.clearHistory).toHaveBeenCalled();
-      // 旧 Memory 被删除
-      expect(mockMemoryService.deleteMemory).toHaveBeenCalledWith(
-        'local-only-book',
-        'local-only-memory',
-      );
+      // 旧 Memory 一次清空，不逐条删除
+      expect(clearAllMemories).toHaveBeenCalledTimes(1);
+      expect(mockMemoryService.deleteMemory).not.toHaveBeenCalled();
 
       // 快照数据被写入
       expect(mockBooksStore.bulkAddBooks).toHaveBeenCalledWith(
