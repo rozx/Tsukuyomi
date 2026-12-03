@@ -201,7 +201,7 @@ export async function buildLocalManifest(
 
   // 本地没变的书：沿用已经算好的条目
   for (const [key, entry] of Object.entries(options.reused ?? {})) {
-    entries[key] ??= { hash: entry.hash, lastEdited: entry.lastEdited };
+    entries[key] = { hash: entry.hash, lastEdited: entry.lastEdited };
   }
 
   // 构造 manifest 级墓碑：

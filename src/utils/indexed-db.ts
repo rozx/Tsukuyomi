@@ -56,6 +56,18 @@ export interface SyncChapterBaseline {
 }
 
 /**
+ * 一本书上次同步扫描的结果：本地状态指纹与各条目的哈希，只存本地、不上传。
+ * 指纹没变的书下次同步直接沿用这些哈希，不必再读正文。
+ */
+export interface SyncBookScan {
+  bookId: string;
+  version: number;
+  fingerprint: string;
+  entries: Record<string, { hash: string; lastEdited: string }>;
+  recordedAt: number;
+}
+
+/**
  * IndexedDB 数据库架构定义
  */
 export interface TsukuyomiDB extends DBSchema {
@@ -104,6 +116,10 @@ export interface TsukuyomiDB extends DBSchema {
     key: string;
     value: SyncChapterBaseline;
     indexes: { 'by-bookId': string };
+  };
+  'sync-book-scans': {
+    key: string;
+    value: SyncBookScan;
   };
   books: {
     key: string;
@@ -203,7 +219,8 @@ const DB_NAME = 'tsukuyomi';
 // v12 增量创建导入任务和书籍修改序号，不重写现有书籍或正文。
 // v13 增量创建同步章节结构基准，不改动现有存储。
 // v16 增量创建章节任务队列仓库，不改动现有存储。
-const DB_VERSION = 16;
+// v17 增量创建同步扫描结果仓库，不改动现有存储。
+const DB_VERSION = 17;
 
 let dbPromise: Promise<IDBPDatabase<TsukuyomiDB>> | null = null;
 let dbBlocked = false;
@@ -336,6 +353,9 @@ function ensureImportStores(db: IDBPDatabase<TsukuyomiDB>): void {
   if (!db.objectStoreNames.contains('sync-chapter-baselines')) {
     const store = db.createObjectStore('sync-chapter-baselines', { keyPath: 'chapterId' });
     store.createIndex('by-bookId', 'bookId');
+  }
+  if (!db.objectStoreNames.contains('sync-book-scans')) {
+    db.createObjectStore('sync-book-scans', { keyPath: 'bookId' });
   }
 }
 
@@ -648,6 +668,7 @@ async function clearAllData(): Promise<void> {
     'import-operations',
     'book-revisions',
     'sync-chapter-baselines',
+    'sync-book-scans',
     'task-queue',
   ] as const;
 

@@ -30,8 +30,10 @@ import type { SyncConfig } from 'src/models/sync';
 import type { Memory } from 'src/models/memory';
 import {
   MANIFEST_FILE_NAME,
+  MANIFEST_SCHEMA_VERSION,
   novelEntryKey,
   chapterGroupEntryKey,
+  entryKeyBookId,
   type GistManifest,
 } from 'src/models/manifest';
 import { chapterGroupId } from 'src/services/sync-chapter-layout';
@@ -58,6 +60,16 @@ import {
   syncLocalStateMatchesPayload,
   type SyncLocalState,
 } from 'src/services/sync-local-checkpoint';
+import {
+  bookScanFingerprint,
+  buildBookScans,
+  invalidateBookScans,
+  planBookScan,
+  readBookScans,
+  writeBookScans,
+  type BookScanPlan,
+} from 'src/services/sync-book-scan';
+import type { SyncBookScan } from 'src/utils/indexed-db';
 
 /** 一轮同步里留在内存中、交给上传原样使用的条目 JSON 的字符数上限 */
 const SERIALIZED_KEEP_CHARS = 32 * 1024 * 1024;
@@ -260,8 +272,7 @@ export function useSyncExecutor() {
   /**
    * 收集所有书籍的 memories，按 bookId 分组
    */
-  const collectMemoriesByBook = async (): Promise<Record<string, Memory[]>> => {
-    const bookIds = booksStore.books.map((b) => b.id);
+  const collectMemoriesByBook = async (bookIds: string[]): Promise<Record<string, Memory[]>> => {
     const result: Record<string, Memory[]> = {};
     for (const bookId of bookIds) {
       const memories = await MemoryService.getAllMemories(bookId);
@@ -287,12 +298,47 @@ export function useSyncExecutor() {
    * 让本地 deleted*Ids 与下面构造的 `tombstones` 在同一时间锚点上完成 TTL 过滤，
    * 避免 builder 端的"再过滤"和上传后清理这两层窗口出现 1ms 级漂移。
    */
+  /**
+   * 读出各本书上次的扫描结果，决定哪些书这一轮可以沿用（见 sync-book-scan）。
+   * 读不出来就当作没有可沿用的，整库重新扫描。
+   */
+  const planIncrementalScan = async (
+    books: Novel[],
+    config: SyncConfig,
+    localState: SyncLocalState,
+  ): Promise<{ plan: BookScanPlan; scans: Map<string, SyncBookScan> }> => {
+    try {
+      const scans = await readBookScans();
+      const fingerprints = new Map<string, string>();
+      for (const book of books) {
+        if (!scans.has(book.id)) continue;
+        const fingerprint = await bookScanFingerprint(book, config, localState);
+        if (fingerprint) fingerprints.set(book.id, fingerprint);
+      }
+      const plan = planBookScan({
+        novels: books,
+        fingerprints,
+        scans,
+        knownHashes: config.knownRemoteHashes ?? {},
+      });
+      return { plan, scans };
+    } catch (error) {
+      console.warn('[useSyncExecutor] 读取扫描记录失败，整库重新扫描:', error);
+      return { plan: { reused: {}, reusedBookIds: [] }, scans: new Map() };
+    }
+  };
+
   const buildLocalSyncBundle = async (
     config: SyncConfig,
     localState?: SyncLocalState,
-    /** 强制推送会在上传前改写书籍，算好的 JSON 用不上，不必留着占内存 */
-    keepSerialized = true,
+    options: {
+      /** 强制推送会在上传前改写书籍，算好的 JSON 用不上，不必留着占内存 */
+      keepSerialized?: boolean;
+      /** 沿用本地没变的书上次的扫描结果；协议升级、强制推送、首次上传都要整库的内容 */
+      incremental?: boolean;
+    } = {},
   ) => {
+    const keepSerialized = options.keepSerialized ?? true;
     // 先修剪本地 deleted*Ids；buildLocalManifest 会再做一次墓碑级过滤兜底。
     try {
       await settingsStore.cleanupOldDeletionRecords();
@@ -302,10 +348,19 @@ export function useSyncExecutor() {
     // 修剪后重新读取最新 config（上面 await 期间 store 已更新）
     const freshConfig: SyncConfig = settingsStore.gistSync ?? config;
     // toRaw：整本书的遍历不必经过响应式代理
-    const novelsLoaded = await ChapterContentService.loadAllChapterContentsForNovels(
-      toRaw(booksStore.books),
-    );
-    const rawMemoriesByBook = await collectMemoriesByBook();
+    const books = toRaw(booksStore.books);
+    const incremental = options.incremental === true && localState !== undefined;
+    const { plan, scans: priorScans } = incremental
+      ? await planIncrementalScan(books, freshConfig, localState)
+      : { plan: { reused: {}, reusedBookIds: [] } as BookScanPlan, scans: undefined };
+    const reusedBookIds = new Set(plan.reusedBookIds);
+    const booksToScan = books.filter((book) => !reusedBookIds.has(book.id));
+    // 本地没变的书不读正文、不读记忆
+    const novelsLoaded =
+      incremental && booksToScan.length === 0
+        ? []
+        : await ChapterContentService.loadAllChapterContentsForNovels(booksToScan);
+    const rawMemoriesByBook = await collectMemoriesByBook(booksToScan.map((book) => book.id));
 
     // 书籍与记忆不再整份深拷贝：buildLocalManifest 把每个条目只序列化一次，
     // 算哈希的那段 JSON 原样交给上传（见 `serialized`），所以伪 CAS 等待期间界面再怎么改，
@@ -340,7 +395,8 @@ export function useSyncExecutor() {
     // 旧记录可能没有 bookId（升级前写入），跳过 envelope 注入但仍参与 TTL 修剪。
     const memoryTombstonesByBook: Record<string, Array<{ id: string; deletedAt: number }>> = {};
     for (const record of freshConfig.deletedMemoryIds ?? []) {
-      if (!record.bookId) continue;
+      // 沿用扫描结果的书，记忆条目也一并沿用（删除记录已经算在指纹里）
+      if (!record.bookId || reusedBookIds.has(record.bookId)) continue;
       const list =
         memoryTombstonesByBook[record.bookId] ?? (memoryTombstonesByBook[record.bookId] = []);
       list.push({ id: record.id, deletedAt: record.deletedAt });
@@ -362,6 +418,7 @@ export function useSyncExecutor() {
         tombstones,
       },
       {
+        reused: plan.reused,
         serialized,
         retain: (key, hash, json) => {
           if (!keepSerialized || knownHashes[key] === hash) return false;
@@ -372,10 +429,33 @@ export function useSyncExecutor() {
       },
     );
 
+    // 本轮扫描过的书留作下一轮沿用；只在同步完全成功后写入（见 recordBookScans）
+    const scannedById = new Map(novelsWithContent.map((novel) => [novel.id, novel]));
+    let pendingScans: SyncBookScan[] = [];
+    if (localState) {
+      try {
+        pendingScans = await buildBookScans({
+          scanned: novelsWithContent,
+          entries: localManifest.entries,
+          config: freshConfig,
+          state: localState,
+        });
+      } catch (error) {
+        console.warn('[useSyncExecutor] 整理扫描记录失败，下一轮重新扫描:', error);
+      }
+    }
+
     return {
       localState,
       localManifest,
       serialized,
+      pendingScans,
+      priorScans,
+      /** 扫描时的已知远端哈希：用来判断一个正文组这一轮有没有上传 */
+      knownHashesAtScan: knownHashes,
+      unloadedBookIds: plan.reusedBookIds,
+      /** 书库里的全部书（扫描过的换成扫描时的快照），供检查点核对指纹 */
+      libraryNovels: books.map((book) => scannedById.get(book.id) ?? book),
       appSettingsForSync,
       aiModelsForSync,
       coverHistoryForSync,
@@ -789,18 +869,52 @@ export function useSyncExecutor() {
     remoteHashes: Record<string, string> | 'all',
   ): Promise<boolean> => {
     const localHashes = manifestToHashes(bundle.localManifest);
-    const synced = bundle.novelsWithContent.map((novel) => ({
-      ...novel,
-      volumes: (novel.volumes ?? []).map((volume) => ({
-        ...volume,
-        chapters: (volume.chapters ?? []).filter((chapter) => {
-          if (remoteHashes === 'all') return true;
-          const key = chapterGroupEntryKey(novel.id, chapterGroupId(chapter.id));
-          return localHashes[key] !== undefined && localHashes[key] === remoteHashes[key];
-        }),
-      })),
-    }));
-    return recordStructureBaselines(synced);
+    // 上次同步成功时基准已经写好、此后本地与远端都没动过的正文组：基准还在就不必重算。
+    // 这一轮刚上传的组（扫描时与已知远端不同）即使内容和上次记录相同也要重写。
+    const trustExisting = new Set<string>();
+    const synced = bundle.novelsWithContent.map((novel) => {
+      const prior = bundle.priorScans?.get(novel.id)?.entries;
+      return {
+        ...novel,
+        volumes: (novel.volumes ?? []).map((volume) => ({
+          ...volume,
+          chapters: (volume.chapters ?? []).filter((chapter) => {
+            if (remoteHashes === 'all') return true;
+            const key = chapterGroupEntryKey(novel.id, chapterGroupId(chapter.id));
+            const hash = localHashes[key];
+            if (hash === undefined || hash !== remoteHashes[key]) return false;
+            if (prior?.[key]?.hash === hash && bundle.knownHashesAtScan[key] === hash)
+              trustExisting.add(chapter.id);
+            return true;
+          }),
+        })),
+      };
+    });
+    return recordStructureBaselines(synced, { trustExisting });
+  };
+
+  /**
+   * 同步完全成功后，把本轮扫描过的书记下来供下一轮沿用。
+   * 一条记录意味着「这些条目与远端一致，结构基准也已写好」，所以基准没写成、
+   * 或条目与最终远端哈希不一致的书不记。
+   */
+  const recordBookScans = async (
+    bundle: Awaited<ReturnType<typeof buildLocalSyncBundle>>,
+    remoteHashes: Record<string, string>,
+    baselinesRecorded: boolean,
+  ): Promise<void> => {
+    if (!baselinesRecorded || !bundle.localState) return;
+    try {
+      const confirmed = bundle.pendingScans.filter((scan) =>
+        Object.entries(scan.entries).every(([key, entry]) => remoteHashes[key] === entry.hash),
+      );
+      await writeBookScans(
+        confirmed,
+        bundle.libraryNovels.map((novel) => novel.id),
+      );
+    } catch (error) {
+      console.warn('[useSyncExecutor] 保存扫描记录失败，下一轮重新扫描:', error);
+    }
   };
 
   /** 只有真实载荷、当前本地状态和最终远端哈希都匹配，才持久化快速路径检查点。 */
@@ -822,7 +936,7 @@ export function useSyncExecutor() {
         appSettings: bundle.appSettingsForSync,
         aiModels: bundle.aiModelsForSync,
         coverHistory: bundle.coverHistoryForSync,
-        novels: bundle.novelsWithContent,
+        novels: bundle.libraryNovels,
       };
       if (!(await syncLocalStateMatchesPayload(bundle.localState, input, config))) return;
       const current = await captureSyncLocalState(localFingerprintInput(), config);
@@ -892,6 +1006,7 @@ export function useSyncExecutor() {
           memoriesByBook: bundle.memoriesByBook,
           memoryTombstonesByBook: bundle.memoryTombstonesByBook,
           tombstones: bundle.tombstones,
+          ...(bundle.unloadedBookIds.length > 0 ? { unloadedBookIds: bundle.unloadedBookIds } : {}),
         },
         remoteFilesSnapshot as Parameters<typeof gistSyncService.uploadToGistIncremental>[2],
         makeUploadProgressHandler(prefixMsg),
@@ -904,10 +1019,9 @@ export function useSyncExecutor() {
 
       beginFinalizing(prefixMsg);
       await persistUploadState(uploadResult, syncSnapshotTime);
-      const baselinesRecorded = await recordSyncedStructureBaselines(
-        bundle,
-        manifestToHashes(uploadResult.manifest),
-      );
+      const remoteHashes = manifestToHashes(uploadResult.manifest);
+      const baselinesRecorded = await recordSyncedStructureBaselines(bundle, remoteHashes);
+      await recordBookScans(bundle, remoteHashes, baselinesRecorded);
       await confirmLocalCheckpoint(bundle, baselinesRecorded);
 
       settingsStore.updateSyncProgress({
@@ -947,6 +1061,7 @@ export function useSyncExecutor() {
     }
     if (bundle) {
       const baselinesRecorded = await recordSyncedStructureBaselines(bundle, knownHashes);
+      await recordBookScans(bundle, knownHashes, baselinesRecorded);
       await confirmLocalCheckpoint(bundle, baselinesRecorded);
     }
     settingsStore.updateSyncProgress({
@@ -1008,7 +1123,27 @@ export function useSyncExecutor() {
     }
 
     // ── 阶段 2：应用 changedEntries ──
+    // 远端改过的书先作废扫描记录：应用远端数据会改写正文与结构基准，旧结果不能再沿用。
+    // 作废不了就整库重新扫描（成功后会用新结果覆盖旧记录）。
+    let scanRecordsUsable = true;
+    let remoteTouchedBooks = false;
     if (activeDownload) {
+      const touchedBookIds = [
+        ...Object.keys(activeDownload.changedEntries),
+        ...activeDownload.deletedEntries.map((entry) =>
+          typeof entry === 'string' ? entry : entry.key,
+        ),
+      ]
+        .map(entryKeyBookId)
+        .filter((bookId): bookId is string => bookId !== null);
+      remoteTouchedBooks = activeDownload.needsMigration === true || touchedBookIds.length > 0;
+      try {
+        if (activeDownload.needsMigration) await invalidateBookScans();
+        else await invalidateBookScans(touchedBookIds);
+      } catch (error) {
+        console.warn('[useSyncExecutor] 作废扫描记录失败，本轮整库重新扫描:', error);
+        scanRecordsUsable = false;
+      }
       const applied = await runApplyPhase(activeDownload, prefixMsg, onError, report);
       if (!applied) return { success: false, restorableItems: [] };
     }
@@ -1026,7 +1161,12 @@ export function useSyncExecutor() {
     const latestConfig = resolveConfig(configOverride);
     const knownHashes = latestConfig.knownRemoteHashes ?? {};
     const localState = await captureSyncLocalState(localFingerprintInput(), latestConfig);
-    if (!activeDownload?.needsSchemaUpgrade && canSkipLocalSyncScan(localState, latestConfig)) {
+    // 远端这一轮改过书时不走「本地没变」的捷径：那几本书要重新扫描并核对结构基准
+    if (
+      !activeDownload?.needsSchemaUpgrade &&
+      !remoteTouchedBooks &&
+      canSkipLocalSyncScan(localState, latestConfig)
+    ) {
       return finalizeNoUploadNeeded(
         undefined,
         knownHashes,
@@ -1036,7 +1176,14 @@ export function useSyncExecutor() {
         restorableItems,
       );
     }
-    const bundle = await buildLocalSyncBundle(latestConfig, localState);
+    const bundle = await buildLocalSyncBundle(latestConfig, localState, {
+      // 协议升级要重写全部条目、首次上传要整库的内容，都不能只扫描变了的书
+      incremental:
+        scanRecordsUsable &&
+        !!latestConfig.syncParams.gistId &&
+        activeDownload?.needsSchemaUpgrade !== true &&
+        latestConfig.knownRemoteSchemaVersion === MANIFEST_SCHEMA_VERSION,
+    });
     const localHashes = manifestToHashes(bundle.localManifest);
     const shouldUpload =
       activeDownload?.needsSchemaUpgrade === true ||
@@ -1262,7 +1409,9 @@ export function useSyncExecutor() {
     const syncSnapshotTime = Date.now();
     let bundle: Awaited<ReturnType<typeof buildLocalSyncBundle>>;
     try {
-      bundle = await buildLocalSyncBundle(config, undefined, false);
+      // 强制推送会改写书籍并整库覆盖远端：旧的扫描结果一律作废
+      await invalidateBookScans();
+      bundle = await buildLocalSyncBundle(config, undefined, { keepSerialized: false });
       const prepared = await BookService.prepareForceBooks(
         bundle.novelsWithContent,
         remoteBooks,

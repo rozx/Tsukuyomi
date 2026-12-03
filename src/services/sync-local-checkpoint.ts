@@ -30,7 +30,7 @@ export interface SyncLocalState {
 }
 
 /** 未加载的正文由持久化修改序号覆盖；内联正文也参与指纹，保护尚未持久化的编辑。 */
-function fingerprintNovel(novel: Novel, inlineChapterIds: ReadonlySet<string>): Novel {
+export function fingerprintNovel(novel: Novel, inlineChapterIds: ReadonlySet<string>): Novel {
   return stripNovelLocalFields(
     normalizeBookLanguages({
       ...novel,

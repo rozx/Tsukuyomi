@@ -12,6 +12,7 @@ import {
   parseMemoriesEntryKey,
   parseNovelEntryKey,
   parseChapterGroupEntryKey,
+  entryKeyBookId,
   novelEntryKey,
   type ChapterGroupPayload,
   type GistManifest,
@@ -169,10 +170,10 @@ export interface UploadPayload {
    */
   tombstones?: Record<string, string>;
   /**
-   * 给出时表示 `novels` / `memoriesByBook` 只装了这些书（其余的书本地没变，没有读正文）。
-   * 需要上传的条目若属于没装进来的书，上传会直接报错而不是写出空内容。
+   * 本地没变、所以没有读正文与记忆的书：`novels` / `memoriesByBook` 里没有它们。
+   * 需要上传的条目若属于这些书，上传会直接报错而不是写出空内容。
    */
-  loadedBookIds?: readonly string[];
+  unloadedBookIds?: readonly string[];
 }
 
 /**
@@ -1798,27 +1799,18 @@ async function executePatchBatches(
   return { etag: newETag, htmlUrl, updatedAt: newUpdatedAt };
 }
 
-/** 条目所属的书；设置、AI 模型、封面历史这类不属于任何一本书的条目返回 null */
-function entryBookId(entryKey: string): string | null {
-  return (
-    parseNovelEntryKey(entryKey) ??
-    parseChapterGroupEntryKey(entryKey)?.bookId ??
-    parseMemoriesEntryKey(entryKey)
-  );
-}
-
 /**
  * 按需把 payload 里的条目序列化成规范 JSON：一本书只在第一次用到时拆分一次。
- * payload 只装了部分书（`loadedBookIds`）而要的条目属于别的书时直接报错——
+ * 要的条目属于没装进 payload 的书（`unloadedBookIds`）时直接报错——
  * 那本书没读正文，照常序列化只会写出空内容。
  */
 function payloadEntrySerializer(payload: UploadPayload): (entryKey: string) => string | undefined {
   const books = new Map(payload.novels.map((book) => [book.id, book]));
-  const loaded = payload.loadedBookIds ? new Set(payload.loadedBookIds) : undefined;
+  const unloaded = new Set(payload.unloadedBookIds ?? []);
   const split = new Map<string, Map<string, unknown>>();
   return (entryKey) => {
-    const bookId = entryBookId(entryKey);
-    if (bookId !== null && loaded && !loaded.has(bookId)) {
+    const bookId = entryKeyBookId(entryKey);
+    if (bookId !== null && unloaded.has(bookId)) {
       throw syncError('SYNC_PAYLOAD_INCOMPLETE', 'syncUi.incremental.payloadIncomplete', {
         key: entryKey,
       });

@@ -1,8 +1,14 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import './setup';
 import { deleteDB, openDB } from 'idb';
 import { __resetDbPromiseForTesting, getDB } from '../utils/indexed-db';
-import { getChapterBaselines, putChapterBaselines } from '../services/sync-chapter-baselines';
+import {
+  getChapterBaselines,
+  putChapterBaselines,
+  recordStructureBaselines,
+} from '../services/sync-chapter-baselines';
+import * as StructureHash from '../utils/chapter-structure-hash';
+import { chapterStructureHash } from '../utils/chapter-structure-hash';
 import { LibraryPersistence } from '../services/library-persistence';
 import type { Novel } from '../models/novel';
 
@@ -35,9 +41,9 @@ afterEach(async () => {
 });
 
 describe('同步章节结构基准存储', () => {
-  it('数据库为 v16，保留基准存储与 by-bookId 索引', async () => {
+  it('数据库为 v17，保留基准存储与 by-bookId 索引', async () => {
     const db = await getDB();
-    expect(db.version).toBe(16);
+    expect(db.version).toBe(17);
     expect(db.objectStoreNames.contains('sync-chapter-baselines')).toBe(true);
     expect(db.transaction('sync-chapter-baselines').store.indexNames.contains('by-bookId')).toBe(
       true,
@@ -62,7 +68,7 @@ describe('同步章节结构基准存储', () => {
     old.close();
 
     const db = await getDB();
-    expect(db.version).toBe(16);
+    expect(db.version).toBe(17);
     expect((await db.get('books', 'old')) as unknown).toEqual(record);
     expect(await db.get('chapter-contents', 'c1')).toEqual(chapter);
     expect(await db.get('book-revisions', 'old')).toEqual({ bookId: 'old', revision: 7 });
@@ -84,6 +90,44 @@ describe('同步章节结构基准存储', () => {
   it('空列表写入与读取不报错', async () => {
     await putChapterBaselines([]);
     expect((await getChapterBaselines([])).size).toBe(0);
+  });
+});
+
+describe('按内联正文写入基准', () => {
+  const hashOf = (cid: string) =>
+    chapterStructureHash([
+      { id: `${cid}-p1`, text: '原文', translations: [], selectedTranslationId: '' },
+    ]);
+
+  it('为每个有内联正文的章节写入结构指纹', async () => {
+    expect(await recordStructureBaselines([book('b1', ['c1', 'c2'])])).toBe(true);
+    const map = await getChapterBaselines(['c1', 'c2']);
+    expect(map.get('c1')).toBe(await hashOf('c1'));
+    expect(map.get('c2')).toBe(await hashOf('c2'));
+  });
+
+  it('已确认过的章节有基准时不重算，没有基准的照常补写', async () => {
+    await putChapterBaselines([{ chapterId: 'c1', bookId: 'b1', hash: '上次确认的' }]);
+    const hash = vi.spyOn(StructureHash, 'chapterStructureHash');
+
+    const ok = await recordStructureBaselines([book('b1', ['c1', 'c2', 'c3'])], {
+      trustExisting: new Set(['c1', 'c2']),
+    });
+
+    expect(ok).toBe(true);
+    // c1 已确认且有基准：不算；c2 已确认但基准丢了（例如章节删除后又恢复）：补写；c3 照常
+    expect(hash).toHaveBeenCalledTimes(2);
+    hash.mockRestore();
+    const map = await getChapterBaselines(['c1', 'c2', 'c3']);
+    expect(map.get('c1')).toBe('上次确认的');
+    expect(map.get('c2')).toBe(await hashOf('c2'));
+    expect(map.get('c3')).toBe(await hashOf('c3'));
+  });
+
+  it('没有标为已确认的章节，基准不同就改写', async () => {
+    await putChapterBaselines([{ chapterId: 'c1', bookId: 'b1', hash: '旧结构' }]);
+    await recordStructureBaselines([book('b1', ['c1'])]);
+    expect((await getChapterBaselines(['c1'])).get('c1')).toBe(await hashOf('c1'));
   });
 });
 
