@@ -1,0 +1,122 @@
+## MODIFIED Requirements
+
+### Requirement: Local embedding service
+
+The system SHALL generate embeddings locally in a dedicated Web Worker with `@huggingface/transformers` and the `hotchpotch/bekko-embedding-v1-a25m` ONNX model, producing L2-normalized 384-dimensional mean-pooled vectors. The model SHALL be loaded through a dynamic import so it stays out of the main bundle.
+
+#### Scenario: Vector version identifier
+
+- **GIVEN** the embedding service is ready
+- **WHEN** it reports its model version
+- **THEN** the version string encodes model, dimensions, pooling, and raw-input mode (`bekko-embedding-v1-a25m@384@mean@raw`)
+- **AND** memory vectors are tagged with that version plus the memory segmentation suffix (`@ms2`)
+
+### Requirement: Asynchronous embedding queue
+
+`EmbeddingQueue` SHALL embed memories and chapters in the background without blocking the UI, with exact in-flight tracking, strict count conservation, per-kind ETA estimation, accurate failure accounting, coalesced backlog scans, and cross-tab single-runner coordination.
+
+#### Scenario: Memory batching
+
+- **GIVEN** memories waiting in the queue
+- **WHEN** the queue runs
+- **THEN** each memory's summary is embedded as its own segment and its content is split into at most 12 short segments using the shared `buildMemorySegments` helper
+- **AND** segments are embedded in batches of 8 and the vectors are written back to the memory with the current version
+
+#### Scenario: Chapter jobs
+
+- **GIVEN** a chapter waiting in the queue
+- **WHEN** the queue runs
+- **THEN** the chapter is embedded on its own by `ChapterEmbeddingService`, never mixed into a memory batch
+
+#### Scenario: Deduplication across pending and in-flight items
+
+- **GIVEN** an item (memory or chapter) is currently in `inFlight` being embedded
+- **WHEN** a backlog scan attempts to enqueue the same item with `force: false`
+- **THEN** the duplicate backlog entry SHALL be ignored without incrementing `total`
+- **AND** if a mutation or forced rebuild enqueues the same item while it is in `inFlight`, the queue SHALL mark at most one follow-up pass (preserving `force: true` if requested) instead of pushing duplicate entries
+
+#### Scenario: Progress count conservation across in-flight, requeue, failure, and cancel
+
+- **GIVEN** items are enqueued, moved to `inFlight`, completed, failed, requeued, or cancelled
+- **WHEN** `EmbeddingQueue.getProgress()` is inspected
+- **THEN** `total === completed + failed + inFlight + pending` and `remaining === inFlight + pending` SHALL hold for both the overall queue and each kind's breakdown
+- **AND** when the last remaining item starts processing, `remaining` SHALL stay `1` until it finishes rather than dropping to `0` prematurely
+- **AND** when `cancelMemory` or `cancelChapter` empties the queue while nothing is in flight, session counters and timings SHALL reset and `idle` SHALL be dispatched
+
+#### Scenario: Failures and null vectors are never counted as completed
+
+- **GIVEN** a memory batch receives `null` vectors from `EmbeddingService.embedBatch` while the service remains ready, or a chapter/memory batch throws a non-worker-disconnect error
+- **WHEN** the batch concludes
+- **THEN** failed items SHALL increment `failed` (not `completed`) and emit an `error` event
+- **AND** if `EmbeddingService` disconnected or reloaded mid-batch, items SHALL be requeued to the front without inflating `total`
+
+#### Scenario: Per-kind ETA estimation
+
+- **GIVEN** the queue contains both memory and chapter items
+- **WHEN** `estimateEtaMs()` computes ETA
+- **THEN** memory and chapter batch timings SHALL be tracked in separate sliding windows
+- **AND** ETA SHALL be estimated per kind against each kind's `remaining` count (`pending + inFlight`) and summed; if a kind has remaining items but no timing samples yet, ETA SHALL return `null` instead of extrapolating from the other kind's duration
+
+#### Scenario: Concurrent backlog scans for the same book are coalesced
+
+- **GIVEN** `enqueueBacklog(bookId)`, `enqueueChapterBacklog(bookId)`, or `enqueueAllChaptersForRecompute(bookId)` is already scanning `bookId`
+- **WHEN** the same scan method is invoked again for `bookId` before the first scan resolves
+- **THEN** the second call SHALL reuse the in-flight scan promise instead of opening duplicate IndexedDB scans
+
+#### Scenario: Cross-tab single-runner execution and refresh broadcast
+
+- **GIVEN** multiple browser tabs are open on the same origin with Web Locks available
+- **WHEN** more than one tab attempts to run `EmbeddingQueue`
+- **THEN** execution SHALL acquire a per-run exclusive Web Lock (`tsukuyomi:embedding-queue-runner`) so only one tab performs inference and writes at a time
+- **AND** completed batches SHALL notify peer tabs via BroadcastChannel so their UI stats refresh automatically
+- **AND** when a peer tab later acquires the lock, already-fresh chapters/memories SHALL be skipped idempotently without re-running model inference
+
+#### Scenario: Progress and completion events
+
+- **GIVEN** the queue is processing jobs
+- **WHEN** a batch completes
+- **THEN** progress events with memory and chapter counts are emitted
+- **AND** each embedded memory dispatches an `embedding-updated` memory change event
+
+### Requirement: Stale embedding detection
+
+A memory's embeddings SHALL be treated as stale when they are missing, were produced by a different version, or have fewer vectors than the expected segment count produced by the shared `buildMemorySegments` helper; modifying a memory's text SHALL clear stale embeddings atomically within the write transaction.
+
+#### Scenario: Version changed
+
+- **GIVEN** a memory embedded with an older version string
+- **WHEN** the backlog is scanned
+- **THEN** the memory is enqueued again
+
+#### Scenario: Long single-segment memory does not loop forever
+
+- **GIVEN** a memory whose `summary` and `content` deduplicate to 1 segment in `buildMemorySegments` (for example identical 700-character `summary` and `content`, or empty `content` with a long `summary`) and already has 1 valid vector for `MEMORY_EMBEDDING_VERSION`
+- **WHEN** `isMemoryEmbeddingStale` evaluates that memory
+- **THEN** it SHALL return `false` and SHALL NOT repeatedly re-enqueue the memory
+
+#### Scenario: Memory text update clears old embeddings atomically
+
+- **GIVEN** an existing memory with current-version embeddings
+- **WHEN** `MemoryService.updateMemory` or `MemoryService.createMemoryWithId` modifies its `content` or `summary`
+- **THEN** the persisted IndexedDB record SHALL clear `embeddings` and `embeddingModel` inside the same write transaction before enqueuing recomputation
+- **AND** if the page reloads before the in-memory queue finishes, the next backlog scan SHALL detect the memory as missing embeddings and recompute it
+- **AND** if `content` and `summary` did not change, existing `embeddings` and `embeddingModel` SHALL be preserved in both IndexedDB and in-memory caches
+
+## ADDED Requirements
+
+### Requirement: Memory panel queue progress banner
+
+The memory panel's embedding progress banner SHALL display memory-specific queue progress (`breakdown.memory`) rather than mixing chapter or combined queue totals, and its pause/resume toggle SHALL reflect `userPaused`.
+
+#### Scenario: Chapter jobs running do not pollute memory panel banner
+
+- **GIVEN** the embedding queue is only processing chapter embeddings (`breakdown.memory.remaining === 0`, `breakdown.chapter.remaining > 0`)
+- **WHEN** the user views the Memory panel
+- **THEN** the memory queue progress banner SHALL NOT display chapter progress as memory progress
+
+#### Scenario: Memory jobs show memory-only counts and percentage
+
+- **GIVEN** the embedding queue has 10 memory items and 50 chapter items queued
+- **WHEN** the user views the Memory panel
+- **THEN** the progress banner SHALL display progress computed strictly from `breakdown.memory` (`completed` / `total`)
+- **AND** clicking pause/resume SHALL toggle `userPaused` without being confused by `syncGated`

@@ -24,20 +24,20 @@ defineEmits<{ togglePause: [] }>();
     <span class="text-sm text-moon/80 flex-1">
       {{
         t('memoryUi.queueProgress', {
-          completed: queueProgress.completed,
-          total: queueProgress.total,
+          completed: queueProgress.breakdown.memory.completed,
+          total: queueProgress.breakdown.memory.total,
         })
       }}
       <span v-if="etaLabel" class="text-moon/50 ml-2">{{ etaLabel }}</span>
     </span>
     <span class="text-xs text-moon/50 tabular-nums">{{ progressPercent }}%</span>
     <Button
-      :label="queueProgress.paused ? t('memoryUi.resume') : t('memoryUi.pause')"
-      :icon="queueProgress.paused ? 'pi pi-play' : 'pi pi-pause'"
+      :label="queueProgress.userPaused ? t('memoryUi.resume') : t('memoryUi.pause')"
+      :icon="queueProgress.userPaused ? 'pi pi-play' : 'pi pi-pause'"
       size="small"
       severity="secondary"
       text
-      :disabled="queueProgress.paused && queueProgress.syncGated"
+      :disabled="queueProgress.syncGated"
       @click="$emit('togglePause')"
     />
   </div>

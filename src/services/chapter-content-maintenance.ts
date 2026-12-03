@@ -7,7 +7,13 @@ export async function maintainChapterContent(bookId: string, chapterIds: string[
   const ids = [...new Set(chapterIds)];
   for (const id of ids) deleteCacheEntry(id);
   const db = await getDB();
-  const book = await db.get('books', bookId);
+  const tx = db.transaction(['books', 'chapter-contents'], 'readonly');
+  const [book, contentRecords] = await Promise.all([
+    tx.objectStore('books').get(bookId),
+    Promise.all(ids.map((id) => tx.objectStore('chapter-contents').get(id))),
+  ]);
+  await tx.done;
+
   const embedded = new Map(
     (book?.volumes ?? []).flatMap((volume) =>
       (volume.chapters ?? [])
@@ -26,22 +32,45 @@ export async function maintainChapterContent(bookId: string, chapterIds: string[
     import('src/services/chapter-embedding-service'),
     import('src/services/full-text-index-service'),
   ]);
+
+  const presentIds: string[] = [];
+  const removedIds: string[] = [];
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i]!;
+    const current = contentRecords[i];
+    const serialized = current?.content ?? JSON.stringify(embedded.get(id));
+    if (serialized !== undefined) {
+      setCacheEntry(id, {
+        parsed: JSON.parse(serialized) as Paragraph[],
+        serialized,
+      });
+      presentIds.push(id);
+    } else {
+      removedIds.push(id);
+    }
+  }
+
   try {
-    for (const id of ids) {
-      const current = await db.get('chapter-contents', id);
-      const serialized = current?.content ?? JSON.stringify(embedded.get(id));
-      if (serialized !== undefined) {
-        setCacheEntry(id, {
-          parsed: JSON.parse(serialized) as Paragraph[],
-          serialized,
-        });
-        await ChapterEmbeddingService.invalidateStaleChunksForChapter(id);
-        markChapterDirty(id);
-      } else {
-        cancelChapterDirty(id);
-        EmbeddingQueue.cancelChapter(id);
-        await ChapterEmbeddingService.deleteChunksForChapter(id);
+    if (presentIds.length > 0) {
+      const statuses = await ChapterEmbeddingService.reconcileChaptersForBook(bookId, presentIds, {
+        deleteStale: true,
+      });
+      for (const id of presentIds) {
+        const status = statuses.get(id);
+        if (status === 'needs-embed') {
+          markChapterDirty(id);
+        } else {
+          cancelChapterDirty(id);
+          if (status === 'empty') {
+            EmbeddingQueue.cancelChapter(id);
+          }
+        }
       }
+    }
+    for (const id of removedIds) {
+      cancelChapterDirty(id);
+      EmbeddingQueue.cancelChapter(id);
+      await ChapterEmbeddingService.deleteChunksForChapter(id);
     }
   } finally {
     await FullTextIndexService.invalidateIndex(bookId);

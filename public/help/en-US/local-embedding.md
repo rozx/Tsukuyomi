@@ -13,7 +13,7 @@ When enabled, background indexing covers:
 - **Memories**: summary and content are split at paragraph/sentence boundaries into segments of at most 1200 characters and embedded separately, avoiding semantic drift from truncating long memories. During translation the source text is cut into pieces of roughly 160–400 characters and compared with each memory segment; the highest similarity is the semantic evidence for recalling that memory. AI can also call `search_memories` with natural-language queries.
 - **Chapters**: paragraphs form chunks targeting 100 characters; title plus first paragraph has its own chunk. `query_chapter` retrieves relevant passages in natural language without pre-generated summaries.
 
-Chapter semantic vectors consistently encode the source text so translated and untranslated chapters remain comparable; the target translation is used only when source text is missing. Keyword search, previews, and full-text indexes retain the source and the selected translation for the current target. Caches validate the target language and actual input signature, including translation changes that affect keywords and previews. A target change invalidates caches for background rebuild; old computations cannot overwrite the new cache. Retrieval may report rebuilding. Name expansion uses originals and current-target term/character/alias translations, never another language. Shared memories and memory vectors are retained across target changes.
+Chapter semantic vectors consistently encode the source text so translated and untranslated chapters remain comparable; the target translation is used only when source text is missing. Keyword search, previews, and full-text indexes retain the source and the selected translation for the current target. Caches validate both a source-only semantic signature and an input signature covering target language and translated snippets: when the source text and original title have not changed, editing translations, translated titles, or switching the book's target language refreshes keywords, previews, and target language in place and reuses existing vectors without re-running model inference. Background rebuild runs only when source text, model version, or chunk structure changes (or when legacy caches lack a semantic signature). Old-target computations cannot overwrite the new cache, and querying an outdated target or an unfinished rebuild reports a rebuilding state. Name expansion uses originals and current-target term/character/alias translations, never another language. Shared memories and memory vectors are retained across target changes.
 
 For vague plot queries, a small set of candidates is reranked using source paragraphs so surrounding text does not obscure the relevant event. Queries with a clear match retain the full chunk context, and repeated queries reuse cached vectors. If reranking fails, the original ranking is retained. All computation stays in the browser and adds no AI API requests.
 
@@ -86,23 +86,23 @@ Background embeddings do not count toward chapter tasks' counts, concurrency slo
 
 ### Section header and queue {#local-embedding-section-9}
 
-- **Section header**: the "Background · Embeddings" title, the total pending count, and a "Pause embeddings" / "Resume embeddings" button. Click the title to collapse or expand the section (collapsed by default); the collapsed state is remembered.
-- **Queue line** (when expanded): what the queue is processing — "This book · {kind} ×{count}" for this book, or, highlighted, "Another book · {kind} ×{count}" with that book's **title**. While items are pending, it shows the time left (estimated from the average of the latest five batches). When the queue is idle it shows "Queue idle"; while paused it shows "Paused · N pending". The queue is shared across books, so it can include other books' tasks.
-- **Outdated vectors**: when stale (version-mismatched) vectors exist, it shows "Outdated vectors: N chapters / N memories"; click "Rebuild" to queue them. The notice hides once clicked, and after the queue finishes, the latest counts decide whether it appears again. Stale vectors are not counted as embedded, so totals may drop noticeably after an upgrade.
+- **Section header**: the "Background · Embeddings" title, the total remaining count (including in-flight items so the final item does not drop to 0 early), and a "Pause embeddings" / "Resume embeddings" button. Click the title to collapse or expand the section (collapsed by default); the collapsed state is remembered.
+- **Queue line** (when expanded): shows "Scanning pending items…" while scanning; while running, shows "This book · {kind} ×{count}" for this book, or, highlighted, "Another book · {kind} ×{count}" with that book's **title**. During batch backfills or forced rebuilds it also displays live queue session progress ("completed / total" with a progress bar) and a "{count} failed" notice when failures occur. Time left is estimated from separate recent-batch timing windows for memories and chapters and summed. When the queue is idle it shows "Queue idle"; while paused it shows "Paused · N pending". The queue is shared across books, so it can include other books' tasks.
+- **Outdated vectors**: when stale vectors exist (mismatched model version, target language, input signature, or missing title chunk), it shows "Outdated vectors: N chapters / N memories"; click "Rebuild" to queue them. The notice hides while that rebuild runs, and after the queue finishes, the latest counts decide whether it appears again. Stale vectors are not counted as embedded, so totals may drop noticeably after an upgrade.
 
-> Stale records are **not** recomputed automatically for every book. Missing and stale chapters and memories are queued automatically only for a book whose details page is opened while the model is ready (or when the model finishes loading while that page is open). For other books, open them to trigger this, or click "Rebuild" / "Backfill missing" in that section.
+> Stale records are **not** recomputed automatically for every book. Missing and stale non-empty chapters and memories are queued automatically only for a book whose details page is opened while the model is ready (including when switching books or when the model finishes loading while that page is open). For other books, open them to trigger this, or click "Rebuild" / "Backfill missing" in that section.
 
 ### This book's counts and actions {#local-embedding-section-10}
 
 When the section is expanded on a book details page:
 
-- It shows the current book title and a "Backfill missing" button, which queues this book's unembedded or stale chapters and memories together.
-- **"Chapter vectors" / "Memory vectors"**: each shows "Embedded X / Y" (X counts items embedded with the current model version) and a progress bar.
+- It shows the current book title and a "Backfill missing" button, which queues this book's unembedded or stale non-empty chapters and memories together.
+- **"Chapter vectors" / "Memory vectors"**: each shows "Embedded X / Y" (X counts fresh items matching the current model version and signatures; for chapters, Y counts non-empty embeddable chapters only, excluding empty chapters and orphaned chunks from deleted chapters) and a progress bar.
 - **"⋯" menu**:
-  - "Rebuild this book's chapter embeddings": queues every chapter in the book for recomputation.
+  - "Rebuild this book's chapter embeddings": forces recomputation of every non-empty chapter in the book, with live progress visible in the session bar above.
   - "Test vector search": opens the query dialog (see below).
   - "Embedding settings": opens **Settings → Local embeddings**.
-- "Backfill missing", "Rebuild", and "Rebuild this book's chapter embeddings" are available only while the model is "Ready" and the queue is idle, avoiding conflicts with a running rebuild; "Test vector search" only needs the model to be ready.
+- "Backfill missing", "Rebuild", and "Rebuild this book's chapter embeddings" are available while the model is "Ready" and the queue is neither running, scanning, nor suspended by cloud sync, preventing duplicate clicks; if you had manually paused the queue (and sync is not active), clicking any of these actions automatically resumes execution. "Test vector search" only needs the model to be ready.
 
 Outside a book details page, the section shows only the global queue status, with the hint "Open a book to backfill or rebuild its embeddings".
 
@@ -115,7 +115,7 @@ Outside a book details page, the section shows only the global queue status, wit
 
 ### Refresh and compute cost {#local-embedding-section-11}
 
-This book's counts read the whole book's vectors, so they refresh only while the task center is open (or the pinned panel is expanded) and the section is expanded, with events from the same batch combined into a single read; nothing is read while the task center is closed or the section is collapsed. Queue progress always updates in the background (it is only a lightweight count), so the chip can show embedding activity even if you have never opened the task center.
+This book's counts inspect the book's vectors in a single batched database read, refreshing only while the task center is open (or the pinned panel is expanded) and the section is expanded, with events from the same batch combined into a single read; nothing is read while the task center is closed or the section is collapsed. Queue progress always updates in the background (it is only a lightweight count), so the chip can show embedding activity even if you have never opened the task center. When multiple browser tabs are open, the background queue coordinates via a browser lock so only one tab runs inference per turn, then broadcasts completion to refresh counts in other tabs without duplicate work.
 
 Background memory and chapter inference uses groups of at most four inputs, split by length to reduce padding overhead. Interactive queries and paragraph reranking use groups of at most eight and take priority over waiting background jobs. Pauses between background batches reduce sustained CPU / GPU use, so whole-book rebuilds may take longer. Chapters can pause between batches; unfinished chapters remain queued and restart on resume, with results saved only after the whole chapter finishes.
 
@@ -127,7 +127,7 @@ The model version and backend (WebGPU or "WASM (slow)") are shown in the "Embedd
 
 `MODEL_ID + dimensions + pooling + input scheme` together define the embedding space. Changing any of them puts old and new vectors in different spaces, makes cosine scores meaningless, and requires recomputation.
 
-`MODEL_VERSION` records the current space and is stored on each embedded memory/chunk. Shared `isMemoryEmbeddingStale` / `isChapterChunkStale` checks classify:
+`MODEL_VERSION` records the current space and is stored on each embedded memory/chunk. Retrieval, backfill scanning, and UI stats share one staleness rule (`isMemoryEmbeddingStale` for memories, and single-transaction chapter inspection for chapters; editing a memory's summary or content also clears its old vectors atomically in the write transaction):
 
 - **Current**: eligible for semantic retrieval and counted as embedded.
 - **Stale**: semantic scoring is skipped, and backfill scanning queues a rebuild. While the model is ready, other memories still use semantic evidence. A stale record (or a new memory not yet embedded) is judged by literal evidence alone: source spellings, the chapter title, and the terms and characters it mentions.
@@ -147,7 +147,7 @@ Cloud sync and revision restoration temporarily suspend the queue through a **de
 - A batch still running inference when the gate closes is not written: memory and chapter work goes back to the queue and is recomputed from the synced content once the gate opens.
 - This avoids vector writes racing `overwriteFromSnapshot` or indexing partially restored data.
 
-In the UI: during sync, the header of the task center's "Background · Embeddings" section shows "Syncing, will resume after". The pause / resume button reflects your own pause state; clicking "Resume embeddings" during sync still waits until sync finishes before processing starts. When sync finishes, the queue continues automatically without a click; if you clicked "Pause embeddings" during sync, the queue stays paused afterwards.
+In the UI: during sync, the header of the task center's "Background · Embeddings" section shows "Syncing, will resume after" and disables "Backfill missing", "Rebuild", and "Rebuild this book's chapter embeddings". The pause / resume button reflects your own pause state; clicking "Resume embeddings" during sync still waits until sync finishes before processing starts. When sync finishes, the queue continues automatically without a click; if you clicked "Pause embeddings" during sync, the queue stays paused afterwards.
 
 ---
 

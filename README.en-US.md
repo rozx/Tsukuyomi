@@ -96,14 +96,13 @@ Data lives in IndexedDB on your device, so saved content can be read and edited 
 
 The web app and the Windows, macOS, and Linux desktop builds share one codebase, with dedicated layouts for desktop, tablet, and phone. The interface and help are available in Simplified Chinese, Traditional Chinese, and English.
 
-## 🆕 What’s new in v0.21
+## 🆕 What’s new in v0.21.1
 
-- **Reworked memory recall**: relevance is the stronger of semantic and literal evidence, and a source spelling written on its own in a memory always brings that memory in. Without local embeddings, memories are still recalled from the chapter text.
-- **Fewer round trips for external agents**: chunks are sized to the response in bytes, a submit can return the next chunk, and submitted translations get mechanical checks. `list_books` reports local translation progress for several books at once.
-- **One set of editing rules**: manual edits, built-in translation, AI import, and external agents share the same validation and writes; search and replace now inserts text literally.
-- **Security hardening**: the desktop app boundary, private-network blocking for scrapers, the local MCP server, Gist sync, and secret redaction were all tightened.
+- **Dual-signature cache without redundant rebuilds**: chapter embeddings track a source-only semantic signature so editing translations, translated chapter titles, or switching target language refreshes previews in place and reuses existing vectors; narrower edit maintenance and unified inspection eliminate empty-chapter and single-segment memory loops.
+- **Accurate queue accounting and multi-tab coordination**: the embedding queue enforces strict in-flight, pending, completed, and failed count conservation, estimates ETA separately for memories and chapters, coalesces concurrent scans, and coordinates inference across tabs with Web Locks and broadcast updates.
+- **Task center and memory panel alignment**: "Background · Embeddings" shows scanning state, remaining count including in-flight items, and live session progress during rebuilds, automatically resuming a manual pause on explicit actions; the memory panel progress banner tracks memory jobs only.
 
-[Read the v0.21.0 release notes (Chinese)](public/releaseNotes/RELEASE_NOTES_v0.21.0.md) · [Full changelog](https://github.com/rozx/Tsukuyomi/releases)
+[Read the v0.21.1 release notes (Chinese)](public/releaseNotes/RELEASE_NOTES_v0.21.1.md) · [Full changelog](https://github.com/rozx/Tsukuyomi/releases)
 
 ## 🚀 Quick start
 

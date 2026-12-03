@@ -165,7 +165,7 @@ const isEmbedding = ref(false);
 function handleManualEmbed() {
   if (!props.memory) return;
   isEmbedding.value = true;
-  EmbeddingQueue.enqueue(props.memory.id);
+  EmbeddingQueue.enqueue(props.memory.id, props.memory.bookId, { force: true });
   toast.add({
     severity: 'info',
     summary: t('memoryUi.queued'),

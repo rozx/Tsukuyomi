@@ -17,8 +17,10 @@ export interface ChapterEmbedding {
   chapterId: string;
   /** 旧记录缺失，读取时按过期缓存处理。 */
   targetLanguage?: AppLocale;
-  /** 实际向量输入的 SHA-256 签名。 */
+  /** 实际向量与预览输入的 SHA-256 签名（含目标语言与双语 snippet）。 */
   inputSignature?: string;
+  /** 纯语义输入的 SHA-256 签名（仅原文切块与原始标题，不含译文和目标语言）；用于译文/语言变化时原地复用向量。 */
+  semanticSignature?: string;
   /** 书籍 ID(用于 by-bookId 索引批量查询) */
   bookId: string;
   /**

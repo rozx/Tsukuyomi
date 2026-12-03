@@ -335,6 +335,8 @@ export class MemoryService {
       updatedAt: memoryModifiedAt(storage),
       lastAccessedAt: storage.lastAccessedAt,
     };
+    if (storage.embeddings !== undefined) result.embeddings = storage.embeddings;
+    if (storage.embeddingModel !== undefined) result.embeddingModel = storage.embeddingModel;
 
     const cacheKey = this.getCacheKey(bookId, memoryId);
     this.memoryCache.set(cacheKey, result);
@@ -589,17 +591,32 @@ export class MemoryService {
         const evictedId = existing
           ? undefined
           : await this.evictOldestMemoryIfAtCapacity(store, store.index('by-bookId'), bookId);
-        const memory: MemoryStorage = existing
+        const textChanged = Boolean(
+          existing && (existing.content !== content || existing.summary !== summary),
+        );
+        const baseExisting = existing
+          ? (() => {
+              if (!textChanged) return existing;
+              const {
+                embeddings: _oldEmbeddings,
+                embeddingModel: _oldModel,
+                embedding: _legacyEmbedding,
+                ...cleanExisting
+              } = existing as MemoryStorage & { embedding?: number[] };
+              return cleanExisting;
+            })()
+          : undefined;
+        const memory: MemoryStorage = baseExisting
           ? {
-              ...existing,
+              ...baseExisting,
               content,
               summary,
-              ...mergeTimestampsForUpdate(existing, timestamps),
+              ...mergeTimestampsForUpdate(existing!, timestamps),
               updatedAt:
                 timestamps?.updatedAt ??
-                (existing.content !== content || existing.summary !== summary
+                (textChanged
                   ? (timestamps?.lastAccessedAt ?? Date.now())
-                  : memoryModifiedAt(existing)),
+                  : memoryModifiedAt(existing!)),
             }
           : {
               id: memoryId,
@@ -838,15 +855,23 @@ export class MemoryService {
     try {
       const { memory, updatedMemory } = await withMemoryWrite(async (store) => {
         const memory = await this.loadOwnedMemoryOrThrow(bookId, memoryId, store);
+        const textChanged = memory.content !== content || memory.summary !== summary;
+        const baseMemory = (() => {
+          if (!textChanged) return memory;
+          const {
+            embeddings: _oldEmbeddings,
+            embeddingModel: _oldModel,
+            embedding: _legacyEmbedding,
+            ...cleanMemory
+          } = memory as MemoryStorage & { embedding?: number[] };
+          return cleanMemory;
+        })();
         const updatedMemory: MemoryStorage = {
-          ...memory,
+          ...baseMemory,
           content,
           summary,
           lastAccessedAt: preserveLastAccessedAt ?? Date.now(),
-          updatedAt:
-            memory.content !== content || memory.summary !== summary
-              ? (preserveLastAccessedAt ?? Date.now())
-              : memoryModifiedAt(memory),
+          updatedAt: textChanged ? (preserveLastAccessedAt ?? Date.now()) : memoryModifiedAt(memory),
         };
         await store.put(updatedMemory);
         return { memory, updatedMemory };
@@ -942,9 +967,10 @@ export class MemoryService {
   }
 
   /**
-   * 清理指定书籍的全量缓存(在 CRUD 写路径调用)
+   * 清理指定书籍的全量缓存：CRUD 写路径调用；其他标签页写入了向量时由收到通知的一方调用，
+   * 避免 60 秒缓存期内仍读到旧数据。
    */
-  private static invalidateBookMemoryCache(bookId: string): void {
+  static invalidateBookMemoryCache(bookId: string): void {
     this.bookMemoryCache.delete(bookId);
   }
 

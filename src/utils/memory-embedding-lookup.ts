@@ -12,7 +12,25 @@ import { withMemoryWrite } from 'src/services/memory-persistence';
 import { getDB } from 'src/utils/indexed-db';
 import type { Memory } from 'src/models/memory';
 import { MODEL_VERSION } from 'src/services/embedding-service';
-import { LOCAL_EMBEDDING_SEGMENT_TARGET_CHARS } from 'src/utils/embedding-text-segments';
+import {
+  LOCAL_EMBEDDING_SEGMENT_TARGET_CHARS,
+  splitTextForEmbedding,
+} from 'src/utils/embedding-text-segments';
+
+/**
+ * 构造记忆用于向量化的分段文本（单一事实源，供 EmbeddingQueue 与 isMemoryEmbeddingStale 共用）：
+ * 摘要独立作为首段，正文按短段切分后去重掉与摘要完全相同的段。
+ */
+export function buildMemorySegments(memory: {
+  summary?: string | undefined;
+  content?: string | undefined;
+}): string[] {
+  const summary = (memory.summary ?? '').trim();
+  const content = (memory.content ?? '').trim();
+  const contentSegments = content ? splitTextForEmbedding(content) : [];
+  if (!summary) return contentSegments;
+  return [summary, ...contentSegments.filter((segment) => segment !== summary)];
+}
 
 /** Memory 专用分段布局版本。布局变化时触发重新生成，不影响章节向量。 */
 export const MEMORY_EMBEDDING_VERSION = `${MODEL_VERSION}@ms2`;
@@ -69,7 +87,11 @@ export function isMemoryEmbeddingStale(memory: {
     .map((text) => text?.trim() ?? '')
     .filter(Boolean)
     .join('\n').length;
-  if (sourceLength > LOCAL_EMBEDDING_SEGMENT_TARGET_CHARS && segmentEmbeddingCount < 2) {
+  if (
+    sourceLength > LOCAL_EMBEDDING_SEGMENT_TARGET_CHARS &&
+    segmentEmbeddingCount < 2 &&
+    buildMemorySegments(memory).length >= 2
+  ) {
     return true;
   }
   return false;

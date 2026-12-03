@@ -50,7 +50,13 @@ export class BookService {
         expectedBookLanguage,
       ),
     );
-    await maintainWholeBooks([book]);
+    if (edit.kind === 'chapter') {
+      await maintainLibraryChanges(new Map([[bookId, [edit.id]]]));
+    } else {
+      // 卷标题不参与章节向量输入，仅失效全文索引。
+      const { FullTextIndexService } = await import('./full-text-index-service');
+      await FullTextIndexService.invalidateIndex(bookId);
+    }
     return book;
   }
 
@@ -101,8 +107,8 @@ export class BookService {
       groups,
       expectedBookLanguage,
     );
-    if (groups.length)
-      await maintainLibraryChanges(new Map([[bookId, groups.map((group) => group.chapterId)]]));
+    if (result.changedChapterIds.length)
+      await maintainLibraryChanges(new Map([[bookId, result.changedChapterIds]]));
     return { ...result, book: deserializeDates(result.book) };
   }
 
@@ -121,7 +127,7 @@ export class BookService {
       edits,
       expectedBookLanguage,
     );
-    await maintainLibraryChanges(new Map([[bookId, [chapterId]]]));
+    if (result.changed) await maintainLibraryChanges(new Map([[bookId, [chapterId]]]));
     return { ...result, book: deserializeDates(result.book) };
   }
 
