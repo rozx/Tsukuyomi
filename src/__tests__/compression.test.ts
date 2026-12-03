@@ -1,3 +1,4 @@
+import './setup';
 import { describe, expect, it } from 'bun:test';
 import { compressString, decompressString } from '../utils/compression';
 
