@@ -1,8 +1,21 @@
 import { describe, test, expect, beforeEach, afterEach, mock, spyOn } from 'bun:test';
 import './setup';
 import { MemoryService } from 'src/services/memory-service';
+import { EmbeddingQueue } from 'src/services/embedding-queue';
 import { getDB } from 'src/utils/indexed-db';
 import * as memoryEmbeddingLookup from 'src/utils/memory-embedding-lookup';
+
+// 这里只测缓存：写记忆会把嵌入任务放进 EmbeddingQueue，替掉入队，
+// 免得队列的异步运行在本文件结束后才打日志，与 vitest worker 的收尾竞争
+beforeEach(() => {
+  EmbeddingQueue.__resetForTesting();
+  spyOn(EmbeddingQueue, 'enqueue').mockImplementation(() => {});
+  spyOn(EmbeddingQueue, 'cancel').mockImplementation(() => {});
+});
+
+afterEach(() => {
+  EmbeddingQueue.__resetForTesting();
+});
 
 const BOOK_A = 'book-a-cache';
 const BOOK_B = 'book-b-cache';
