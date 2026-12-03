@@ -553,6 +553,15 @@
     }
   },
   {
+    "id": "v0.21.1",
+    "title": "v0.21.1",
+    "file": "RELEASE_NOTES_v0.21.1.md",
+    "path": "releaseNotes",
+    "category": "Release notes",
+    "description": "Stabilize local embedding queue and rebuild flow: dual-signature chapter cache reuses vectors in place across translation, chapter title, and target-language edits; narrower edit maintenance and single-transaction inspection stop empty-chapter and single-segment memory loops; strict in-flight/failed count conservation, per-kind ETA, and multi-tab coordination; task center shows scanning and live session progress, and the memory panel banner tracks memory jobs only",
+    "categoryId": "release-notes"
+  },
+  {
     "id": "v0.21.0",
     "title": "v0.21.0",
     "file": "RELEASE_NOTES_v0.21.0.md",
