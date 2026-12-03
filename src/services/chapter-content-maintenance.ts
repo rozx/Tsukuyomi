@@ -1,16 +1,35 @@
 import { getDB } from 'src/utils/indexed-db';
-import { deleteCacheEntry, setCacheEntry } from 'src/utils/chapter-content-loader';
+import { deleteCacheEntry, peekCacheEntry, setCacheEntry } from 'src/utils/chapter-content-loader';
 import type { Paragraph } from 'src/models/novel';
 
-/** 提交后按当前数据库重建派生数据；重复执行不会把旧正文放回缓存。 */
-export async function maintainChapterContent(bookId: string, chapterIds: string[]): Promise<void> {
-  const ids = [...new Set(chapterIds)];
+/**
+ * 一次维护不超过这么多章时，把它们的当前正文填进缓存：保存、导入几章之后多半马上要读。
+ * 更多时（整本替换、整库恢复、回滚）只刷新原本就在缓存里的章节——缓存只留 100 章，逐章
+ * 填进去的大多立刻被后面的挤掉，还会把正在读的章节挤出去，白白把整本书读出来解析几遍。
+ */
+const CACHE_FILL_MAX_CHAPTERS = 20;
+
+/**
+ * 按当前数据库更新这些章节的缓存，返回仍有正文与已经没有正文的章节。
+ * 不刷新缓存的章节只确认记录在不在，不读出正文。
+ */
+async function refreshChapterCache(
+  bookId: string,
+  ids: string[],
+): Promise<{ presentIds: string[]; removedIds: string[] }> {
+  const refresh = new Set(
+    ids.length <= CACHE_FILL_MAX_CHAPTERS
+      ? ids
+      : ids.filter((id) => peekCacheEntry(id) !== undefined),
+  );
   for (const id of ids) deleteCacheEntry(id);
   const db = await getDB();
   const tx = db.transaction(['books', 'chapter-contents'], 'readonly');
-  const [book, contentRecords] = await Promise.all([
+  const contents = tx.objectStore('chapter-contents');
+  const [book, records, storedKeys] = await Promise.all([
     tx.objectStore('books').get(bookId),
-    Promise.all(ids.map((id) => tx.objectStore('chapter-contents').get(id))),
+    Promise.all(ids.map(async (id) => (refresh.has(id) ? contents.get(id) : undefined))),
+    Promise.all(ids.map(async (id) => (refresh.has(id) ? undefined : contents.getKey(id)))),
   ]);
   await tx.done;
 
@@ -21,6 +40,31 @@ export async function maintainChapterContent(bookId: string, chapterIds: string[
         .map((chapter) => [chapter.id, chapter.content] as const),
     ),
   );
+  const presentIds: string[] = [];
+  const removedIds: string[] = [];
+  for (let i = 0; i < ids.length; i++) {
+    const id = ids[i]!;
+    if (!refresh.has(id)) {
+      (storedKeys[i] !== undefined || embedded.has(id) ? presentIds : removedIds).push(id);
+      continue;
+    }
+    const serialized = records[i]?.content ?? JSON.stringify(embedded.get(id));
+    if (serialized !== undefined) {
+      setCacheEntry(id, {
+        parsed: JSON.parse(serialized) as Paragraph[],
+        serialized,
+      });
+      presentIds.push(id);
+    } else {
+      removedIds.push(id);
+    }
+  }
+  return { presentIds, removedIds };
+}
+
+/** 提交后按当前数据库重建派生数据；重复执行不会把旧正文放回缓存。 */
+export async function maintainChapterContent(bookId: string, chapterIds: string[]): Promise<void> {
+  const { presentIds, removedIds } = await refreshChapterCache(bookId, [...new Set(chapterIds)]);
   const [
     { markChapterDirty, cancelChapterDirty },
     { EmbeddingQueue },
@@ -32,23 +76,6 @@ export async function maintainChapterContent(bookId: string, chapterIds: string[
     import('src/services/chapter-embedding-service'),
     import('src/services/full-text-index-service'),
   ]);
-
-  const presentIds: string[] = [];
-  const removedIds: string[] = [];
-  for (let i = 0; i < ids.length; i++) {
-    const id = ids[i]!;
-    const current = contentRecords[i];
-    const serialized = current?.content ?? JSON.stringify(embedded.get(id));
-    if (serialized !== undefined) {
-      setCacheEntry(id, {
-        parsed: JSON.parse(serialized) as Paragraph[],
-        serialized,
-      });
-      presentIds.push(id);
-    } else {
-      removedIds.push(id);
-    }
-  }
 
   try {
     if (presentIds.length > 0) {
