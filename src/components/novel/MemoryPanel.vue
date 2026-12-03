@@ -47,19 +47,24 @@ const isSaving = ref(false);
 const isDeleting = ref(false);
 const isLoading = ref(false);
 
-// 嵌入队列进度：嵌入未生效时队列只留着 pending 不处理，不显示进度
+// 嵌入队列进度：仅展示记忆维度，嵌入未生效时队列只留着 pending 不处理，不显示进度
 const embeddingEnabled = useLocalEmbeddingEnabled();
 const queueProgress = ref<EmbeddingQueueProgress>(EmbeddingQueue.getProgress());
+const memoryQueue = computed(() => queueProgress.value.breakdown.memory);
 const showProgressBanner = computed(() => {
-  const p = queueProgress.value;
-  return embeddingEnabled.value && (p.running || p.paused || p.pending > 0);
+  if (!embeddingEnabled.value) return false;
+  const mem = memoryQueue.value;
+  if (mem.remaining > 0) return true;
+  return queueProgress.value.running && queueProgress.value.currentTask?.kind === 'memory';
 });
 const progressPercent = computed(() => {
-  const p = queueProgress.value;
-  if (p.total === 0) return 0;
-  return Math.round((p.completed / p.total) * 100);
+  const mem = memoryQueue.value;
+  if (mem.total === 0) return 0;
+  return Math.min(100, Math.round(((mem.completed + mem.failed) / mem.total) * 100));
 });
 const etaLabel = computed(() => {
+  // 混合章节时队列总 ETA 包含章节耗时，仅在无章节剩余时直接显示记忆 ETA
+  if (queueProgress.value.breakdown.chapter.remaining > 0) return '';
   const ms = queueProgress.value.etaMs;
   if (ms == null || ms <= 0) return '';
   const sec = Math.ceil(ms / 1000);
@@ -171,7 +176,7 @@ const handleReEmbed = async () => {
 };
 
 const toggleQueuePause = () => {
-  if (EmbeddingQueue.isPaused()) {
+  if (queueProgress.value.userPaused) {
     EmbeddingQueue.resume();
   } else {
     EmbeddingQueue.pause();

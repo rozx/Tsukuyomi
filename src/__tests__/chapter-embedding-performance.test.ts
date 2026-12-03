@@ -38,7 +38,9 @@ describe('章节嵌入的批次边界', () => {
     embed.mockImplementation((texts) =>
       Promise.resolve(texts.map(() => (++batch === 9 ? null : new Float32Array([0, 1])))),
     );
-    await expect(ChapterEmbeddingService.embedChapter(chapter.id)).rejects.toThrow('嵌入失败');
+    await expect(
+      ChapterEmbeddingService.embedChapter(chapter.id, undefined, { force: true }),
+    ).rejects.toThrow('嵌入失败');
     expect(await ChapterEmbeddingService.getChunksForChapter(chapter.id)).toEqual(previous);
   });
   it('长章节按最多八条输入分批，完整保留最后分块和标题向量', async () => {
@@ -93,7 +95,7 @@ describe('章节检索快照复用', () => {
       await ChapterEmbeddingService.queryChapters('fixture-book', 'unmatched query'),
     ).toHaveLength(1);
     embed.mockImplementation((texts) => Promise.resolve(texts.map(() => new Float32Array([0, 1]))));
-    await ChapterEmbeddingService.embedChapter(chapter.id);
+    await ChapterEmbeddingService.embedChapter(chapter.id, undefined, { force: true });
     expect(await ChapterEmbeddingService.queryChapters('fixture-book', 'unmatched query')).toEqual(
       [],
     );

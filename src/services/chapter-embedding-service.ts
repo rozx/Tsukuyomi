@@ -33,7 +33,6 @@ import type { Chapter, Novel, Paragraph } from 'src/models/novel';
 import type { ChapterEmbedding, ChapterEmbeddingKind } from 'src/models/chapter-embedding';
 import { EmbeddingService, MODEL_ID, MODEL_VERSION } from 'src/services/embedding-service';
 import { rerankChapterParagraphs } from './chapter-search-reranking';
-import { loadChapterContent } from 'src/utils/chapter-content-loader';
 import { lookupChapterBookFromDB, loadBookMetaFromDB } from 'src/utils/chapter-book-lookup';
 import {
   calculateNormalizedRrfScores,
@@ -261,7 +260,7 @@ export const CHAPTER_MODEL_VERSION = `${MODEL_VERSION}@${CHAPTER_CHUNK_LAYOUT_VE
  * findChaptersNeedingEmbedding / Panel 三处独立漂移。改 chunking 策略 → 只动
  * CHAPTER_MODEL_VERSION,所有调用方自动跟上。
  */
-export function isChapterChunkStale(chunk: ChapterEmbedding): boolean {
+function isChapterChunkStale(chunk: ChapterEmbedding): boolean {
   return chunk.model !== CHAPTER_MODEL_VERSION || !chunk.targetLanguage || !chunk.inputSignature;
 }
 /** preview 前缀长度(给 query_chapter 返回用) */
@@ -592,6 +591,7 @@ function pickChapterPreview(agg: ChapterAgg): string {
 interface ChapterInputState {
   targetLanguage: AppLocale;
   serialized: string;
+  semanticSerialized: string;
   batchInputs: string[];
   contentDrafts: ChapterChunkDraft[];
   titleInput: string | null;
@@ -599,6 +599,30 @@ interface ChapterInputState {
 }
 interface ChapterInputSnapshot extends ChapterInputState {
   inputSignature: string;
+  semanticSignature: string;
+}
+
+export type ChapterCacheReconcileResult = 'empty' | 'fresh' | 'refreshed' | 'needs-embed';
+
+export interface BookChapterInspection {
+  /** 可嵌入（非空）的章节 ID 列表（按书内卷章顺序） */
+  embeddableChapterIds: string[];
+  /** 空章节 ID 列表（无非空正文段落） */
+  emptyChapterIds: string[];
+  /** 缓存完全新鲜的章节 ID 列表 */
+  freshChapterIds: string[];
+  /** 语义向量可复用、仅需原地刷新语言/片段元数据的章节 ID 列表 */
+  refreshableChapterIds: string[];
+  /** 已有缓存但模型/语义/结构过期、需要重算的章节 ID 列表 */
+  staleChapterIds: string[];
+  /** 无任何缓存且非空、需要首次计算的章节 ID 列表 */
+  missingChapterIds: string[];
+}
+
+export interface BookChapterEmbeddingStats {
+  embedded: number;
+  total: number;
+  stale: number;
 }
 
 /** 从同一数据库快照构造实际输入；事务中只做同步计算。 */
@@ -642,11 +666,21 @@ function chapterInputState(
       contentSnippets: contentDrafts.map((draft) => draft.snippet),
       titleSnippet,
     }),
+    // 纯语义输入：只依赖原文切块与原始标题，用于译文或目标语言变化时原地复用向量。
+    semanticSerialized: JSON.stringify(batchInputs),
     batchInputs,
     contentDrafts,
     titleInput,
     titleSnippet,
   };
+}
+
+async function computeSnapshot(state: ChapterInputState): Promise<ChapterInputSnapshot> {
+  const [inputSignature, semanticSignature] = await Promise.all([
+    hashString(state.serialized),
+    hashString(state.semanticSerialized),
+  ]);
+  return { ...state, inputSignature, semanticSignature };
 }
 
 async function loadChapterInput(
@@ -662,7 +696,253 @@ async function loadChapterInput(
   ]);
   await tx.done;
   const state = chapterInputState(book, chapterId, record, language);
-  return state ? { ...state, inputSignature: await hashString(state.serialized) } : null;
+  return state ? computeSnapshot(state) : null;
+}
+
+type ChapterChunkEvaluation = 'empty' | 'missing' | 'fresh' | 'refreshable' | 'stale';
+
+/** 检查已有 chunk 的 kind 与 chunkIndex 布局是否与当前章节输入完全一致。 */
+function hasCompleteChunkLayout(
+  rows: ChapterEmbedding[],
+  snapshot: Pick<ChapterInputState, 'contentDrafts' | 'titleInput'>,
+): boolean {
+  const contentSeen = new Set<number>();
+  let titleCount = 0;
+  for (const row of rows) {
+    if (row.kind === 'content') {
+      if (row.chunkIndex < 0 || row.chunkIndex >= snapshot.contentDrafts.length) return false;
+      if (contentSeen.has(row.chunkIndex)) return false;
+      contentSeen.add(row.chunkIndex);
+    } else if (row.kind === 'title') {
+      if (row.chunkIndex !== TITLE_CHUNK_INDEX) return false;
+      titleCount += 1;
+    } else {
+      return false;
+    }
+  }
+  const expectTitle = Boolean(snapshot.titleInput);
+  return contentSeen.size === snapshot.contentDrafts.length && titleCount === (expectTitle ? 1 : 0);
+}
+
+/** 评估单章 chunk 相对当前快照的真实状态（存量无 semanticSignature 且 inputSignature 匹配仍判 fresh）。 */
+function evaluateChapterChunks(
+  rows: ChapterEmbedding[],
+  snapshot: ChapterInputSnapshot,
+): ChapterChunkEvaluation {
+  if (snapshot.batchInputs.length === 0) return 'empty';
+  if (rows.length === 0) return 'missing';
+  const layoutValid = hasCompleteChunkLayout(rows, snapshot);
+  if (
+    layoutValid &&
+    rows.every(
+      (row) =>
+        !isChapterChunkStale(row) &&
+        row.targetLanguage === snapshot.targetLanguage &&
+        row.inputSignature === snapshot.inputSignature,
+    )
+  ) {
+    return 'fresh';
+  }
+  if (
+    layoutValid &&
+    rows.every(
+      (row) =>
+        row.model === CHAPTER_MODEL_VERSION &&
+        row.semanticSignature === snapshot.semanticSignature &&
+        row.vector.length > 0,
+    )
+  ) {
+    return 'refreshable';
+  }
+  return 'stale';
+}
+
+/** 在已开启的 readwrite 事务内，保留既有向量原地刷新语言、预览片段与签名。 */
+async function refreshChapterMetadataInTx(
+  tx: ChapterCacheTransaction,
+  rows: ChapterEmbedding[],
+  snapshot: ChapterInputSnapshot,
+  now: number,
+): Promise<void> {
+  const store = tx.objectStore('chapter-embeddings');
+  const titleText = (snapshot.titleSnippet ?? snapshot.titleInput ?? '').slice(0, PREVIEW_CHARS);
+  for (const row of rows) {
+    const textSnippet =
+      row.kind === 'title' ? titleText : (snapshot.contentDrafts[row.chunkIndex]?.snippet ?? '');
+    const updated: ChapterEmbedding = {
+      ...row,
+      textSnippet,
+      targetLanguage: snapshot.targetLanguage,
+      inputSignature: snapshot.inputSignature,
+      semanticSignature: snapshot.semanticSignature,
+      updatedAt: now,
+    };
+    await store.put(updated, chunkKey(row.chapterId, row.kind, row.chunkIndex));
+  }
+}
+
+const CHAPTER_INSPECT_BATCH = 50;
+
+interface LoadedChapterReconcileEntry {
+  id: string;
+  state: ChapterInputState | null;
+  rows: ChapterEmbedding[];
+}
+
+interface PendingReconcileDelete {
+  id: string;
+  snapshot: ChapterInputSnapshot | null;
+  result: 'empty' | 'needs-embed';
+}
+
+async function loadBookChapterStatesAndRows(
+  db: IDBPDatabase<TsukuyomiDB>,
+  bookId: string,
+  ids: string[],
+): Promise<LoadedChapterReconcileEntry[]> {
+  const tx = db.transaction(CHAPTER_CACHE_STORES, 'readonly');
+  const book = await tx.objectStore('books').get(bookId);
+  const chapterMap = new Map<string, Chapter>();
+  for (const v of book?.volumes ?? []) {
+    for (const ch of v.chapters ?? []) {
+      chapterMap.set(ch.id, ch);
+    }
+  }
+  const contentStore = tx.objectStore('chapter-contents');
+  const chunkIndex = tx.objectStore('chapter-embeddings').index('by-chapterId');
+  const loaded: LoadedChapterReconcileEntry[] = [];
+  for (let offset = 0; offset < ids.length; offset += CHAPTER_INSPECT_BATCH) {
+    const slice = ids.slice(offset, offset + CHAPTER_INSPECT_BATCH);
+    const [records, rowGroups] = await Promise.all([
+      Promise.all(slice.map((id) => contentStore.get(id))),
+      Promise.all(slice.map((id) => chunkIndex.getAll(id) as Promise<ChapterEmbedding[]>)),
+    ]);
+    for (let i = 0; i < slice.length; i++) {
+      const id = slice[i]!;
+      const knownChapter = chapterMap.get(id);
+      const state = knownChapter
+        ? chapterInputState(book, id, records[i], undefined, knownChapter)
+        : null;
+      loaded.push({ id, state, rows: rowGroups[i] ?? [] });
+    }
+  }
+  await tx.done;
+  return loaded;
+}
+
+async function classifyReconcilePlan(
+  loaded: LoadedChapterReconcileEntry[],
+  deleteStale: boolean,
+  results: Map<string, ChapterCacheReconcileResult>,
+): Promise<{
+  toRefresh: Array<{ id: string; snapshot: ChapterInputSnapshot }>;
+  toDelete: PendingReconcileDelete[];
+}> {
+  const toRefresh: Array<{ id: string; snapshot: ChapterInputSnapshot }> = [];
+  const toDelete: PendingReconcileDelete[] = [];
+
+  for (let offset = 0; offset < loaded.length; offset += CHAPTER_INSPECT_BATCH) {
+    const slice = loaded.slice(offset, offset + CHAPTER_INSPECT_BATCH);
+    await Promise.all(
+      slice.map(async ({ id, state, rows }) => {
+        if (!state || state.batchInputs.length === 0) {
+          if (rows.length > 0) toDelete.push({ id, snapshot: null, result: 'empty' });
+          else results.set(id, 'empty');
+          return;
+        }
+        if (rows.length === 0) {
+          results.set(id, 'needs-embed');
+          return;
+        }
+        const snapshot = await computeSnapshot(state);
+        const evaluation = evaluateChapterChunks(rows, snapshot);
+        if (evaluation === 'fresh') results.set(id, 'fresh');
+        else if (evaluation === 'refreshable') toRefresh.push({ id, snapshot });
+        else if (deleteStale) toDelete.push({ id, snapshot, result: 'needs-embed' });
+        else results.set(id, 'needs-embed');
+      }),
+    );
+  }
+  return { toRefresh, toDelete };
+}
+
+async function isDeleteStillValid(
+  tx: ChapterCacheTransaction,
+  bookId: string,
+  item: PendingReconcileDelete,
+): Promise<boolean> {
+  if (item.snapshot) {
+    return inputStillCurrent(tx, bookId, item.id, item.snapshot);
+  }
+  const [curBook, curRecord] = await Promise.all([
+    tx.objectStore('books').get(bookId),
+    tx.objectStore('chapter-contents').get(item.id),
+  ]);
+  const curState = chapterInputState(curBook, item.id, curRecord);
+  return !curState || curState.batchInputs.length === 0;
+}
+
+async function deleteChapterRowsInTx(
+  tx: ChapterCacheTransaction,
+  chapterId: string,
+): Promise<boolean> {
+  let deleted = false;
+  let cursor = await tx.objectStore('chapter-embeddings').index('by-chapterId').openCursor(chapterId);
+  while (cursor) {
+    await cursor.delete();
+    deleted = true;
+    cursor = await cursor.continue();
+  }
+  return deleted;
+}
+
+async function applyReconcileWrites(
+  db: IDBPDatabase<TsukuyomiDB>,
+  bookId: string,
+  toRefresh: Array<{ id: string; snapshot: ChapterInputSnapshot }>,
+  toDelete: PendingReconcileDelete[],
+  results: Map<string, ChapterCacheReconcileResult>,
+): Promise<string[]> {
+  const fallbackIds: string[] = [];
+  const writeTx = db.transaction(CHAPTER_CACHE_STORES, 'readwrite');
+  const store = writeTx.objectStore('chapter-embeddings');
+  const now = Date.now();
+  let mutated = false;
+
+  for (const item of toRefresh) {
+    if (!(await inputStillCurrent(writeTx, bookId, item.id, item.snapshot))) {
+      fallbackIds.push(item.id);
+      continue;
+    }
+    const rows = (await store.index('by-chapterId').getAll(item.id)) as ChapterEmbedding[];
+    const evaluation = evaluateChapterChunks(rows, item.snapshot);
+    if (evaluation === 'refreshable') {
+      await refreshChapterMetadataInTx(writeTx, rows, item.snapshot, now);
+      mutated = true;
+      results.set(item.id, 'refreshed');
+    } else if (evaluation === 'fresh') {
+      results.set(item.id, 'fresh');
+    } else {
+      fallbackIds.push(item.id);
+    }
+  }
+
+  for (const item of toDelete) {
+    if (!(await isDeleteStillValid(writeTx, bookId, item))) {
+      fallbackIds.push(item.id);
+      continue;
+    }
+    if (await deleteChapterRowsInTx(writeTx, item.id)) {
+      mutated = true;
+    }
+    results.set(item.id, item.result);
+  }
+
+  await writeTx.done;
+  if (mutated) {
+    invalidateQuerySnapshot(db, bookId);
+  }
+  return fallbackIds;
 }
 
 interface ChapterQuerySnapshot {
@@ -778,8 +1058,11 @@ async function buildQuerySnapshot(
   const records = await Promise.all(
     chapters.map((chapter) => tx.objectStore('chapter-contents').get(chapter.id)),
   );
+  const explicitContentIds = new Set<string>();
   for (const [index, chapter] of chapters.entries()) {
-    const state = chapterInputState(book, chapter.id, records[index], language, chapter);
+    const record = records[index];
+    if (record !== undefined) explicitContentIds.add(chapter.id);
+    const state = chapterInputState(book, chapter.id, record, language, chapter);
     if (state) inputs.set(chapter.id, state);
   }
   await tx.done;
@@ -794,6 +1077,8 @@ async function buildQuerySnapshot(
       row.targetLanguage === language &&
       row.inputSignature === signatures.get(row.chapterId),
   );
+  const hasExplicitEmptyContent = (chapterId: string) =>
+    explicitContentIds.has(chapterId) && (inputs.get(chapterId)?.batchInputs.length ?? 0) === 0;
   return {
     book,
     revision,
@@ -808,7 +1093,8 @@ async function buildQuerySnapshot(
       ]),
     ),
     hasUnavailableInput:
-      rows.length > 0 || [...inputs.values()].some((input) => input.batchInputs.length > 0),
+      [...inputs.values()].some((input) => input.batchInputs.length > 0) ||
+      rows.some((row) => !hasExplicitEmptyContent(row.chapterId)),
   };
 }
 
@@ -901,9 +1187,9 @@ export class ChapterEmbeddingService {
       textSnippet: string;
     }>,
     source?: ChapterInputSnapshot,
-  ): Promise<void> {
-    if (!chapterId) return;
-    if (chunks.length === 0 && !source) return;
+  ): Promise<'written' | 'stale-input'> {
+    if (!chapterId) return 'written';
+    if (chunks.length === 0 && !source) return 'written';
     const snapshot = source ?? (await loadChapterInput(bookId, chapterId));
 
     const kindsToReplace = new Set<ChapterEmbeddingKind>(chunks.map((c) => c.kind));
@@ -914,7 +1200,7 @@ export class ChapterEmbeddingService {
       const store = tx.objectStore('chapter-embeddings');
       if (snapshot && !(await inputStillCurrent(tx, bookId, chapterId, snapshot))) {
         await tx.done;
-        return;
+        return 'stale-input';
       }
       const index = store.index('by-chapterId');
 
@@ -941,7 +1227,11 @@ export class ChapterEmbeddingService {
           model: CHAPTER_MODEL_VERSION,
           updatedAt: now,
           ...(snapshot
-            ? { targetLanguage: snapshot.targetLanguage, inputSignature: snapshot.inputSignature }
+            ? {
+                targetLanguage: snapshot.targetLanguage,
+                inputSignature: snapshot.inputSignature,
+                semanticSignature: snapshot.semanticSignature,
+              }
             : {}),
         };
         await store.put(record, chunkKey(chapterId, chunk.kind, chunk.chunkIndex));
@@ -949,50 +1239,77 @@ export class ChapterEmbeddingService {
 
       await tx.done;
       invalidateQuerySnapshot(db, bookId);
+      return 'written';
     } catch (error) {
       console.error(`[ChapterEmbeddingService] writeChunksForChapter(${chapterId}) 失败:`, error);
       throw error;
     }
   }
 
-  /** 派生维护只删除已过期缓存，不删除刚按当前输入提交的新缓存。 */
-  static async invalidateStaleChunksForChapter(chapterId: string): Promise<void> {
-    const lookup = await lookupChapterBookFromDB(chapterId);
-    if (!lookup) return;
-    const snapshot = await loadChapterInput(lookup.bookId, chapterId);
-    if (!snapshot) return;
+  /**
+   * 批量对账同一本书内指定章节的向量缓存与当前正文/标题状态（单事务分批读取，消除 N+1）。
+   * - 章节不存在或段落/标题均为空 → 清残留，返回 'empty'
+   * - 已有 chunk 完全新鲜 → 不开写事务，返回 'fresh'
+   * - 原文/模型/布局未变但译文或目标语言变更 → 原地刷新元数据保留向量，返回 'refreshed'
+   * - 缺失或语义/版本过期 → deleteStale 时清除过时 chunk，返回 'needs-embed'
+   */
+  static async reconcileChaptersForBook(
+    bookId: string,
+    chapterIds: string[],
+    options: { deleteStale?: boolean } = {},
+  ): Promise<Map<string, ChapterCacheReconcileResult>> {
+    const results = new Map<string, ChapterCacheReconcileResult>();
+    const ids = [...new Set(chapterIds.filter(Boolean))];
+    if (!bookId || ids.length === 0) return results;
+    const deleteStale = options.deleteStale !== false;
+
     const db = await getDB();
-    const tx = db.transaction(CHAPTER_CACHE_STORES, 'readwrite');
-    if (!(await inputStillCurrent(tx, lookup.bookId, chapterId, snapshot))) {
-      await tx.done;
-      return;
+    const loaded = await loadBookChapterStatesAndRows(db, bookId, ids);
+    const { toRefresh, toDelete } = await classifyReconcilePlan(loaded, deleteStale, results);
+    if (toRefresh.length === 0 && toDelete.length === 0) {
+      return results;
     }
-    let cursor = await tx
-      .objectStore('chapter-embeddings')
-      .index('by-chapterId')
-      .openCursor(chapterId);
-    while (cursor) {
-      const row = cursor.value;
-      if (
-        isChapterChunkStale(row) ||
-        row.targetLanguage !== snapshot.targetLanguage ||
-        row.inputSignature !== snapshot.inputSignature
-      )
-        await cursor.delete();
-      cursor = await cursor.continue();
+
+    const fallbackIds = await applyReconcileWrites(db, bookId, toRefresh, toDelete, results);
+    for (const id of fallbackIds) {
+      results.set(id, await this.reconcileChapterCache(id, { deleteStale }));
     }
-    await tx.done;
-    invalidateQuerySnapshot(db, lookup.bookId);
+    return results;
+  }
+
+  /**
+   * 对账单章向量缓存与当前数据库正文/标题状态：
+   * - 章节不存在或段落为空 → 清残留，返回 'empty'
+   * - 已有 chunk 完全新鲜 → 不改动，返回 'fresh'
+   * - 原文/模型/布局未变但译文或目标语言变更 → 原地刷新元数据保留向量，返回 'refreshed'
+   * - 缺失或语义/版本过期 → deleteStale=true 时清除过时 chunk，返回 'needs-embed'
+   */
+  static async reconcileChapterCache(
+    chapterId: string,
+    options: { deleteStale?: boolean } = {},
+  ): Promise<ChapterCacheReconcileResult> {
+    if (!chapterId) return 'empty';
+    const deleteStale = options.deleteStale !== false;
+    const lookup = await lookupChapterBookFromDB(chapterId);
+    if (!lookup) {
+      if (deleteStale) await this.deleteChunksForChapter(chapterId);
+      return 'empty';
+    }
+    const map = await this.reconcileChaptersForBook(lookup.bookId, [chapterId], { deleteStale });
+    return map.get(chapterId) ?? 'needs-embed';
   }
 
   /**
    * 计算并持久化单章的所有 chunk embedding。
-   * - 章节不存在 / 段落为空:清空该章 chunk(可能之前存在)
+   * - 默认（force=false）：先做只读/原地刷新对账，已新鲜、已刷新或空章直接跳过推理
+   * - 显式强制重建（force=true）：跳过新鲜度检查，重跑推理并原子覆盖
+   * - 推理前不删除旧缓存，确保中途失败或暂停时保留上一版完整缓存
    * - EmbeddingService 未就绪:抛错,由调用方(EmbeddingQueue)决定重试
    */
   static async embedChapter(
     chapterId: string,
     shouldContinue: () => Promise<boolean> = () => Promise.resolve(true),
+    options: { force?: boolean } = {},
   ): Promise<boolean> {
     if (!chapterId) return true;
 
@@ -1005,6 +1322,14 @@ export class ChapterEmbeddingService {
       return true;
     }
     const { bookId } = lookup;
+    if (!options.force) {
+      const reconciledMap = await this.reconcileChaptersForBook(bookId, [chapterId], {
+        deleteStale: false,
+      });
+      if (reconciledMap.get(chapterId) !== 'needs-embed') {
+        return true;
+      }
+    }
     const snapshot = await loadChapterInput(bookId, chapterId);
     if (!snapshot) return true;
     const { contentDrafts, titleInput, titleSnippet, batchInputs } = snapshot;
@@ -1228,75 +1553,153 @@ export class ChapterEmbeddingService {
   }
 
   /**
-   * 扫描整本书,返回需要嵌入或重新嵌入的章节 ID 列表。
-   *
-   * 三类触发条件:
-   * 1. 章节无任何 chunk → 待嵌入
-   * 2. 章节有 chunk 但任一 chunk 的 model 与当前 CHAPTER_MODEL_VERSION 不一致 → 需重算
-   * 3. 章节当前 model 的 content chunks 齐全但**无 title chunk**,且能生成 title chunk
-   *    (段落非全空) → 待补 title(走 embedChapter 全章重嵌路径)
-   *
-   * 不触发 embed,仅供 EmbeddingQueue 的 backlog 扫描使用。
-   *
-   * 段落全空 / 章节内容尚未加载 → 不可能生成 title chunk,**不**重复入队避免无限重试。
+   * 单事务批量检查整本书的章节向量状态（单一事实源，供 backlog 扫描、强制重建与任务中心统计共用）。
+   * - 按 50 章分批读取 `chapter-contents`，避免 N+1 事务并控制瞬时内存
+   * - 自动忽略已删除章节的孤儿 chunk
+   * - 区分空章、新鲜章、可原地刷新元数据章、过期需重算章与缺失章
+   */
+  static async inspectBookChapters(bookId: string): Promise<BookChapterInspection> {
+    const emptyResult: BookChapterInspection = {
+      embeddableChapterIds: [],
+      emptyChapterIds: [],
+      freshChapterIds: [],
+      refreshableChapterIds: [],
+      staleChapterIds: [],
+      missingChapterIds: [],
+    };
+    if (!bookId) return emptyResult;
+
+    const db = await getDB();
+    const tx = db.transaction(CHAPTER_CACHE_STORES, 'readonly');
+    const [book, allChunks] = await Promise.all([
+      tx.objectStore('books').get(bookId),
+      tx.objectStore('chapter-embeddings').index('by-bookId').getAll(bookId),
+    ]);
+    if (!book?.volumes) {
+      await tx.done;
+      return emptyResult;
+    }
+
+    const chapters: Chapter[] = [];
+    for (const v of book.volumes) {
+      for (const ch of v.chapters ?? []) {
+        chapters.push(ch);
+      }
+    }
+    if (chapters.length === 0) {
+      await tx.done;
+      return emptyResult;
+    }
+
+    const byChapter = new Map<string, ChapterEmbedding[]>();
+    for (const chunk of allChunks as ChapterEmbedding[]) {
+      const list = byChapter.get(chunk.chapterId) ?? [];
+      list.push(chunk);
+      byChapter.set(chunk.chapterId, list);
+    }
+
+    const states: Array<{ id: string; state: ChapterInputState }> = [];
+    const BATCH = 50;
+    const contentStore = tx.objectStore('chapter-contents');
+    for (let offset = 0; offset < chapters.length; offset += BATCH) {
+      const slice = chapters.slice(offset, offset + BATCH);
+      const records = await Promise.all(slice.map((ch) => contentStore.get(ch.id)));
+      for (let i = 0; i < slice.length; i++) {
+        const ch = slice[i]!;
+        const state = chapterInputState(book, ch.id, records[i], undefined, ch);
+        if (state) states.push({ id: ch.id, state });
+      }
+    }
+    await tx.done;
+
+    const result: BookChapterInspection = {
+      embeddableChapterIds: [],
+      emptyChapterIds: [],
+      freshChapterIds: [],
+      refreshableChapterIds: [],
+      staleChapterIds: [],
+      missingChapterIds: [],
+    };
+
+    for (let offset = 0; offset < states.length; offset += BATCH) {
+      const slice = states.slice(offset, offset + BATCH);
+      const evaluated = await Promise.all(
+        slice.map(async ({ id, state }) => {
+          if (state.batchInputs.length === 0) {
+            return { id, status: 'empty' as ChapterChunkEvaluation };
+          }
+          const rows = byChapter.get(id) ?? [];
+          if (rows.length === 0) {
+            return { id, status: 'missing' as ChapterChunkEvaluation };
+          }
+          const snapshot = await computeSnapshot(state);
+          return { id, status: evaluateChapterChunks(rows, snapshot) };
+        }),
+      );
+      for (const { id, status } of evaluated) {
+        if (status === 'empty') {
+          result.emptyChapterIds.push(id);
+          continue;
+        }
+        result.embeddableChapterIds.push(id);
+        if (status === 'fresh') result.freshChapterIds.push(id);
+        else if (status === 'refreshable') result.refreshableChapterIds.push(id);
+        else if (status === 'stale') result.staleChapterIds.push(id);
+        else result.missingChapterIds.push(id);
+      }
+    }
+
+    return result;
+  }
+
+  /** 返回一本书所有非空可嵌入章节 ID（按卷章顺序），供强制重建跳过空章节。 */
+  static async getEmbeddableChapterIds(bookId: string): Promise<string[]> {
+    const inspection = await this.inspectBookChapters(bookId);
+    return inspection.embeddableChapterIds;
+  }
+
+  /**
+   * 供任务中心 UI 使用的只读章节嵌入统计（与 backlog 扫描共享单一事实源）。
+   * - `total`: 可嵌入（非空）章节数
+   * - `embedded`: 完全新鲜的章节数
+   * - `stale`: 已有旧版/不匹配缓存的章节数（不含孤儿 chunk）
+   */
+  static async getBookEmbeddingStats(bookId: string): Promise<BookChapterEmbeddingStats> {
+    if (!bookId) return { embedded: 0, total: 0, stale: 0 };
+    const inspection = await this.inspectBookChapters(bookId);
+    return {
+      embedded: inspection.freshChapterIds.length,
+      total: inspection.embeddableChapterIds.length,
+      stale: inspection.staleChapterIds.length + inspection.refreshableChapterIds.length,
+    };
+  }
+
+  /**
+   * 扫描整本书,返回真正需要模型推理（重新嵌入）的章节 ID 列表。
+   * - 空章节不入队，避免无限重试
+   * - 原文/模型/结构未变、仅译文或目标语言变更的章节（refreshable）在此原地刷新元数据，不入队重算
    */
   static async findChaptersNeedingEmbedding(bookId: string): Promise<string[]> {
     if (!bookId) return [];
-    // 直接从 IndexedDB 加载 book 元数据,避免 import stores/books 形成循环依赖
-    const book = await loadBookMetaFromDB(bookId);
-    if (!book?.volumes) return [];
+    const inspection = await this.inspectBookChapters(bookId);
+    const needsSet = new Set<string>([
+      ...inspection.missingChapterIds,
+      ...inspection.staleChapterIds,
+    ]);
 
-    const allChapterIds: string[] = [];
-    for (const v of book.volumes) {
-      for (const ch of v.chapters || []) {
-        allChapterIds.push(ch.id);
-      }
-    }
-    if (allChapterIds.length === 0) return [];
-
-    // 一次性拉全书 chunk,按 chapterId 分组判断
-    const chunks = await this.getChunksForBook(bookId);
-    const byChapter = new Map<string, ChapterEmbedding[]>();
-    for (const c of chunks) {
-      const arr = byChapter.get(c.chapterId) ?? [];
-      arr.push(c);
-      byChapter.set(c.chapterId, arr);
-    }
-
-    const needsEmbed: string[] = [];
-    for (const chId of allChapterIds) {
-      const arr = byChapter.get(chId);
-
-      // 条件 1:章节无 chunk
-      if (!arr || arr.length === 0) {
-        needsEmbed.push(chId);
-        continue;
-      }
-
-      // 条件 2:任一 chunk model 过期
-      const input = await loadChapterInput(bookId, chId);
-      const anyStale = arr.some(
-        (row) =>
-          isChapterChunkStale(row) ||
-          row.targetLanguage !== input?.targetLanguage ||
-          row.inputSignature !== input?.inputSignature,
+    if (inspection.refreshableChapterIds.length > 0) {
+      const reconciled = await this.reconcileChaptersForBook(
+        bookId,
+        inspection.refreshableChapterIds,
+        { deleteStale: false },
       );
-      if (anyStale) {
-        needsEmbed.push(chId);
-        continue;
-      }
-
-      // 条件 3:无 title chunk 且段落非全空(可生成 title chunk)
-      const hasTitle = arr.some((c) => c.kind === 'title');
-      if (!hasTitle) {
-        const paragraphs = (await loadChapterContent(chId)) ?? [];
-        const canMakeTitle = paragraphs.some((p) => (p.text ?? '').trim().length > 0);
-        if (canMakeTitle) {
-          needsEmbed.push(chId);
+      for (const [chId, status] of reconciled) {
+        if (status === 'needs-embed') {
+          needsSet.add(chId);
         }
-        // 段落全空 → 不入队,避免无限重试(下次内容补完会通过 dirty 触发重嵌)
       }
     }
-    return needsEmbed;
+
+    return inspection.embeddableChapterIds.filter((id) => needsSet.has(id));
   }
 }

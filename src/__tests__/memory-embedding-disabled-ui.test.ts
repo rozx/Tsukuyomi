@@ -40,15 +40,18 @@ const book = {
 const pendingProgress: EmbeddingQueueProgress = {
   total: 3,
   completed: 0,
+  failed: 0,
+  inFlight: 0,
   pending: 3,
+  remaining: 3,
   etaMs: null,
   running: false,
   paused: false,
   userPaused: false,
   syncGated: false,
   breakdown: {
-    memory: { total: 3, completed: 0, pending: 3 },
-    chapter: { total: 0, completed: 0, pending: 0 },
+    memory: { total: 3, completed: 0, failed: 0, inFlight: 0, pending: 3, remaining: 3 },
+    chapter: { total: 0, completed: 0, failed: 0, inFlight: 0, pending: 0, remaining: 0 },
   },
   currentTask: null,
 };

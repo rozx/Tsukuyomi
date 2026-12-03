@@ -60,6 +60,44 @@ describe('Memory embedding 状态', () => {
       ),
     ).toBe('stale');
   });
+
+  test('长单段记忆（summary 与 content 相同或空正文长摘要）有 1 条当前向量时不被反复判旧', () => {
+    const identical = '长文本内容。'.repeat(120); // 720 字，拼起来 > 1200 字，但去重后只产出 1 段
+    expect(
+      memoryEmbeddingLookup.isMemoryEmbeddingStale(
+        makeMemory('same-long', {
+          summary: identical,
+          content: identical,
+          embeddings: [[1, 0]],
+          embeddingModel: memoryEmbeddingLookup.MEMORY_EMBEDDING_VERSION,
+        }),
+      ),
+    ).toBe(false);
+
+    const longSummaryOnly = '超长摘要。'.repeat(260); // 1300 字
+    expect(
+      memoryEmbeddingLookup.isMemoryEmbeddingStale(
+        makeMemory('summary-only-long', {
+          summary: longSummaryOnly,
+          content: '',
+          embeddings: [[1, 0]],
+          embeddingModel: memoryEmbeddingLookup.MEMORY_EMBEDDING_VERSION,
+        }),
+      ),
+    ).toBe(false);
+
+    // 真正产出多段的长记忆只有 1 条向量时仍判 stale
+    expect(
+      memoryEmbeddingLookup.isMemoryEmbeddingStale(
+        makeMemory('multi-seg-long', {
+          summary: '简短摘要',
+          content: '不同正文内容。'.repeat(220),
+          embeddings: [[1, 0]],
+          embeddingModel: memoryEmbeddingLookup.MEMORY_EMBEDDING_VERSION,
+        }),
+      ),
+    ).toBe(true);
+  });
 });
 
 describe('EmbeddingQueue - 入队与批处理', () => {
@@ -162,7 +200,10 @@ describe('EmbeddingQueue - 入队与批处理', () => {
     const updateSpy = spyOn(memoryEmbeddingLookup, 'updateMemoryEmbeddingInDB').mockResolvedValue(
       true,
     );
-    spyOn(EmbeddingService, 'embedBatch').mockResolvedValue([new Float32Array([0.1, 0.2])]);
+    spyOn(EmbeddingService, 'embedBatch').mockResolvedValue([
+      new Float32Array([0.1, 0.2]),
+      new Float32Array([0.3, 0.4]),
+    ]);
 
     EmbeddingQueue.enqueue('a');
     await waitForIdle();
@@ -171,7 +212,7 @@ describe('EmbeddingQueue - 入队与批处理', () => {
     const call = updateSpy.mock.calls[0]!;
     expect(call[0]).toBe('a');
     const embeddings = call[1];
-    expect(embeddings).toHaveLength(1);
+    expect(embeddings).toHaveLength(2);
     expect(embeddings[0]![0]).toBeCloseTo(0.1, 5);
     expect(embeddings[0]![1]).toBeCloseTo(0.2, 5);
     expect(call[2]).toBe(memoryEmbeddingLookup.MEMORY_EMBEDDING_VERSION);
@@ -233,7 +274,9 @@ describe('EmbeddingQueue - 入队与批处理', () => {
     const updateSpy = spyOn(memoryEmbeddingLookup, 'updateMemoryEmbeddingInDB').mockResolvedValue(
       true,
     );
-    spyOn(EmbeddingService, 'embedBatch').mockResolvedValue([new Float32Array([0.5])]);
+    spyOn(EmbeddingService, 'embedBatch').mockImplementation(async (texts: string[]) =>
+      texts.map(() => new Float32Array([0.5])),
+    );
 
     EmbeddingQueue.enqueue('a');
     EmbeddingQueue.enqueue('a');
@@ -1037,5 +1080,281 @@ describe('EmbeddingQueue - applySyncGate', () => {
     EmbeddingQueue.enqueueMemory('mem-retry-1', 'book-1');
     await waitForIdle();
     expect(updateSpy).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('EmbeddingQueue - 守恒计数、inFlight 去重、分类型 ETA 与协调', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia());
+    useSettingsStore().settings.enableLocalEmbedding = true;
+    spyOn(settingsLookup, 'readEnableLocalEmbeddingFromDB').mockImplementation(
+      async () => useSettingsStore().settings.enableLocalEmbedding,
+    );
+    EmbeddingQueue.__resetForTesting();
+    spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
+    spyOn(EmbeddingService, 'init').mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    EmbeddingQueue.__resetForTesting();
+    vi.unstubAllGlobals();
+    mock.restore();
+  });
+
+  test('运行期间 total === completed + failed + inFlight + pending 且最后一项 remaining 不提前归零', async () => {
+    let release!: () => void;
+    const block = new Promise<void>((r) => {
+      release = r;
+    });
+    const started = new Promise<void>((resolve) => {
+      spyOn(ChapterEmbeddingService, 'embedChapter').mockImplementation(async () => {
+        resolve();
+        await block;
+        return true;
+      });
+    });
+
+    EmbeddingQueue.enqueueChapter('ch-only', 'book-1');
+    await started;
+
+    const mid = EmbeddingQueue.getProgress();
+    expect(mid.pending).toBe(0);
+    expect(mid.inFlight).toBe(1);
+    expect(mid.remaining).toBe(1);
+    expect(mid.total).toBe(1);
+    expect(mid.completed + mid.failed + mid.inFlight + mid.pending).toBe(mid.total);
+    expect(mid.breakdown.chapter).toEqual({
+      total: 1,
+      completed: 0,
+      failed: 0,
+      inFlight: 1,
+      pending: 0,
+      remaining: 1,
+    });
+
+    release();
+    await waitForIdle();
+    const after = EmbeddingQueue.getProgress();
+    expect(after.remaining).toBe(0);
+    expect(after.inFlight).toBe(0);
+    expect(after.total).toBe(0);
+  });
+
+  test('inFlight 去重：backlog 扫描不重复入队正在执行的项；主动标脏/强制重建合并为至多一次后续执行', async () => {
+    let releaseFirst!: () => void;
+    const firstBlock = new Promise<void>((r) => {
+      releaseFirst = r;
+    });
+    let callCount = 0;
+    const forceFlags: boolean[] = [];
+    const firstStarted = new Promise<void>((resolve) => {
+      spyOn(ChapterEmbeddingService, 'embedChapter').mockImplementation(
+        async (_id, _shouldContinue, options) => {
+          callCount += 1;
+          forceFlags.push(Boolean(options?.force));
+          if (callCount === 1) {
+            resolve();
+            await firstBlock;
+          }
+          return true;
+        },
+      );
+    });
+    spyOn(ChapterEmbeddingService, 'findChaptersNeedingEmbedding').mockResolvedValue(['ch-1']);
+
+    EmbeddingQueue.enqueueChapter('ch-1', 'book-1');
+    await firstStarted;
+
+    // 1. 执行期间 backlog 扫描命中同一章 → 忽略，不重复入队
+    const backlogAdded = await EmbeddingQueue.enqueueChapterBacklog('book-1');
+    expect(backlogAdded).toBe(0);
+    expect(EmbeddingQueue.getProgress().pending).toBe(0);
+    expect(EmbeddingQueue.getProgress().total).toBe(1);
+
+    // 2. 执行期间多次主动标脏 + 强制重建 → 合并为 1 次后续重算且保留 force: true
+    EmbeddingQueue.enqueueChapter('ch-1', 'book-1');
+    EmbeddingQueue.enqueueChapter('ch-1', 'book-1', { force: true });
+    expect(EmbeddingQueue.getProgress().pending).toBe(0);
+
+    releaseFirst();
+    await waitForIdle();
+
+    expect(callCount).toBe(2);
+    expect(forceFlags).toEqual([false, true]);
+  });
+
+  test('embedBatch 静默返回 null 或单批非断连错误计入 failed 而非 completed', async () => {
+    spyOn(memoryEmbeddingLookup, 'getMemoryByIdFromDB').mockImplementation(async (id: string) =>
+      makeMemory(id),
+    );
+    const updateSpy = spyOn(memoryEmbeddingLookup, 'updateMemoryEmbeddingInDB').mockResolvedValue(
+      true,
+    );
+    spyOn(EmbeddingService, 'embedBatch').mockImplementation(async (texts: string[]) =>
+      texts.map(() => null),
+    );
+
+    const progressSnapshots: Array<{ completed: number; failed: number; total: number }> = [];
+    const offProgress = EmbeddingQueue.addEventListener('progress', (event) => {
+      const detail = event.detail as { completed: number; failed: number; total: number };
+      progressSnapshots.push({
+        completed: detail.completed,
+        failed: detail.failed,
+        total: detail.total,
+      });
+    });
+    let errorEvents = 0;
+    const offError = EmbeddingQueue.addEventListener('error', () => {
+      errorEvents += 1;
+    });
+
+    EmbeddingQueue.enqueueMemory('m-null', 'book-1');
+    await waitForIdle();
+    offProgress();
+    offError();
+
+    expect(updateSpy).not.toHaveBeenCalled();
+    expect(errorEvents).toBeGreaterThanOrEqual(1);
+    expect(progressSnapshots.some((p) => p.failed === 1 && p.completed === 0)).toBe(true);
+    expect(progressSnapshots.some((p) => p.completed > 0)).toBe(false);
+  });
+
+  test('cancel 清空最后一个 pending（无 inFlight）时重置会话计数并派发 idle', async () => {
+    EmbeddingQueue.pause();
+    EmbeddingQueue.enqueueChapter('ch-1', 'book-1');
+    EmbeddingQueue.enqueueChapter('ch-2', 'book-1');
+    expect(EmbeddingQueue.getProgress().total).toBe(2);
+
+    let idleCount = 0;
+    const off = EmbeddingQueue.addEventListener('idle', () => {
+      idleCount += 1;
+    });
+
+    EmbeddingQueue.cancelChapter('ch-1');
+    expect(idleCount).toBe(0);
+    EmbeddingQueue.cancelChapter('ch-2');
+    off();
+
+    expect(idleCount).toBe(1);
+    expect(EmbeddingQueue.getProgress()).toMatchObject({
+      total: 0,
+      completed: 0,
+      failed: 0,
+      inFlight: 0,
+      pending: 0,
+      remaining: 0,
+    });
+  });
+
+  test('分类型 ETA：记忆与章节分开计时，缺某类样本时不拿另一类耗时外推', async () => {
+    spyOn(memoryEmbeddingLookup, 'getMemoryByIdFromDB').mockImplementation(async (id: string) =>
+      makeMemory(id),
+    );
+    spyOn(memoryEmbeddingLookup, 'updateMemoryEmbeddingInDB').mockResolvedValue(true);
+    spyOn(EmbeddingService, 'embedBatch').mockImplementation(async (texts: string[]) => {
+      await new Promise((r) => setTimeout(r, 15));
+      return texts.map(() => new Float32Array([0.1]));
+    });
+
+    let releaseChapter1!: () => void;
+    const chapter1Block = new Promise<void>((r) => {
+      releaseChapter1 = r;
+    });
+    const chapter1Started = new Promise<void>((resolve) => {
+      spyOn(ChapterEmbeddingService, 'embedChapter').mockImplementation(async (id) => {
+        if (id === 'ch-1') {
+          resolve();
+          await chapter1Block;
+        } else {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        return true;
+      });
+    });
+
+    EmbeddingQueue.pause();
+    EmbeddingQueue.enqueueMemory('m1', 'book-1');
+    EmbeddingQueue.enqueueChapter('ch-1', 'book-1');
+    EmbeddingQueue.enqueueChapter('ch-2', 'book-1');
+    EmbeddingQueue.resume();
+
+    // 等 memory 完成且进入 ch-1，此时只有 memory 样本、没有 chapter 样本
+    await chapter1Started;
+    expect(EmbeddingQueue.getProgress().etaMs).toBeNull();
+
+    releaseChapter1();
+    await waitForIdle();
+  });
+
+  test('同书并发 backlog 扫描合并为一次底层查询', async () => {
+    let releaseScan!: () => void;
+    const scanBlock = new Promise<void>((r) => {
+      releaseScan = r;
+    });
+    const findSpy = spyOn(ChapterEmbeddingService, 'findChaptersNeedingEmbedding').mockImplementation(
+      async () => {
+        await scanBlock;
+        return ['ch-1', 'ch-2'];
+      },
+    );
+    EmbeddingQueue.pause();
+
+    const p1 = EmbeddingQueue.enqueueChapterBacklog('book-coalesce');
+    const p2 = EmbeddingQueue.enqueueChapterBacklog('book-coalesce');
+    releaseScan();
+    const [a1, a2] = await Promise.all([p1, p2]);
+
+    expect(findSpy).toHaveBeenCalledTimes(1);
+    expect(a1).toBe(2);
+    expect(a2).toBe(2);
+    expect(EmbeddingQueue.getProgress().pending).toBe(2);
+  });
+
+  test('enqueueAllChaptersForRecompute 只入队非空章节并透传 force: true', async () => {
+    const getEmbeddableSpy = spyOn(
+      ChapterEmbeddingService,
+      'getEmbeddableChapterIds',
+    ).mockResolvedValue(['ch-nonempty']);
+    const embedSpy = spyOn(ChapterEmbeddingService, 'embedChapter').mockResolvedValue(true);
+
+    const added = await EmbeddingQueue.enqueueAllChaptersForRecompute('book-force');
+    expect(added).toBe(1);
+    expect(getEmbeddableSpy).toHaveBeenCalledWith('book-force');
+    await waitForIdle();
+
+    expect(embedSpy).toHaveBeenCalledTimes(1);
+    expect(embedSpy.mock.calls[0]?.[0]).toBe('ch-nonempty');
+    expect(embedSpy.mock.calls[0]?.[2]).toEqual({ force: true });
+  });
+
+  test('Web Lock 存在时按轮次获取排他锁，批次完成后通过 BroadcastChannel 通知其他标签页', async () => {
+    const lockNames: string[] = [];
+    const posted: unknown[] = [];
+    vi.stubGlobal('BroadcastChannel', class {
+      postMessage(msg: unknown) {
+        posted.push(msg);
+      }
+      close() {}
+    });
+    const originalLocks = navigator.locks;
+    Object.defineProperty(navigator, 'locks', {
+      configurable: true,
+      value: {
+        request: async (name: string, cb: () => Promise<void>) => {
+          lockNames.push(name);
+          await cb();
+        },
+      },
+    });
+    try {
+      spyOn(ChapterEmbeddingService, 'embedChapter').mockResolvedValue(true);
+      EmbeddingQueue.enqueueChapter('ch-lock', 'book-lock');
+      await waitForIdle();
+
+      expect(lockNames).toEqual(['tsukuyomi:embedding-queue-runner']);
+      expect(posted.some((m) => (m as { bookId?: string })?.bookId === 'book-lock')).toBe(true);
+    } finally {
+      Object.defineProperty(navigator, 'locks', { configurable: true, value: originalLocks });
+    }
   });
 });

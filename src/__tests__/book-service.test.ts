@@ -372,5 +372,71 @@ describe('BookService', () => {
         | undefined;
       expect(savedChapter?.summary).toBeUndefined();
     });
+
+    it('editTitle 修改单章标题时只维护该章，修改卷标题时不标脏任何章节', async () => {
+      const chapter1 = createTestChapter('chapter-1', [createTestParagraph()]);
+      const chapter2 = createTestChapter('chapter-2', [createTestParagraph()]);
+      chapter1.title = '第一章原文';
+      chapter2.title = '第二章原文';
+      const volume = createTestVolume('volume-1', [chapter1, chapter2]);
+      volume.title = '第一卷原文';
+      const book: Novel = {
+        id: 'book-edit-title',
+        title: 'Test Book',
+        volumes: [volume],
+        lastEdited: new Date(),
+        createdAt: new Date(),
+      };
+      await BookService.saveBook(book);
+      vi.clearAllMocks();
+
+      // 修改卷标题不应标脏任何章节
+      await BookService.editTitle('book-edit-title', 'zh-CN', {
+        kind: 'volume',
+        id: 'volume-1',
+        expectedOriginal: '第一卷原文',
+        translation: '第一卷译文',
+      });
+      expect(debouncer.markChapterDirty).not.toHaveBeenCalled();
+
+      // 修改单章标题只应涉及 chapter-1，不得把 chapter-2 也标脏
+      await BookService.editTitle('book-edit-title', 'zh-CN', {
+        kind: 'chapter',
+        id: 'chapter-1',
+        expectedOriginal: '第一章原文',
+        original: '第一章新原文',
+      });
+      expect(debouncer.markChapterDirty).toHaveBeenCalledTimes(1);
+      expect(debouncer.markChapterDirty).toHaveBeenCalledWith('chapter-1');
+    });
+
+    it('editParagraphTranslations 无实际内容变化时不标脏章节', async () => {
+      const para = createTestParagraph();
+      para.translations = [
+        { id: 't1', language: 'zh-CN', translation: '相同译文', aiModelId: 'm1' },
+      ];
+      para.selectedTranslationId = 't1';
+      const chapter = createTestChapter('chapter-noop', [para]);
+      const book: Novel = {
+        id: 'book-noop',
+        title: 'Test Book',
+        volumes: [createTestVolume('volume-1', [chapter])],
+        lastEdited: new Date(),
+        createdAt: new Date(),
+      };
+      await BookService.saveBook(book);
+      vi.clearAllMocks();
+
+      await BookService.editParagraphTranslations('book-noop', 'chapter-noop', 'zh-CN', [
+        {
+          type: 'update',
+          paragraphId: para.id,
+          originalText: para.text,
+          translationId: 't1',
+          text: '相同译文',
+        },
+      ]);
+      expect(debouncer.markChapterDirty).not.toHaveBeenCalled();
+    });
   });
 });

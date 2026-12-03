@@ -76,21 +76,40 @@ describe('章节向量输入语言隔离', () => {
     expect(JSON.stringify(result)).not.toContain('Old English title');
   });
 
-  it('切目标后旧缓存已删空时报告重建，真正空章仍返回空匹配', async () => {
+  it('切目标后具备 semanticSignature 的缓存原地刷新语言与片段，旧语言查询仍报重建；真正空章返回空匹配', async () => {
     const chapter = translationChapter('c', paragraph.id);
     chapter.content = [structuredClone(paragraph)];
     const { books } = await chapterTranslationFixture([chapter]);
     vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
-    vi.spyOn(EmbeddingService, 'embedBatch').mockImplementation((texts) =>
-      Promise.resolve(texts.map(() => new Float32Array([1, 0]))),
-    );
+    const embedBatch = vi
+      .spyOn(EmbeddingService, 'embedBatch')
+      .mockImplementation((texts) => Promise.resolve(texts.map(() => new Float32Array([1, 0]))));
     vi.spyOn(EmbeddingService, 'embed').mockResolvedValue(new Float32Array([1, 0]));
     await ChapterEmbeddingService.embedChapter('c');
+    const beforeVectors = (await ChapterEmbeddingService.getChunksForChapter('c')).map(
+      (row) => row.vector,
+    );
+    expect(beforeVectors.length).toBeGreaterThan(0);
+
     await books.updateBook('fixture-book', { targetLanguage: 'zh-TW' });
-    expect(await ChapterEmbeddingService.getChunksForChapter('c')).toEqual([]);
+    const refreshed = await ChapterEmbeddingService.getChunksForChapter('c');
+    expect(refreshed.length).toBe(beforeVectors.length);
+    expect(refreshed.every((row) => row.targetLanguage === 'zh-TW')).toBe(true);
+    expect(refreshed.map((row) => row.vector)).toEqual(beforeVectors);
+    expect(embedBatch).toHaveBeenCalledTimes(1);
     await expect(
       ChapterEmbeddingService.queryChapters('fixture-book', 'Original', 5, 'en-US'),
     ).rejects.toMatchObject({ code: 'CHAPTER_CACHE_REBUILDING' });
+    const twMatches = await ChapterEmbeddingService.queryChapters(
+      'fixture-book',
+      'Original',
+      5,
+      'zh-TW',
+    );
+    expect(twMatches.length).toBeGreaterThan(0);
+    expect(JSON.stringify(twMatches)).not.toContain('English body');
+    expect(JSON.stringify(twMatches)).not.toContain('CN_BODY_SECRET');
+
     const db = await getDB();
     const row = (await db.get('chapter-contents', 'c'))!;
     await db.put('chapter-contents', { ...row, content: '[]' });
@@ -99,11 +118,107 @@ describe('章节向量输入语言隔离', () => {
     ).toEqual([]);
   });
 
-  for (const change of ['target', 'body', 'translation', 'legacy'] as const) {
+  it('无 semanticSignature 的历史缓存切目标后删旧并走队列重建；新鲜历史缓存不触发重算', async () => {
+    const chapter = translationChapter('c', paragraph.id);
+    chapter.content = [structuredClone(paragraph)];
+    const { books } = await chapterTranslationFixture([chapter]);
+    vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
+    const embedBatch = vi
+      .spyOn(EmbeddingService, 'embedBatch')
+      .mockImplementation((texts) => Promise.resolve(texts.map(() => new Float32Array([1, 0]))));
+    await ChapterEmbeddingService.embedChapter('c');
+
+    // 模拟历史存量记录：剥离 semanticSignature
+    const db = await getDB();
+    const existing = await ChapterEmbeddingService.getChunksForChapter('c');
+    for (const item of existing) {
+      const legacy = { ...item };
+      delete legacy.semanticSignature;
+      await db.put('chapter-embeddings', legacy, `c:${item.kind}:${item.chunkIndex}`);
+    }
+
+    // 未发生变动时，历史记录保持新鲜，默认 embedChapter 跳过推理
+    expect(await ChapterEmbeddingService.findChaptersNeedingEmbedding('fixture-book')).toEqual([]);
+    await ChapterEmbeddingService.embedChapter('c');
+    expect(embedBatch).toHaveBeenCalledTimes(1);
+
+    // 切目标语言后无 semanticSignature 无法复用，应清空并标脏
+    const mark = vi.spyOn(dirty, 'markChapterDirty');
+    await books.updateBook('fixture-book', { targetLanguage: 'zh-TW' });
+    expect(await ChapterEmbeddingService.getChunksForChapter('c')).toEqual([]);
+    expect(mark).toHaveBeenCalledWith('c');
+  });
+
+  it('原文未变仅改译文或译名时原地刷新片段，零推理且不标脏', async () => {
+    const chapter = translationChapter('c', paragraph.id);
+    chapter.title = names('Original title', 'CN_TITLE_SECRET', 'Old English title');
+    chapter.content = [structuredClone(paragraph)];
+    const { books } = await chapterTranslationFixture([chapter]);
+    vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
+    const embedBatch = vi
+      .spyOn(EmbeddingService, 'embedBatch')
+      .mockImplementation((texts) => Promise.resolve(texts.map(() => new Float32Array([0.6, 0.8]))));
+    await ChapterEmbeddingService.embedChapter('c');
+    expect(embedBatch).toHaveBeenCalledTimes(1);
+
+    const mark = vi.spyOn(dirty, 'markChapterDirty');
+    await books.editTitle('fixture-book', 'en-US', {
+      kind: 'chapter',
+      id: 'c',
+      expectedOriginal: 'Original title',
+      translation: 'Updated English title',
+    });
+    expect(mark).not.toHaveBeenCalled();
+
+    await books.editParagraphTranslations('fixture-book', 'c', 'en-US', [
+      {
+        type: 'update',
+        paragraphId: paragraph.id,
+        originalText: paragraph.text,
+        translationId: 'en',
+        text: 'Updated English body',
+      },
+    ]);
+    expect(mark).not.toHaveBeenCalled();
+
+    const rows = await ChapterEmbeddingService.getChunksForChapter('c');
+    expect(rows.find((r) => r.kind === 'title')!.textSnippet).toContain('Updated English title');
+    expect(rows.find((r) => r.kind === 'content')!.textSnippet).toContain('Updated English body');
+    for (const row of rows) {
+      expect(row.vector[0]).toBeCloseTo(0.6, 5);
+      expect(row.vector[1]).toBeCloseTo(0.8, 5);
+    }
+    expect(embedBatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('embedChapter 默认幂等跳过新鲜缓存，force: true 时强制重算', async () => {
+    const chapter = translationChapter('c', paragraph.id);
+    chapter.content = [structuredClone(paragraph)];
+    await chapterTranslationFixture([chapter]);
+    vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
+    let version = 0;
+    const embedBatch = vi.spyOn(EmbeddingService, 'embedBatch').mockImplementation((texts) => {
+      version += 1;
+      return Promise.resolve(texts.map(() => new Float32Array([version, 0])));
+    });
+
+    await ChapterEmbeddingService.embedChapter('c');
+    expect(embedBatch).toHaveBeenCalledTimes(1);
+
+    await ChapterEmbeddingService.embedChapter('c');
+    expect(embedBatch).toHaveBeenCalledTimes(1);
+
+    await ChapterEmbeddingService.embedChapter('c', undefined, { force: true });
+    expect(embedBatch).toHaveBeenCalledTimes(2);
+    const rows = await ChapterEmbeddingService.getChunksForChapter('c');
+    expect(rows[0]!.vector[0]).toBe(2);
+  });
+
+  for (const change of ['body', 'legacy'] as const) {
     it(`后台扫描检测 ${change} 输入失效`, async () => {
       const chapter = translationChapter('c', paragraph.id);
       chapter.content = [structuredClone(paragraph)];
-      const { books } = await chapterTranslationFixture([chapter]);
+      await chapterTranslationFixture([chapter]);
       vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
       vi.spyOn(EmbeddingService, 'embedBatch').mockImplementation((texts) =>
         Promise.resolve(texts.map(() => new Float32Array([1, 0]))),
@@ -113,7 +228,6 @@ describe('章节向量输入语言隔离', () => {
         [],
       );
       const db = await getDB();
-      if (change === 'target') await books.updateBook('fixture-book', { targetLanguage: 'zh-TW' });
       if (change === 'body') {
         const row = (await db.get('chapter-contents', 'c'))!;
         const values = JSON.parse(row.content) as Paragraph[];
@@ -125,23 +239,42 @@ describe('章节向量输入语言隔离', () => {
         for (const row of rows) {
           delete row.targetLanguage;
           delete row.inputSignature;
+          delete row.semanticSignature;
           await db.put('chapter-embeddings', row, `c:${row.kind}:${row.chunkIndex}`);
         }
-      }
-      if (change === 'translation') {
-        const row = (await db.get('chapter-contents', 'c'))!;
-        const values = JSON.parse(row.content) as Paragraph[];
-        values[0]!.translations.find(
-          (translation) => translation.language === 'en-US',
-        )!.translation = 'Changed translation';
-        await db.put('chapter-contents', { ...row, content: JSON.stringify(values) });
       }
       expect(await ChapterEmbeddingService.findChaptersNeedingEmbedding('fixture-book')).toEqual([
         'c',
       ]);
     });
   }
-  it('目标设置保存使全文和旧章节缓存失效并后台重建，保留共享记忆', async () => {
+
+  it('后台扫描遇到仅译文变化的章节时原地刷新元数据，无需入队重算', async () => {
+    const chapter = translationChapter('c', paragraph.id);
+    chapter.content = [structuredClone(paragraph)];
+    await chapterTranslationFixture([chapter]);
+    vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
+    const embedBatch = vi
+      .spyOn(EmbeddingService, 'embedBatch')
+      .mockImplementation((texts) => Promise.resolve(texts.map(() => new Float32Array([1, 0]))));
+    await ChapterEmbeddingService.embedChapter('c');
+
+    const db = await getDB();
+    const row = (await db.get('chapter-contents', 'c'))!;
+    const values = JSON.parse(row.content) as Paragraph[];
+    values[0]!.translations.find((translation) => translation.language === 'en-US')!.translation =
+      'Changed translation';
+    await db.put('chapter-contents', { ...row, content: JSON.stringify(values) });
+
+    expect(await ChapterEmbeddingService.findChaptersNeedingEmbedding('fixture-book')).toEqual([]);
+    const refreshed = await ChapterEmbeddingService.getChunksForChapter('c');
+    expect(refreshed.find((r) => r.kind === 'content')!.textSnippet).toContain(
+      'Changed translation',
+    );
+    expect(embedBatch).toHaveBeenCalledTimes(1);
+  });
+
+  it('目标设置保存使全文索引失效并原地刷新可复用章节缓存，保留共享记忆', async () => {
     const chapter = translationChapter('c', paragraph.id);
     chapter.content = [structuredClone(paragraph)];
     const { books } = await chapterTranslationFixture([chapter]);
@@ -162,8 +295,10 @@ describe('章节向量输入语言隔离', () => {
     const mark = vi.spyOn(dirty, 'markChapterDirty');
     await books.updateBook('fixture-book', { targetLanguage: 'zh-TW' });
     expect(await db.get('full-text-indexes', 'fixture-book')).toBeUndefined();
-    expect(await ChapterEmbeddingService.getChunksForChapter('c')).toEqual([]);
-    expect(mark).toHaveBeenCalledWith('c');
+    const chunks = await ChapterEmbeddingService.getChunksForChapter('c');
+    expect(chunks.length).toBeGreaterThan(0);
+    expect(chunks.every((row) => row.targetLanguage === 'zh-TW')).toBe(true);
+    expect(mark).not.toHaveBeenCalled();
     expect(await db.get('memories', memory.id)).toEqual(memoryBefore);
     expect(memoryBefore).toMatchObject({
       embeddings: [[0.25, 0.75]],
@@ -298,7 +433,11 @@ describe('章节向量输入语言隔离', () => {
     expect(inputs).not.toMatch(/CN_BODY_SECRET|CN_TITLE_SECRET/);
     const rows = await ChapterEmbeddingService.getChunksForChapter('c');
     expect(rows).toHaveLength(2);
-    expect(rows.every((row) => row.targetLanguage === 'en-US' && !!row.inputSignature)).toBe(true);
+    expect(
+      rows.every(
+        (row) => row.targetLanguage === 'en-US' && !!row.inputSignature && !!row.semanticSignature,
+      ),
+    ).toBe(true);
     expect(rows.find((row) => row.kind === 'content')!.textSnippet).toContain('English body');
     expect(rows.find((row) => row.kind === 'title')!.textSnippet).toContain('English title');
   });

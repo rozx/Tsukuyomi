@@ -521,7 +521,7 @@ describe('ChapterEmbeddingService.findChaptersNeedingEmbedding', () => {
     await clearChapterEmbeddingsStore();
   });
 
-  test('无 chunk 的章节被视为需要嵌入', async () => {
+  test('无 chunk 的非空章节被视为需要嵌入，空章节被跳过不入队', async () => {
     const book: Novel = {
       id: 'book-1',
       title: 'T',
@@ -534,17 +534,38 @@ describe('ChapterEmbeddingService.findChaptersNeedingEmbedding', () => {
           chapters: [
             { id: 'ch-1', title: 'A', lastEdited: new Date(), createdAt: new Date() },
             { id: 'ch-2', title: 'B', lastEdited: new Date(), createdAt: new Date() },
+            { id: 'ch-empty', title: 'Empty', lastEdited: new Date(), createdAt: new Date() },
+            { id: 'ch-blank', title: 'Blank', lastEdited: new Date(), createdAt: new Date() },
           ],
         },
       ],
     };
     await mockBooksStoreWith(book);
+    const db = await getDB();
+    await db.put('chapter-contents', {
+      chapterId: 'ch-1',
+      bookId: 'book-1',
+      content: JSON.stringify([makeParagraph('p1', '正文1')]),
+      lastModified: new Date().toISOString(),
+    });
+    await db.put('chapter-contents', {
+      chapterId: 'ch-2',
+      bookId: 'book-1',
+      content: JSON.stringify([makeParagraph('p2', '正文2')]),
+      lastModified: new Date().toISOString(),
+    });
+    await db.put('chapter-contents', {
+      chapterId: 'ch-blank',
+      bookId: 'book-1',
+      content: JSON.stringify([makeParagraph('p3', '   ')]),
+      lastModified: new Date().toISOString(),
+    });
 
     const result = await ChapterEmbeddingService.findChaptersNeedingEmbedding('book-1');
     expect(result.sort()).toEqual(['ch-1', 'ch-2']);
   });
 
-  test('有 chunk 但模型版本过期的章节被标记需要重算', async () => {
+  test('有 chunk 但模型版本过期的非空章节被标记需要重算', async () => {
     const book: Novel = {
       id: 'book-1',
       title: 'T',
@@ -562,11 +583,24 @@ describe('ChapterEmbeddingService.findChaptersNeedingEmbedding', () => {
       ],
     };
     await mockBooksStoreWith(book);
+    const db = await getDB();
+    await db.put('chapter-contents', {
+      chapterId: 'ch-current',
+      bookId: 'book-1',
+      content: JSON.stringify([makeParagraph('p1', '正文当前')]),
+      lastModified: new Date().toISOString(),
+    });
+    await db.put('chapter-contents', {
+      chapterId: 'ch-stale',
+      bookId: 'book-1',
+      content: JSON.stringify([makeParagraph('p2', '正文过期')]),
+      lastModified: new Date().toISOString(),
+    });
 
     await ChapterEmbeddingService.writeChunksForChapter('ch-current', 'book-1', [
-      { kind: 'content', chunkIndex: 0, vector: [0.1], textSnippet: 's' },
+      { kind: 'content', chunkIndex: 0, vector: [0.1], textSnippet: '正文当前' },
+      { kind: 'title', chunkIndex: 0, vector: [0.2], textSnippet: '[章] A\n\n正文当前' },
     ]);
-    const db = await getDB();
     const tx = db.transaction('chapter-embeddings', 'readwrite');
     await tx.store.put(
       {
@@ -585,5 +619,107 @@ describe('ChapterEmbeddingService.findChaptersNeedingEmbedding', () => {
 
     const result = await ChapterEmbeddingService.findChaptersNeedingEmbedding('book-1');
     expect(result).toEqual(['ch-stale']);
+  });
+
+  test('getBookEmbeddingStats 排除空章节与孤儿 chunk，并与扫描规则完全一致', async () => {
+    const book: Novel = {
+      id: 'book-stats',
+      title: 'Stats',
+      targetLanguage: 'zh-CN',
+      lastEdited: new Date(),
+      createdAt: new Date(),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V',
+          chapters: [
+            { id: 'ch-fresh', title: 'Fresh', lastEdited: new Date(), createdAt: new Date() },
+            { id: 'ch-stale-model', title: 'Old', lastEdited: new Date(), createdAt: new Date() },
+            { id: 'ch-wrong-lang', title: 'Lang', lastEdited: new Date(), createdAt: new Date() },
+            { id: 'ch-no-title', title: 'NoTitle', lastEdited: new Date(), createdAt: new Date() },
+            { id: 'ch-missing', title: 'Miss', lastEdited: new Date(), createdAt: new Date() },
+            { id: 'ch-empty', title: 'Empty', lastEdited: new Date(), createdAt: new Date() },
+          ],
+        },
+      ],
+    };
+    await mockBooksStoreWith(book);
+    const db = await getDB();
+    for (const id of ['ch-fresh', 'ch-stale-model', 'ch-wrong-lang', 'ch-no-title', 'ch-missing']) {
+      await db.put('chapter-contents', {
+        chapterId: id,
+        bookId: 'book-stats',
+        content: JSON.stringify([makeParagraph(`p-${id}`, `正文-${id}`)]),
+        lastModified: new Date().toISOString(),
+      });
+    }
+
+    // ch-fresh: 完整且最新
+    await ChapterEmbeddingService.writeChunksForChapter('ch-fresh', 'book-stats', [
+      { kind: 'content', chunkIndex: 0, vector: [0.1], textSnippet: '正文-ch-fresh' },
+      { kind: 'title', chunkIndex: 0, vector: [0.2], textSnippet: '[章] Fresh\n\n正文-ch-fresh' },
+    ]);
+    // ch-stale-model: 旧模型
+    await db.put(
+      'chapter-embeddings',
+      {
+        chapterId: 'ch-stale-model',
+        bookId: 'book-stats',
+        kind: 'content',
+        chunkIndex: 0,
+        vector: [0.1],
+        textSnippet: 'old',
+        model: 'old-model',
+        targetLanguage: 'zh-CN',
+        inputSignature: 'sig',
+        updatedAt: 1,
+      },
+      'ch-stale-model:content:0',
+    );
+    // ch-wrong-lang: 语言不匹配（且无 semanticSignature 无法自动复用）
+    await db.put(
+      'chapter-embeddings',
+      {
+        chapterId: 'ch-wrong-lang',
+        bookId: 'book-stats',
+        kind: 'content',
+        chunkIndex: 0,
+        vector: [0.1],
+        textSnippet: 'en',
+        model: CHAPTER_MODEL_VERSION,
+        targetLanguage: 'en-US',
+        inputSignature: 'sig-en',
+        updatedAt: 1,
+      },
+      'ch-wrong-lang:content:0',
+    );
+    // ch-no-title: 只有 content 缺 title chunk
+    await ChapterEmbeddingService.writeChunksForChapter('ch-no-title', 'book-stats', [
+      { kind: 'content', chunkIndex: 0, vector: [0.1], textSnippet: '正文-ch-no-title' },
+    ]);
+    // 孤儿 chunk（所属章节已被删除）
+    await db.put(
+      'chapter-embeddings',
+      {
+        chapterId: 'ch-deleted-orphan',
+        bookId: 'book-stats',
+        kind: 'content',
+        chunkIndex: 0,
+        vector: [0.1],
+        textSnippet: 'orphan',
+        model: CHAPTER_MODEL_VERSION,
+        targetLanguage: 'zh-CN',
+        inputSignature: 'sig',
+        updatedAt: 1,
+      },
+      'ch-deleted-orphan:content:0',
+    );
+
+    const stats = await ChapterEmbeddingService.getBookEmbeddingStats('book-stats');
+    // 可嵌入章节共 5 章（排除 ch-empty 与 ch-deleted-orphan），1 章最新，3 章 stale，1 章 missing
+    expect(stats).toEqual({ embedded: 1, total: 5, stale: 3 });
+
+    const needing = await ChapterEmbeddingService.findChaptersNeedingEmbedding('book-stats');
+    expect(needing.sort()).toEqual(['ch-missing', 'ch-no-title', 'ch-stale-model', 'ch-wrong-lang']);
   });
 });

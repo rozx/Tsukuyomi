@@ -12,6 +12,8 @@ import messages from '../i18n';
 import MemoryDetailDialog from '../components/novel/MemoryDetailDialog.vue';
 import MemoryPanel from '../components/novel/MemoryPanel.vue';
 import { MemoryService } from '../services/memory-service';
+import { EmbeddingQueue, type EmbeddingQueueProgress } from '../services/embedding-queue';
+import { useSettingsStore } from '../stores/settings';
 const feedback = vi.hoisted(() => ({ add: vi.fn() }));
 vi.mock('src/composables/useToastHistory', () => ({ useToastWithHistory: () => feedback }));
 let app: App | undefined;
@@ -207,5 +209,81 @@ describe('记忆面板和详情界面语言', () => {
     i18n.global.locale.value = 'zh-TW';
     await nextTick();
     expect(search.value).toBe('用户');
+  });
+
+  it('记忆面板进度横幅仅按 memory 维度显示，不被章节任务污染，暂停按钮反映 userPaused', async () => {
+    const progressRef: { value: EmbeddingQueueProgress } = {
+      value: {
+        total: 50,
+        completed: 10,
+        failed: 0,
+        inFlight: 1,
+        pending: 39,
+        remaining: 40,
+        etaMs: 5000,
+        running: true,
+        paused: false,
+        userPaused: false,
+        syncGated: false,
+        breakdown: {
+          memory: { total: 0, completed: 0, failed: 0, inFlight: 0, pending: 0, remaining: 0 },
+          chapter: { total: 50, completed: 10, failed: 0, inFlight: 1, pending: 39, remaining: 40 },
+        },
+        currentTask: { kind: 'chapter', bookId: 'b', itemCount: 1 },
+      },
+    };
+    let onProgress: ((e: CustomEvent) => void) | undefined;
+    vi.spyOn(EmbeddingQueue, 'getProgress').mockImplementation(() => progressRef.value);
+    vi.spyOn(EmbeddingQueue, 'addEventListener').mockImplementation((type, cb) => {
+      if (type === 'progress') onProgress = cb;
+      return () => undefined;
+    });
+    const pauseSpy = vi.spyOn(EmbeddingQueue, 'pause').mockImplementation(() => undefined);
+    const resumeSpy = vi.spyOn(EmbeddingQueue, 'resume').mockImplementation(() => undefined);
+
+    const pinia = createPinia();
+    const i18n = createI18n({ legacy: false, locale: 'zh-CN', messages });
+    app = createApp({
+      setup: () => () =>
+        h(MemoryPanel, {
+          book: { id: 'b', title: '书名', createdAt: new Date(), lastEdited: new Date() },
+        }),
+    });
+    app.use(pinia).use(i18n).use(PrimeVue).use(ToastService).use(ConfirmationService);
+    useSettingsStore(pinia).settings.enableLocalEmbedding = true;
+    app.mount(document.body.appendChild(document.createElement('div')));
+    await nextTick();
+
+    // 只有章节在跑时，不展示记忆进度横幅
+    expect(document.body.textContent).not.toContain('10/50');
+    expect(document.body.textContent).not.toContain('10 / 50');
+
+    // 混合 10 条记忆 + 50 章时，横幅只展示记忆维度（3 / 10，30%）
+    progressRef.value = {
+      ...progressRef.value,
+      total: 60,
+      completed: 13,
+      remaining: 47,
+      breakdown: {
+        memory: { total: 10, completed: 3, failed: 0, inFlight: 2, pending: 5, remaining: 7 },
+        chapter: { total: 50, completed: 10, failed: 0, inFlight: 0, pending: 40, remaining: 40 },
+      },
+      currentTask: { kind: 'memory', bookId: 'b', itemCount: 2 },
+    };
+    onProgress?.(new CustomEvent('progress', { detail: progressRef.value }));
+    await nextTick();
+    expect(document.body.textContent).toContain('3');
+    expect(document.body.textContent).toContain('10');
+    expect(document.body.textContent).toContain('30%');
+    expect(document.body.textContent).not.toContain('13');
+    expect(document.body.textContent).not.toContain('60');
+
+    // 暂停按钮遵循 userPaused：syncGated=false, userPaused=false 时点一次调用 pause
+    const pauseBtn = [...document.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('暂停'),
+    )!;
+    pauseBtn.click();
+    expect(pauseSpy).toHaveBeenCalledTimes(1);
+    expect(resumeSpy).not.toHaveBeenCalled();
   });
 });

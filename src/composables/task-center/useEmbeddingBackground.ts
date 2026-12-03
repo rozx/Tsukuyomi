@@ -3,14 +3,12 @@ import { useRoute, useRouter } from 'vue-router';
 import { useBooksStore } from 'src/stores/books';
 import {
   EmbeddingQueue,
+  EMBEDDING_QUEUE_CHANNEL,
   type EmbeddingQueueCurrentTask,
   type EmbeddingQueueProgress,
 } from 'src/services/embedding-queue';
 import { EmbeddingService, type EmbeddingStatus } from 'src/services/embedding-service';
-import {
-  ChapterEmbeddingService,
-  isChapterChunkStale,
-} from 'src/services/chapter-embedding-service';
+import { ChapterEmbeddingService } from 'src/services/chapter-embedding-service';
 import { MemoryService, isMemoryEmbeddingStale } from 'src/services/memory-service';
 import { useLocalEmbeddingEnabled } from 'src/composables/useLocalEmbeddingEnabled';
 
@@ -20,25 +18,13 @@ const STATS_REFRESH_DELAY_MS = 100;
 type Stats = { embedded: number; total: number };
 type StatBreakdown = Stats & { stale: number };
 
-async function loadChapterBreakdown(bookId: string, total: number): Promise<StatBreakdown> {
+async function loadChapterBreakdown(bookId: string): Promise<StatBreakdown> {
   try {
-    const chunks = await ChapterEmbeddingService.getChunksForBook(bookId);
-    // 按章节聚合：有当前版本 chunk 的章节算已嵌入；只有旧版本 chunk 的章节算旧向量
-    const statusByChapter = new Map<string, 'current' | 'stale'>();
-    for (const chunk of chunks) {
-      if (!isChapterChunkStale(chunk)) statusByChapter.set(chunk.chapterId, 'current');
-      else if (!statusByChapter.has(chunk.chapterId)) statusByChapter.set(chunk.chapterId, 'stale');
-    }
-    let embedded = 0;
-    let stale = 0;
-    for (const status of statusByChapter.values()) {
-      if (status === 'current') embedded += 1;
-      else stale += 1;
-    }
-    return { embedded, total, stale };
+    // 复用 ChapterEmbeddingService 单一事实源：排除空章与孤儿 chunk，对齐版本/语言/签名/title 判定
+    return await ChapterEmbeddingService.getBookEmbeddingStats(bookId);
   } catch (error) {
     console.warn('[EmbeddingBackground] 读取章节向量统计失败:', error);
-    return { embedded: 0, total, stale: 0 };
+    return { embedded: 0, total: 0, stale: 0 };
   }
 }
 
@@ -78,12 +64,12 @@ export function createEmbeddingBackground(options: { visible: MaybeRefOrGetter<b
   const progress = ref<EmbeddingQueueProgress>(EmbeddingQueue.getProgress());
   const embeddingStatus = ref<EmbeddingStatus>(EmbeddingService.getStatus());
 
-  /** 有待处理或正在处理的项，且没有被用户暂停或同步挂起 */
+  /** 有未完成项（含正在处理），且没有被用户暂停或同步挂起 */
   const active = computed(
     () =>
       enabled.value &&
       !progress.value.paused &&
-      (progress.value.running || progress.value.pending > 0),
+      (progress.value.running || progress.value.remaining > 0),
   );
 
   // 队列在两批之间会短暂把 currentTask 清成 null：运行期间保留最后一次看到的任务，避免整行闪烁
@@ -145,12 +131,6 @@ export function createEmbeddingBackground(options: { visible: MaybeRefOrGetter<b
     }, STATS_REFRESH_DELAY_MS);
   };
 
-  const countChapters = (id: string) =>
-    (books.getBookById(id)?.volumes ?? []).reduce(
-      (sum, volume) => sum + (volume.chapters?.length ?? 0),
-      0,
-    );
-
   async function refresh(): Promise<void> {
     if (disposed || !visible.value) return;
     if (running) {
@@ -167,7 +147,7 @@ export function createEmbeddingBackground(options: { visible: MaybeRefOrGetter<b
     dirty = false;
     try {
       const [chapter, memory] = await Promise.all([
-        loadChapterBreakdown(id, countChapters(id)),
+        loadChapterBreakdown(id),
         loadMemoryBreakdown(id),
       ]);
       if (disposed || current !== request || bookId.value !== id || !visible.value) return;
@@ -186,6 +166,23 @@ export function createEmbeddingBackground(options: { visible: MaybeRefOrGetter<b
     timer = undefined;
     scheduleRefresh();
   });
+
+  // 跨标签页广播：其他标签页完成批次时同步刷新当前书统计
+  let peerChannel: BroadcastChannel | null = null;
+  try {
+    if (typeof BroadcastChannel !== 'undefined') {
+      peerChannel = new BroadcastChannel(EMBEDDING_QUEUE_CHANNEL);
+      peerChannel.onmessage = (event: MessageEvent<unknown>) => {
+        const msg = event.data as { type?: unknown; bookId?: unknown } | null;
+        if (msg?.type !== 'stats-changed') return;
+        if (!msg.bookId || msg.bookId === bookId.value) {
+          scheduleRefresh();
+        }
+      };
+    }
+  } catch {
+    peerChannel = null;
+  }
 
   const unsubscribers = [
     EmbeddingQueue.addEventListener('progress', (event) => {
@@ -210,10 +207,16 @@ export function createEmbeddingBackground(options: { visible: MaybeRefOrGetter<b
     ++request;
     if (timer) clearTimeout(timer);
     unsubscribers.forEach((unsubscribe) => unsubscribe());
+    try {
+      peerChannel?.close();
+    } catch {
+      /* ignore */
+    }
+    peerChannel = null;
   });
 
   // ---------- 旧向量提示 ----------
-  // 点击「重建」后先隐藏提示，统计追上之前不再显眼；队列跑完回到空闲时复位
+  // 点击「重建」且确有任务入队时先隐藏提示，队列跑完回到空闲时复位
   const staleDismissed = ref(false);
   watch(
     () => progress.value.running,
@@ -225,29 +228,75 @@ export function createEmbeddingBackground(options: { visible: MaybeRefOrGetter<b
     () => !staleDismissed.value && (staleCounts.value.chapter > 0 || staleCounts.value.memory > 0),
   );
 
-  // ---------- 操作 ----------
-  /** 模型未就绪或队列正在处理时，不再新增队列工作 */
+  // ---------- 操作与扫描防重入 ----------
+  const scanning = ref(false);
+
+  /** 模型未就绪、队列运行中、正在扫描或同步闸门生效时，禁用新增队列工作的按钮 */
   const actionsDisabled = computed(
-    () => embeddingStatus.value !== 'ready' || progress.value.running,
+    () =>
+      embeddingStatus.value !== 'ready' ||
+      progress.value.running ||
+      scanning.value ||
+      progress.value.syncGated,
   );
   const testDisabled = computed(() => embeddingStatus.value !== 'ready');
 
-  const backfill = () => {
-    if (!bookId.value) return;
-    void EmbeddingQueue.enqueueChapterBacklog(bookId.value);
-    void EmbeddingQueue.enqueueBacklog(bookId.value);
+  const resumeIfUserPaused = (added: number) => {
+    if (
+      (added > 0 || progress.value.remaining > 0) &&
+      progress.value.userPaused &&
+      !progress.value.syncGated
+    ) {
+      EmbeddingQueue.resume();
+    }
   };
-  const rebuildChapters = () => {
-    if (!bookId.value) return;
-    void EmbeddingQueue.enqueueAllChaptersForRecompute(bookId.value);
+
+  const runScanAction = async (work: (id: string) => Promise<number>): Promise<number> => {
+    const id = bookId.value;
+    if (!id || actionsDisabled.value) return 0;
+    scanning.value = true;
+    try {
+      const added = await work(id);
+      resumeIfUserPaused(added);
+      return added;
+    } finally {
+      scanning.value = false;
+    }
   };
+
+  const backfill = async (): Promise<void> => {
+    await runScanAction(async (id) => {
+      const [chapters, memoriesAdded] = await Promise.all([
+        EmbeddingQueue.enqueueChapterBacklog(id),
+        EmbeddingQueue.enqueueBacklog(id),
+      ]);
+      return chapters + memoriesAdded;
+    });
+  };
+
+  const rebuildChapters = async (): Promise<void> => {
+    await runScanAction((id) => EmbeddingQueue.enqueueAllChaptersForRecompute(id));
+  };
+
   /** 旧向量在 backlog 扫描里会被判为需要重算，按类型各扫一次即可全部入队 */
-  const rebuildStale = () => {
-    if (!bookId.value) return;
+  const rebuildStale = async (): Promise<void> => {
+    const hasStaleChapter = staleCounts.value.chapter > 0;
+    const hasStaleMemory = staleCounts.value.memory > 0;
+    if (!hasStaleChapter && !hasStaleMemory) return;
     staleDismissed.value = true;
-    if (staleCounts.value.chapter > 0) void EmbeddingQueue.enqueueChapterBacklog(bookId.value);
-    if (staleCounts.value.memory > 0) void EmbeddingQueue.enqueueBacklog(bookId.value);
+    const added = await runScanAction(async (id) => {
+      const tasks: Array<Promise<number>> = [];
+      if (hasStaleChapter) tasks.push(EmbeddingQueue.enqueueChapterBacklog(id));
+      if (hasStaleMemory) tasks.push(EmbeddingQueue.enqueueBacklog(id));
+      const counts = await Promise.all(tasks);
+      return counts.reduce((sum, count) => sum + count, 0);
+    });
+    if (added === 0 && !progress.value.running && progress.value.remaining === 0) {
+      staleDismissed.value = false;
+      scheduleRefresh();
+    }
   };
+
   const pause = () => EmbeddingQueue.pause();
   const resume = () => EmbeddingQueue.resume();
 
@@ -268,6 +317,7 @@ export function createEmbeddingBackground(options: { visible: MaybeRefOrGetter<b
     enabled,
     progress,
     active,
+    scanning,
     userPaused: computed(() => progress.value.userPaused),
     syncGated: computed(() => progress.value.syncGated),
     embeddingStatus,

@@ -343,7 +343,7 @@ export class LibraryPersistence {
     language: AppLocale,
     edits: readonly ParagraphTranslationEdit[],
     expectedBookLanguage?: AppLocale,
-  ): Promise<{ book: Novel; content: Paragraph[] }> {
+  ): Promise<{ book: Novel; content: Paragraph[]; changed: boolean }> {
     const result = await this.editParagraphTranslationGroups(
       db,
       bookId,
@@ -351,7 +351,11 @@ export class LibraryPersistence {
       [{ chapterId, edits }],
       expectedBookLanguage,
     );
-    return { book: result.book, content: result.contents.get(chapterId)! };
+    return {
+      book: result.book,
+      content: result.contents.get(chapterId)!,
+      changed: result.changedChapterIds.length > 0,
+    };
   }
 
   /** 同一书籍内跨章节的编辑一起验证、提交；模型等待期的旧卷章快照不写回。 */
@@ -361,7 +365,7 @@ export class LibraryPersistence {
     language: AppLocale,
     groups: readonly ChapterTranslationEditGroup[],
     expectedBookLanguage?: AppLocale,
-  ): Promise<{ book: Novel; contents: Map<string, Paragraph[]> }> {
+  ): Promise<{ book: Novel; contents: Map<string, Paragraph[]>; changedChapterIds: string[] }> {
     if (
       !isAppLocale(language) ||
       (expectedBookLanguage !== undefined && !isAppLocale(expectedBookLanguage))
@@ -373,6 +377,7 @@ export class LibraryPersistence {
       return transaction(db, async (tx) => ({
         book: await readEditableBook(tx, bookId, expectedBookLanguage),
         contents: new Map(),
+        changedChapterIds: [],
       }));
     let observed: SyncRevision[] = [];
     return reservedEditTransaction(
@@ -425,7 +430,7 @@ export class LibraryPersistence {
           );
           if (result.changed) changedIds.add(entry.group.chapterId);
         }
-        if (!changedIds.size) return { book, contents };
+        if (!changedIds.size) return { book, contents, changedChapterIds: [] };
         const lastEdited = new Date(updatedAt);
         const next = serializeBookRecord({
           ...book,
@@ -439,7 +444,7 @@ export class LibraryPersistence {
         });
         await tx.objectStore('books').put(next);
         await bumpBookRevision(tx.objectStore('book-revisions'), bookId);
-        return { book: next, contents };
+        return { book: next, contents, changedChapterIds: [...changedIds] };
       },
       'PARAGRAPH_EDIT_CONFLICT',
     );

@@ -3,37 +3,47 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApp, defineComponent, h, nextTick, ref, type App } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import { createMemoryHistory, createRouter, type Router } from 'vue-router';
-import { EmbeddingQueue, type EmbeddingQueueProgress } from '../services/embedding-queue';
-import { EmbeddingService } from '../services/embedding-service';
+import { createI18n } from 'vue-i18n';
+import messages from '../i18n';
 import {
-  ChapterEmbeddingService,
-  CHAPTER_MODEL_VERSION,
-} from '../services/chapter-embedding-service';
+  EmbeddingQueue,
+  EMBEDDING_QUEUE_CHANNEL,
+  type EmbeddingQueueProgress,
+} from '../services/embedding-queue';
+import { EmbeddingService } from '../services/embedding-service';
+import { ChapterEmbeddingService } from '../services/chapter-embedding-service';
 import { MemoryService } from '../services/memory-service';
 import { dispatchMemoryChanged } from '../services/memory-cache';
 import { MEMORY_EMBEDDING_VERSION } from '../utils/memory-embedding-lookup';
 import { useSettingsStore } from '../stores/settings';
 import { useBooksStore } from '../stores/books';
 import { createEmbeddingBackground } from '../composables/task-center/useEmbeddingBackground';
-import type { ChapterEmbedding } from '../models/chapter-embedding';
+import { provideTaskCenter } from '../composables/task-center/useTaskCenter';
+import TaskCenterEmbeddingSection from '../components/task-center/TaskCenterEmbeddingSection.vue';
 import type { Memory } from '../models/memory';
 
 type Listener = (event: CustomEvent) => void;
 let queueListeners: Record<string, Listener> = {};
 
 function progress(patch: Partial<EmbeddingQueueProgress> = {}): EmbeddingQueueProgress {
+  const pending = patch.pending ?? 0;
+  const inFlight = patch.inFlight ?? 0;
+  const remaining = patch.remaining ?? pending + inFlight;
   return {
     total: 0,
     completed: 0,
-    pending: 0,
+    failed: 0,
+    inFlight,
+    pending,
+    remaining,
     etaMs: 0,
     running: false,
     paused: false,
     userPaused: false,
     syncGated: false,
     breakdown: {
-      memory: { total: 0, completed: 0, pending: 0 },
-      chapter: { total: 0, completed: 0, pending: 0 },
+      memory: { total: 0, completed: 0, failed: 0, inFlight: 0, pending: 0, remaining: 0 },
+      chapter: { total: 0, completed: 0, failed: 0, inFlight: 0, pending: 0, remaining: 0 },
     },
     currentTask: null,
     ...patch,
@@ -51,7 +61,7 @@ const settle = async () => {
 };
 
 let app: App | undefined;
-let chunks: ReturnType<typeof vi.spyOn>;
+let chapterStatsSpy: ReturnType<typeof vi.spyOn>;
 let memories: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
@@ -61,13 +71,16 @@ beforeEach(() => {
     return () => delete queueListeners[type];
   });
   vi.spyOn(EmbeddingService, 'getStatus').mockReturnValue('ready');
-  chunks = vi.spyOn(ChapterEmbeddingService, 'getChunksForBook').mockResolvedValue([]);
+  chapterStatsSpy = vi
+    .spyOn(ChapterEmbeddingService, 'getBookEmbeddingStats')
+    .mockResolvedValue({ embedded: 0, total: 3, stale: 0 });
   memories = vi.spyOn(MemoryService, 'getAllBookMemories').mockResolvedValue([]);
 });
 
 afterEach(() => {
   app?.unmount();
   app = undefined;
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
@@ -124,17 +137,6 @@ async function mount(path: string, options: { initial?: Partial<EmbeddingQueuePr
   return { bg, visible, router, settings: useSettingsStore() };
 }
 
-const chunk = (chapterId: string, model: string): ChapterEmbedding =>
-  ({
-    chapterId,
-    bookId: 'b1',
-    kind: 'content',
-    chunkIndex: 0,
-    model,
-    targetLanguage: 'zh-CN',
-    inputSignature: 'sig',
-  }) as ChapterEmbedding;
-
 const memory = (id: string, embeddingModel: string | undefined, vector: boolean): Memory =>
   ({
     id,
@@ -186,8 +188,8 @@ describe('后台向量化：队列状态', () => {
 });
 
 describe('后台向量化：本书统计', () => {
-  it('章节与记忆的已嵌入 / 总数与旧向量计数', async () => {
-    chunks.mockResolvedValue([chunk('b1-c1', CHAPTER_MODEL_VERSION), chunk('b1-c2', 'old-model')]);
+  it('章节统计直接复用 getBookEmbeddingStats 单一事实源，记忆统计对齐 isMemoryEmbeddingStale', async () => {
+    chapterStatsSpy.mockResolvedValue({ embedded: 1, total: 2, stale: 1 });
     memories.mockResolvedValue([
       memory('m1', MEMORY_EMBEDDING_VERSION, true),
       memory('m2', 'old-model', true),
@@ -196,7 +198,8 @@ describe('后台向量化：本书统计', () => {
     const { bg, visible } = await mount('/books/b1');
     visible.value = true;
     await settle();
-    expect(bg.chapterStats.value).toEqual({ embedded: 1, total: 3 });
+    expect(chapterStatsSpy).toHaveBeenCalledWith('b1');
+    expect(bg.chapterStats.value).toEqual({ embedded: 1, total: 2 });
     expect(bg.memoryStats.value).toEqual({ embedded: 1, total: 3 });
     expect(bg.staleCounts.value).toEqual({ chapter: 1, memory: 1 });
   });
@@ -204,31 +207,31 @@ describe('后台向量化：本书统计', () => {
   it('只在可见时刷新：合并一批事件，忽略访问时间变化，隐藏后不再读取', async () => {
     const { visible } = await mount('/books/b1');
     await settle();
-    expect(chunks).not.toHaveBeenCalled();
+    expect(chapterStatsSpy).not.toHaveBeenCalled();
     expect(memories).not.toHaveBeenCalled();
 
     visible.value = true;
     await settle();
-    expect(chunks).toHaveBeenCalledTimes(1);
-    chunks.mockClear();
+    expect(chapterStatsSpy).toHaveBeenCalledTimes(1);
+    chapterStatsSpy.mockClear();
     memories.mockClear();
     for (let index = 0; index < 8; index++) {
       dispatchMemoryChanged({ bookId: 'b1', memoryId: `m${index}`, action: 'embedding-updated' });
     }
     await settle();
-    expect(chunks).toHaveBeenCalledTimes(1);
+    expect(chapterStatsSpy).toHaveBeenCalledTimes(1);
     expect(memories).toHaveBeenCalledTimes(1);
 
-    chunks.mockClear();
+    chapterStatsSpy.mockClear();
     dispatchMemoryChanged({ bookId: 'b1', action: 'accessed' });
     await settle();
-    expect(chunks).not.toHaveBeenCalled();
+    expect(chapterStatsSpy).not.toHaveBeenCalled();
 
     visible.value = false;
     dispatchMemoryChanged({ bookId: 'b1', action: 'embedding-updated' });
     queueListeners['batch-complete']?.(new CustomEvent('batch-complete'));
     await settle();
-    expect(chunks).not.toHaveBeenCalled();
+    expect(chapterStatsSpy).not.toHaveBeenCalled();
   });
 
   it('不在书籍页时不计算本书统计', async () => {
@@ -236,8 +239,35 @@ describe('后台向量化：本书统计', () => {
     visible.value = true;
     await settle();
     expect(bg.bookId.value).toBeUndefined();
-    expect(chunks).not.toHaveBeenCalled();
+    expect(chapterStatsSpy).not.toHaveBeenCalled();
     expect(memories).not.toHaveBeenCalled();
+  });
+
+  it('收到其他标签页的 BroadcastChannel 统计变更通知时刷新当前书统计', async () => {
+    const channelState: { onMessage: ((event: MessageEvent) => void) | null } = {
+      onMessage: null,
+    };
+    vi.stubGlobal(
+      'BroadcastChannel',
+      class {
+        constructor(public readonly name: string) {}
+        set onmessage(cb: ((event: MessageEvent) => void) | null) {
+          if (this.name === EMBEDDING_QUEUE_CHANNEL) channelState.onMessage = cb;
+        }
+        close() {}
+      },
+    );
+    const { visible } = await mount('/books/b1');
+    visible.value = true;
+    await settle();
+    expect(chapterStatsSpy).toHaveBeenCalledTimes(1);
+    chapterStatsSpy.mockClear();
+
+    channelState.onMessage?.(
+      new MessageEvent('message', { data: { type: 'stats-changed', bookId: 'b1' } }),
+    );
+    await settle();
+    expect(chapterStatsSpy).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -252,10 +282,10 @@ describe('后台向量化：操作', () => {
     const resume = vi.spyOn(EmbeddingQueue, 'resume').mockImplementation(() => undefined);
     const { bg } = await mount('/books/b1');
 
-    bg.backfill();
+    await bg.backfill();
     expect(chapterBacklog).toHaveBeenCalledWith('b1');
     expect(memoryBacklog).toHaveBeenCalledWith('b1');
-    bg.rebuildChapters();
+    await bg.rebuildChapters();
     expect(recompute).toHaveBeenCalledWith('b1');
     bg.pause();
     expect(pause).toHaveBeenCalled();
@@ -263,18 +293,66 @@ describe('后台向量化：操作', () => {
     expect(resume).toHaveBeenCalled();
   });
 
-  it('重建旧向量只重建有旧向量的类型，点击后先隐藏提示', async () => {
-    chunks.mockResolvedValue([chunk('b1-c2', 'old-model')]);
-    const chapterBacklog = vi.spyOn(EmbeddingQueue, 'enqueueChapterBacklog').mockResolvedValue(0);
+  it('扫描期间禁用操作防止重入，同步闸门生效时同样禁用操作', async () => {
+    let releaseScan!: () => void;
+    const scanBlock = new Promise<number>((resolve) => {
+      releaseScan = () => resolve(2);
+    });
+    const chapterBacklog = vi
+      .spyOn(EmbeddingQueue, 'enqueueChapterBacklog')
+      .mockReturnValue(scanBlock);
+    vi.spyOn(EmbeddingQueue, 'enqueueBacklog').mockResolvedValue(0);
+    const { bg } = await mount('/books/b1');
+
+    const pending = bg.backfill();
+    expect(bg.scanning.value).toBe(true);
+    expect(bg.actionsDisabled.value).toBe(true);
+    // 扫描进行中再次点击被拦截
+    void bg.backfill();
+    expect(chapterBacklog).toHaveBeenCalledTimes(1);
+
+    releaseScan();
+    await pending;
+    expect(bg.scanning.value).toBe(false);
+    expect(bg.actionsDisabled.value).toBe(false);
+
+    await emitProgress({ paused: true, syncGated: true });
+    expect(bg.actionsDisabled.value).toBe(true);
+  });
+
+  it('用户主动暂停时点击补齐或重建会自动恢复队列执行', async () => {
+    vi.spyOn(EmbeddingQueue, 'enqueueChapterBacklog').mockResolvedValue(3);
+    vi.spyOn(EmbeddingQueue, 'enqueueBacklog').mockResolvedValue(0);
+    const resume = vi.spyOn(EmbeddingQueue, 'resume').mockImplementation(() => undefined);
+    const { bg } = await mount('/books/b1', {
+      initial: { paused: true, userPaused: true, syncGated: false },
+    });
+
+    await bg.backfill();
+    expect(resume).toHaveBeenCalledTimes(1);
+  });
+
+  it('重建旧向量只重建有旧向量的类型；有任务入队时隐藏提示，无任务入队则保留提示', async () => {
+    chapterStatsSpy.mockResolvedValue({ embedded: 1, total: 2, stale: 1 });
+    const chapterBacklog = vi.spyOn(EmbeddingQueue, 'enqueueChapterBacklog').mockResolvedValue(1);
     const memoryBacklog = vi.spyOn(EmbeddingQueue, 'enqueueBacklog').mockResolvedValue(0);
     const { bg, visible } = await mount('/books/b1');
     visible.value = true;
     await settle();
     expect(bg.showStale.value).toBe(true);
-    bg.rebuildStale();
+
+    await bg.rebuildStale();
     expect(chapterBacklog).toHaveBeenCalledWith('b1');
     expect(memoryBacklog).not.toHaveBeenCalled();
     expect(bg.showStale.value).toBe(false);
+
+    // 队列结束回到空闲后复位，再次点重建但未入队 0 条时不应永久隐藏
+    await emitProgress({ running: true, inFlight: 1, remaining: 1 });
+    await emitProgress({ running: false, inFlight: 0, remaining: 0 });
+    expect(bg.showStale.value).toBe(true);
+    chapterBacklog.mockResolvedValueOnce(0);
+    await bg.rebuildStale();
+    expect(bg.showStale.value).toBe(true);
   });
 
   it('不在书籍页时补齐与重建不做任何事', async () => {
@@ -331,5 +409,53 @@ describe('后台向量化：chip 活动判断', () => {
     settings.settings.enableLocalEmbedding = false;
     await nextTick();
     expect(bg.active.value).toBe(false);
+  });
+});
+
+describe('后台向量化：TaskCenterEmbeddingSection 展示', () => {
+  it('区头角标显示 remaining（最后 1 项进行中不归 0），并展示会话进度与失败数', async () => {
+    vi.spyOn(EmbeddingQueue, 'getProgress').mockReturnValue(
+      progress({
+        total: 10,
+        completed: 8,
+        failed: 1,
+        inFlight: 1,
+        pending: 0,
+        remaining: 1,
+        running: true,
+        currentTask: { kind: 'chapter', bookId: 'b1', itemCount: 1 },
+      }),
+    );
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    useSettingsStore().settings.enableLocalEmbedding = true;
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/books/:id', component: { render: () => null } }],
+    });
+    await router.push('/books/b1');
+    const i18n = createI18n({ legacy: false, locale: 'zh-CN', messages });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    app = createApp(
+      defineComponent({
+        setup() {
+          const center = provideTaskCenter();
+          center.setOpen(true);
+          if (center.embeddingCollapsed.value) {
+            center.toggleEmbeddingCollapsed();
+          }
+          return () => h(TaskCenterEmbeddingSection);
+        },
+      }),
+    );
+    app.use(pinia).use(router).use(i18n).mount(container);
+    await nextTick();
+
+    const headerCount = container.querySelector('.tc-sh-count')?.textContent?.trim();
+    expect(headerCount).toBe('1');
+    expect(container.textContent).toContain('8 / 10');
+    expect(container.textContent).toContain('1 项失败');
+    container.remove();
   });
 });

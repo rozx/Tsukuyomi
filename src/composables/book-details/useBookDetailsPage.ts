@@ -1353,6 +1353,11 @@ function createBookDetailsPageContext() {
       triggerBackfill();
     }
     embeddingUnsubscribers.push(
+      watch(bookId, (nextId, prevId) => {
+        if (nextId && nextId !== prevId && EmbeddingService.isReady()) {
+          triggerBackfill();
+        }
+      }),
       EmbeddingService.addEventListener('ready', () => {
         triggerBackfill();
         scheduleMemoryPreview();

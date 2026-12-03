@@ -8,21 +8,16 @@
  *              (leaf 组合: 写 IDB + 同步进程缓存 + 派发 embedding-updated 事件, 不反向 import
  *              MemoryService, 避免循环依赖)
  *   · chapter → ChapterEmbeddingService.embedChapter(整章一次,不与 memory 混批)
- * - 每批之间 yield 一次事件循环,避免长任务阻塞 UI
- * - 暴露进度事件(含 memory / chapter 分解)、暂停/恢复、ETA
- *
- * 与 EmbeddingService 的关系:
- * - EmbeddingService 负责模型加载与推理
- * - EmbeddingQueue 负责调度顺序、持久化与进度反馈
- *
- * 批处理策略:
- * - memory 摘要独立嵌入，正文切成最多 12 个短段，再按 BATCH_SIZE(8) 嵌入并聚合写入
- * - chapter 因为一章本身就是多 chunk 的一次完整嵌入,每次只处理一个 chapter,不与 memory 同批
+ * - 显式追踪 inFlight 批次,去重覆盖 pending + inFlight,严格守恒:
+ *   total === completed + failed + inFlight + pending, remaining === inFlight + pending
+ * - 按 memory / chapter 分类型独立滑动窗口估算 ETA
+ * - 同书并发扫描 Promise 合并,按轮次 Web Lock 防多标签页并发重算,BroadcastChannel 通知统计刷新
  */
 
 import { createCustomEventSubscriber, dispatchCustomEvent } from 'src/utils/dispatch-custom-event';
 import { EmbeddingService } from 'src/services/embedding-service';
 import {
+  buildMemorySegments,
   getMemoryByIdFromDB,
   getAllBookMemoriesFromDB,
   isMemoryEmbeddingStale,
@@ -32,28 +27,23 @@ import {
 } from 'src/utils/memory-embedding-lookup';
 import { dispatchMemoryChanged, syncMemoryEmbeddingCaches } from 'src/services/memory-cache';
 import { ChapterEmbeddingService } from 'src/services/chapter-embedding-service';
-import type { Memory } from 'src/models/memory';
-import type { Novel } from 'src/models/novel';
-import { splitTextForEmbedding } from 'src/utils/embedding-text-segments';
 
 const BATCH_SIZE = 8;
 const ETA_WINDOW_SIZE = 5;
 const MAX_MEMORY_PERSIST_RETRIES = 2;
+const EMBEDDING_QUEUE_LOCK = 'tsukuyomi:embedding-queue-runner';
 
-/**
- * 把一本书全部卷里的章节 ID 按顺序收进一个数组（跳过缺失卷/章节）。
- */
-function collectAllChapterIds(volumes: NonNullable<Novel['volumes']>): string[] {
-  const ids: string[] = [];
-  for (const volume of volumes) {
-    for (const chapter of volume.chapters ?? []) {
-      ids.push(chapter.id);
-    }
-  }
-  return ids;
-}
+/** 跨标签页广播通道名：批次完成或队列空闲时通知其他标签页刷新统计。 */
+export const EMBEDDING_QUEUE_CHANNEL = 'tsukuyomi:embedding-queue';
 
 export type QueueKind = 'memory' | 'chapter';
+
+export interface EnqueueOptions {
+  /** 是否强制重算（跳过新鲜度幂等检查） */
+  force?: boolean;
+  /** 是否来自后台 backlog 扫描（执行中命中时直接忽略，不安排二次重算） */
+  fromBacklog?: boolean;
+}
 
 interface QueueItem {
   kind: QueueKind;
@@ -63,12 +53,17 @@ interface QueueItem {
    * 未能解析(记录被删、章节无归属)时为 null,将按单独一批处理,不与其它 item 混批。
    */
   bookId?: string | null;
+  force: boolean;
 }
 
 export interface EmbeddingQueueBreakdown {
   total: number;
   completed: number;
+  failed: number;
+  inFlight: number;
   pending: number;
+  /** 未完成总数 = pending + inFlight */
+  remaining: number;
 }
 
 /**
@@ -84,7 +79,11 @@ export interface EmbeddingQueueCurrentTask {
 export interface EmbeddingQueueProgress {
   total: number;
   completed: number;
+  failed: number;
+  inFlight: number;
   pending: number;
+  /** 未完成总数 = pending + inFlight */
+  remaining: number;
   etaMs: number | null;
   running: boolean;
   paused: boolean;
@@ -104,26 +103,60 @@ interface BatchTiming {
   durationMs: number;
 }
 
-// memoryNeedsEmbedding 已收敛到 memory-service.isMemoryEmbeddingStale(单一事实源)。
-// 其它处也通过该 helper 判定 stale,保证 UI / backlog / 测试三方语义一致。
-
-function buildMemorySegments(memory: Memory): string[] {
-  const summary = (memory.summary ?? '').trim();
-  const content = (memory.content ?? '').trim();
-  const contentSegments = content ? splitTextForEmbedding(content) : [];
-  if (!summary) return contentSegments;
-  return [summary, ...contentSegments.filter((segment) => segment !== summary)];
-}
-
 /** 一条待嵌入记忆：分段文本 + 计算向量时的正文 / 摘要（写入时用于比对内容是否已变） */
 interface MemoryBatchEntry {
+  item: QueueItem;
   id: string;
   segments: string[];
   text: { content: string; summary: string };
 }
 
+interface MemoryBatchResult {
+  completed: number;
+  failed: number;
+  unpersisted: QueueItem[];
+}
+
+function itemKey(kind: QueueKind, id: string): string {
+  return `${kind}:${id}`;
+}
+
+function createZeroKindCounters(): Record<QueueKind, number> {
+  return { memory: 0, chapter: 0 };
+}
+
+function createEmptyTimings(): Record<QueueKind, BatchTiming[]> {
+  return { memory: [], chapter: [] };
+}
+
+function averagePerItemMs(timings: BatchTiming[]): number | null {
+  if (timings.length === 0) return null;
+  let totalCount = 0;
+  let totalMs = 0;
+  for (const t of timings) {
+    totalCount += t.count;
+    totalMs += t.durationMs;
+  }
+  return totalCount > 0 ? totalMs / totalCount : null;
+}
+
+function notifyPeerTabs(bookId: string | null): void {
+  try {
+    if (typeof BroadcastChannel === 'undefined') return;
+    const channel = new BroadcastChannel(EMBEDDING_QUEUE_CHANNEL);
+    channel.postMessage({ type: 'stats-changed', bookId });
+    channel.close();
+  } catch {
+    // 跨标签页广播失败不影响主流程
+  }
+}
+
 export class EmbeddingQueue {
   private static pending: QueueItem[] = [];
+  private static inFlight: QueueItem[] = [];
+  private static dirtyWhileInFlight = new Map<string, { bookId?: string | null; force: boolean }>();
+  private static inflightScans = new Map<string, Promise<number>>();
+
   private static processing = false;
   private static paused = false;
   private static runScheduled = false;
@@ -134,11 +167,12 @@ export class EmbeddingQueue {
   /** 同步/恢复闸门是否生效；只由 applySyncGate 置位和清除,生效期间任何 resume 都不能放行 */
   private static syncGateActive = false;
 
-  // 分 kind 的会话统计
-  private static totalEnqueued = { memory: 0, chapter: 0 };
-  private static completed = { memory: 0, chapter: 0 };
+  // 分 kind 的会话统计（恒满足 total === completed + failed + inFlight + pending）
+  private static totalEnqueued = createZeroKindCounters();
+  private static completed = createZeroKindCounters();
+  private static failed = createZeroKindCounters();
 
-  private static recentTimings: BatchTiming[] = [];
+  private static recentTimings = createEmptyTimings();
   private static memoryPersistRetryCounts = new Map<string, number>();
 
   private static readonly events = new EventTarget();
@@ -153,9 +187,7 @@ export class EmbeddingQueue {
 
   /**
    * 懒解析 item 的 bookId 并缓存在 item 上。
-   * - memory:查 getMemoryByIdFromDB
-   * - chapter:扫 booksStore 找所属书
-   * 解析失败(记录已删/Pinia 未初始化)返回 null,由批处理策略单独走一批不混批。
+   * 解析失败(记录已删/无归属)返回 null,由批处理策略单独走一批不混批。
    */
   private static async resolveBookId(item: QueueItem): Promise<string | null> {
     if (item.bookId !== undefined) return item.bookId;
@@ -191,7 +223,6 @@ export class EmbeddingQueue {
 
   // ==========================================================================
   // 事件订阅
-  // 通过 createCustomEventSubscriber 工厂注入共享底层，保留 type 字面量窄化。
   // ==========================================================================
   static addEventListener = createCustomEventSubscriber<
     'progress' | 'batch-complete' | 'error' | 'idle'
@@ -205,35 +236,76 @@ export class EmbeddingQueue {
     this.dispatch('progress', this.getProgress());
   }
 
+  private static resetSessionAndEmitIdle(): void {
+    const totalProcessed = this.completed.memory + this.completed.chapter;
+    const totalFailed = this.failed.memory + this.failed.chapter;
+    this.dispatch('idle', { totalProcessed, totalFailed });
+    this.totalEnqueued = createZeroKindCounters();
+    this.completed = createZeroKindCounters();
+    this.failed = createZeroKindCounters();
+    this.recentTimings = createEmptyTimings();
+    this.dirtyWhileInFlight.clear();
+  }
+
   // ==========================================================================
   // 入队 / 取消
   // ==========================================================================
+  /** 统一单条入队原语：覆盖 pending + inFlight 去重并维护 totalEnqueued 守恒。 */
+  private static addItem(
+    kind: QueueKind,
+    id: string,
+    bookId?: string,
+    options: EnqueueOptions = {},
+  ): boolean {
+    const force = Boolean(options.force);
+    const existingPending = this.pending.find((item) => item.kind === kind && item.id === id);
+    if (existingPending) {
+      if (force) existingPending.force = true;
+      if (bookId && existingPending.bookId === undefined) existingPending.bookId = bookId;
+      return false;
+    }
+
+    const existingInFlight = this.inFlight.find((item) => item.kind === kind && item.id === id);
+    if (existingInFlight) {
+      if (options.fromBacklog && !force) return false;
+      const key = itemKey(kind, id);
+      const prev = this.dirtyWhileInFlight.get(key);
+      const resolvedBookId = bookId ?? prev?.bookId ?? existingInFlight.bookId;
+      const dirtyEntry: { bookId?: string | null; force: boolean } = {
+        force: Boolean(prev?.force || force),
+      };
+      if (resolvedBookId !== undefined) {
+        dirtyEntry.bookId = resolvedBookId;
+      }
+      this.dirtyWhileInFlight.set(key, dirtyEntry);
+      return false;
+    }
+
+    const item: QueueItem = { kind, id, force };
+    if (bookId) item.bookId = bookId;
+    this.pending.push(item);
+    this.totalEnqueued[kind] += 1;
+    return true;
+  }
+
   /**
    * 兼容旧接口:memory 入队。可选 bookId 用于让队列按书籍串行化批处理;
    * 不传则在 run 循环里懒解析。
    */
-  static enqueue(memoryId: string, bookId?: string): void {
-    this.enqueueMemory(memoryId, bookId);
+  static enqueue(memoryId: string, bookId?: string, options?: EnqueueOptions): void {
+    this.enqueueMemory(memoryId, bookId, options);
   }
 
-  static enqueueMemory(memoryId: string, bookId?: string): void {
+  static enqueueMemory(memoryId: string, bookId?: string, options?: EnqueueOptions): void {
     if (!memoryId) return;
-    if (this.pending.some((item) => item.kind === 'memory' && item.id === memoryId)) return;
-    const item: QueueItem = { kind: 'memory', id: memoryId };
-    if (bookId) item.bookId = bookId;
-    this.pending.push(item);
-    this.totalEnqueued.memory += 1;
+    if (!this.addItem('memory', memoryId, bookId, options)) return;
     this.emitProgress();
     this.scheduleRun();
   }
 
-  static enqueueChapter(chapterId: string, bookId?: string): void {
+  static enqueueChapter(chapterId: string, bookId?: string, options?: EnqueueOptions): void {
     if (!chapterId) return;
-    if (this.pending.some((item) => item.kind === 'chapter' && item.id === chapterId)) return;
-    const item: QueueItem = { kind: 'chapter', id: chapterId };
-    if (bookId) item.bookId = bookId;
-    this.pending.push(item);
-    this.totalEnqueued.chapter += 1;
+    if (!this.addItem('chapter', chapterId, bookId, options)) return;
     this.emitProgress();
     this.scheduleRun();
   }
@@ -242,22 +314,37 @@ export class EmbeddingQueue {
     this.cancelMemory(memoryId);
   }
 
-  static cancelMemory(memoryId: string): void {
-    const idx = this.pending.findIndex((item) => item.kind === 'memory' && item.id === memoryId);
-    if (idx >= 0) {
-      this.pending.splice(idx, 1);
-      this.totalEnqueued.memory -= 1;
-      this.emitProgress();
+  private static cancelKindItem(kind: QueueKind, id: string): void {
+    this.dirtyWhileInFlight.delete(itemKey(kind, id));
+    const idx = this.pending.findIndex((item) => item.kind === kind && item.id === id);
+    if (idx < 0) return;
+    this.pending.splice(idx, 1);
+    this.totalEnqueued[kind] = Math.max(0, this.totalEnqueued[kind] - 1);
+    if (this.pending.length === 0 && this.inFlight.length === 0 && !this.processing) {
+      this.resetSessionAndEmitIdle();
     }
+    this.emitProgress();
+  }
+
+  static cancelMemory(memoryId: string): void {
+    this.cancelKindItem('memory', memoryId);
   }
 
   static cancelChapter(chapterId: string): void {
-    const idx = this.pending.findIndex((item) => item.kind === 'chapter' && item.id === chapterId);
-    if (idx >= 0) {
-      this.pending.splice(idx, 1);
-      this.totalEnqueued.chapter -= 1;
-      this.emitProgress();
-    }
+    this.cancelKindItem('chapter', chapterId);
+  }
+
+  /** 合并同书同模式的并发扫描，避免重复打开 IndexedDB 扫描。 */
+  private static coalesceScan(key: string, work: () => Promise<number>): Promise<number> {
+    const existing = this.inflightScans.get(key);
+    if (existing) return existing;
+    const promise = work().finally(() => {
+      if (this.inflightScans.get(key) === promise) {
+        this.inflightScans.delete(key);
+      }
+    });
+    this.inflightScans.set(key, promise);
+    return promise;
   }
 
   /**
@@ -265,82 +352,83 @@ export class EmbeddingQueue {
    */
   static async enqueueBacklog(bookId: string): Promise<number> {
     if (!bookId) return 0;
-    try {
-      const memories = await getAllBookMemoriesFromDB(bookId);
-      let added = 0;
-      for (const mem of memories) {
-        if (!isMemoryEmbeddingStale(mem)) continue;
-        if (this.pending.some((item) => item.kind === 'memory' && item.id === mem.id)) continue;
-        this.pending.push({ kind: 'memory', id: mem.id, bookId });
-        added += 1;
+    return this.coalesceScan(`memory:backlog:${bookId}`, async () => {
+      try {
+        const memories = await getAllBookMemoriesFromDB(bookId);
+        let added = 0;
+        for (const mem of memories) {
+          if (!isMemoryEmbeddingStale(mem)) continue;
+          if (this.addItem('memory', mem.id, bookId, { fromBacklog: true })) {
+            added += 1;
+          }
+        }
+        if (added > 0) {
+          this.emitProgress();
+          this.scheduleRun();
+        }
+        return added;
+      } catch (error) {
+        console.warn('[EmbeddingQueue] enqueueBacklog 失败:', error);
+        return 0;
       }
-      if (added > 0) {
-        this.totalEnqueued.memory += added;
-        this.emitProgress();
-        this.scheduleRun();
-      }
-      return added;
-    } catch (error) {
-      console.warn('[EmbeddingQueue] enqueueBacklog 失败:', error);
-      return 0;
-    }
+    });
   }
 
-  /**
-   * 把一组章节 ID 中尚未入队的全部追加进 pending（去重），返回新增数量。
-   * enqueueChapterBacklog / enqueueAllChaptersForRecompute 共用。
-   */
-  private static enqueueUniqueChapterIds(chapterIds: string[], bookId: string): number {
+  private static enqueueUniqueChapterIds(
+    chapterIds: string[],
+    bookId: string,
+    options: EnqueueOptions,
+  ): number {
     let added = 0;
     for (const chId of chapterIds) {
-      if (this.pending.some((item) => item.kind === 'chapter' && item.id === chId)) continue;
-      this.pending.push({ kind: 'chapter', id: chId, bookId });
-      added += 1;
+      if (this.addItem('chapter', chId, bookId, options)) {
+        added += 1;
+      }
     }
     return added;
   }
 
   /**
-   * 扫描指定书籍的所有章节,把缺失或 model 版本过期的全部入队。
+   * 扫描指定书籍的所有章节,把缺失或过期且需要重新推理的全部入队。
    */
   static async enqueueChapterBacklog(bookId: string): Promise<number> {
     if (!bookId) return 0;
-    try {
-      const chapterIds = await ChapterEmbeddingService.findChaptersNeedingEmbedding(bookId);
-      const added = this.enqueueUniqueChapterIds(chapterIds, bookId);
-      if (added > 0) {
-        this.totalEnqueued.chapter += added;
-        this.emitProgress();
-        this.scheduleRun();
+    return this.coalesceScan(`chapter:backlog:${bookId}`, async () => {
+      try {
+        const chapterIds = await ChapterEmbeddingService.findChaptersNeedingEmbedding(bookId);
+        const added = this.enqueueUniqueChapterIds(chapterIds, bookId, { fromBacklog: true });
+        if (added > 0) {
+          this.emitProgress();
+          this.scheduleRun();
+        }
+        return added;
+      } catch (error) {
+        console.warn('[EmbeddingQueue] enqueueChapterBacklog 失败:', error);
+        return 0;
       }
-      return added;
-    } catch (error) {
-      console.warn('[EmbeddingQueue] enqueueChapterBacklog 失败:', error);
-      return 0;
-    }
+    });
   }
 
   /**
-   * 把一本书的所有章节强制全部入队(不判断是否已嵌入)。
+   * 把一本书的所有非空章节强制全部入队（跳过空章节，透传 force: true）。
    */
   static async enqueueAllChaptersForRecompute(bookId: string): Promise<number> {
     if (!bookId) return 0;
-    try {
-      // 直接从 IndexedDB 加载 book 元数据,避免 import stores/books 形成循环依赖
-      const { loadBookMetaFromDB } = await import('src/utils/chapter-book-lookup');
-      const book = await loadBookMetaFromDB(bookId);
-      if (!book?.volumes) return 0;
-      const added = this.enqueueUniqueChapterIds(collectAllChapterIds(book.volumes), bookId);
-      if (added > 0) {
-        this.totalEnqueued.chapter += added;
-        this.emitProgress();
-        this.scheduleRun();
+    return this.coalesceScan(`chapter:recompute:${bookId}`, async () => {
+      try {
+        const chapterIds = await ChapterEmbeddingService.getEmbeddableChapterIds(bookId);
+        if (chapterIds.length === 0) return 0;
+        const added = this.enqueueUniqueChapterIds(chapterIds, bookId, { force: true });
+        if (added > 0) {
+          this.emitProgress();
+          this.scheduleRun();
+        }
+        return added;
+      } catch (error) {
+        console.warn('[EmbeddingQueue] enqueueAllChaptersForRecompute 失败:', error);
+        return 0;
       }
-      return added;
-    } catch (error) {
-      console.warn('[EmbeddingQueue] enqueueAllChaptersForRecompute 失败:', error);
-      return 0;
-    }
+    });
   }
 
   // ==========================================================================
@@ -379,9 +467,6 @@ export class EmbeddingQueue {
    * 同步/恢复期间的外部 gate：
    * - shouldPause=true 时无条件记为闸门生效,队列挂起;生效期间 resume() 不能放行
    * - shouldPause=false 时解除闸门;若用户通过 UI / 设置主动 pause 过则保持暂停
-   *
-   * 闸门与用户暂停分开记录,避免同步期间的 pause/resume 解除闸门,也避免 sync 结束后把
-   * 用户手动点击的暂停一起抹掉(任务中心后台向量化区 / MemoryPanel 暴露了手动 pause/resume 按钮)。
    */
   static applySyncGate(shouldPause: boolean): void {
     if (this.syncGateActive === shouldPause) return;
@@ -390,20 +475,14 @@ export class EmbeddingQueue {
   }
 
   /**
-   * 尝试消费现有 pending。用户在 Settings 里重新开启本地嵌入时调用,
-   * 这样之前 mid-run 被总开关打断后保留下来的 item 能自动继续处理,
-   * 不必让用户再手动 enqueue 一次。
-   *
-   * - pending 为空 → 没事发生
-   * - 已在 processing → scheduleRun 内部短路,无害
-   * - pending 有东西且未 paused → 启动 run(run 内部会等 EmbeddingService 就绪)
+   * 尝试消费现有 pending。用户在 Settings 里重新开启本地嵌入或 Worker 恢复时调用。
    */
   static tryResume(): void {
     this.scheduleRun();
   }
 
   // ==========================================================================
-  // 进度
+  // 进度与分类型 ETA
   // ==========================================================================
   static getProgress(): EmbeddingQueueProgress {
     let pendingMem = 0;
@@ -412,50 +491,69 @@ export class EmbeddingQueue {
       if (item.kind === 'memory') pendingMem += 1;
       else pendingChap += 1;
     }
-    const breakdown = {
-      memory: {
-        total: this.totalEnqueued.memory,
-        completed: this.completed.memory,
-        pending: pendingMem,
-      },
-      chapter: {
-        total: this.totalEnqueued.chapter,
-        completed: this.completed.chapter,
-        pending: pendingChap,
-      },
+    let inFlightMem = 0;
+    let inFlightChap = 0;
+    for (const item of this.inFlight) {
+      if (item.kind === 'memory') inFlightMem += 1;
+      else inFlightChap += 1;
+    }
+
+    const memory: EmbeddingQueueBreakdown = {
+      total: this.totalEnqueued.memory,
+      completed: this.completed.memory,
+      failed: this.failed.memory,
+      inFlight: inFlightMem,
+      pending: pendingMem,
+      remaining: pendingMem + inFlightMem,
     };
+    const chapter: EmbeddingQueueBreakdown = {
+      total: this.totalEnqueued.chapter,
+      completed: this.completed.chapter,
+      failed: this.failed.chapter,
+      inFlight: inFlightChap,
+      pending: pendingChap,
+      remaining: pendingChap + inFlightChap,
+    };
+
     return {
-      total: breakdown.memory.total + breakdown.chapter.total,
-      completed: breakdown.memory.completed + breakdown.chapter.completed,
-      pending: breakdown.memory.pending + breakdown.chapter.pending,
-      etaMs: this.estimateEtaMs(),
+      total: memory.total + chapter.total,
+      completed: memory.completed + chapter.completed,
+      failed: memory.failed + chapter.failed,
+      inFlight: memory.inFlight + chapter.inFlight,
+      pending: memory.pending + chapter.pending,
+      remaining: memory.remaining + chapter.remaining,
+      etaMs: this.estimateEtaMs(memory.remaining, chapter.remaining),
       running: this.processing,
       paused: this.paused,
       userPaused: this.userPaused,
       syncGated: this.syncGateActive,
-      breakdown,
+      breakdown: { memory, chapter },
       currentTask: this.currentTask,
     };
   }
 
-  private static estimateEtaMs(): number | null {
-    if (this.pending.length === 0) return 0;
-    if (this.recentTimings.length === 0) return null;
-    let totalCount = 0;
-    let totalMs = 0;
-    for (const t of this.recentTimings) {
-      totalCount += t.count;
-      totalMs += t.durationMs;
+  private static estimateEtaMs(memoryRemaining: number, chapterRemaining: number): number | null {
+    if (memoryRemaining === 0 && chapterRemaining === 0) return 0;
+    let totalEta = 0;
+    if (memoryRemaining > 0) {
+      const perMem = averagePerItemMs(this.recentTimings.memory);
+      if (perMem === null) return null;
+      totalEta += perMem * memoryRemaining;
     }
-    if (totalCount === 0) return null;
-    const perItemMs = totalMs / totalCount;
-    return Math.round(perItemMs * this.pending.length);
+    if (chapterRemaining > 0) {
+      const perChap = averagePerItemMs(this.recentTimings.chapter);
+      if (perChap === null) return null;
+      totalEta += perChap * chapterRemaining;
+    }
+    return Math.round(totalEta);
   }
 
-  private static recordTiming(count: number, durationMs: number): void {
-    this.recentTimings.push({ count, durationMs });
-    if (this.recentTimings.length > ETA_WINDOW_SIZE) {
-      this.recentTimings.shift();
+  private static recordTiming(kind: QueueKind, count: number, durationMs: number): void {
+    if (count <= 0) return;
+    const window = this.recentTimings[kind];
+    window.push({ count, durationMs });
+    if (window.length > ETA_WINDOW_SIZE) {
+      window.shift();
     }
   }
 
@@ -464,17 +562,14 @@ export class EmbeddingQueue {
   // ==========================================================================
   /**
    * 检查总电源 `enableLocalEmbedding` — 关闭时 run 直接退出,pending 保留待重开。
-   * 读 store 放在 try/catch 里,兼容测试环境(未初始化 Pinia)和启动早期路径。
    */
   private static async isLocalEmbeddingEnabled(): Promise<boolean> {
     try {
-      // 直接从 IndexedDB 读 settings,避免 import stores/settings 形成循环依赖
       const { readEnableLocalEmbeddingFromDB } = await import('src/utils/settings-lookup');
       const { isLocalEmbeddingEffectivelyEnabled } = await import('src/utils/local-embedding');
       const value = await readEnableLocalEmbeddingFromDB();
       return isLocalEmbeddingEffectivelyEnabled(value);
     } catch {
-      // 读取失败时,按"未启用"保守处理,避免测试环境误触发下载
       return false;
     }
   }
@@ -485,12 +580,12 @@ export class EmbeddingQueue {
     batchItems: QueueItem[];
   }> {
     // 取下一批:同 kind + 同 bookId 连续合批(memory 合到 BATCH_SIZE;chapter 单个)。
-    // 串行化到单本书是为了让 UI 面板有清晰的"当前在处理哪本书"语义——避免 A/B 两本书
-    // 的 chunk 交叉穿插让进度条来回跳。bookId 解析不出(记录已删)的 item 单独一批。
     const head = this.pending[0]!;
     const headBookId = await this.resolveBookId(head);
     if (head.kind !== 'memory') {
-      return { head, headBookId, batchItems: [this.pending.shift()!] };
+      const item = this.pending.shift()!;
+      this.inFlight = [item];
+      return { head, headBookId, batchItems: [item] };
     }
     const take = Math.min(BATCH_SIZE, this.pending.length);
     const batchItems: QueueItem[] = [];
@@ -502,7 +597,42 @@ export class EmbeddingQueue {
       batchItems.push(item);
     }
     this.pending.splice(0, batchItems.length);
+    this.inFlight = [...batchItems];
     return { head, headBookId, batchItems };
+  }
+
+  /**
+   * 结束当前 inFlight 批次：
+   * - `requeued` 退回 pending 队首（不改变 totalEnqueued，若期间有 dirtyWhileInFlight 则合并其 force）
+   * - 已完结项若期间命中 dirtyWhileInFlight，追加为一次新的 pending 任务（totalEnqueued += 1）
+   */
+  private static finishInFlight(batchItems: QueueItem[], requeued: QueueItem[]): void {
+    this.inFlight = [];
+    const requeuedKeys = new Set(requeued.map((item) => itemKey(item.kind, item.id)));
+
+    if (requeued.length > 0) {
+      for (const item of [...requeued].reverse()) {
+        const key = itemKey(item.kind, item.id);
+        const dirty = this.dirtyWhileInFlight.get(key);
+        if (dirty) {
+          if (dirty.force) item.force = true;
+          if (dirty.bookId && item.bookId === undefined) item.bookId = dirty.bookId;
+          this.dirtyWhileInFlight.delete(key);
+        }
+        if (!this.pending.some((p) => p.kind === item.kind && p.id === item.id)) {
+          this.pending.unshift(item);
+        }
+      }
+    }
+
+    for (const item of batchItems) {
+      const key = itemKey(item.kind, item.id);
+      if (requeuedKeys.has(key)) continue;
+      const dirty = this.dirtyWhileInFlight.get(key);
+      if (!dirty) continue;
+      this.dirtyWhileInFlight.delete(key);
+      this.addItem(item.kind, item.id, dirty.bookId ?? undefined, { force: dirty.force });
+    }
   }
 
   private static async runNextBatch(
@@ -510,7 +640,6 @@ export class EmbeddingQueue {
     headBookId: string | null,
     batchItems: QueueItem[],
   ): Promise<void> {
-    // 广播 currentTask,让 UI 能感知"队列在处理哪本书"
     this.currentTask = {
       kind: head.kind,
       bookId: headBookId,
@@ -522,43 +651,113 @@ export class EmbeddingQueue {
     const serviceRevision = this.serviceRevision;
     try {
       if (head.kind === 'memory') {
-        const unpersistedIds = await this.processMemoryBatch(
-          batchItems.map((item) => item.id),
-          serviceRevision,
-        );
-        if (unpersistedIds.length > 0) {
-          // 推理或写入期间同步 / 恢复闸门生效：丢弃未写入条目的旧向量，闸门释放后按新内容重算
-          const unpersisted = new Set(unpersistedIds);
-          this.requeueFront(batchItems.filter((item) => unpersisted.has(item.id)));
-          this.currentTask = null;
+        const result = await this.processMemoryBatch(batchItems, serviceRevision);
+        this.completed.memory += result.completed;
+        this.failed.memory += result.failed;
+        this.finishInFlight(batchItems, result.unpersisted);
+        const durationMs = Date.now() - startedAt;
+        if (result.completed > 0) {
+          this.recordTiming('memory', result.completed, durationMs);
+        }
+        this.currentTask = null;
+        if (result.unpersisted.length > 0) {
+          if (result.completed > 0) {
+            this.dispatch('batch-complete', {
+              kind: 'memory',
+              batchSize: result.completed,
+              durationMs,
+              remaining: this.pending.length,
+            });
+            notifyPeerTabs(headBookId);
+          }
           this.emitProgress();
           return;
         }
-      } else {
-        if (!(await this.processChapter(batchItems[0]!))) return;
+        this.dispatch('batch-complete', {
+          kind: 'memory',
+          batchSize: batchItems.length,
+          durationMs,
+          remaining: this.pending.length,
+        });
+        notifyPeerTabs(headBookId);
+        this.emitProgress();
+        return;
       }
-    } catch (error) {
-      console.warn('[EmbeddingQueue] 批处理失败,继续下一批:', error);
-      this.dispatch('error', { error, batchItems });
-      if (!EmbeddingService.isReady() || this.serviceRevision !== serviceRevision) {
-        this.requeueFront(batchItems);
+
+      const chapterCompleted = await this.processChapter(batchItems[0]!);
+      if (!chapterCompleted) {
+        this.finishInFlight(batchItems, batchItems);
         this.currentTask = null;
         this.emitProgress();
         return;
       }
-      if (head.kind === 'memory') this.completed.memory += batchItems.length;
-      else this.completed.chapter += 1;
+      this.completed.chapter += 1;
+      this.finishInFlight(batchItems, []);
+      const durationMs = Date.now() - startedAt;
+      this.recordTiming('chapter', 1, durationMs);
+      this.currentTask = null;
+      this.dispatch('batch-complete', {
+        kind: 'chapter',
+        batchSize: 1,
+        durationMs,
+        remaining: this.pending.length,
+      });
+      notifyPeerTabs(headBookId);
+      this.emitProgress();
+    } catch (error) {
+      console.warn('[EmbeddingQueue] 批处理失败,继续下一批:', error);
+      this.dispatch('error', { error, batchItems });
+      if (!EmbeddingService.isReady() || this.serviceRevision !== serviceRevision) {
+        this.finishInFlight(batchItems, batchItems);
+        this.currentTask = null;
+        this.emitProgress();
+        return;
+      }
+      if (head.kind === 'memory') this.failed.memory += batchItems.length;
+      else this.failed.chapter += 1;
+      this.finishInFlight(batchItems, []);
+      this.currentTask = null;
+      this.dispatch('batch-complete', {
+        kind: head.kind,
+        batchSize: batchItems.length,
+        durationMs: Date.now() - startedAt,
+        remaining: this.pending.length,
+      });
+      this.emitProgress();
     }
-    const durationMs = Date.now() - startedAt;
-    this.recordTiming(batchItems.length, durationMs);
-    this.currentTask = null;
-    this.dispatch('batch-complete', {
-      kind: head.kind,
-      batchSize: batchItems.length,
-      durationMs,
-      remaining: this.pending.length,
-    });
-    this.emitProgress();
+  }
+
+  private static async executeRunLoop(): Promise<void> {
+    if (this.pending.length === 0 || this.paused) return;
+
+    if (!(await this.isLocalEmbeddingEnabled())) {
+      console.info('[EmbeddingQueue] 本地嵌入未启用,保留 pending 任务');
+      return;
+    }
+
+    if (!EmbeddingService.isReady()) {
+      await EmbeddingService.init();
+    }
+    if (!EmbeddingService.isReady()) {
+      console.warn('[EmbeddingQueue] EmbeddingService 未就绪,等待下次触发');
+      return;
+    }
+
+    while (this.pending.length > 0 && !this.paused) {
+      if (!EmbeddingService.isReady()) break;
+      if (!(await this.isLocalEmbeddingEnabled())) {
+        console.info('[EmbeddingQueue] 本地嵌入被关闭,停止处理剩余 pending');
+        break;
+      }
+      const { head, headBookId, batchItems } = await this.takeNextBatch();
+      await this.runNextBatch(head, headBookId, batchItems);
+      await new Promise((r) => setTimeout(r, 0));
+    }
+
+    if (this.pending.length === 0 && this.inFlight.length === 0) {
+      this.resetSessionAndEmitIdle();
+      notifyPeerTabs(null);
+    }
   }
 
   private static async run(): Promise<void> {
@@ -567,45 +766,13 @@ export class EmbeddingQueue {
     this.emitProgress();
 
     try {
-      if (!(await this.isLocalEmbeddingEnabled())) {
-        // 总电源关 → 保留 pending,等用户开启后 resume() / scheduleRun() 再消费
-        console.info('[EmbeddingQueue] 本地嵌入未启用,保留 pending 任务');
-        this.processing = false;
-        this.emitProgress();
-        return;
-      }
-
-      if (!EmbeddingService.isReady()) {
-        await EmbeddingService.init();
-      }
-      if (!EmbeddingService.isReady()) {
-        console.warn('[EmbeddingQueue] EmbeddingService 未就绪,等待下次触发');
-        this.processing = false;
-        this.emitProgress();
-        return;
-      }
-
-      while (this.pending.length > 0 && !this.paused) {
-        if (!EmbeddingService.isReady()) break;
-        // 每轮循环开始时重新读取总开关:用户在 UI 上关闭嵌入应该立刻停下一批工作,
-        // 不能让队列把剩下的 pending 全部跑完。正在跑的这一批无法中途 abort
-        // (Transformers.js pipeline 调用不支持),所以只能做到"当前批次完成后立即停"。
-        if (!(await this.isLocalEmbeddingEnabled())) {
-          console.info('[EmbeddingQueue] 本地嵌入被关闭,停止处理剩余 pending');
-          break;
-        }
-        const { head, headBookId, batchItems } = await this.takeNextBatch();
-        await this.runNextBatch(head, headBookId, batchItems);
-        await new Promise((r) => setTimeout(r, 0));
-      }
-
-      if (this.pending.length === 0) {
-        this.dispatch('idle', {
-          totalProcessed: this.completed.memory + this.completed.chapter,
+      const locks = typeof navigator !== 'undefined' ? navigator.locks : undefined;
+      if (locks && typeof locks.request === 'function') {
+        await locks.request(EMBEDDING_QUEUE_LOCK, async () => {
+          await this.executeRunLoop();
         });
-        this.totalEnqueued = { memory: 0, chapter: 0 };
-        this.completed = { memory: 0, chapter: 0 };
-        this.recentTimings = [];
+      } else {
+        await this.executeRunLoop();
       }
     } finally {
       this.processing = false;
@@ -614,77 +781,102 @@ export class EmbeddingQueue {
     }
   }
 
-  /** 把未完成的批次按原顺序放回队首（跳过已在队列中的条目） */
-  private static requeueFront(items: QueueItem[]): void {
-    for (const item of [...items].reverse()) {
-      if (!this.pending.some((pending) => pending.kind === item.kind && pending.id === item.id))
-        this.pending.unshift(item);
-    }
-  }
-
   /**
-   * 处理一批 memory id。返回因同步闸门生效而未写入、需重新入队的 id（空数组表示整批完成）。
+   * 处理一批 memory item。保证 completed + failed + unpersisted.length === batchItems.length。
    */
   private static async processMemoryBatch(
-    ids: string[],
+    batchItems: QueueItem[],
     serviceRevision: number,
-  ): Promise<string[]> {
-    const memories: Array<MemoryBatchEntry | null> = await Promise.all(
-      ids.map(async (id) => {
+  ): Promise<MemoryBatchResult> {
+    let completed = 0;
+    let failed = 0;
+    const valid: MemoryBatchEntry[] = [];
+
+    const loaded = await Promise.all(
+      batchItems.map(async (item) => {
         try {
-          const mem = await getMemoryByIdFromDB(id);
-          if (!mem) return null;
-          const segments = buildMemorySegments(mem);
-          if (segments.length === 0) return null;
-          return { id, segments, text: { content: mem.content, summary: mem.summary } };
+          const mem = await getMemoryByIdFromDB(item.id);
+          return { item, mem };
         } catch {
-          return null;
+          return { item, mem: null };
         }
       }),
     );
 
-    const valid = memories.filter((memory): memory is MemoryBatchEntry => memory !== null);
+    for (const { item, mem } of loaded) {
+      if (!mem) {
+        completed += 1;
+        continue;
+      }
+      if (!item.force && !isMemoryEmbeddingStale(mem)) {
+        completed += 1;
+        continue;
+      }
+      const segments = buildMemorySegments(mem);
+      if (segments.length === 0) {
+        completed += 1;
+        continue;
+      }
+      valid.push({
+        item,
+        id: item.id,
+        segments,
+        text: { content: mem.content, summary: mem.summary },
+      });
+    }
+
     if (valid.length === 0) {
-      this.completed.memory += ids.length;
-      return [];
+      return { completed, failed, unpersisted: [] };
     }
 
     const segmentJobs = valid.flatMap((memory) =>
       memory.segments.map((text) => ({ memoryId: memory.id, text })),
     );
     const vectorsByMemory = new Map<string, number[][]>();
+    const inferenceFailedIds = new Set<string>();
+
     for (let index = 0; index < segmentJobs.length; index += BATCH_SIZE) {
       const batch = segmentJobs.slice(index, index + BATCH_SIZE);
       const vectors = await EmbeddingService.embedBatch(
         batch.map((job) => job.text),
         'document',
       );
-      if (!EmbeddingService.isReady() || this.serviceRevision !== serviceRevision)
+      if (!EmbeddingService.isReady() || this.serviceRevision !== serviceRevision) {
         throw new Error('嵌入 Worker 已中断，保留记忆任务等待恢复');
+      }
       batch.forEach((job, vectorIndex) => {
         const vector = vectors[vectorIndex];
-        if (!vector) return;
+        if (!vector) {
+          inferenceFailedIds.add(job.memoryId);
+          return;
+        }
         const memoryVectors = vectorsByMemory.get(job.memoryId) ?? [];
         memoryVectors.push(Array.from(vector));
         vectorsByMemory.set(job.memoryId, memoryVectors);
       });
     }
 
-    // 逐条写入：闸门生效后不再写入；每条写入还在 IDB 事务内比对正文 / 摘要，
-    // 推理期间被同步、快照恢复或用户改写的记忆不会落下旧内容的向量，改为重新入队。
-    const unpersisted: string[] = [];
+    const unpersisted: QueueItem[] = [];
     for (let index = 0; index < valid.length; index++) {
       if (this.syncGateActive) {
-        unpersisted.push(...valid.slice(index).map((entry) => entry.id));
+        unpersisted.push(...valid.slice(index).map((entry) => entry.item));
         break;
       }
       const entry = valid[index]!;
       const embeddings = vectorsByMemory.get(entry.id);
-      if (!embeddings?.length) continue;
+      if (
+        inferenceFailedIds.has(entry.id) ||
+        !embeddings ||
+        embeddings.length !== entry.segments.length
+      ) {
+        failed += 1;
+        this.dispatch('error', {
+          error: new Error(`记忆 ${entry.id} 向量推理返回空结果`),
+          batchItems: [entry.item],
+        });
+        continue;
+      }
       try {
-        // 写 IDB（leaf）+ 同步进程内缓存 + 派发 'embedding-updated' 事件。
-        // 全部走叶子模块（memory-embedding-lookup / memory-cache），避免 EmbeddingQueue
-        // 反向 import MemoryService 形成循环依赖。
         const written = await updateMemoryEmbeddingInDB(
           entry.id,
           embeddings,
@@ -692,10 +884,11 @@ export class EmbeddingQueue {
           entry.text,
         );
         if (!written) {
-          unpersisted.push(entry.id);
+          unpersisted.push(entry.item);
           continue;
         }
         this.memoryPersistRetryCounts.delete(entry.id);
+        completed += 1;
         const bookId = await lookupMemoryBookId(entry.id);
         if (bookId) {
           syncMemoryEmbeddingCaches(
@@ -712,33 +905,27 @@ export class EmbeddingQueue {
         const attempts = (this.memoryPersistRetryCounts.get(entry.id) ?? 0) + 1;
         if (attempts <= MAX_MEMORY_PERSIST_RETRIES) {
           this.memoryPersistRetryCounts.set(entry.id, attempts);
-          unpersisted.push(entry.id);
+          unpersisted.push(entry.item);
         } else {
           this.memoryPersistRetryCounts.delete(entry.id);
+          failed += 1;
+          this.dispatch('error', { error, batchItems: [entry.item] });
         }
       }
     }
 
-    this.completed.memory += ids.length - unpersisted.length;
-    return unpersisted;
+    return { completed, failed, unpersisted };
   }
 
   /**
    * 处理单个 chapter(内部切 chunk、batch embed、原子写入)
    */
   private static async processChapter(item: QueueItem): Promise<boolean> {
-    const completed = await ChapterEmbeddingService.embedChapter(
+    return ChapterEmbeddingService.embedChapter(
       item.id,
       async () => !this.paused && (await this.isLocalEmbeddingEnabled()),
+      { force: item.force },
     );
-    if (completed === false) {
-      if (!this.pending.some((pending) => pending.kind === 'chapter' && pending.id === item.id)) {
-        this.pending.unshift(item);
-      }
-      return false;
-    }
-    this.completed.chapter += 1;
-    return true;
   }
 
   // ==========================================================================
@@ -746,6 +933,9 @@ export class EmbeddingQueue {
   // ==========================================================================
   static __resetForTesting(): void {
     this.pending = [];
+    this.inFlight = [];
+    this.dirtyWhileInFlight.clear();
+    this.inflightScans.clear();
     this.processing = false;
     this.paused = false;
     this.userPaused = false;
@@ -753,9 +943,10 @@ export class EmbeddingQueue {
     this.runScheduled = false;
     this.currentTask = null;
     this.serviceRevision = 0;
-    this.totalEnqueued = { memory: 0, chapter: 0 };
-    this.completed = { memory: 0, chapter: 0 };
-    this.recentTimings = [];
+    this.totalEnqueued = createZeroKindCounters();
+    this.completed = createZeroKindCounters();
+    this.failed = createZeroKindCounters();
+    this.recentTimings = createEmptyTimings();
     this.memoryPersistRetryCounts.clear();
   }
 }
