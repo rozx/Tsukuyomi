@@ -164,8 +164,12 @@ export class BookService {
     );
   }
 
-  static async replaceBooks(books: Novel[], operationId: string): Promise<void> {
-    await LibraryPersistence.replaceBooks(await getDB(), books, operationId);
+  static async replaceBooks(
+    books: Novel[],
+    operationId: string,
+    knownSignatures?: readonly string[],
+  ): Promise<void> {
+    await LibraryPersistence.replaceBooks(await getDB(), books, operationId, knownSignatures);
     await maintainWholeBooks(books);
   }
 

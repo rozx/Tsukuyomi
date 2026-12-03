@@ -8,6 +8,7 @@ import {
 import { mergeBookEntityState } from './localization/entities';
 import { mergeTitlePreservingTranslation } from './localization/title-merge';
 import {
+  bookRestoreSignature,
   completeRestoreOperation,
   prepareBookRestore,
   resetRestoreCompletion,
@@ -921,7 +922,11 @@ export class SyncDataService {
     const books = useBooksStore();
     const covers = useCoverHistoryStore();
     const db = await getDB();
-    const signature = createRestoreSignature(data);
+    // 各本书的签名只算这一次：整份导入的签名由它们组成，书库替换与逐本回执沿用同一批
+    const bookSignatures = data.novels?.map(bookRestoreSignature);
+    const signature = createRestoreSignature(
+      bookSignatures ? { ...data, novels: bookSignatures } : data,
+    );
     const scopeId = `settings:${operationId}`;
     const bookScope = `${scopeId}:books`;
     if (
@@ -942,7 +947,7 @@ export class SyncDataService {
       }
       if (data.novels !== undefined) {
         onProgress?.('novels');
-        await books.replaceBooks(data.novels, bookScope);
+        await books.replaceBooks(data.novels, bookScope, bookSignatures);
       }
       // 按导入记录原样写入（保留 id 与添加时间），同一 URL 只留最新一条
       if (data.coverHistory !== undefined) {
@@ -2071,7 +2076,10 @@ export class SyncDataService {
     }
 
     const db = await getDB();
-    const signature = createRestoreSignature(remoteData);
+    const snapshotBooks = (remoteData.novels ?? []) as Novel[];
+    // 各本书的签名只算这一次：整次恢复的签名由它们组成，逐本回执沿用同一批
+    const bookSignatures = snapshotBooks.map(bookRestoreSignature);
+    const signature = createRestoreSignature({ ...remoteData, novels: bookSignatures });
     if (
       await restoreOperationApplied(
         { get: (id) => db.get('entity-operations', id) },
@@ -2086,13 +2094,14 @@ export class SyncDataService {
 
     try {
       const novels: Novel[] = [];
-      for (const book of remoteData.novels ?? []) {
+      for (const [index, book] of snapshotBooks.entries()) {
         novels.push(
           await prepareBookRestore(
             db,
-            book as Novel,
-            backup.books.find((previous) => previous.id === (book as Novel).id),
+            book,
+            backup.books.find((previous) => previous.id === book.id),
             operationId,
+            bookSignatures[index],
           ),
         );
       }

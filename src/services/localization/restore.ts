@@ -185,18 +185,30 @@ function restoreBook(
   return { ...result, entityTombstones: tombstones };
 }
 
-/** 固定操作回执保留分配结果；业务回滚后重试沿用原来的身份和版本。 */
+/**
+ * 一本待恢复的书的签名，与 prepareBookRestore 写进回执的相同。
+ * 签名要把整本正文哈希一遍；外层操作自己的签名由各本书的签名组成，算一次后一路传下去。
+ */
+export function bookRestoreSignature(snapshot: Novel): string {
+  return createRestoreSignature(normalizeBookLanguages(snapshot));
+}
+
+/**
+ * 固定操作回执保留分配结果；业务回滚后重试沿用原来的身份和版本。
+ * @param knownSignature 调用方已用 bookRestoreSignature 算好的 snapshot 签名
+ */
 export async function prepareBookRestore(
   db: IDBPDatabase<TsukuyomiDB>,
   snapshot: Novel,
   current: Novel | undefined,
   operationId: string,
+  knownSignature?: string,
 ): Promise<Novel> {
   if (!operationId.trim()) throw new Error('INVALID_RESTORE_OPERATION');
   const desired = normalizeBookLanguages(snapshot);
   const previous = current ? normalizeBookLanguages(current) : undefined;
   const key = restoreOperationKey('book', operationId, snapshot.id);
-  const signature = createRestoreSignature(desired);
+  const signature = knownSignature ?? createRestoreSignature(desired);
   const sourceSignature = createRestoreSignature(previous ?? null);
   const cached = await db.get('entity-operations', key);
   const readReceipt = (receipt: EntityRestoreOperation) => {
