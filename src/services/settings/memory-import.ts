@@ -51,21 +51,21 @@ export async function importMemoriesPreservingIdentity(
 
   if (memories.length === 0) return;
 
-  const memoriesByBook = groupMemoriesByBook(memories);
-  for (const [bookId, list] of memoriesByBook.entries()) {
-    try {
-      for (const memory of list) {
-        await MemoryService.createMemoryWithId(
+  // 按书分组的顺序一次写入：一本书超出容量时，淘汰的仍是它自己最久没访问的记忆
+  try {
+    await MemoryService.createMemoriesWithIds(
+      [...groupMemoriesByBook(memories).entries()].flatMap(([bookId, list]) =>
+        list.map((memory) => ({
           bookId,
-          memory.id,
-          memory.content,
-          memory.summary,
-          pickMemoryTimestamps(memory),
-        );
-      }
-    } catch (error) {
-      console.warn(`${logPrefix} 导入书籍 ${bookId} 的 Memory 失败:`, error);
-      throw error;
-    }
+          id: memory.id,
+          content: memory.content,
+          summary: memory.summary,
+          timestamps: pickMemoryTimestamps(memory),
+        })),
+      ),
+    );
+  } catch (error) {
+    console.warn(`${logPrefix} 导入 Memory 失败:`, error);
+    throw error;
   }
 }

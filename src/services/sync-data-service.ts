@@ -857,6 +857,19 @@ function dedupeCoverHistoryByUrl(
  * 合并快速开始关闭状态（单调语义）
  * 规则：任一端为 true，合并结果即为 true，避免“已关闭”回退为“未关闭”。
  */
+/** 导入 / 恢复 / 合并写入记忆时保留的内容时间与设备访问时间 */
+function importedMemoryTimestamps(memory: Memory): {
+  createdAt: number;
+  lastAccessedAt: number;
+  updatedAt: number;
+} {
+  return {
+    createdAt: memory.createdAt,
+    lastAccessedAt: memory.lastAccessedAt,
+    updatedAt: memoryModifiedAt(memory),
+  };
+}
+
 function mergeQuickStartDismissedFlag(
   localAppSettings: { quickStartDismissed?: unknown } | null | undefined,
   remoteAppSettings: { quickStartDismissed?: unknown } | null | undefined,
@@ -2180,9 +2193,22 @@ export class SyncDataService {
     const remoteCovers = Array.isArray(remoteData.coverHistory) ? remoteData.coverHistory : [];
     await coverHistoryStore.replaceHistory(dedupeCoverHistoryByUrl(remoteCovers));
 
-    const remoteMemories = Array.isArray(remoteData.memories) ? remoteData.memories : [];
-    for (const memory of remoteMemories) {
-      await SyncDataService.writeImportedMemory(memory);
+    const remoteMemories: Memory[] = Array.isArray(remoteData.memories) ? remoteData.memories : [];
+    try {
+      // 一批一次事务写入；快照里的记录可能含空摘要，与逐条写入时一样放行
+      await MemoryService.createMemoriesWithIds(
+        remoteMemories.map((memory) => ({
+          bookId: memory.bookId,
+          id: memory.id,
+          content: memory.content,
+          summary: memory.summary,
+          timestamps: importedMemoryTimestamps(memory),
+        })),
+        { allowEmptyText: true },
+      );
+    } catch (error) {
+      console.warn('[SyncDataService] 写入快照 Memory 失败:', error);
+      throw error;
     }
   }
 
@@ -2195,11 +2221,7 @@ export class SyncDataService {
         memory.id,
         memory.content,
         memory.summary,
-        {
-          createdAt: memory.createdAt,
-          lastAccessedAt: memory.lastAccessedAt,
-          updatedAt: memoryModifiedAt(memory),
-        },
+        importedMemoryTimestamps(memory),
         { allowEmptyText: true },
       );
     } catch (error) {

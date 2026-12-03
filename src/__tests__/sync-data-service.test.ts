@@ -183,10 +183,15 @@ const mockMemoryService = {
       _timestamps?: { createdAt?: number; lastAccessedAt?: number },
     ) => Promise.resolve(),
   ),
+  createMemoriesWithIds: mock(
+    (_inputs: readonly MemoryWithIdInput[], _options?: { allowEmptyText?: boolean }) =>
+      Promise.resolve(),
+  ),
   deleteMemory: mock((_bookId: string, _memoryId: string) => Promise.resolve()),
 };
 
 import { MemoryService } from 'src/services/memory-service';
+import type { MemoryWithIdInput } from 'src/services/memory-service';
 
 // Mock ChapterContentService
 
@@ -250,8 +255,12 @@ describe('数据同步服务 (SyncDataService)', () => {
     mockMemoryService.updateMemory.mockClear();
     mockMemoryService.createMemory.mockClear();
     mockMemoryService.createMemoryWithId.mockClear();
+    mockMemoryService.createMemoriesWithIds.mockClear();
     mockMemoryService.deleteMemory.mockClear();
 
+    spyOn(MemoryService, 'createMemoriesWithIds').mockImplementation(
+      mockMemoryService.createMemoriesWithIds,
+    );
     spyOn(MemoryService, 'getAllMemories').mockImplementation(
       mockMemoryService.getAllMemories as typeof MemoryService.getAllMemories,
     );
@@ -3585,12 +3594,16 @@ describe('数据同步服务 (SyncDataService)', () => {
       expect(mockCoverHistoryStore.replaceHistory).toHaveBeenCalledWith([
         expect.objectContaining({ id: 'c1' }),
       ]);
-      expect(mockMemoryService.createMemoryWithId).toHaveBeenCalledWith(
-        'b1',
-        'mem1',
-        'c',
-        's',
-        expect.objectContaining({ createdAt: 1, lastAccessedAt: 1 }),
+      expect(mockMemoryService.createMemoriesWithIds).toHaveBeenCalledWith(
+        [
+          {
+            bookId: 'b1',
+            id: 'mem1',
+            content: 'c',
+            summary: 's',
+            timestamps: expect.objectContaining({ createdAt: 1, lastAccessedAt: 1 }),
+          },
+        ],
         { allowEmptyText: true },
       );
     });
