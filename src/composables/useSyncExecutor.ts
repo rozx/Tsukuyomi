@@ -31,7 +31,6 @@ import type { Memory } from 'src/models/memory';
 import {
   MANIFEST_FILE_NAME,
   MANIFEST_SCHEMA_VERSION,
-  novelEntryKey,
   chapterGroupEntryKey,
   entryKeyBookId,
   type GistManifest,
@@ -167,6 +166,60 @@ function executorText(
   values: Record<string, string | number> = {},
 ): string {
   return translateText(locale, `syncUi.executor.${key}` as MessageKey, values);
+}
+
+/** 下载结果不能继续同步时的提示（标题与说明的文案键），可以继续时为 null */
+function downloadBlocker(download: DownloadResultActive | undefined): [string, string] | null {
+  if (!download) return null;
+  if (download.schemaVersionTooNew) return ['aborted', 'schemaTooNew'];
+  if (!download.failedEntryKeys?.length) return null;
+  return download.needsSchemaUpgrade
+    ? ['aborted', 'schemaUpgradeReadFailed']
+    : ['downloadFailed', 'downloadIncomplete'];
+}
+
+/** 远端这一轮改过（或删过）条目的书 */
+function remoteTouchedBookIds(download: DownloadResultActive): string[] {
+  return [
+    ...Object.keys(download.changedEntries),
+    ...download.deletedEntries.map((entry) => (typeof entry === 'string' ? entry : entry.key)),
+  ]
+    .map(entryKeyBookId)
+    .filter((bookId): bookId is string => bookId !== null);
+}
+
+/**
+ * 应用远端数据之前，把远端改过的书的扫描记录作废：应用会改写正文与结构基准，旧结果不能再沿用。
+ * 作废不了就整库重新扫描（成功后会用新结果覆盖旧记录）。
+ */
+async function invalidateScansForRemoteChanges(
+  download: DownloadResultActive | undefined,
+): Promise<{ scanRecordsUsable: boolean; remoteTouchedBooks: boolean }> {
+  if (!download) return { scanRecordsUsable: true, remoteTouchedBooks: false };
+  const migrating = download.needsMigration === true;
+  const touchedBookIds = remoteTouchedBookIds(download);
+  const remoteTouchedBooks = migrating || touchedBookIds.length > 0;
+  try {
+    await invalidateBookScans(migrating ? undefined : touchedBookIds);
+    return { scanRecordsUsable: true, remoteTouchedBooks };
+  } catch (error) {
+    console.warn('[useSyncExecutor] 作废扫描记录失败，本轮整库重新扫描:', error);
+    return { scanRecordsUsable: false, remoteTouchedBooks };
+  }
+}
+
+/** 协议升级要重写全部条目、首次上传要整库的内容，都不能只扫描变了的书 */
+function canScanIncrementally(
+  config: SyncConfig,
+  download: DownloadResultActive | undefined,
+  scanRecordsUsable: boolean,
+): boolean {
+  return (
+    scanRecordsUsable &&
+    !!config.syncParams.gistId &&
+    download?.needsSchemaUpgrade !== true &&
+    config.knownRemoteSchemaVersion === MANIFEST_SCHEMA_VERSION
+  );
 }
 
 /**
@@ -1097,16 +1150,9 @@ export function useSyncExecutor() {
       ? downloadResult
       : undefined;
 
-    if (activeDownload?.schemaVersionTooNew) {
-      onError(t('aborted'), t('schemaTooNew'));
-      return { success: false, restorableItems: [] };
-    }
-    if (activeDownload?.needsSchemaUpgrade && activeDownload.failedEntryKeys?.length) {
-      onError(t('aborted'), t('schemaUpgradeReadFailed'));
-      return { success: false, restorableItems: [] };
-    }
-    if (activeDownload?.failedEntryKeys?.length) {
-      onError(t('downloadFailed'), t('downloadIncomplete'));
+    const blocker = downloadBlocker(activeDownload);
+    if (blocker) {
+      onError(t(blocker[0]), t(blocker[1]));
       return { success: false, restorableItems: [] };
     }
 
@@ -1123,27 +1169,10 @@ export function useSyncExecutor() {
     }
 
     // ── 阶段 2：应用 changedEntries ──
-    // 远端改过的书先作废扫描记录：应用远端数据会改写正文与结构基准，旧结果不能再沿用。
-    // 作废不了就整库重新扫描（成功后会用新结果覆盖旧记录）。
-    let scanRecordsUsable = true;
-    let remoteTouchedBooks = false;
+    // 远端改过的书先作废扫描记录，再应用远端数据
+    const { scanRecordsUsable, remoteTouchedBooks } =
+      await invalidateScansForRemoteChanges(activeDownload);
     if (activeDownload) {
-      const touchedBookIds = [
-        ...Object.keys(activeDownload.changedEntries),
-        ...activeDownload.deletedEntries.map((entry) =>
-          typeof entry === 'string' ? entry : entry.key,
-        ),
-      ]
-        .map(entryKeyBookId)
-        .filter((bookId): bookId is string => bookId !== null);
-      remoteTouchedBooks = activeDownload.needsMigration === true || touchedBookIds.length > 0;
-      try {
-        if (activeDownload.needsMigration) await invalidateBookScans();
-        else await invalidateBookScans(touchedBookIds);
-      } catch (error) {
-        console.warn('[useSyncExecutor] 作废扫描记录失败，本轮整库重新扫描:', error);
-        scanRecordsUsable = false;
-      }
       const applied = await runApplyPhase(activeDownload, prefixMsg, onError, report);
       if (!applied) return { success: false, restorableItems: [] };
     }
@@ -1177,12 +1206,7 @@ export function useSyncExecutor() {
       );
     }
     const bundle = await buildLocalSyncBundle(latestConfig, localState, {
-      // 协议升级要重写全部条目、首次上传要整库的内容，都不能只扫描变了的书
-      incremental:
-        scanRecordsUsable &&
-        !!latestConfig.syncParams.gistId &&
-        activeDownload?.needsSchemaUpgrade !== true &&
-        latestConfig.knownRemoteSchemaVersion === MANIFEST_SCHEMA_VERSION,
+      incremental: canScanIncrementally(latestConfig, activeDownload, scanRecordsUsable),
     });
     const localHashes = manifestToHashes(bundle.localManifest);
     const shouldUpload =

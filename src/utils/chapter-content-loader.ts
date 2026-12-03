@@ -206,11 +206,14 @@ export async function readChapterContentsUncached(
   const db = await getDB();
   try {
     const tx = db.transaction('chapter-contents', 'readonly');
-    const records = await Promise.all(uncachedIds.map((chapterId) => tx.store.get(chapterId)));
+    // 每章在自己的读取回调里解析：几百上千章不会攒成一整段不让出主线程的解析
+    const contents = await Promise.all(
+      uncachedIds.map((chapterId) =>
+        tx.store.get(chapterId).then((record) => parse(chapterId, record?.content)),
+      ),
+    );
     await tx.done;
-    uncachedIds.forEach((chapterId, index) => {
-      result.set(chapterId, parse(chapterId, records[index]?.content));
-    });
+    uncachedIds.forEach((chapterId, index) => result.set(chapterId, contents[index]));
   } catch (error) {
     console.error('Failed to batch load chapter contents:', error);
     for (const chapterId of uncachedIds) {

@@ -101,7 +101,7 @@ interface SerializedEntry {
  * 拆分与序列化之间没有 await：整本书的各条目取自同一个瞬间，之后界面再改这本书
  * 也不会让某个条目的哈希与内容对不上。
  */
-export function serializeBookEntries(novel: Novel): SerializedEntry[] {
+function serializeBookEntries(novel: Novel): SerializedEntry[] {
   const lastEdited = new Date(novel.lastEdited ?? 0).toISOString();
   return [...splitBookForSync(novel)].map(([key, value]) => ({
     key,
@@ -114,7 +114,7 @@ export function serializeBookEntries(novel: Novel): SerializedEntry[] {
  * 一本书的 memories 条目：始终序列化为 envelope 形式。
  * memories 与单条墓碑都为空时没有条目（让远端按「消失」应用整本删除）。
  */
-export function serializeMemoriesEntry(
+function serializeMemoriesEntry(
   bookId: string,
   memories: Memory[],
   tombstones: MemoryTombstone[],
