@@ -645,7 +645,7 @@ export function useSyncExecutor() {
     onError: SyncExecutorOptions['onError'],
     retriesRemaining: number,
   ): Promise<
-    | { status: 'unchanged'; etag?: string }
+    | { status: 'unchanged'; etag?: string; verifiedAt?: number }
     | { status: 'retry'; files: Record<string, unknown> }
     | { status: 'abort' }
   > => {
@@ -662,13 +662,16 @@ export function useSyncExecutor() {
 
     try {
       const verify = await gistSyncService.verifyRemoteUnchanged(latestConfig);
-      if (verify.status === 'unchanged') return { status: 'unchanged', etag: verify.etag };
+      // verifiedAt 让上传的首批 PATCH 省去紧接着的同一个条件 GET
+      if (verify.status === 'unchanged') {
+        return { status: 'unchanged', etag: verify.etag, verifiedAt: Date.now() };
+      }
 
       // ETag 报"changed"，先尝试基于 manifest 内容判定是否真的有冲突
       const remoteManifest = await tryReadRemoteManifest(verify.files);
       if (remoteManifest && manifestMatchesKnownState(remoteManifest, latestConfig)) {
         console.info('[useSyncExecutor] 伪 CAS：ETag 漂移但远端 manifest 内容未变，视为 unchanged');
-        return { status: 'unchanged', etag: verify.etag };
+        return { status: 'unchanged', etag: verify.etag, verifiedAt: Date.now() };
       }
 
       // 真冲突
@@ -847,6 +850,7 @@ export function useSyncExecutor() {
     prefixMsg: (m: string) => string,
     options: SyncExecutorOptions,
     restorableItems: RestorableItem[],
+    remoteVerifiedAt?: number,
   ): Promise<SyncExecutorResult> => {
     const { onError, onSuccess } = options;
     try {
@@ -863,7 +867,10 @@ export function useSyncExecutor() {
         },
         remoteFilesSnapshot as Parameters<typeof gistSyncService.uploadToGistIncremental>[2],
         makeUploadProgressHandler(prefixMsg),
-        { preparedManifest: bundle.localManifest },
+        {
+          preparedManifest: bundle.localManifest,
+          ...(remoteVerifiedAt !== undefined ? { remoteVerifiedAt } : {}),
+        },
       );
 
       beginFinalizing(prefixMsg);
@@ -1056,6 +1063,7 @@ export function useSyncExecutor() {
       prefixMsg,
       options,
       restorableItems,
+      casResult.etag ? casResult.verifiedAt : undefined,
     );
   };
 

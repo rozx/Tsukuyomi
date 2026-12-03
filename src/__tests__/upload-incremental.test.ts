@@ -181,14 +181,20 @@ describe('uploadIncremental — batch payload structure', () => {
   });
 
   it('multiple content batches: only the LAST batch carries manifest + deletions (no standalone null batch)', async () => {
-    // Create > BATCH_SIZE (10) novels so additions need multiple batches.
+    // 分批只看字节预算（4 MB）：两本各约 3.5 MB（压缩后）的书装不进同一批。
     // The final batch should be (remaining content + deletions + manifest).
-    const novels = Array.from({ length: 12 }, (_, i) => ({
+    const incompressible = (): string => {
+      const random = new Uint8Array(2_500_000);
+      for (let i = 0; i < random.length; i += 65536)
+        crypto.getRandomValues(random.subarray(i, Math.min(i + 65536, random.length)));
+      return Array.from(random, (b) => b.toString(16).padStart(2, '0')).join('');
+    };
+    const novels = Array.from({ length: 2 }, (_, i) => ({
       id: `book-${i}`,
       title: `N${i}`,
       cover: '',
       author: '',
-      description: '',
+      description: incompressible(),
       language: 'zh-CN',
       source: '',
       lastEdited: new Date(0),
@@ -223,7 +229,7 @@ describe('uploadIncremental — batch payload structure', () => {
 
     await uploadIncremental(octokit, config, payload, {});
 
-    // There should be more than one batch since we have > 10 content files
+    // 超过字节预算，所以不止一批
     expect(patches.length).toBeGreaterThan(1);
 
     // No batch may be "nulls only" (would trigger 422 missing_field:files)

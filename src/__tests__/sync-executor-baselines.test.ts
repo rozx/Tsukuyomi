@@ -427,6 +427,9 @@ describe('上传期间的并发冲突提示', () => {
         }),
       );
       const onError = vi.fn();
+      // 伪 CAS 之后准备上传花了一段时间：首批不再沿用那次检查，会重新确认远端
+      let now = Date.now();
+      spyOn(Date, 'now').mockImplementation(() => (now += 10_000));
 
       const result = await useSyncExecutor().executeSync({ ...callbacks, onError });
 

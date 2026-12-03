@@ -1345,6 +1345,11 @@ export async function uploadIncremental(
     checkConcurrency?: boolean;
     preparedManifest?: GistManifest;
     overwrite?: boolean;
+    /**
+     * 调用方用 `config.lastRemoteETag` 确认远端未变的时刻（毫秒）。
+     * 首批 PATCH 紧随其后时不再重复同一个条件 GET；隔得久了仍重新检查。
+     */
+    remoteVerifiedAt?: number;
   } = {},
 ): Promise<IncrementalUploadResult> {
   const gistId = config.syncParams.gistId;
@@ -1488,6 +1493,7 @@ export async function uploadIncremental(
     onProgress,
     locale,
     options.checkConcurrency ? config : undefined,
+    options.remoteVerifiedAt,
   );
 
   onProgress?.({
@@ -1586,7 +1592,13 @@ function preserveLegacyFileIndex(
 }
 
 /**
- * 协议升级的批次：整个书库装得进一个字节预算时仍一次原子 PATCH（不受文件数限制）。
+ * 调用方的远端检查在这段时间内视为仍然有效：足够覆盖「检查 → 序列化少量条目 → 首批 PATCH」，
+ * 序列化大量内容耗时更久时则重新检查。
+ */
+const REMOTE_CHECK_REUSE_MS = 3000;
+
+/**
+ * 协议升级的批次：整个书库装得进一个字节预算时一次原子 PATCH。
  * 装不下且远端已有 manifest 时，先单独写入升级围栏 manifest——旧版客户端看到新
  * schemaVersion 即停止同步，新版客户端按旧协议读取并接手完成升级——再按普通预算
  * 分批上传内容，正式 manifest 与删除由调用方追加到最后一批。
@@ -1596,10 +1608,8 @@ function buildUpgradeBatches(
   allFiles: Record<string, { content: string } | null>,
   remoteManifest: GistManifest | undefined,
 ): Array<Record<string, { content: string } | null>> {
-  const single = buildAdditionBatches(allFiles, Number.POSITIVE_INFINITY);
-  if (single.length <= 1) return single;
   const batches = buildAdditionBatches(allFiles);
-  if (!remoteManifest) return batches;
+  if (batches.length <= 1 || !remoteManifest) return batches;
   const fence: GistManifest = {
     ...remoteManifest,
     schemaVersion: MANIFEST_SCHEMA_VERSION,
@@ -1610,14 +1620,14 @@ function buildUpgradeBatches(
 }
 
 /**
- * 把 allFiles 中的新增/变更按字节预算 + 文件数双重上限切分为多个 PATCH 批次。
+ * 把 allFiles 中的新增/变更按字节预算切分为多个 PATCH 批次。
  *
- * 大 chunk 文件（接近 MAX_FILE_SIZE）单靠文件数截断容易凑出 ~9 MB 的巨型 PATCH 触发 409，
- * 所以必须加字节预算上限。
+ * 只限字节、不限文件数：过大的 PATCH（~9 MB）会触发 409，所以要有字节预算；
+ * 而每个 PATCH 的响应都带回整个 Gist 的全部文件，批次越多下载越多——一本书就有
+ * 17 个条目，按文件数切批会把小改动也拆成好几次请求。
  */
 function buildAdditionBatches(
   allFiles: Record<string, { content: string } | null>,
-  BATCH_SIZE = 10,
 ): Array<Record<string, { content: string } | null>> {
   const additions = Object.entries(allFiles).filter(
     (kv): kv is [string, { content: string }] => kv[1] !== null,
@@ -1630,9 +1640,7 @@ function buildAdditionBatches(
 
   for (const [name, file] of additions) {
     const itemBytes = file.content.length + name.length;
-    const wouldOverflowBytes = currentBytes + itemBytes > BATCH_BYTE_BUDGET;
-    const wouldOverflowCount = currentCount >= BATCH_SIZE;
-    if (currentCount > 0 && (wouldOverflowBytes || wouldOverflowCount)) {
+    if (currentCount > 0 && currentBytes + itemBytes > BATCH_BYTE_BUDGET) {
       additionBatches.push(current);
       current = {};
       currentBytes = 0;
@@ -1683,6 +1691,7 @@ async function executePatchBatches(
   onProgress: SyncProgress | undefined,
   locale: AppLocale,
   guardedConfig?: SyncConfig,
+  remoteVerifiedAt?: number,
 ): Promise<{ etag: string; htmlUrl: string | undefined; updatedAt: string }> {
   let newETag = '';
   let htmlUrl: string | undefined;
@@ -1694,7 +1703,13 @@ async function executePatchBatches(
     batch: Record<string, { content: string } | null>,
     isFirst: boolean,
   ): Promise<void> => {
-    if (guardedConfig) {
+    // 调用方刚用同一个 ETag 确认过远端未变时，首批不再重复这次条件 GET。
+    const verifiedByCaller =
+      isFirst &&
+      !!expectedETag &&
+      remoteVerifiedAt !== undefined &&
+      Date.now() - remoteVerifiedAt <= REMOTE_CHECK_REUSE_MS;
+    if (guardedConfig && !verifiedByCaller) {
       // Gist PATCH 没有条件写入；每批写入前重查，发现变化立即停止。
       const token = resolveGistToken(guardedConfig);
       const current = await conditionalGetGist(token, gistId, expectedETag);

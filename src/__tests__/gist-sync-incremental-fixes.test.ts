@@ -72,6 +72,20 @@ function makeNovel(id: string) {
   } as any;
 }
 
+// 随机内容抵消压缩，让序列化后的总量超过单批字节预算
+function bigNovel(id: string, bytes: number) {
+  const random = new Uint8Array(bytes / 2);
+  for (let i = 0; i < random.length; i += 65536)
+    crypto.getRandomValues(random.subarray(i, Math.min(i + 65536, random.length)));
+  const text = Array.from(random, (b) => b.toString(16).padStart(2, '0')).join('');
+  return { ...makeNovel(id), description: text };
+}
+
+/** 每本压缩后约 3.5 MB：两本装不进一个 4 MB 批次，n 本正好分成 n 批 */
+function oneBatchEach(count: number) {
+  return Array.from({ length: count }, (_, i) => bigNovel(`batch-${i}`, 5_000_000));
+}
+
 function makePayload(overrides: Partial<UploadPayload> = {}): UploadPayload {
   return {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -123,6 +137,101 @@ describe('uploadIncremental — 未上传条目的 chunks 元数据继承', () =
     expect(preparedManifest.entries[novelKey]!.chunks).toBeUndefined();
     expect(result.uploadedEntries).not.toContain(novelKey);
   });
+  it('文件数再多，只要不超过字节预算就一次 PATCH 写完', async () => {
+    // 每个 PATCH 的响应都带回整个 Gist，批次越多下载量越大；一本书就有 17 个条目，
+    // 按文件数切批会让小改动也拆成好几次请求。
+    const patches: Record<string, unknown>[] = [];
+    const result = await uploadIncremental(
+      makeOctokit((params) => patches.push(params.files)),
+      makeConfig(),
+      makePayload({ novels: Array.from({ length: 40 }, (_, i) => makeNovel(`small-${i}`)) }),
+      {},
+    );
+
+    expect(result.success).toBe(true);
+    expect(patches).toHaveLength(1);
+    expect(Object.keys(patches[0]!)).toHaveLength(40 + 4); // 40 本书 + 设置 / 模型 / 封面 + manifest
+    expect(patches[0]![MANIFEST_FILE_NAME]).toBeDefined();
+  });
+
+  it('调用方刚确认过远端未变时，首批不再重复条件 GET', async () => {
+    const patches: Record<string, unknown>[] = [];
+    const fetch = spyOn(globalThis, 'fetch').mockRejectedValue(new Error('不应发起请求'));
+
+    const result = await uploadIncremental(
+      makeOctokit((params) => patches.push(params.files)),
+      makeConfig(),
+      makePayload({ novels: [makeNovel('a')] }),
+      {},
+      undefined,
+      'zh-CN',
+      { checkConcurrency: true, remoteVerifiedAt: Date.now() },
+    );
+
+    expect(result.success).toBe(true);
+    expect(patches).toHaveLength(1);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('确认过远端未变但已隔了一段时间（序列化耗时较长）时，首批仍重新检查', async () => {
+    const patches: Record<string, unknown>[] = [];
+    const fetch = spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(null, { status: 304, headers: { etag: 'etag-v1' } }),
+    );
+
+    await uploadIncremental(
+      makeOctokit((params) => patches.push(params.files)),
+      makeConfig(),
+      makePayload({ novels: [makeNovel('a')] }),
+      {},
+      undefined,
+      'zh-CN',
+      { checkConcurrency: true, remoteVerifiedAt: Date.now() - 60_000 },
+    );
+
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(patches).toHaveLength(1);
+  });
+
+  it('首批跳过检查后，后续批次仍逐批检查并发写入', async () => {
+    const patches: Record<string, unknown>[] = [];
+    const octokit = makeOctokit(() => {});
+    spyOn(octokit.rest.gists, 'update').mockImplementation(
+      (params: { files: Record<string, unknown> }) => {
+        patches.push(params.files);
+        return Promise.resolve({
+          headers: { etag: 'patch-etag-1' },
+          data: { history: [{ version: 'our-revision' }] },
+        });
+      },
+    );
+    const fetch = spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ files: {}, history: [{ version: 'another-device-revision' }] }),
+        { status: 200, headers: { etag: 'another-device' } },
+      ),
+    );
+    let failure: unknown;
+    try {
+      await uploadIncremental(
+        octokit,
+        makeConfig(),
+        makePayload({ novels: oneBatchEach(2) }),
+        {},
+        undefined,
+        'zh-CN',
+        { checkConcurrency: true, remoteVerifiedAt: Date.now() + 60_000 },
+      );
+    } catch (error) {
+      failure = error;
+    }
+
+    expect((failure as { code?: string } | undefined)?.code).toBe('GIST_UPDATE_CONFLICT');
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(new Headers(fetch.mock.calls[0]![1]?.headers).get('If-None-Match')).toBe('patch-etag-1');
+    expect(patches).toHaveLength(1);
+  });
+
   it('批次间 ETag 不同但修订版本仍是刚写入的版本时继续上传', async () => {
     const patches: Record<string, unknown>[] = [];
     const octokit = makeOctokit(() => {});
@@ -153,7 +262,7 @@ describe('uploadIncremental — 未上传条目的 chunks 元数据继承', () =
     const result = await uploadIncremental(
       octokit,
       makeConfig(),
-      makePayload({ novels: Array.from({ length: 21 }, (_, i) => makeNovel(`batch-${i}`)) }),
+      makePayload({ novels: oneBatchEach(3) }),
       {},
       undefined,
       'zh-CN',
@@ -178,9 +287,7 @@ describe('uploadIncremental — 未上传条目的 chunks 元数据继承', () =
 
   it('批次间修订变化时停止上传，即使 manifest 仍与已知状态相同', async () => {
     const { expect: check } = await import('vitest');
-    const payload = makePayload({
-      novels: Array.from({ length: 11 }, (_, i) => makeNovel(`batch-${i}`)),
-    });
+    const payload = makePayload({ novels: oneBatchEach(2) });
     const knownManifest = await buildLocalManifest(makePayload());
     const patches: Record<string, unknown>[] = [];
     const octokit = makeOctokit(() => {});
@@ -236,9 +343,7 @@ describe('uploadIncremental — 未上传条目的 chunks 元数据继承', () =
       await uploadIncremental(
         octokit,
         makeConfig(),
-        makePayload({
-          novels: Array.from({ length: 11 }, (_, i) => makeNovel(`batch-${i}`)),
-        }),
+        makePayload({ novels: oneBatchEach(2) }),
         {},
         undefined,
         'zh-CN',
@@ -694,14 +799,6 @@ it('已知未来协议但缺少远端快照时不能重建低版本 manifest', a
 
 describe('大书库 v4 升级：先写围栏 manifest 再分批', () => {
   const BUDGET = 4 * 1024 * 1024;
-  // 随机内容抵消压缩，让序列化后的总量超过单批字节预算
-  function bigNovel(id: string, bytes: number) {
-    const random = new Uint8Array(bytes / 2);
-    for (let i = 0; i < random.length; i += 65536)
-      crypto.getRandomValues(random.subarray(i, Math.min(i + 65536, random.length)));
-    const text = Array.from(random, (b) => b.toString(16).padStart(2, '0')).join('');
-    return { ...makeNovel(id), description: text };
-  }
   function batchBytes(files: Record<string, { content: string } | null>): number {
     return Object.entries(files).reduce(
       (sum, [name, file]) => sum + name.length + (file?.content.length ?? 0),
