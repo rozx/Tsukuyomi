@@ -167,7 +167,8 @@ export function createEmbeddingBackground(options: { visible: MaybeRefOrGetter<b
     scheduleRefresh();
   });
 
-  // 跨标签页广播：其他标签页完成批次时同步刷新当前书统计
+  // 跨标签页广播：其他标签页完成批次时同步刷新当前书统计。
+  // 向量是别的标签页写进数据库的，本标签页的书籍记忆缓存不知情，读统计前先失效
   let peerChannel: BroadcastChannel | null = null;
   try {
     if (typeof BroadcastChannel !== 'undefined') {
@@ -175,9 +176,10 @@ export function createEmbeddingBackground(options: { visible: MaybeRefOrGetter<b
       peerChannel.onmessage = (event: MessageEvent<unknown>) => {
         const msg = event.data as { type?: unknown; bookId?: unknown } | null;
         if (msg?.type !== 'stats-changed') return;
-        if (!msg.bookId || msg.bookId === bookId.value) {
-          scheduleRefresh();
-        }
+        const id = bookId.value;
+        if (!id || (msg.bookId && msg.bookId !== id)) return;
+        MemoryService.invalidateBookMemoryCache(id);
+        scheduleRefresh();
       };
     }
   } catch {

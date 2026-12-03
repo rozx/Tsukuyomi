@@ -896,6 +896,27 @@ async function deleteChapterRowsInTx(
   return deleted;
 }
 
+/**
+ * 在写事务内按当前行重新评估：已新鲜则保留，可刷新则原地刷新元数据；仍过期时返回 null。
+ * 读阶段之后后台嵌入可能已写回匹配当前输入的新向量，写入前必须以事务内的行为准。
+ */
+async function settleCurrentRowsInTx(
+  tx: ChapterCacheTransaction,
+  chapterId: string,
+  snapshot: ChapterInputSnapshot,
+  now: number,
+): Promise<'fresh' | 'refreshed' | null> {
+  const rows = (await tx
+    .objectStore('chapter-embeddings')
+    .index('by-chapterId')
+    .getAll(chapterId)) as ChapterEmbedding[];
+  const evaluation = evaluateChapterChunks(rows, snapshot);
+  if (evaluation === 'fresh') return 'fresh';
+  if (evaluation !== 'refreshable') return null;
+  await refreshChapterMetadataInTx(tx, rows, snapshot, now);
+  return 'refreshed';
+}
+
 async function applyReconcileWrites(
   db: IDBPDatabase<TsukuyomiDB>,
   bookId: string,
@@ -905,31 +926,32 @@ async function applyReconcileWrites(
 ): Promise<string[]> {
   const fallbackIds: string[] = [];
   const writeTx = db.transaction(CHAPTER_CACHE_STORES, 'readwrite');
-  const store = writeTx.objectStore('chapter-embeddings');
   const now = Date.now();
   let mutated = false;
 
   for (const item of toRefresh) {
-    if (!(await inputStillCurrent(writeTx, bookId, item.id, item.snapshot))) {
+    const settled = (await inputStillCurrent(writeTx, bookId, item.id, item.snapshot))
+      ? await settleCurrentRowsInTx(writeTx, item.id, item.snapshot, now)
+      : null;
+    if (!settled) {
       fallbackIds.push(item.id);
       continue;
     }
-    const rows = (await store.index('by-chapterId').getAll(item.id)) as ChapterEmbedding[];
-    const evaluation = evaluateChapterChunks(rows, item.snapshot);
-    if (evaluation === 'refreshable') {
-      await refreshChapterMetadataInTx(writeTx, rows, item.snapshot, now);
-      mutated = true;
-      results.set(item.id, 'refreshed');
-    } else if (evaluation === 'fresh') {
-      results.set(item.id, 'fresh');
-    } else {
-      fallbackIds.push(item.id);
-    }
+    if (settled === 'refreshed') mutated = true;
+    results.set(item.id, settled);
   }
 
   for (const item of toDelete) {
     if (!(await isDeleteStillValid(writeTx, bookId, item))) {
       fallbackIds.push(item.id);
+      continue;
+    }
+    const settled = item.snapshot
+      ? await settleCurrentRowsInTx(writeTx, item.id, item.snapshot, now)
+      : null;
+    if (settled) {
+      if (settled === 'refreshed') mutated = true;
+      results.set(item.id, settled);
       continue;
     }
     if (await deleteChapterRowsInTx(writeTx, item.id)) {

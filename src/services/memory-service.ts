@@ -967,9 +967,10 @@ export class MemoryService {
   }
 
   /**
-   * 清理指定书籍的全量缓存(在 CRUD 写路径调用)
+   * 清理指定书籍的全量缓存：CRUD 写路径调用；其他标签页写入了向量时由收到通知的一方调用，
+   * 避免 60 秒缓存期内仍读到旧数据。
    */
-  private static invalidateBookMemoryCache(bookId: string): void {
+  static invalidateBookMemoryCache(bookId: string): void {
     this.bookMemoryCache.delete(bookId);
   }
 

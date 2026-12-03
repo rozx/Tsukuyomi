@@ -396,6 +396,73 @@ describe('ChapterEmbeddingService.embedChapter', () => {
     expect(chunks[0]!.vector[1]).toBeCloseTo(0.2, 5);
     expect(chunks[0]!.model).toBe(CHAPTER_MODEL_VERSION);
   });
+
+  test('对账读写之间后台写入了新鲜向量时，不删除这批向量', async () => {
+    const book: Novel = {
+      id: 'book-race',
+      title: 'T',
+      lastEdited: new Date(),
+      createdAt: new Date(),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V',
+          chapters: [{ id: 'ch-race', title: 'C', lastEdited: new Date(), createdAt: new Date() }],
+        },
+      ],
+    };
+    await mockBooksStoreWith(book);
+    const db = await getDB();
+    await db.put('chapter-contents', {
+      chapterId: 'ch-race',
+      bookId: 'book-race',
+      content: JSON.stringify([makeParagraph('p1', '原文1', '译文1')]),
+      lastModified: new Date().toISOString(),
+    });
+    spyOn(EmbeddingService, 'embedBatch').mockImplementation((texts) =>
+      Promise.resolve(texts.map(() => new Float32Array([0.1, 0.2]))),
+    );
+    await ChapterEmbeddingService.embedChapter('ch-race');
+
+    // 保存新鲜向量（含键），再把库里的行改成输入与语义签名都过期，模拟对账读阶段看到的旧缓存
+    const fresh: Array<{ key: IDBValidKey; value: unknown }> = [];
+    let cursor = await db.transaction('chapter-embeddings').store.openCursor();
+    while (cursor) {
+      fresh.push({ key: cursor.primaryKey, value: cursor.value });
+      cursor = await cursor.continue();
+    }
+    expect(fresh.length).toBeGreaterThan(0);
+    for (const row of fresh) {
+      await db.put(
+        'chapter-embeddings',
+        { ...(row.value as object), inputSignature: 'old', semanticSignature: 'old' } as never,
+        row.key as never,
+      );
+    }
+
+    // 对账在读阶段之后计算签名：此时后台嵌入写回了匹配当前输入的新鲜向量
+    const originalDigest = crypto.subtle.digest.bind(crypto.subtle);
+    let restored = false;
+    spyOn(crypto.subtle, 'digest').mockImplementation(async (algorithm, data) => {
+      if (!restored) {
+        restored = true;
+        for (const row of fresh) {
+          await db.put('chapter-embeddings', row.value as never, row.key as never);
+        }
+      }
+      return originalDigest(algorithm, data);
+    });
+
+    const results = await ChapterEmbeddingService.reconcileChaptersForBook(
+      'book-race',
+      ['ch-race'],
+      { deleteStale: true },
+    );
+
+    expect(restored).toBe(true);
+    expect(results.get('ch-race')).toBe('fresh');
+    expect(await ChapterEmbeddingService.getChunksForChapter('ch-race')).toHaveLength(fresh.length);
+  });
 });
 
 describe('ChapterEmbeddingService.queryChapters', () => {

@@ -13,7 +13,7 @@ import {
 import { EmbeddingService } from '../services/embedding-service';
 import { ChapterEmbeddingService } from '../services/chapter-embedding-service';
 import { MemoryService } from '../services/memory-service';
-import { dispatchMemoryChanged } from '../services/memory-cache';
+import { bookMemoryCache, dispatchMemoryChanged } from '../services/memory-cache';
 import { MEMORY_EMBEDDING_VERSION } from '../utils/memory-embedding-lookup';
 import { useSettingsStore } from '../stores/settings';
 import { useBooksStore } from '../stores/books';
@@ -268,6 +268,46 @@ describe('后台向量化：本书统计', () => {
     );
     await settle();
     expect(chapterStatsSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('收到其他标签页的通知时先失效本书记忆缓存，统计不再读到缓存里的旧向量', async () => {
+    const channelState: { onMessage: ((event: MessageEvent) => void) | null } = {
+      onMessage: null,
+    };
+    vi.stubGlobal(
+      'BroadcastChannel',
+      class {
+        constructor(public readonly name: string) {}
+        set onmessage(cb: ((event: MessageEvent) => void) | null) {
+          if (this.name === EMBEDDING_QUEUE_CHANNEL) channelState.onMessage = cb;
+        }
+        close() {}
+      },
+    );
+    // 本标签页的 60 秒书籍缓存仍是旧数据；另一标签页已把向量写进数据库
+    bookMemoryCache.set('b1', {
+      data: [memory('m1', undefined, false)],
+      expiresAt: Date.now() + 60_000,
+    });
+    memories.mockImplementation((id: string) =>
+      Promise.resolve(
+        bookMemoryCache.get(id)?.data ?? [memory('m1', MEMORY_EMBEDDING_VERSION, true)],
+      ),
+    );
+    try {
+      const { bg, visible } = await mount('/books/b1');
+      visible.value = true;
+      await settle();
+      expect(bg.memoryStats.value).toEqual({ embedded: 0, total: 1 });
+
+      channelState.onMessage?.(
+        new MessageEvent('message', { data: { type: 'stats-changed', bookId: 'b1' } }),
+      );
+      await settle();
+      expect(bg.memoryStats.value).toEqual({ embedded: 1, total: 1 });
+    } finally {
+      bookMemoryCache.delete('b1');
+    }
   });
 });
 
