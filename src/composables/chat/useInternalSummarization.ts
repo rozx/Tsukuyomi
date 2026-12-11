@@ -26,6 +26,11 @@ export function useInternalSummarization(
     assistantMessageIdRef: { value: string },
     currentSessionId: string | undefined,
   ) => {
+    // 会话已切换时绝不能修改新会话的 messages.value，也不能用新会话的 messages.value 反向覆盖旧会话
+    if (currentSessionId && chatSessionsStore.currentSessionId !== currentSessionId) {
+      return;
+    }
+
     isSummarizingInternally.value = true;
 
     const assistantMsgIndex = messages.value.findIndex((m) => m.id === assistantMessageIdRef.value);
@@ -55,7 +60,14 @@ export function useInternalSummarization(
     scrollToBottom();
   };
 
-  const handleSummarizingEnd = (assistantMessageIdRef: { value: string }) => {
+  const handleSummarizingEnd = (
+    assistantMessageIdRef: { value: string },
+    currentSessionId?: string,
+  ) => {
+    // 会话已切换时忽略迟到的摘要结束回调，防止把新助手气泡推入当前会话
+    if (currentSessionId && chatSessionsStore.currentSessionId !== currentSessionId) {
+      return;
+    }
     // 未经历 handleSummarizingStart（或已结束）时直接忽略，保证 Start/End 严格配对，
     // 避免摘要失败路径重复调用 End 时凭空多出助手消息
     if (!isSummarizingInternally.value) return;

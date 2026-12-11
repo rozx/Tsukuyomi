@@ -348,6 +348,10 @@ const handleCharacterPopoverHide = () => {
 
 // 处理段落悬停（仅用于上下文设置）
 const handleParagraphMouseEnter = () => {
+  // 防止切页卸载过程中的残留 mouseenter 把上下文改回旧书
+  if (props.bookId && contextStore.currentBookId !== props.bookId) {
+    return;
+  }
   // 如果提供了 bookId 和 chapterId，同时更新书籍、章节和段落
   if (props.bookId && props.chapterId) {
     contextStore.setContext(

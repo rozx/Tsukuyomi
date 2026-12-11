@@ -1,11 +1,12 @@
 import { useI18n } from 'vue-i18n';
-import { computed, ref, watch, inject, provide, type InjectionKey } from 'vue';
+import { computed, onUnmounted, ref, watch, inject, provide, type InjectionKey } from 'vue';
 import { useRouter } from 'vue-router';
 import { v4 as uuidv4 } from 'uuid';
 import { useBooksStore } from 'src/stores/books';
 import { useCoverHistoryStore } from 'src/stores/cover-history';
 import { useSettingsStore } from 'src/stores/settings';
 import { useContextStore } from 'src/stores/context';
+import { describeAppPage } from 'src/services/agent-base/app/app-context';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { useNovelCharCount } from 'src/composables/useNovelCharCount';
 import {
@@ -407,9 +408,34 @@ function createBooksPageContext() {
     target.value = '';
   };
 
+  let editingBookContextId: string | null = null;
+
+  const clearEditBookContextIfOwned = () => {
+    if (!editingBookContextId) return;
+    const ownedBookId = editingBookContextId;
+    editingBookContextId = null;
+    if (
+      contextStore.currentBookId === ownedBookId &&
+      describeAppPage(router.currentRoute.value.path).kind === 'books'
+    ) {
+      contextStore.clearContext();
+    }
+  };
+
+  watch(showEditDialog, (visible, prevVisible) => {
+    if (prevVisible && !visible) {
+      clearEditBookContextIfOwned();
+    }
+  });
+
+  onUnmounted(() => {
+    clearEditBookContextIfOwned();
+  });
+
   const editBook = (book: Novel) => {
     selectedBook.value = { ...book };
     showEditDialog.value = true;
+    editingBookContextId = book.id;
     contextStore.setContext({
       currentBookId: book.id,
       currentChapterId: null,
