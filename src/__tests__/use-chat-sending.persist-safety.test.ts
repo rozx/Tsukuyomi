@@ -4,12 +4,17 @@ import { ref } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import { useChatSessionsStore, type ChatSessionMessage } from 'src/stores/chat-sessions';
 import { useChatSending } from 'src/composables/chat/useChatSending';
-import { AssistantService, type AssistantResult } from 'src/services/ai/tasks';
+import {
+  AssistantService,
+  type AssistantResult,
+  type AssistantServiceOptions,
+} from 'src/services/ai/tasks';
 import { createContextAnchor } from '../services/ai/context/measure';
 import type { AIModel } from 'src/services/ai/types/ai-model';
 
-const assistantChatMock = mock(() =>
-  Promise.resolve({ text: 'ok', messageHistory: [] } as AssistantResult),
+const assistantChatMock = mock(
+  (_model?: AIModel, _message?: string, _options?: AssistantServiceOptions) =>
+    Promise.resolve({ text: 'ok', messageHistory: [] } as AssistantResult),
 );
 
 const makeAssistantModel = (): AIModel => ({
@@ -280,6 +285,139 @@ describe('useChatSending - 持久化与会话安全', () => {
     expect(store.currentSession?.summary).toBe('新摘要');
     expect(send.toast.add).toHaveBeenCalledWith(
       expect.objectContaining({ severity: 'error', detail: '保存会话上下文失败' }),
+    );
+  });
+
+  it('响应期间切换会话后，旧请求的 action、摘要与流式 chunk 都不应污染新会话或反向覆盖旧会话', async () => {
+    const store = useChatSessionsStore();
+    const sessionAId = store.createSession({
+      bookId: 'book-a',
+      chapterId: null,
+      paragraphId: null,
+    });
+    store.updateSessionMessages(sessionAId, [makeMessage('a0', 'user', 'A 原问题')]);
+
+    const sessionBId = store.createSession({
+      bookId: 'book-b',
+      chapterId: null,
+      paragraphId: null,
+    });
+    store.updateSessionMessages(sessionBId, [makeMessage('b0', 'user', 'B 原问题')]);
+    store.switchToSession(sessionAId);
+
+    const messages = ref<ChatSessionMessage[]>([makeMessage('a0', 'user', 'A 原问题')]);
+    const inputMessage = ref('A 的新问题');
+    const assistantModel = ref<AIModel | undefined>(makeAssistantModel());
+    const currentMessageActions = ref<Array<Record<string, unknown>>>([]);
+    const currentTaskId = ref<string | null>(null);
+    const routerPush = mock(() => Promise.resolve());
+
+    assistantChatMock.mockImplementationOnce((_model, _msg, options) => {
+      // 模拟切到会话 B，并把视图 messages.value 替换成 B 的消息
+      store.switchToSession(sessionBId);
+      messages.value = [makeMessage('b0', 'user', 'B 原问题')];
+
+      // 随后旧请求仍陆续回调：onTaskCreated / onAction / onSummarizingStart / onSummarizingEnd / onChunk
+      options?.onTaskCreated?.('stale-task-a');
+      options?.onAction?.({
+        type: 'read',
+        entity: 'book',
+        name: '读取书籍 A',
+        data: { name: '读取书籍 A' },
+      } as never);
+      options?.onSummarizingStart?.();
+      options?.onSummarizingEnd?.();
+      options?.onChunk?.({ text: 'A 的串话内容', done: false });
+      options?.onThinkingChunk?.('A 的串话思考');
+
+      return Promise.resolve({
+        text: 'A 的最终回答',
+        messageHistory: [
+          { role: 'user', content: 'A 的新问题' },
+          { role: 'assistant', content: 'A 的最终回答' },
+        ],
+      } satisfies AssistantResult);
+    });
+
+    const { sendMessage } = useChatSending(
+      messages,
+      inputMessage,
+      assistantModel,
+      mock(() => {}),
+      mock(() => {}),
+      makeSummarizer(),
+      makeThinkingDisplay(),
+      { push: routerPush } as never,
+      { add: mock(() => {}) },
+      currentMessageActions as never,
+      mock(() => {}),
+      currentTaskId,
+    );
+
+    await sendMessage();
+
+    // B 的 UI 消息与 store 消息都完全不受污染
+    expect(messages.value.map((m) => m.content)).toEqual(['B 原问题']);
+    const sessionB = store.sessions.find((s) => s.id === sessionBId);
+    expect(sessionB?.messages.map((m) => m.content)).toEqual(['B 原问题']);
+    expect(currentMessageActions.value.length).toBe(0);
+    expect(currentTaskId.value).toBeNull();
+
+    // A 的消息也不能被 B 的 messages.value 反向覆盖
+    const sessionA = store.sessions.find((s) => s.id === sessionAId);
+    expect(sessionA?.messages.map((m) => m.content)).not.toContain('B 原问题');
+  });
+
+  it('sendMessage 发起前应先触发 ensureSessionReady 对齐会话，再写入消息并调用助手服务', async () => {
+    const store = useChatSessionsStore();
+    const sessionAId = store.createSession({
+      bookId: 'book-a',
+      chapterId: null,
+      paragraphId: null,
+    });
+    const sessionBId = store.createSession({
+      bookId: 'book-b',
+      chapterId: null,
+      paragraphId: null,
+    });
+    store.switchToSession(sessionAId);
+
+    const messages = ref<ChatSessionMessage[]>([makeMessage('a1', 'user', 'A 消息')]);
+    const inputMessage = ref('发给 B 的问题');
+    const assistantModel = ref<AIModel | undefined>(makeAssistantModel());
+
+    const ensureSessionReady = mock(() => {
+      store.switchToSession(sessionBId);
+      messages.value = [];
+    });
+
+    const { sendMessage } = useChatSending(
+      messages,
+      inputMessage,
+      assistantModel,
+      mock(() => {}),
+      mock(() => {}),
+      makeSummarizer(),
+      makeThinkingDisplay(),
+      { push: mock(() => {}) } as never,
+      { add: mock(() => {}) },
+      ref([]),
+      mock(() => {}),
+      ref(null),
+      ensureSessionReady,
+    );
+
+    await sendMessage();
+
+    expect(ensureSessionReady).toHaveBeenCalledTimes(1);
+    expect(assistantChatMock).toHaveBeenCalledWith(
+      assistantModel.value,
+      '发给 B 的问题',
+      expect.objectContaining({ sessionId: sessionBId }),
+    );
+    expect(store.sessions.find((s) => s.id === sessionAId)?.messages.length).toBe(0);
+    expect(store.sessions.find((s) => s.id === sessionBId)?.messages.map((m) => m.content)).toEqual(
+      ['发给 B 的问题', 'ok'],
     );
   });
 });

@@ -52,6 +52,7 @@ export function useChatSending(
   currentMessageActions: Ref<MessageAction[]>,
   loadTodos: () => void,
   currentTaskId: Ref<string | null>,
+  ensureSessionReady?: () => void,
 ) {
   const chatSessionsStore = useChatSessionsStore();
   const aiProcessingStore = useAIProcessingStore();
@@ -120,21 +121,30 @@ export function useChatSending(
     return { assistantMessageIdRef };
   };
 
+  const isStillOnSession = (sessionIdAtSend: string | null): boolean =>
+    !sessionIdAtSend || chatSessionsStore.currentSessionId === sessionIdAtSend;
+
   const buildChatCallbacks = (
     assistantMessageIdRef: { value: string },
-    sessionIdForSummary: string | undefined,
+    sessionIdAtSend: string | null,
   ) => ({
     onTaskCreated: (id: string) => {
+      if (!isStillOnSession(sessionIdAtSend)) {
+        void aiProcessingStore.stopTask(id);
+        return;
+      }
       currentTaskId.value = id;
     },
     onSummarizingStart: () => {
-      handleSummarizingStart(assistantMessageIdRef, sessionIdForSummary);
+      if (!isStillOnSession(sessionIdAtSend)) return;
+      handleSummarizingStart(assistantMessageIdRef, sessionIdAtSend ?? undefined);
     },
     onSummarizingEnd: () => {
-      handleSummarizingEnd(assistantMessageIdRef);
+      if (!isStillOnSession(sessionIdAtSend)) return;
+      handleSummarizingEnd(assistantMessageIdRef, sessionIdAtSend ?? undefined);
     },
     onChunk: (chunk: { text?: string }) => {
-      if (isSummarizingInternally.value) return;
+      if (!isStillOnSession(sessionIdAtSend) || isSummarizingInternally.value) return;
       const msg = messages.value.find((m) => m.id === assistantMessageIdRef.value);
       if (msg && chunk.text) {
         msg.content += chunk.text;
@@ -142,7 +152,7 @@ export function useChatSending(
       }
     },
     onThinkingChunk: (text: string) => {
-      if (isSummarizingInternally.value) return;
+      if (!isStillOnSession(sessionIdAtSend) || isSummarizingInternally.value) return;
       const msg = messages.value.find((m) => m.id === assistantMessageIdRef.value);
       if (!msg) return;
       if (!msg.thinkingProcess) msg.thinkingProcess = '';
@@ -165,6 +175,7 @@ export function useChatSending(
       toast.add(m);
     },
     onAction: (action: Parameters<typeof handleAction>[0]) => {
+      if (!isStillOnSession(sessionIdAtSend)) return;
       handleAction(action, assistantMessageIdRef);
     },
   });
@@ -216,7 +227,11 @@ export function useChatSending(
     }
   };
 
-  const handleChatSendError = (error: unknown, assistantMessageIdRef: { value: string }) => {
+  const handleChatSendError = (
+    error: unknown,
+    assistantMessageIdRef: { value: string },
+    sessionIdAtSend: string | null,
+  ) => {
     const isCancelled = isCancelledError(error);
     if (error instanceof Error && error.message === 'Task aborted') {
       // ignore
@@ -229,6 +244,7 @@ export function useChatSending(
         life: 5000,
       });
     }
+    if (!isStillOnSession(sessionIdAtSend)) return;
     const index = messages.value.findIndex((m) => m.id === assistantMessageIdRef.value);
     if (index !== -1) {
       const msg = messages.value[index];
@@ -248,21 +264,27 @@ export function useChatSending(
     }
   };
 
+  // 发送代次令牌：切走会话并开启新发送后，旧发送的 finally 绝不能清掉新发送的 UI 状态
+  let activeSendRunId = 0;
+
   const finalizeChatSend = (
     assistantMessageIdRef: { value: string },
     sessionIdAtSend: string | null,
+    runId: number,
   ) => {
-    isSending.value = false;
-    currentTaskId.value = null;
-    if (thinkingDisplay.setThinkingActive) {
-      thinkingDisplay.setThinkingActive(assistantMessageIdRef.value, false);
+    if (runId === activeSendRunId) {
+      isSending.value = false;
+      currentTaskId.value = null;
+      if (thinkingDisplay.setThinkingActive) {
+        thinkingDisplay.setThinkingActive(assistantMessageIdRef.value, false);
+      }
+      resetInternalSummarization();
     }
-    resetInternalSummarization();
-    cleanupStaleSummarizationBubbles();
     const sessionAfter = chatSessionsStore.currentSession;
     if (!sessionAfter) return;
-    // 会话已切换：messages.value 已被替换成新会话内容，绝不能写回旧会话，也不再触发自动总结
+    // 会话已切换：messages.value 已被替换成新会话内容，绝不能写回旧会话，也不清理新会话气泡
     if (sessionIdAtSend && sessionAfter.id !== sessionIdAtSend) return;
+    cleanupStaleSummarizationBubbles();
     chatSessionsStore.updateSessionMessages(sessionAfter.id, messages.value);
   };
 
@@ -288,13 +310,22 @@ export function useChatSending(
       ...(sessionId ? { sessionId } : {}),
       ...(currentSession?.contextAnchor ? { contextAnchor: currentSession.contextAnchor } : {}),
       aiProcessingStore,
-      ...buildChatCallbacks(assistantMessageIdRef, currentSession?.id),
+      ...buildChatCallbacks(assistantMessageIdRef, sessionId),
     };
   };
 
   // 同步重入守卫：isSending 要到 placeholder 推入后才置 true，
   // 中间的 await 窗口内同一 tick 的重复调用会绕过 isSending 检查
   let sendInFlight = false;
+
+  const resetActiveSendState = () => {
+    activeSendRunId += 1;
+    sendInFlight = false;
+    isSending.value = false;
+    currentTaskId.value = null;
+    currentMessageActions.value = [];
+    resetInternalSummarization();
+  };
 
   const sendMessage = async () => {
     const message = inputMessage.value.trim();
@@ -304,6 +335,9 @@ export function useChatSending(
       return;
     }
 
+    ensureSessionReady?.();
+
+    const runId = ++activeSendRunId;
     sendInFlight = true;
     try {
       if (enforceMessageLimitBeforeSend()) return;
@@ -322,17 +356,20 @@ export function useChatSending(
         applyFinalTextFallback(chatResult, assistantMessageIdRef, sessionIdAtSend);
         persistChatResult(chatResult, sessionIdAtSend);
       } catch (error) {
-        handleChatSendError(error, assistantMessageIdRef);
+        handleChatSendError(error, assistantMessageIdRef, sessionIdAtSend);
       } finally {
-        finalizeChatSend(assistantMessageIdRef, sessionIdAtSend);
+        finalizeChatSend(assistantMessageIdRef, sessionIdAtSend, runId);
       }
     } finally {
-      sendInFlight = false;
+      if (runId === activeSendRunId) {
+        sendInFlight = false;
+      }
     }
   };
 
   return {
     isSending,
     sendMessage,
+    resetActiveSendState,
   };
 }

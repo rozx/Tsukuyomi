@@ -25,6 +25,7 @@ import { translateText } from 'src/i18n/translate';
 import { localizedErrorMessage } from 'src/utils/localized-error';
 import { useBookDetailsStore } from 'src/stores/book-details';
 import { useContextStore } from 'src/stores/context';
+import { describeAppPage } from 'src/services/agent-base/app/app-context';
 import { useUiStore } from 'src/stores/ui';
 import { injectTaskCenterOptional } from 'src/composables/task-center/useTaskCenter';
 import { CoverService } from 'src/services/cover-service';
@@ -1214,12 +1215,19 @@ function createBookDetailsPageContext() {
     );
   });
 
+  const isBookDetailsRoute = (path: string): boolean => {
+    const page = describeAppPage(path);
+    return page.kind === 'book' || page.kind === 'book_settings';
+  };
+
   watch(
     bookId,
     (newBookId) => {
       if (newBookId) {
-        contextStore.setCurrentBook(newBookId);
-      } else {
+        if (contextStore.currentBookId !== newBookId) {
+          contextStore.setCurrentBook(newBookId);
+        }
+      } else if (!isBookDetailsRoute(route.path)) {
         contextStore.setCurrentBook(null);
       }
     },
@@ -1288,13 +1296,8 @@ function createBookDetailsPageContext() {
   watch(
     () => route.path,
     (newPath, oldPath) => {
-      const isBookDetailsPage =
-        /^\/books\/[^/]+$/.test(newPath) ||
-        /^\/books\/[^/]+\/settings\/(terms|characters|memory)$/.test(newPath);
-      const wasBookDetailsPage =
-        !!oldPath &&
-        (/^\/books\/[^/]+$/.test(oldPath) ||
-          /^\/books\/[^/]+\/settings\/(terms|characters|memory)$/.test(oldPath));
+      const isBookDetailsPage = isBookDetailsRoute(newPath);
+      const wasBookDetailsPage = !!oldPath && isBookDetailsRoute(oldPath);
 
       if (wasBookDetailsPage && !isBookDetailsPage) {
         contextStore.clearContext();
@@ -1367,7 +1370,11 @@ function createBookDetailsPageContext() {
   });
 
   onUnmounted(() => {
-    contextStore.clearContext();
+    // 仅在已经离开书籍页时清理上下文：同一组件在不同书籍子路由间重建时，
+    // 旧实例的 onUnmounted 晚于新实例 setup，无条件 clearContext 会把新书上下文擦成 null。
+    if (!isBookDetailsRoute(route.path)) {
+      contextStore.clearContext();
+    }
     embeddingUnsubscribers.forEach((u) => u());
     embeddingUnsubscribers.length = 0;
 

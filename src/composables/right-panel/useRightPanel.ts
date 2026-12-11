@@ -12,6 +12,7 @@ import { translateText } from 'src/i18n/translate';
 import type { AppLocale } from 'src/models/locale';
 import {
   useChatSessionsStore,
+  isEmptyChatSession,
   type ChatSessionMessage,
   type ChatSession,
   type MessageAction,
@@ -178,7 +179,10 @@ export function useRightPanel() {
     initializeThinkingState,
   } = thinkingDisplay;
 
+  let resetActiveSendState: (() => void) | null = null;
+
   const onSessionSwitched = () => {
+    resetActiveSendState?.();
     clearThinkingState();
     initializeThinkingState();
   };
@@ -186,10 +190,13 @@ export function useRightPanel() {
   // 模型与会话
   const assistantModel = computed(() => aiModelsStore.getDefaultModelForTask('assistant'));
 
-  const { reloadMessages, createNewSession, clearChat } = useChatSession(
-    messages,
-    onSessionSwitched,
-  );
+  const {
+    reloadMessages,
+    switchToSession: switchChatSession,
+    createNewSession,
+    clearChat,
+    ensureSessionMatchesContext,
+  } = useChatSession(messages, onSessionSwitched);
 
   // 获取章节标题的辅助函数（用于 action 显示）
   // 章节标题按操作记录的执行语言解析，旧记录缺省时回退书籍目标语言
@@ -235,7 +242,7 @@ export function useRightPanel() {
     sessionListPopoverRef.value?.hide();
   };
 
-  // 获取最近的会话列表（最多5个，排除当前会话）
+  // 获取最近的会话列表（最多5个，排除当前会话与空白占位会话）
   const recentSessions = computed(() => {
     const allSessions = chatSessionsStore.allSessions;
     const currentSessionId = chatSessionsStore.currentSessionId;
@@ -244,6 +251,7 @@ export function useRightPanel() {
     return allSessions
       .filter((session) => {
         if (session.id === currentSessionId) return false;
+        if (isEmptyChatSession(session)) return false;
         return session.context?.bookId === currentBookId;
       })
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0))
@@ -252,12 +260,7 @@ export function useRightPanel() {
 
   // 切换到指定会话
   const switchToSession = (sessionId: string) => {
-    // 与 createNewSession 一致：切走前停止进行中的助手任务，
-    // 避免旧会话的流式响应继续写入已被替换的消息数组
-    void aiProcessingStore.stopAllAssistantTasks().catch((error) => {
-      console.error('Failed to stop assistant tasks:', error);
-    });
-    chatSessionsStore.switchToSession(sessionId);
+    switchChatSession(sessionId);
     hideSessionListPopover();
   };
 
@@ -305,7 +308,11 @@ export function useRightPanel() {
   );
 
   // 发送逻辑
-  const { isSending, sendMessage } = useChatSending(
+  const {
+    isSending,
+    sendMessage,
+    resetActiveSendState: resetChatSendState,
+  } = useChatSending(
     messages,
     inputMessage,
     assistantModel,
@@ -318,7 +325,9 @@ export function useRightPanel() {
     currentMessageActions,
     loadTodos,
     currentTaskId,
+    ensureSessionMatchesContext,
   );
+  resetActiveSendState = resetChatSendState;
 
   // Action Popover：桌面 Popover / 手机 MobileBottomSheet —— 统一 toggle/hide
   type ActionPanelControl = {

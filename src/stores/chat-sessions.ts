@@ -205,10 +205,53 @@ function loadSessionsFromStorage(): ChatSession[] {
 }
 
 /**
+ * 判断会话是否为空白占位（无可见消息、无摘要、无 API 历史）
+ */
+export function isEmptyChatSession(session: ChatSession): boolean {
+  return (
+    session.messages.length === 0 &&
+    !session.summary &&
+    !(session.apiMessageHistory && session.apiMessageHistory.length > 0)
+  );
+}
+
+/**
+ * 浅拷贝消息数组与每条消息（含 actions 副本），避免外部响应式数组后续修改污染已存储会话
+ */
+export function cloneChatSessionMessages(messages: ChatSessionMessage[]): ChatSessionMessage[] {
+  return messages.map((msg) => ({
+    ...msg,
+    ...(msg.actions ? { actions: msg.actions.map((action) => ({ ...action })) } : {}),
+  }));
+}
+
+/**
+ * 裁剪要持久化的会话列表：不超过 MAX_SESSIONS；超限时优先保留当前会话与有真实内容的会话，
+ * 避免浏览多本书或频繁切页产生的空白会话把早期真实对话挤掉。
+ */
+function selectSessionsForStorage(
+  sessions: ChatSession[],
+  currentSessionId: string | null,
+): ChatSession[] {
+  if (sessions.length <= MAX_SESSIONS) {
+    return [...sessions].sort((a, b) => b.updatedAt - a.updatedAt);
+  }
+  return [...sessions]
+    .sort((a, b) => {
+      const aKeep = a.id === currentSessionId || !isEmptyChatSession(a) ? 1 : 0;
+      const bKeep = b.id === currentSessionId || !isEmptyChatSession(b) ? 1 : 0;
+      if (aKeep !== bKeep) return bKeep - aKeep;
+      return b.updatedAt - a.updatedAt;
+    })
+    .slice(0, MAX_SESSIONS)
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+/**
  * 保存会话列表到 localStorage
  */
-function saveSessionsToStorage(sessions: ChatSession[]): void {
-  const toSave = [...sessions].sort((a, b) => b.updatedAt - a.updatedAt).slice(0, MAX_SESSIONS);
+function saveSessionsToStorage(sessions: ChatSession[], currentSessionId: string | null): void {
+  const toSave = selectSessionsForStorage(sessions, currentSessionId);
   try {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(toSave));
   } catch (error) {
@@ -309,6 +352,16 @@ export const useChatSessionsStore = defineStore('chatSessions', {
     },
 
     /**
+     * 按书籍 ID（含 null 非书页）查找应恢复的会话：
+     * 优先返回最近更新的有内容会话，避免空白占位遮蔽真实历史对话；若全为空则复用最新空会话。
+     */
+    findLatestSessionForBook(bookId: string | null): ChatSession | null {
+      const matching = this.allSessions.filter((s) => (s.context?.bookId ?? null) === bookId);
+      if (matching.length === 0) return null;
+      return matching.find((s) => !isEmptyChatSession(s)) ?? matching[0] ?? null;
+    },
+
+    /**
      * 创建新会话
      */
     createSession(context: SessionContext): string {
@@ -318,7 +371,7 @@ export const useChatSessionsStore = defineStore('chatSessions', {
         id: sessionId,
         title: DEFAULT_SESSION_TITLE,
         messages: [],
-        context,
+        context: { ...context },
         createdAt: now,
         updatedAt: now,
         lastSummarizedMessageIndex: 0,
@@ -326,7 +379,7 @@ export const useChatSessionsStore = defineStore('chatSessions', {
 
       this.sessions.push(newSession);
       this.currentSessionId = sessionId;
-      saveSessionsToStorage(this.sessions);
+      saveSessionsToStorage(this.sessions, this.currentSessionId);
       saveCurrentSessionIdToStorage(sessionId);
       return sessionId;
     },
@@ -348,7 +401,7 @@ export const useChatSessionsStore = defineStore('chatSessions', {
     updateSessionMessages(sessionId: string, messages: ChatSessionMessage[]): void {
       const session = this.sessions.find((s) => s.id === sessionId);
       if (session) {
-        session.messages = messages;
+        session.messages = cloneChatSessionMessages(messages);
         session.updatedAt = Date.now();
 
         // 如果消息列表不为空且标题还是"新会话"，生成新标题
@@ -356,7 +409,7 @@ export const useChatSessionsStore = defineStore('chatSessions', {
           session.title = generateSessionTitle(messages);
         }
 
-        saveSessionsToStorage(this.sessions);
+        saveSessionsToStorage(this.sessions, this.currentSessionId);
       }
     },
 
@@ -368,7 +421,10 @@ export const useChatSessionsStore = defineStore('chatSessions', {
 
       const session = this.sessions.find((s) => s.id === this.currentSessionId);
       if (session) {
-        session.messages.push(message);
+        session.messages.push({
+          ...message,
+          ...(message.actions ? { actions: message.actions.map((action) => ({ ...action })) } : {}),
+        });
         session.updatedAt = Date.now();
 
         // 如果这是第一条用户消息，生成标题
@@ -376,7 +432,7 @@ export const useChatSessionsStore = defineStore('chatSessions', {
           session.title = generateSessionTitle(session.messages);
         }
 
-        saveSessionsToStorage(this.sessions);
+        saveSessionsToStorage(this.sessions, this.currentSessionId);
       }
     },
 
@@ -389,11 +445,20 @@ export const useChatSessionsStore = defineStore('chatSessions', {
       if (!this.currentSessionId) return;
 
       const session = this.sessions.find((s) => s.id === this.currentSessionId);
-      if (session && session.context.bookId === context.bookId) {
-        session.context = context;
-        session.updatedAt = Date.now();
-        saveSessionsToStorage(this.sessions);
+      if (!session || session.context.bookId !== context.bookId) return;
+      if (
+        session.context.chapterId === context.chapterId &&
+        session.context.paragraphId === context.paragraphId
+      ) {
+        return;
       }
+
+      session.context = { ...context };
+      // 空会话不因切换章节/段落推高 updatedAt，避免空白占位排到真实对话前面
+      if (!isEmptyChatSession(session)) {
+        session.updatedAt = Date.now();
+      }
+      saveSessionsToStorage(this.sessions, this.currentSessionId);
     },
 
     /**
@@ -405,7 +470,7 @@ export const useChatSessionsStore = defineStore('chatSessions', {
         this.currentSessionId = null;
         saveCurrentSessionIdToStorage(null);
       }
-      saveSessionsToStorage(this.sessions);
+      saveSessionsToStorage(this.sessions, this.currentSessionId);
     },
 
     /**
@@ -424,7 +489,7 @@ export const useChatSessionsStore = defineStore('chatSessions', {
         delete session.apiMessageHistoryVisibleMessageCount;
         session.lastSummarizedMessageIndex = 0;
         session.updatedAt = Date.now();
-        saveSessionsToStorage(this.sessions);
+        saveSessionsToStorage(this.sessions, this.currentSessionId);
       }
     },
 

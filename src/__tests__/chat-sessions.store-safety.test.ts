@@ -76,4 +76,62 @@ describe('chatSessions store - 持久化安全性', () => {
     const sessionA = store.sessions.find((s) => s.id === idA);
     expect(sessionA?.context).toEqual({ bookId: 'a', chapterId: 'ch-1', paragraphId: 'p-1' });
   });
+
+  it('超过 50 个会话时，浏览产生的空会话不应挤掉有聊天记录的历史会话', () => {
+    const store = useChatSessionsStore();
+    const realId = store.createSession({ bookId: 'book-real', chapterId: null, paragraphId: null });
+    store.updateSessionMessages(realId, [
+      { id: 'm1', role: 'user', content: '很早以前的真实对话', timestamp: 100 },
+    ]);
+    const realSession = store.sessions.find((s) => s.id === realId)!;
+    realSession.updatedAt = 100;
+
+    // 模拟浏览 55 本书产生 55 个较新的空会话
+    for (let i = 0; i < 55; i++) {
+      const emptyId = store.createSession({
+        bookId: `book-empty-${i}`,
+        chapterId: null,
+        paragraphId: null,
+      });
+      const emptySession = store.sessions.find((s) => s.id === emptyId)!;
+      emptySession.updatedAt = 1000 + i;
+    }
+
+    const stored = JSON.parse(localStorage.getItem('tsukuyomi-chat-sessions')!) as Array<{
+      id: string;
+    }>;
+    expect(stored.some((s) => s.id === realId)).toBe(true);
+  });
+
+  it('updateSessionMessages 应保存消息副本，后续修改外部数组不应污染已保存会话', () => {
+    const store = useChatSessionsStore();
+    const idA = store.createSession({ bookId: 'a', chapterId: null, paragraphId: null });
+
+    const externalMessages = [
+      { id: 'm1', role: 'user' as const, content: 'A 的消息', timestamp: 1 },
+    ];
+    store.updateSessionMessages(idA, externalMessages);
+
+    externalMessages.push({ id: 'm2', role: 'user', content: '后续篡改', timestamp: 2 });
+    externalMessages[0]!.content = '被改坏的标题';
+
+    const sessionA = store.sessions.find((s) => s.id === idA);
+    expect(sessionA?.messages).toEqual([
+      { id: 'm1', role: 'user', content: 'A 的消息', timestamp: 1 },
+    ]);
+  });
+
+  it('updateCurrentSessionContext 不应推高空会话的 updatedAt，且上下文未变化时不重复落盘', () => {
+    const store = useChatSessionsStore();
+    const idA = store.createSession({ bookId: 'a', chapterId: null, paragraphId: null });
+    const sessionA = store.sessions.find((s) => s.id === idA)!;
+    sessionA.updatedAt = 500;
+
+    store.updateCurrentSessionContext({ bookId: 'a', chapterId: 'ch-1', paragraphId: null });
+    expect(sessionA.updatedAt).toBe(500);
+
+    const setItemSpy = spyOn(globalThis.localStorage, 'setItem');
+    store.updateCurrentSessionContext({ bookId: 'a', chapterId: 'ch-1', paragraphId: null });
+    expect(setItemSpy).not.toHaveBeenCalled();
+  });
 });

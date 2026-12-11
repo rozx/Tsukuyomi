@@ -1,5 +1,8 @@
-import { onMounted, onUnmounted, watch } from 'vue';
+import { inject, onMounted, onUnmounted, watch } from 'vue';
+import { routeLocationKey } from 'vue-router';
 import { useUiStore } from 'src/stores/ui';
+import { useContextStore } from 'src/stores/context';
+import { describeAppPage } from 'src/services/agent-base/app/app-context';
 import { useToastHistory, useToastWithHistory } from 'src/composables/useToastHistory';
 import { useAutoSync } from 'src/composables/useAutoSync';
 import { useQuickStartGuide } from 'src/composables/useQuickStartGuide';
@@ -38,6 +41,49 @@ export function useMainLayoutShell() {
   const { markAsReadByMessage } = useToastHistory();
   const toast = useToastWithHistory();
   const { quickStartGuideVisible, dismissQuickStartGuide } = useQuickStartGuide();
+
+  // 全局路由与当前书籍上下文对齐：
+  // 1. 启动在非书页时清掉 localStorage 残留的旧书 ID（先 loadState 防止 App.vue onMounted 覆盖）
+  // 2. 跨路由切换时统一维护 currentBookId，避免单靠 BookDetailsPage 卸载清理导致遗漏或竞态误清空
+  const route = inject(routeLocationKey, null);
+  if (route) {
+    const contextStore = useContextStore();
+    contextStore.loadState();
+    const syncContextFromRoute = (path: string) => {
+      const page = describeAppPage(path);
+      if (page.kind === 'book') {
+        if (contextStore.currentBookId !== page.bookId) {
+          contextStore.setCurrentBook(page.bookId);
+        }
+        return;
+      }
+      if (page.kind === 'book_settings') {
+        if (
+          contextStore.currentBookId !== page.bookId ||
+          contextStore.currentChapterId !== null ||
+          contextStore.hoveredParagraphId !== null ||
+          contextStore.selectedParagraphId !== null
+        ) {
+          contextStore.setContext({
+            currentBookId: page.bookId,
+            currentChapterId: null,
+            hoveredParagraphId: null,
+            selectedParagraphId: null,
+          });
+        }
+        return;
+      }
+      if (
+        contextStore.currentBookId !== null ||
+        contextStore.currentChapterId !== null ||
+        contextStore.hoveredParagraphId !== null ||
+        contextStore.selectedParagraphId !== null
+      ) {
+        contextStore.clearContext();
+      }
+    };
+    watch(() => route.path, syncContextFromRoute, { immediate: true });
+  }
 
   // 注册全局 toast / ask_user 桥接函数，供静态调用与工具层使用。
   // 仅在首次调用时注册，避免 HMR / 测试场景下 MainLayout 重复挂载导致覆盖旧引用。
