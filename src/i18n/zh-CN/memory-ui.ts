@@ -1,7 +1,7 @@
 export default {
   memoryUi: {
     retrievalHint:
-      "可在正文另起一行写 {'@'}trigger 俺, 銀貨 指定短触发词，或写 {'@'}chapter 章节ID 将这条摘要用于该章检索。",
+      "可以请 AI 助手从原文中挑选触发词（{'@'}trigger），或查出章节 ID，把这条摘要关联到对应章节（{'@'}chapter）。",
     title: '记忆管理',
     description: '管理小说的背景设定和剧情记忆，这些内容会在翻译过程中提供给 AI 作为上下文参考',
     searchPlaceholder: '搜索记忆...',

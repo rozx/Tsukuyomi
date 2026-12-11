@@ -1,3 +1,6 @@
+const memoryRetrievalMarkers =
+  "检索标记可选，每个标记单独一行。翻译约定需要短词触发时，从原文选必要写法，如 {'@'}trigger 俺, 銀貨。仅在用户要求关联摘要时，核实本书章节 ID 后写 {'@'}chapter 加空格和实际 ID。不能用章节序号代替，也不要猜测。";
+
 export default {
   aiTools: {
     // 部分说明由站内工具与外部 Agent（MCP）的工具共用；下面是两边各自的片段（工具名与参数写法不同）
@@ -349,13 +352,15 @@ export default {
     create_memory:
       '仅在没有相关已有记忆可合并更新时创建。优先用 update_memory，将每条记忆限定为一个可复用的翻译决定：称呼、术语或文风。summary 是高权重检索标题，应包含相关原名、目标译名、别名与同义表达，以 / 分隔；content 用少量要点。避免重复记录。',
     create_memory__parameters__properties__content:
-      '要存储的实际内容（少量要点）。涉及的原文写法单独写出（如「ヴァシリ殿 → 瓦西里阁下」，前后用空格、箭头或标点隔开）：原文里出现这个写法时，这条记忆会被自动带出。',
+      '要存储的实际内容（少量要点）。涉及的原文写法单独写出（如「ヴァシリ殿 → 瓦西里阁下」，前后用空格、箭头或标点隔开）：原文里出现这个写法时，这条记忆会被自动带出。' +
+      memoryRetrievalMarkers,
     create_memory__parameters__properties__summary:
       '摘要/检索标题。包含可检索的原名、目标译名、别名、俗称和同义表达，以 / 分隔；摘要命中权重远高于 content。',
     update_memory:
       '更新指定的 Memory 记录（推荐）。当发现新信息或需要修正时，优先把新旧信息合并成更短、更清晰、可复用的规则/约定；避免重复创建多条相似记忆。summary 请保留可检索关键词，content 用少量要点表达。',
     update_memory__parameters__properties__memory_id: 'Memory ID（从 {memoryLookup} 获取）',
-    update_memory__parameters__properties__content: '更新后的实际内容',
+    update_memory__parameters__properties__content:
+      '更新后的完整内容，保留仍适用的标记。' + memoryRetrievalMarkers,
     update_memory__parameters__properties__summary: '更新后的摘要（由 AI 生成，用于后续搜索）',
     delete_memory: '删除指定的 Memory 记录。当确定某个 Memory 不再需要时，可以使用此工具删除。',
     delete_memory__parameters__properties__memory_id: 'Memory ID（从 {memoryLookup} 获取）',

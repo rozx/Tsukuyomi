@@ -16,6 +16,7 @@ import PrimeVue from 'primevue/config';
 import ConfirmationService from 'primevue/confirmationservice';
 import ToastService from 'primevue/toastservice';
 import messages from '../i18n';
+import { translateText } from '../i18n/translate';
 import MemoryDetailDialog from '../components/novel/MemoryDetailDialog.vue';
 import MemoryPanel from '../components/novel/MemoryPanel.vue';
 import { MemoryService } from '../services/memory-service';
@@ -28,6 +29,15 @@ vi.mock('src/composables/useToastHistory', () => ({ useToastWithHistory: () => f
 
 let app: App | undefined;
 let pinia: Pinia;
+
+it('三语记忆编辑提示都引导用户请 AI 助手填写可选检索标记', () => {
+  for (const locale of ['zh-CN', 'zh-TW', 'en-US'] as const) {
+    const hint = translateText(locale, 'memoryUi.retrievalHint');
+    expect(hint).toMatch(/AI (助手|助理|assistant)/i);
+    expect(hint).toContain('@trigger');
+    expect(hint).toContain('@chapter');
+  }
+});
 
 const book = {
   id: 'b',

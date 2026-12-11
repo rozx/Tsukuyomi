@@ -24,6 +24,17 @@ type Schema = {
 };
 
 describe('基底 · 工具目录（站内工具与外部 Agent 工具的参数与说明取自同一份定义）', () => {
+  it('模型新建或更新记忆时都能读到检索标记和章节 ID 的填写规则', () => {
+    for (const operation of ['create_memory', 'update_memory'] as const) {
+      const schema = catalogParameters(operation) as unknown as Schema;
+      const instructions = schema.properties!.content!.description;
+      expect(instructions).toContain('@trigger');
+      expect(instructions).toContain('@chapter');
+      expect(instructions).toContain('章节 ID');
+      expect(instructions).toContain('单独一行');
+    }
+  });
+
   it('整套参数：类型、取值、必填来自目录，说明取自简中文字', () => {
     const schema = catalogParameters('create_character') as unknown as Schema;
     expect(schema.type).toBe('object');
