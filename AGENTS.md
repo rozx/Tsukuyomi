@@ -4,6 +4,16 @@
 
 ---
 
+## OpenSpec 变更流程
+
+新增功能、改变既有行为、调整公共接口或数据结构、重大架构及性能改动，必须先用 OpenSpec 定义预期行为，再按下文的 TDD 流程实现。恢复现有规格所描述行为的修复、纯文案改动和不改变行为的重构可直接处理。已有变更涉及的需求或验收场景有调整时，同步更新该变更。
+
+1. **先查现状**。在仓库根目录运行 `openspec list` 和 `openspec list --specs`，阅读 `openspec/specs/` 下相关规格以及 `openspec/changes/` 中的在途变更。已有匹配变更时继续使用它。
+2. **先写规格**。新变更用 `openspec new change <name>` 创建，名称用小写短横线分隔。按 `openspec status --change <name>` 和 `openspec instructions <artifact> --change <name>` 的提示完成提案、设计、增量规格和任务清单。为每条需求写可验证的场景。
+3. **按任务实现**。从场景写出会失败的测试，确认失败后再改实现。验证通过后勾选 `tasks.md` 中的对应项。实现方案或范围变化时同步修订设计和规格。
+4. **提交 PR 前核验**。对照需求和场景检查实现与测试，运行 `openspec validate <name> --strict --no-interactive` 和下文的代码检查。将变更文件随代码提交，在 PR 中链接变更并记录验证结果。
+5. **归档时同步主规格**。按 `.agents/skills/openspec-archive-change/SKILL.md` 操作，核对合并后的 `openspec/specs/` 并严格校验受影响的规格。
+
 ## 开发命令
 
 ```bash
