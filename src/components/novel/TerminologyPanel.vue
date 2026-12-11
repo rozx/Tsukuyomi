@@ -720,6 +720,8 @@ const handleFileSelect = createFileSelectHandler(
 <!-- 工具栏外壳通用样式（三个设置面板共享），详见 setting-panel.css -->
 <style scoped src="./setting-panel.css"></style>
 
+<style scoped src="./panel-dataview.css"></style>
+
 <style scoped>
 .terminology-panel {
   display: flex;
@@ -738,26 +740,5 @@ const handleFileSelect = createFileSelectHandler(
   .toolbar-actions :deep(.p-button-outlined .p-button-label) {
     display: none;
   }
-}
-
-/* 使 DataView 使用 flex 布局，内容可滚动，分页器固定在底部 */
-:deep(.p-dataview) {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 0;
-  background: transparent !important;
-}
-
-:deep(.p-dataview-content) {
-  flex: 1;
-  overflow-y: auto;
-  min-height: 0;
-  background: transparent !important;
-}
-
-:deep(.p-paginator) {
-  flex-shrink: 0;
-  margin-top: auto;
 }
 </style>

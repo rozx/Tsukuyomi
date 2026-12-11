@@ -6,7 +6,7 @@ import { importDraftDeletionDetails } from '../composables/import-page/useImport
 import {
   importApplicationFeedback,
   importDraftRemovalFeedback,
-  importFailure,
+  importFailureFeedback,
   importPauseFeedback,
   importPlanFeedback,
   importRunFeedback,
@@ -80,7 +80,7 @@ describe('工作台通知按界面语言显示', () => {
     const outputs = [
       texts(importSuccess('create', 'en-US')),
       texts(importSuccess('add-source', 'en-US')),
-      texts(importFailure('apply', 'PLAN_STALE: boom', 'en-US')),
+      texts(importFailureFeedback('apply', 'PLAN_STALE: boom', 'en-US')),
       texts(importDraftRemovalFeedback({ op: 'clear_structure' }, 'en-US')),
       texts(importApplicationFeedback(operation, 'en-US')),
       texts(importApplicationFeedback({ ...operation, state: 'reverted' }, 'en-US')),
@@ -91,7 +91,7 @@ describe('工作台通知按界面语言显示', () => {
       texts(importPauseFeedback({ state: 'paused' } as ImportTask, 'en-US')),
     ];
     expect(outputs.filter((text) => CJK.test(text))).toEqual([]);
-    expect(importFailure('apply', 'boom', 'en-US').detail).toBe('boom');
+    expect(importFailureFeedback('apply', 'boom', 'en-US').detail).toBe('boom');
     expect(importSuccess('create', 'zh-TW')?.summary).toBe('匯入任務已建立');
     expect(importSuccess('create')?.summary).toBe('导入任务已创建');
   });

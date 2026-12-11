@@ -60,7 +60,7 @@ import { useGistCleanup } from 'src/composables/useGistCleanup';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';
-import { formatFileSize, getGroupedFiles } from './sync-revision-display';
+import { formatRevisionSize, getGroupedFiles } from './sync-revision-display';
 import SyncRevisionGroup from './SyncRevisionGroup.vue';
 import SettingsSection from './form/SettingsSection.vue';
 
@@ -78,7 +78,7 @@ watch(completed, () => emit('cleaned'));
 const previewSize = computed(() => {
   if (!plan.value) return '';
   const prefix = plan.value.files.some((file) => file.size === undefined) ? '≥ ' : '';
-  return prefix + formatFileSize(plan.value.totalBytes);
+  return prefix + formatRevisionSize(plan.value.totalBytes);
 });
 const groups = computed(() =>
   getGroupedFiles(

@@ -553,14 +553,6 @@ export class FullTextIndexService {
   }
 
   /**
-   * 更新索引（当章节内容改变时）
-   */
-  static async updateIndexForChapter(bookId: string, _chapterId: string): Promise<void> {
-    // 使索引失效，下次搜索时重建
-    await this.invalidateIndex(bookId);
-  }
-
-  /**
    * 使索引失效（强制下次搜索时重建）
    */
   static async invalidateIndex(bookId: string): Promise<void> {

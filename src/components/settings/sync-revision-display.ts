@@ -5,7 +5,7 @@ import {
   parseMemoriesEntryKey,
   parseNovelEntryKey,
 } from 'src/models/manifest';
-import { formatFileSize as formatFileSizeBase } from 'src/utils/format';
+import { formatFileSize } from 'src/utils/format';
 import type { AppLocale } from 'src/models/locale';
 import type { MessageKey } from 'src/i18n/types';
 import { translateText } from 'src/i18n/translate';
@@ -16,7 +16,7 @@ const revisionText =
   (key, values) =>
     translateText(locale, `syncUi.revision.${key}` as MessageKey, values);
 
-export const formatFileSize = (bytes: number): string => formatFileSizeBase(bytes, 1);
+export const formatRevisionSize = (bytes: number): string => formatFileSize(bytes, 1);
 export type RevisionFileStatus = 'added' | 'removed' | 'modified' | 'renamed';
 export interface RevisionFile {
   filename: string;

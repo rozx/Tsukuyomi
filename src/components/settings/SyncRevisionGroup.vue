@@ -21,7 +21,7 @@
       </div>
       <div class="revision-size">
         <span v-if="group.size !== undefined" class="text-xs text-moon/70">
-          {{ formatFileSize(group.size) }}
+          {{ formatRevisionSize(group.size) }}
         </span>
         <span v-if="group.sizeDiff" data-size-diff :class="diffClass(group.sizeDiff)">
           {{ diffText(group.sizeDiff) }}
@@ -46,7 +46,7 @@
         </div>
         <div class="revision-size">
           <span v-if="file.size !== undefined" class="text-xs text-moon/60">
-            {{ formatFileSize(file.size) }}
+            {{ formatRevisionSize(file.size) }}
           </span>
           <span v-if="file.sizeDiff" data-size-diff :class="diffClass(file.sizeDiff)">
             {{ diffText(file.sizeDiff) }}
@@ -60,7 +60,7 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { formatFileSize } from 'src/components/settings/sync-revision-display';
+import { formatRevisionSize } from 'src/components/settings/sync-revision-display';
 import type { GroupedRevisionFile } from 'src/components/settings/sync-revision-display';
 
 interface Props {
@@ -70,7 +70,7 @@ defineProps<Props>();
 const { t } = useI18n();
 const expanded = ref(false);
 const diffClass = (diff: number) => `text-xs ${diff > 0 ? 'text-green-400' : 'text-red-400'}`;
-const diffText = (diff: number) => `${diff > 0 ? '+' : '−'}${formatFileSize(Math.abs(diff))}`;
+const diffText = (diff: number) => `${diff > 0 ? '+' : '−'}${formatRevisionSize(Math.abs(diff))}`;
 </script>
 
 <style scoped>

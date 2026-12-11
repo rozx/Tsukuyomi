@@ -246,6 +246,8 @@ const pickAiImport = () => {
   </div>
 </template>
 
+<style scoped src="../../css/mobile-picker-option.css"></style>
+
 <style scoped>
 .mobile-library {
   font-family:
@@ -556,24 +558,7 @@ const pickAiImport = () => {
 
 /* ───── 添加书籍 picker 选项（sheet 外壳由 MobileBottomSheet 提供） ───── */
 .ml-add-picker-option {
-  display: flex;
-  align-items: center;
   gap: 14px;
-  width: 100%;
-  padding: 14px 12px;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 12px;
-  text-align: left;
-  cursor: pointer;
-  transition: all 150ms cubic-bezier(0.4, 0, 0.2, 1);
-  -webkit-tap-highlight-color: transparent;
-  margin-bottom: 2px;
-}
-
-.ml-add-picker-option:active {
-  background: var(--white-opacity-4);
-  border-color: var(--tsukuyomi-opacity-25);
 }
 
 .ml-add-picker-option-icon {

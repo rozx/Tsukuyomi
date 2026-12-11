@@ -11,7 +11,7 @@ import { TOOL_CALL_PLACEHOLDER, TOOL_CALL_PLACEHOLDER_VARIANTS } from 'src/const
 import type { TextGenerationStreamCallback } from 'src/services/ai/types/ai-service';
 import { isCancelledError } from 'src/utils/is-cancelled-error';
 
-export { TOOL_CALL_PLACEHOLDER, TOOL_CALL_PLACEHOLDER_VARIANTS } from 'src/constants/chat';
+export { TOOL_CALL_PLACEHOLDER };
 
 // 常量定义
 /**

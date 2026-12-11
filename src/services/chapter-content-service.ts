@@ -1,17 +1,12 @@
 import { getDB } from 'src/utils/indexed-db';
-import { normalizeChapterLanguages } from './localization/normalize';
-import { canonicalStringify } from 'src/utils/canonical-json';
 import type { Paragraph, Novel } from 'src/models/novel';
 import {
   loadChapterContent as loaderLoadChapterContent,
   loadChapterContentsBatch as loaderLoadChapterContentsBatch,
   readChapterContentsUncached,
-  peekCacheEntry,
   setCacheEntry,
-  setCacheMiss,
   deleteCacheEntry,
   clearCache as loaderClearCache,
-  touch,
 } from 'src/utils/chapter-content-loader';
 
 import { LibraryPersistence } from './library-persistence';
@@ -31,58 +26,6 @@ import { maintainLibraryChanges } from './chapter-content-maintenance';
  * 循环依赖。
  */
 export class ChapterContentService {
-  /**
-   * 将章节内容序列化为 JSON 字符串。
-   * 注意：我们使用“序列化快照”来做变更检测，避免“同一对象引用被就地修改”时无法发现变化。
-   */
-  private static serializeContent(content: Paragraph[]): string {
-    return canonicalStringify(normalizeChapterLanguages(content));
-  }
-
-  /**
-   * 检查章节内容是否已修改（与缓存或已保存的内容比较）
-   * @param chapterId 章节 ID
-   * @param newContent 新的章节内容
-   * @param newSerialized newContent 的序列化字符串（可选，用于避免重复 JSON.stringify）
-   * @returns 如果内容已修改返回 true，否则返回 false
-   */
-  static async hasContentChanged(
-    chapterId: string,
-    newContent: Paragraph[],
-    newSerialized?: string,
-  ): Promise<boolean> {
-    const serialized = newSerialized ?? this.serializeContent(newContent);
-    // 先检查 loader 缓存（loader 独占管理缓存 + LRU 顺序）
-    const cached = peekCacheEntry(chapterId);
-    if (cached !== undefined) {
-      touch(chapterId);
-      // 缓存 null 表示不存在 → 认为已修改
-      if (cached === null) return true;
-      // 对比序列化快照（parsed 可能与 UI/AI 工具共享引用并被就地修改，
-      // 所以不能用引用/深比较，只有序列化快照能捕捉"同引用被就地改"的变化）
-      return cached.serialized !== serialized;
-    }
-
-    // 缓存中没有，从 IndexedDB 加载
-    try {
-      const db = await getDB();
-      const chapterContent = await db.get('chapter-contents', chapterId);
-      if (!chapterContent?.content) {
-        setCacheMiss(chapterId);
-        return true;
-      }
-      const saved = normalizeChapterLanguages(JSON.parse(chapterContent.content));
-      const savedSerialized = canonicalStringify(saved);
-      setCacheEntry(chapterId, { parsed: saved, serialized: savedSerialized });
-      touch(chapterId);
-      return savedSerialized !== serialized;
-    } catch (error) {
-      console.warn(`Failed to check content changes for ${chapterId}:`, error);
-      setCacheMiss(chapterId);
-      return true;
-    }
-  }
-
   /**
    * 保存章节内容到独立存储
    * @param chapterId 章节 ID
@@ -105,7 +48,7 @@ export class ChapterContentService {
       content,
     );
     // 只有持久化成功后才更新缓存。实际比较始终以数据库为准。
-    setCacheEntry(chapterId, { parsed: content, serialized: this.serializeContent(content) });
+    setCacheEntry(chapterId, content);
     if (changed) await maintainLibraryChanges(new Map([[options.bookId, [chapterId]]]));
     return changed || options.skipIfUnchanged !== true;
   }

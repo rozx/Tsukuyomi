@@ -1,0 +1,23 @@
+:deep(.p-dataview) {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  padding: 1rem;
+  background: transparent !important;
+}
+
+:deep(.p-dataview-content) {
+  flex: 1;
+  overflow-y: auto;
+  min-height: 0;
+  padding: 0 0 1rem;
+  background: transparent !important;
+}
+
+:deep(.p-paginator) {
+  flex-shrink: 0;
+  margin-top: auto;
+  border-top: 1px solid var(--white-opacity-8);
+  background: var(--white-opacity-2) !important; /* token: white @ 2% */
+}

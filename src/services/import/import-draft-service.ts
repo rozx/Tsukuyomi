@@ -6,30 +6,20 @@ import type {
   ImportTask,
 } from 'src/models/import';
 import { ImportRepository } from './import-repository';
-import type { ImportTaskMutationOptions, ImportTransaction } from './import-repository';
+import type { ImportTaskMutationOptions } from './import-repository';
 import { ImportLibraryReader } from './import-library-reader';
 import {
-  ImportDraftValidator,
+  importTransactionValidator,
   assertImportKeys,
   assertImportString,
 } from './import-draft-validation';
-import type { ImportBookSnapshots } from './import-draft-validation';
+import type { ImportBookSnapshots, ImportDraftValidator } from './import-draft-validation';
 import { declareImportCandidates } from './import-novel-scope';
 
 interface EditOptions extends ImportTaskMutationOptions<ImportDraft> {
   actor?: 'user' | 'agent';
 }
 
-function transactionValidator(taskId: string, tx: ImportTransaction, books: ImportBookSnapshots) {
-  return new ImportDraftValidator(
-    taskId,
-    {
-      resource: (id) => tx.objectStore('import-resources').get(id),
-      source: (id) => tx.objectStore('import-sources').get(id),
-    },
-    books,
-  );
-}
 const OPERATION_FIELDS: Record<ImportDraftOperation['op'], string[]> = {
   set_metadata: ['op', 'field', 'value', 'sourceId', 'resourceId'],
   propose_target: ['op', 'bookId'],
@@ -329,7 +319,7 @@ export class ImportDraftService {
           (task.run || ['running', 'pausing'].includes(task.state))
         )
           throw importError('TASK_BUSY', 'taskBusyPauseTheAssistantAndWaitFor', {});
-        const validator = transactionValidator(taskId, tx, books);
+        const validator = importTransactionValidator(taskId, tx, books);
         invalidateImportPreview(task);
         for (const operation of clean.operations)
           await applyOperation(task, operation, options.actor ?? 'agent', validator, books);
@@ -395,7 +385,7 @@ export class ImportDraftService {
         };
         for (const chapter of task.draft.chapters) delete chapter.match;
       }
-      const validator = transactionValidator(taskId, tx, books);
+      const validator = importTransactionValidator(taskId, tx, books);
       for (const chapter of task.draft.chapters) {
         // 用户选择新作品后，旧草稿仍保留，但范围外内容不能继续参与导入。
         try {

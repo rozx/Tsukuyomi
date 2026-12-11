@@ -1,5 +1,4 @@
 import { normalizeChapterLanguages } from 'src/services/localization/normalize';
-import { canonicalStringify } from './canonical-json';
 /**
  * 章节内容加载器 — 叶子模块，直接读 IndexedDB 的 `chapter-contents` store，
  * 自带 LRU 内存缓存。
@@ -17,11 +16,10 @@ import { getDB } from 'src/utils/indexed-db';
 import type { Paragraph } from 'src/models/novel';
 
 /**
- * 缓存条目：同时保存解析后的对象与不可变序列化快照（用于变更检测）
+ * 缓存只供读取，保存时由 LibraryPersistence 对比数据库中的正文。
  */
 export interface ChapterContentCacheEntry {
   parsed: Paragraph[];
-  serialized: string;
 }
 
 type CacheValue = ChapterContentCacheEntry | null;
@@ -82,8 +80,7 @@ export async function loadChapterContent(chapterId: string): Promise<Paragraph[]
       return undefined;
     }
     const parsed = normalizeChapterLanguages(JSON.parse(chapterContent.content));
-    const serialized = canonicalStringify(parsed);
-    contentCache.set(chapterId, { parsed, serialized });
+    contentCache.set(chapterId, { parsed });
     evictCacheIfNeeded();
     return parsed;
   } catch (error) {
@@ -142,8 +139,7 @@ export async function loadChapterContentsBatch(
             return { chapterId, content: undefined as Paragraph[] | undefined };
           }
           const parsed = normalizeChapterLanguages(JSON.parse(chapterContent.content));
-          const serialized = canonicalStringify(parsed);
-          contentCache.set(chapterId, { parsed, serialized });
+          contentCache.set(chapterId, { parsed });
           return { chapterId, content: parsed };
         } catch (error) {
           console.error(`Failed to load chapter content for ${chapterId}:`, error);
@@ -225,7 +221,7 @@ export async function readChapterContentsUncached(
 }
 
 /**
- * 读缓存条目（用于 hasContentChanged 的 serialized 对比）
+ * 查看缓存条目，不改变 LRU 顺序。
  */
 export function peekCacheEntry(chapterId: string): CacheValue | undefined {
   return contentCache.get(chapterId);
@@ -234,11 +230,8 @@ export function peekCacheEntry(chapterId: string): CacheValue | undefined {
 /**
  * 写入缓存（由 chapter-content-service 的写路径调用以保持一致）
  */
-export function setCacheEntry(chapterId: string, entry: ChapterContentCacheEntry): void {
-  contentCache.set(chapterId, {
-    parsed: normalizeChapterLanguages(entry.parsed),
-    serialized: canonicalStringify(normalizeChapterLanguages(JSON.parse(entry.serialized))),
-  });
+export function setCacheEntry(chapterId: string, content: Paragraph[]): void {
+  contentCache.set(chapterId, { parsed: normalizeChapterLanguages(content) });
   evictCacheIfNeeded();
 }
 
@@ -262,12 +255,4 @@ export function deleteCacheEntry(chapterId: string): void {
  */
 export function clearCache(): void {
   contentCache.clear();
-}
-
-/**
- * 访问顺序更新（LRU 行为）；供 chapter-content-service 的 hasContentChanged
- * 在命中缓存时保持 LRU 语义。
- */
-export function touch(chapterId: string): void {
-  touchCacheEntry(chapterId);
 }

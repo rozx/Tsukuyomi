@@ -16,10 +16,7 @@ describe('执行前刷新已提交书籍', () => {
     updated.title = '已导入的新标题';
     updated.volumes![0]!.chapters![0]!.content![0]!.text = '已导入的新原文';
     await BookService.saveBook(updated);
-    setCacheEntry('old-c', {
-      parsed: original.volumes![0]!.chapters![0]!.content!,
-      serialized: JSON.stringify(original.volumes![0]!.chapters![0]!.content),
-    });
+    setCacheEntry('old-c', original.volumes![0]!.chapters![0]!.content!);
     const db = await getDB();
     const before = await db.get('book-revisions', 'book');
     const fresh = await store.refreshBookFromStorage('book', 'old-c');

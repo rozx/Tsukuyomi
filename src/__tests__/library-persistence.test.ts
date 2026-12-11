@@ -43,14 +43,11 @@ async function content(id = 'b1-c1') {
   return (await (await getDB()).get('chapter-contents', id))?.content;
 }
 
-let indexUpdateSpy: ReturnType<typeof spyOn>;
+let invalidateIndexSpy: ReturnType<typeof spyOn>;
 beforeEach(() => {
   ChapterContentService.clearAllCache();
   spyOn(debouncer, 'markChapterDirty').mockImplementation(() => undefined);
-  indexUpdateSpy = spyOn(FullTextIndexService, 'updateIndexForChapter').mockResolvedValue(
-    undefined,
-  );
-  spyOn(FullTextIndexService, 'invalidateIndex').mockResolvedValue(undefined);
+  invalidateIndexSpy = spyOn(FullTextIndexService, 'invalidateIndex').mockResolvedValue(undefined);
 });
 afterEach(() => mock.restore());
 
@@ -85,8 +82,11 @@ describe('书库原子保存与语义修改序号', () => {
     const original = book();
     await BookService.saveBook(original);
     expect(await revision()).toBe(1);
+    expect(invalidateIndexSpy).toHaveBeenCalledWith(original.id);
+    vi.clearAllMocks();
     await BookService.saveBook(original);
     expect(await revision()).toBe(1);
+    expect(invalidateIndexSpy).not.toHaveBeenCalled();
     const metadata = (await BookService.getBookById(original.id))!;
     await BookService.saveBook(metadata, { saveChapterContent: false });
     expect(await revision()).toBe(1);
@@ -113,7 +113,7 @@ describe('书库原子保存与语义修改序号', () => {
     expect(peekCacheEntry('b1-c1')).toEqual(beforeCache);
     expect((await BookService.getBookById('b1'))?.title).toBe('小说');
     expect(debouncer.markChapterDirty).not.toHaveBeenCalled();
-    expect(indexUpdateSpy).not.toHaveBeenCalled();
+    expect(invalidateIndexSpy).not.toHaveBeenCalled();
   });
 
   it('批量保存任一本失败时所有小说、正文和序号一同回滚', async () => {
@@ -149,7 +149,7 @@ describe('书库原子保存与语义修改序号', () => {
     const old = [paragraph()];
     const changed = [paragraph('缓存不同于数据库')];
     await BookService.saveBook(book());
-    setCacheEntry('b1-c1', { parsed: changed, serialized: JSON.stringify(changed) });
+    setCacheEntry('b1-c1', changed);
     expect(
       await ChapterContentService.saveChapterContent('b1-c1', changed, {
         bookId: 'b1',

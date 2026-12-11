@@ -403,12 +403,12 @@ async function savePlan(
     task.currentPlanId = plan.id;
     if (!options.run && !task.pendingQuestion?.required)
       task.state = plan.conflicts.length ? 'draft' : 'ready';
-    await finishImportTask(task, options.finish?.(plan), {
-      toolEvents: (id, callId) =>
-        tx.objectStore('import-events').index('by-task-call').getAll([id, callId]),
-      event: (event) => tx.objectStore('import-events').add(event),
-      task: (updated) => tx.objectStore('import-tasks').put(updated),
-    });
+    await finishImportTask(
+      task,
+      options.finish?.(plan),
+      tx.objectStore('import-tasks'),
+      tx.objectStore('import-events'),
+    );
   });
 }
 

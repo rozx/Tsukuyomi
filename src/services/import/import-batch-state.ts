@@ -4,23 +4,12 @@ import type { ImportChapterBatch, ImportChapterBatchItem } from 'src/models/impo
 import type { ImportResource, ImportRunContext, ImportTask } from 'src/models/import';
 import { ImportRepository } from './import-repository';
 import type { ImportTransaction } from './import-repository';
-import { ImportDraftValidator } from './import-draft-validation';
+import { importTransactionValidator } from './import-draft-validation';
 import type { ImportExtractionService } from './import-extraction-service';
 import { canonicalStringify } from 'src/utils/canonical-json';
 
 type BatchResource = Extract<ImportResource, { kind: 'chapter-batch' }>;
 type Prepared = Awaited<ReturnType<ImportExtractionService['prepareExtraction']>>;
-
-function batchValidator(taskId: string, tx: ImportTransaction): ImportDraftValidator {
-  return new ImportDraftValidator(
-    taskId,
-    {
-      resource: (key) => tx.objectStore('import-resources').get(key),
-      source: (key) => tx.objectStore('import-sources').get(key),
-    },
-    new Map(),
-  );
-}
 
 export function chapterBatchProgress(batch: ImportChapterBatch) {
   return {
@@ -120,7 +109,7 @@ export async function startChapterBatch(
         batch.draftRevision = revision;
       }
       assertBatchDraft(task, batch);
-      const validator = batchValidator(task.id, tx);
+      const validator = importTransactionValidator(task.id, tx);
       for (const item of batch.items) {
         if (item.status === 'ready' || (item.status === 'failed' && !retryFailed)) continue;
         assertReservedChapter(task, item);
@@ -153,7 +142,7 @@ export async function saveBatchChapter(
       const item = batch.items[index]!;
       const chapterIndex = assertReservedChapter(task, item);
       const result = prepared.results[0]!;
-      const validator = batchValidator(task.id, tx);
+      const validator = importTransactionValidator(task.id, tx);
       await validator.batchSource(task.draft, item.sourceId);
       if (result.success && result.contentId) {
         item.chapter = await validator.chapter(

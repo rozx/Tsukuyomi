@@ -2,10 +2,7 @@ import { importError } from './import-error';
 import type { ImportTextRange } from 'src/models/import-pattern';
 
 /** 排除位置相对于该引用原本解析出的文本，保持原资源与原文位置可追溯。 */
-export function retainedImportRanges(
-  text: string,
-  exclusions: ImportTextRange[] = [],
-): ImportTextRange[] {
+function retainedImportRanges(text: string, exclusions: ImportTextRange[] = []): ImportTextRange[] {
   if (!Array.isArray(exclusions) || exclusions.length > 10000)
     throw importError('INVALID_RANGE', 'invalidRangeInvalidNumberOfExclusionRanges', {});
   const kept: ImportTextRange[] = [];

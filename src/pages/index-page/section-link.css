@@ -1,0 +1,17 @@
+.index-section-link {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 2px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--tsukuyomi-300); /* token: tsukuyomi-300 */
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+
+.index-section-link i {
+  font-size: 10px;
+}

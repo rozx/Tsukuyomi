@@ -108,6 +108,8 @@ const actionMenuRef = t.actionMenuRef;
   </div>
 </template>
 
+<style scoped src="../../css/tablet-drawer-scrim.css"></style>
+
 <style>
 .tablet-library {
   position: relative;
@@ -143,22 +145,7 @@ const actionMenuRef = t.actionMenuRef;
   pointer-events: none;
 }
 
-/* 遮罩：仅竖屏 list 打开时显示，点击关闭 */
-.tl-list-scrim {
-  display: none;
-  position: absolute;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.4);
-  backdrop-filter: blur(1px);
-  -webkit-backdrop-filter: blur(1px);
-  z-index: 15;
-}
-
 @media (orientation: portrait) {
-  .tl-list-scrim {
-    display: block;
-  }
-
   /* 竖屏 list 变成 overlay drawer，不参与 flex 布局——详情面板始终全宽 */
   .tl-list {
     position: absolute;

@@ -28,6 +28,8 @@ const ctx = injectBookDetailsPage();
      置于内联样式之前，保证 .mbd-tree-row--vol/--chapter/--active 等修饰类按源码顺序覆盖基础规则 -->
 <style src="../../components/novel/volume-tree-row.css"></style>
 
+<style src="../../css/mobile-picker-option.css"></style>
+
 <style>
 /* Mobile styles are dense — preserve the original mobile design tokens verbatim */
 
@@ -921,26 +923,8 @@ const ctx = injectBookDetailsPage();
 
 /* ───── 批量操作 picker 选项（sheet 外壳由 MobileBottomSheet 提供） ───── */
 .mbr-batch-picker-option {
-  display: flex;
-  align-items: center;
   gap: 12px;
-  width: 100%;
-  padding: 14px 12px;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: 12px;
-  text-align: left;
-  cursor: pointer;
-  transition: all 150ms cubic-bezier(0.4, 0, 0.2, 1);
-  -webkit-tap-highlight-color: transparent;
-  margin-bottom: 2px;
-  /* token: primary (moon white) */
   color: var(--primary-200);
-}
-
-.mbr-batch-picker-option:active {
-  background: var(--white-opacity-4);
-  border-color: var(--tsukuyomi-opacity-25);
 }
 
 .mbr-batch-picker-option:disabled {

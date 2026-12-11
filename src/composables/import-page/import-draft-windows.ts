@@ -5,7 +5,7 @@
  */
 
 export const DRAFT_PAGE = 50;
-export const DRAFT_BUDGET = 100;
+const DRAFT_BUDGET = 100;
 
 /** 各卷当前显示的章节数（0 表示折叠）。 */
 export function draftChapterWindows(

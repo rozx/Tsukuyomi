@@ -123,24 +123,3 @@ const variantComponent = computed(() => {
 
   <!-- Sort menu + file input live in the Desktop variant (mobile has neither) -->
 </template>
-
-<style scoped>
-.delete-confirm-dialog :deep(.p-inputgroup-addon) {
-  padding: 0 !important;
-  display: flex !important;
-  align-items: stretch !important;
-  width: auto;
-}
-
-.delete-confirm-dialog :deep(.p-inputgroup-addon .p-button) {
-  width: 100% !important;
-  height: 100% !important;
-  display: flex !important;
-  align-items: center !important;
-  justify-content: center !important;
-  padding: 0.5rem !important;
-  min-width: 2.5rem;
-  margin: 0 !important;
-  border-radius: 0 !important;
-}
-</style>

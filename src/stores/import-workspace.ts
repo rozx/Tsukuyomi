@@ -36,7 +36,7 @@ import { conciseErrorText } from 'src/services/import/import-error-text';
 import { importErrorText } from 'src/services/import/import-error';
 import {
   importSuccess,
-  importFailure,
+  importFailureFeedback,
   importApplicationFeedback,
   importPlanFeedback,
   importRunFeedback,
@@ -136,7 +136,7 @@ export const useImportWorkspaceStore = defineStore('import-workspace', () => {
     const locale = uiLocale();
     const detail = message(failure, locale);
     if (!taskId || selectedTaskId.value === taskId) setError(detail, action);
-    publishFeedback(importFailure(action, detail, locale), name);
+    publishFeedback(importFailureFeedback(action, detail, locale), name);
   }
 
   function setError(text: string | null, action: string | null = null): void {

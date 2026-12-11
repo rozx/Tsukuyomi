@@ -35,7 +35,7 @@ import { listIncompleteTodos } from 'src/services/agent-base/tasks/todos';
 import { AGENT_LOCALE, agentText, translateText } from 'src/i18n/translate';
 import { agentErrorMessage, LocalizedError, localizedErrorCode } from 'src/utils/localized-error';
 
-export function requireToolBookId(bookId: string | undefined): asserts bookId is string {
+function requireToolBookId(bookId: string | undefined): asserts bookId is string {
   if (!bookId) throw new LocalizedError('BOOK_ID_REQUIRED', 'aiEntityFeedback.bookRequired', {});
 }
 
@@ -71,7 +71,7 @@ export function bookToolContext(
   };
 }
 
-export function fuzzyMatchMessage(name: string, max: number, total: number): string {
+function fuzzyMatchMessage(name: string, max: number, total: number): string {
   return translateText(AGENT_LOCALE, 'aiEntityFeedback.fuzzy', {
     name,
     limit:

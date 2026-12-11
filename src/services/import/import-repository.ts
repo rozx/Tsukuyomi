@@ -2,7 +2,7 @@ import { translateText } from 'src/i18n/translate';
 import type { AppLocale } from 'src/models/locale';
 import { importError } from './import-error';
 import { completeIdbTransaction } from 'src/utils/complete-idb-transaction';
-import type { IDBPDatabase, IDBPTransaction } from 'idb';
+import type { IDBPObjectStore, IDBPTransaction, StoreNames } from 'idb';
 import type {
   ImportCheckpoint,
   ImportEvent,
@@ -12,6 +12,7 @@ import type {
   ImportSource,
   ImportTask,
 } from 'src/models/import';
+import type { TsukuyomiDB } from 'src/utils/indexed-db';
 import { getDB } from 'src/utils/indexed-db';
 import { ImportStorageStatus } from './import-storage-status';
 
@@ -22,12 +23,7 @@ const WRITE_STORES = [
   'import-events',
   'import-operations',
 ] as const;
-type ImportDatabase = Awaited<ReturnType<typeof getDB>>;
-export type ImportTransaction = IDBPTransaction<
-  ImportDatabase extends IDBPDatabase<infer Schema> ? Schema : never,
-  typeof WRITE_STORES,
-  'readwrite'
->;
+export type ImportTransaction = IDBPTransaction<TsukuyomiDB, typeof WRITE_STORES, 'readwrite'>;
 
 /** 写失败必须回滚整步，并消费事务的拒绝，避免未处理的 Promise 错误。 */
 export async function withImportWrite<T>(work: (tx: ImportTransaction) => Promise<T>): Promise<T> {
@@ -44,17 +40,24 @@ function pageLimit(limit = 50): number {
 
 export type NewEvent = Omit<ImportEvent, 'id' | 'taskId' | 'sequence' | 'createdAt'>;
 
-export interface ImportTaskWriter {
+interface ImportTaskWriter {
   toolEvents(taskId: string, callId: string): Promise<ImportEvent[]>;
   event(event: ImportEvent): Promise<unknown>;
   task(task: ImportTask): Promise<unknown>;
 }
 
-export async function finishImportTask(
+/** 普通编辑和方案预览使用不同的事务，都须在原事务内保存任务和事件。 */
+export async function finishImportTask<Stores extends ArrayLike<StoreNames<TsukuyomiDB>>>(
   task: ImportTask,
   finished: { events?: NewEvent[]; checkpoint?: ImportCheckpoint } | undefined,
-  writer: ImportTaskWriter,
+  tasks: IDBPObjectStore<TsukuyomiDB, Stores, 'import-tasks', 'readwrite'>,
+  events: IDBPObjectStore<TsukuyomiDB, Stores, 'import-events', 'readwrite'>,
 ): Promise<void> {
+  const writer: ImportTaskWriter = {
+    toolEvents: (id, callId) => events.index('by-task-call').getAll([id, callId]),
+    event: (event) => events.add(event),
+    task: (updated) => tasks.put(updated),
+  };
   await writeEvents(writer, task, finished?.events ?? []);
   if (finished?.checkpoint) await updateCheckpoint(writer, task, finished.checkpoint);
   task.updatedAt = Date.now();
@@ -245,12 +248,12 @@ export class ImportRepository {
       checkImportRun(task, options.run);
       const result = await update(task, tx);
       const finished = options.finish?.(result);
-      await finishImportTask(task, finished, {
-        toolEvents: (id, callId) =>
-          tx.objectStore('import-events').index('by-task-call').getAll([id, callId]),
-        event: (event) => tx.objectStore('import-events').add(event),
-        task: (updated) => tx.objectStore('import-tasks').put(updated),
-      });
+      await finishImportTask(
+        task,
+        finished,
+        tx.objectStore('import-tasks'),
+        tx.objectStore('import-events'),
+      );
       return result;
     });
   }

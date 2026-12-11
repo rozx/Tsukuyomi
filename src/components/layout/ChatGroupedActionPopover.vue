@@ -80,31 +80,9 @@ defineExpose({ toggle, hide });
   </MobileBottomSheet>
 </template>
 
+<style scoped src="./chat-action-popover.css"></style>
+
 <style scoped>
-:deep(.action-popover .p-popover-content) {
-  padding: 0.75rem 1rem;
-}
-
-.action-popover-content {
-  display: flex;
-  flex-direction: column;
-  gap: 0.75rem;
-}
-
-.popover-header {
-  display: flex;
-  align-items: center;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.1);
-  padding-bottom: 0.5rem;
-  margin-bottom: 0.5rem;
-}
-
-.popover-title {
-  font-size: 0.9375rem;
-  font-weight: 600;
-  color: var(--moon-opacity-100);
-}
-
 .popover-details {
   display: flex;
   flex-direction: column;

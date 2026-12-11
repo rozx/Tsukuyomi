@@ -67,7 +67,7 @@ export function importSuccess(
     : undefined;
 }
 
-export function importFailure(
+export function importFailureFeedback(
   action: ImportAction,
   error: string,
   locale: AppLocale = 'zh-CN',
@@ -150,7 +150,7 @@ export function importRunFeedback(
       detail: t('importUi.feedback.runWaitingDetail'),
     };
   if (task.state === 'failed')
-    return importFailure(
+    return importFailureFeedback(
       'run',
       task.lastError
         ? importNoticeText(task.lastError, locale)

@@ -60,6 +60,24 @@ function remoteStateWrites(spy: { mock: { calls: unknown[][] } }): Array<Partial
     .filter((updates) => REMOTE_STATE_KEYS.some((key) => key in updates));
 }
 
+// 合并远端设置后也可能触发回传，两个场景都需要隔离真实 Gist 请求。
+function mockUpload() {
+  return spyOn(GistSyncService.prototype, 'uploadToGistIncremental').mockImplementation(
+    async (_config, payload, _files, _progress, options) => ({
+      success: true,
+      gistId: 'test-gist',
+      remoteETag: 'etag-after-upload',
+      remoteUpdatedAt: '',
+      manifest: {
+        ...(options?.preparedManifest ?? (await ManifestBuilder.buildLocalManifest(payload))),
+        tombstones: { 'novel:gone': { deletedAt: '2026-01-01T00:00:00.000Z' } },
+      },
+      uploadedEntries: ['novel:b'],
+      deletedEntries: [],
+    }),
+  );
+}
+
 beforeEach(async () => {
   callbacks.onError.mockClear();
   spyOn(EmbeddingQueue, 'enqueue').mockImplementation(() => undefined);
@@ -87,20 +105,7 @@ describe('远端同步状态一次写入', () => {
       skipped: true,
       remoteETag: 'etag',
     });
-    spyOn(GistSyncService.prototype, 'uploadToGistIncremental').mockImplementation(
-      async (_config, payload, _files, _progress, options) => ({
-        success: true,
-        gistId: 'test-gist',
-        remoteETag: 'etag-after-upload',
-        remoteUpdatedAt: '',
-        manifest: {
-          ...(options?.preparedManifest ?? (await ManifestBuilder.buildLocalManifest(payload))),
-          tombstones: { 'novel:gone': { deletedAt: '2026-01-01T00:00:00.000Z' } },
-        },
-        uploadedEntries: ['novel:b'],
-        deletedEntries: [],
-      }),
-    );
+    mockUpload();
     const settings = useSettingsStore();
     const write = spyOn(settings, 'updateGistSync');
 
@@ -144,13 +149,14 @@ describe('远端同步状态一次写入', () => {
       remoteEntryKeys: Object.keys(manifest.entries),
       remoteFilesSnapshot: {},
     });
-    const upload = spyOn(GistSyncService.prototype, 'uploadToGistIncremental');
+    const upload = mockUpload();
     const settings = useSettingsStore();
     const write = spyOn(settings, 'updateGistSync');
 
-    await useSyncExecutor().executeSync(callbacks);
+    expect((await useSyncExecutor().executeSync(callbacks)).success).toBe(true);
 
-    const applied = remoteStateWrites(write)[0]!;
+    const writes = remoteStateWrites(write);
+    const applied = writes[0]!;
     expect(applied).toMatchObject({
       lastRemoteETag: 'etag-downloaded',
       knownRemoteSchemaVersion: MANIFEST_SCHEMA_VERSION,
@@ -158,8 +164,9 @@ describe('远端同步状态一次写入', () => {
     });
     expect(Object.keys(applied.knownRemoteHashes!)).toContain('novel:b');
     expect(Object.keys(applied.knownRemoteEntries!)).toContain('novel:b');
-    // 本地与远端一致时不上传，也就不会再有第二次远端状态写入
-    if (upload.mock.calls.length === 0) expect(remoteStateWrites(write)).toHaveLength(1);
+    // 应用下载只写一次，若有回传则上传成功后再写一次。
+    expect(writes).toHaveLength(upload.mock.calls.length ? 2 : 1);
+    if (upload.mock.calls.length) expect(writes[1]?.lastRemoteETag).toBe('etag-after-upload');
   });
 
   it('协议版本无效时整次写入被拒绝，不留下只更新了一部分的状态', async () => {

@@ -62,7 +62,7 @@ const ctx = injectIndexPage();
       <section v-if="ctx.hasRecent.value" class="th-section">
         <header class="th-section-head">
           <span class="th-section-title">{{ i18nT('libraryUi.recentlyRead') }}</span>
-          <button class="th-section-link" @click="ctx.navigateToBooks">
+          <button class="index-section-link" @click="ctx.navigateToBooks">
             {{ i18nT('libraryUi.viewLibrary') }} <i class="pi pi-arrow-right" aria-hidden="true" />
           </button>
         </header>
@@ -131,6 +131,8 @@ const ctx = injectIndexPage();
   </div>
 </template>
 
+<style scoped src="./section-link.css"></style>
+
 <style scoped>
 .tablet-home {
   font-family:
@@ -175,24 +177,6 @@ const ctx = injectIndexPage();
 
 .th-section-title i {
   color: var(--color-warning);
-}
-
-.th-section-link {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 2px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--tsukuyomi-300); /* token: tsukuyomi-300 */
-  background: transparent;
-  border: none;
-  cursor: pointer;
-}
-
-.th-section-link i {
-  font-size: 10px;
 }
 
 /* Quick actions grid */

@@ -1,0 +1,18 @@
+/* 遮罩：仅在竖屏抽屉打开时显示 */
+.bdt-sidebar-scrim,
+.tl-list-scrim {
+  display: none;
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(1px);
+  -webkit-backdrop-filter: blur(1px);
+  z-index: 15;
+}
+
+@media (orientation: portrait) {
+  .bdt-sidebar-scrim,
+  .tl-list-scrim {
+    display: block;
+  }
+}

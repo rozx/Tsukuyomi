@@ -9,7 +9,7 @@ import type { ImportParsingClient } from './import-parsing-client';
 import { IMPORT_PARSE_LIMITS } from './import-work-limits';
 import type { ImportBookSnapshots } from './import-draft-validation';
 
-export async function draftReferenceText(
+async function draftReferenceText(
   taskId: string,
   ref: ImportContentRef,
   books: ImportBookSnapshots,

@@ -50,10 +50,7 @@ async function refreshChapterCache(
     }
     const serialized = records[i]?.content ?? JSON.stringify(embedded.get(id));
     if (serialized !== undefined) {
-      setCacheEntry(id, {
-        parsed: JSON.parse(serialized) as Paragraph[],
-        serialized,
-      });
+      setCacheEntry(id, JSON.parse(serialized) as Paragraph[]);
       presentIds.push(id);
     } else {
       removedIds.push(id);

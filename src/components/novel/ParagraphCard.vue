@@ -1158,6 +1158,8 @@ defineExpose({
   transform: translateY(-2px);
 }
 
+.edit-translation-icon-button,
+.context-menu-icon-button,
 .recent-translation-icon-button {
   position: absolute;
   top: 0.75rem;
@@ -1176,72 +1178,23 @@ defineExpose({
   z-index: 2;
 }
 
-.recent-translation-icon-button:hover {
-  background-color: var(--white-opacity-10);
-  border-color: var(--primary-opacity-50);
-  color: var(--primary-opacity-100);
-  opacity: 1;
-}
-
-.paragraph-card.has-content:hover .recent-translation-icon-button {
-  opacity: 1;
-}
-
-.edit-translation-icon-button {
-  position: absolute;
-  top: 0.75rem;
-  width: 1.75rem;
-  height: 1.75rem;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: transparent;
-  border: 1px solid var(--white-opacity-20);
-  border-radius: 4px;
-  color: var(--moon-opacity-40);
-  cursor: pointer;
-  opacity: 0;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-  z-index: 2;
-}
-
-.edit-translation-icon-button:hover {
-  background-color: var(--white-opacity-10);
-  border-color: var(--primary-opacity-50);
-  color: var(--primary-opacity-100);
-  opacity: 1;
-}
-
-.paragraph-card.paragraph-selected .edit-translation-icon-button,
-.paragraph-card.has-content:hover .edit-translation-icon-button {
-  opacity: 1;
-}
-
 .context-menu-icon-button {
-  position: absolute;
-  top: 0.75rem;
   right: 1.25rem;
-  width: 1.75rem;
-  height: 1.75rem;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: transparent;
-  border: 1px solid var(--white-opacity-20);
-  border-radius: 4px;
-  color: var(--moon-opacity-40);
-  cursor: pointer;
-  opacity: 0;
-  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
-  z-index: 2;
 }
 
+.recent-translation-icon-button:hover,
+.edit-translation-icon-button:hover,
 .context-menu-icon-button:hover {
   background-color: var(--white-opacity-10);
   border-color: var(--primary-opacity-50);
   color: var(--primary-opacity-100);
 }
 
+.recent-translation-icon-button:hover,
+.edit-translation-icon-button:hover,
+.paragraph-card.paragraph-selected .edit-translation-icon-button,
+.paragraph-card.has-content:hover .recent-translation-icon-button,
+.paragraph-card.has-content:hover .edit-translation-icon-button,
 .paragraph-card.has-content:hover .context-menu-icon-button {
   opacity: 1;
 }

@@ -72,12 +72,4 @@ export class NovelScraperFactory {
   static getSupportedSites(): string[] {
     return ['syosetu.org', 'kakuyomu.jp', 'ncode.syosetu.com', 'novel18.syosetu.com'];
   }
-
-  /**
-   * 获取支持的网站名称字符串（用于显示）
-   * @returns 支持的网站名称字符串
-   */
-  static getSupportedSitesText(): string {
-    return this.getSupportedSites().join('、');
-  }
 }

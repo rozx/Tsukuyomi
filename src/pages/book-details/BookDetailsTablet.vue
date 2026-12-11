@@ -53,6 +53,8 @@ const columnsHeader = computed(() => {
   </div>
 </template>
 
+<style scoped src="../../css/tablet-drawer-scrim.css"></style>
+
 <style scoped>
 .book-details-tablet {
   position: relative;
@@ -82,23 +84,6 @@ const columnsHeader = computed(() => {
   opacity: 0;
   pointer-events: none;
   transition: opacity 150ms cubic-bezier(0.4, 0, 0.2, 1);
-}
-
-/* 遮罩：仅在竖屏 sidebar 打开时显示，点击关闭 */
-.bdt-sidebar-scrim {
-  display: none;
-  position: absolute;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.4);
-  backdrop-filter: blur(1px);
-  -webkit-backdrop-filter: blur(1px);
-  z-index: 15;
-}
-
-@media (orientation: portrait) {
-  .bdt-sidebar-scrim {
-    display: block;
-  }
 }
 
 /* ─── 竖屏：sidebar 改成可 dock 的 overlay 抽屉，不占布局——打开时从左侧

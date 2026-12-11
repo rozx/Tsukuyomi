@@ -1,8 +1,13 @@
 import './setup';
 import { describe, expect, it } from 'vitest';
-import { getGroupedFiles } from '../components/settings/sync-revision-display';
+import { formatRevisionSize, getGroupedFiles } from '../components/settings/sync-revision-display';
 
 describe('修订清单按书籍归组', () => {
+  it('修订列表用一位小数显示文件大小，零字节不带小数', () => {
+    expect(formatRevisionSize(0)).toBe('0 B');
+    expect(formatRevisionSize(1536)).toBe('1.5 KB');
+  });
+
   it('书籍、正文分组及记忆合为一行，保留全部文件并汇总大小', () => {
     const files = [
       { filename: 'book-b1.json', status: 'modified' as const, size: 100, sizeDiff: 0 },

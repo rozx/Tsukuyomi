@@ -88,7 +88,7 @@ describe('导入严格书库读取', () => {
     const loaded = await ImportLibraryReader.readChapter('c');
     expect(loaded.kind === 'loaded' && loaded.content).toMatchObject([paragraph]);
     const old = [{ ...paragraph, text: '旧缓存' }];
-    setCacheEntry('c', { parsed: old, serialized: JSON.stringify(old) });
+    setCacheEntry('c', old);
     expect(await loadChapterContent('c')).toMatchObject(old);
     const fresh = await ImportLibraryReader.readChapter('c');
     expect(fresh.kind === 'loaded' && fresh.content).toMatchObject([paragraph]);

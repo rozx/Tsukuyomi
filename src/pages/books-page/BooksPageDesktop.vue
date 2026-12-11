@@ -288,6 +288,8 @@ const onCoverError = (e: Event, book: Novel) => {
   </div>
 </template>
 
+<style scoped src="../../css/desktop-dataview.css"></style>
+
 <style scoped>
 /* 页头（PageHeader）通栏，内容区自己留边距 */
 .desktop-library-page {
@@ -556,31 +558,6 @@ const onCoverError = (e: Event, book: Novel) => {
   line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-}
-
-:deep(.p-dataview) {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-  padding: 1rem;
-  background: transparent !important;
-}
-
-:deep(.p-dataview-content) {
-  flex: 1;
-  overflow-y: auto;
-  min-height: 0;
-  padding: 0 0 1rem;
-  background: transparent !important;
-}
-
-:deep(.p-paginator) {
-  flex-shrink: 0;
-  margin-top: auto;
-  border-top: 1px solid var(--white-opacity-8);
-  /* token: white @ 2% */
-  background: var(--white-opacity-2) !important;
 }
 
 .search-input-group {

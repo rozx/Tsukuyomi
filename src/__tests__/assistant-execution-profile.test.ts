@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import './setup';
+import { createContextAnchor } from '../services/ai/context/measure';
 import * as Summary from '../services/ai/context/summarize';
 import { AssistantService } from '../services/ai/tasks/assistant-service';
 import { AssistantExecution } from '../services/ai/tasks/utils/assistant-execution';
@@ -90,6 +91,32 @@ afterEach(() => {
 });
 
 describe('复用助手循环的专属执行配置', () => {
+  it('恢复检查点后更新摘要会清除旧锚点，并在下次请求时刷新系统提示', async () => {
+    const custom = profile({ systemPrompt: (summary) => Promise.resolve(summary ?? '初始提示') });
+    const execution = new AssistantExecution(custom.config);
+    const messages = execution.initializeMessages('初始提示', '导入', undefined);
+    const anchor = createContextAnchor(
+      { systemPrompt: '初始提示', tools: [], history: messages.slice(1), modelKey: 'resume-test' },
+      80,
+    );
+    execution.setContextAnchor(anchor);
+    await execution.begin(messages);
+
+    const resumed = new AssistantExecution({ ...custom.config, resume: custom.saved()! });
+    expect(resumed.contextAnchor).toMatchObject({ inputTokens: 80 });
+    resumed.setSummary('已读取目录');
+    expect(resumed.summary).toBe('已读取目录');
+    expect(resumed.contextAnchor).toBeUndefined();
+    await resumed.beforeRequest(messages);
+    expect(messages).toEqual([
+      { role: 'system', content: '已读取目录' },
+      { role: 'user', content: '导入' },
+    ]);
+    await resumed.complete(messages);
+    expect(custom.saved()?.summary).toBe('已读取目录');
+    expect(custom.saved()?.contextAnchor).toBeUndefined();
+  });
+
   it('普通助手拥有书库写工具时持有目标占用，纯只读工具不阻塞导入', async () => {
     vi.stubGlobal('navigator', { locks: webLocksFixture() });
     await BookService.saveBook(book());

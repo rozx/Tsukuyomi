@@ -250,6 +250,8 @@ const hasFilteredGroups = computed(() => filteredProviderGroups.value.length > 0
   </div>
 </template>
 
+<style scoped src="../../css/desktop-dataview.css"></style>
+
 <style scoped>
 /* 页头（PageHeader）通栏，内容区自己留边距 */
 .desktop-ai-page {
@@ -587,30 +589,6 @@ const hasFilteredGroups = computed(() => filteredProviderGroups.value.length > 0
 
 .ai-routing-select :deep(.p-select-dropdown) {
   color: var(--moon-50-opacity-68); /* token: moon-50 @ 68% */
-}
-
-:deep(.p-dataview) {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-  padding: 1rem;
-  background: transparent !important;
-}
-
-:deep(.p-dataview-content) {
-  flex: 1;
-  overflow-y: auto;
-  min-height: 0;
-  padding: 0 0 1rem;
-  background: transparent !important;
-}
-
-:deep(.p-paginator) {
-  flex-shrink: 0;
-  margin-top: auto;
-  border-top: 1px solid var(--white-opacity-8);
-  background: var(--white-opacity-2) !important; /* token: white @ 2% */
 }
 
 @media (max-width: 1200px) {

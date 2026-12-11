@@ -121,7 +121,7 @@ const greetingSub = computed(() =>
     <section v-if="hasRecent" class="mh-section">
       <header class="mh-section-head">
         <span class="mh-section-title">{{ i18nT('libraryUi.recentlyEdited') }}</span>
-        <button class="mh-section-link" @click="ctx.navigateToBooks">
+        <button class="index-section-link" @click="ctx.navigateToBooks">
           {{ i18nT('libraryUi.viewAll') }} <i class="pi pi-arrow-right" aria-hidden="true" />
         </button>
       </header>
@@ -205,6 +205,8 @@ const greetingSub = computed(() =>
     </div>
   </div>
 </template>
+
+<style scoped src="./section-link.css"></style>
 
 <style scoped>
 .mobile-home {
@@ -296,24 +298,6 @@ const greetingSub = computed(() =>
   font-size: 13px;
   font-weight: 600;
   color: var(--moon-50-opacity-100);
-}
-
-.mh-section-link {
-  margin-left: auto;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 4px 2px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--tsukuyomi-300); /* token: tsukuyomi-300 */
-  background: transparent;
-  border: none;
-  cursor: pointer;
-}
-
-.mh-section-link i {
-  font-size: 10px;
 }
 
 .mh-cta {
