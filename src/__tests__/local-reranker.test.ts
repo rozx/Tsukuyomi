@@ -77,6 +77,16 @@ it('关闭嵌入后，迟到的查询和预热都不能重启模型，重新开�
   expect(send).toHaveBeenCalledTimes(2);
 });
 
+it('重排预热只读取已初始化的设置，不提前创建设置仓库', () => {
+  const fresh = createPinia();
+  setActivePinia(fresh);
+  const worker = vi.fn();
+  vi.stubGlobal('Worker', worker);
+  LocalReranker.setEnabled(true);
+  expect(worker).not.toHaveBeenCalled();
+  expect(fresh.state.value).not.toHaveProperty('settings');
+});
+
 it('总开关关闭操作尚未写入设置时也禁止重启 Worker', async () => {
   const { send } = mockWorker();
   const resume = LocalReranker.suspend();

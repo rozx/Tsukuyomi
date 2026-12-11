@@ -1,6 +1,7 @@
+import { getActivePinia } from 'pinia';
 import { isMobileDevice } from 'src/utils/platform';
 import type { RankReply, RankRequest, RankState } from 'src/models/local-reranker';
-import { isLocalEmbeddingAvailable } from './agent-base/tooling/tool-availability';
+import type { AppSettings } from 'src/models/settings';
 
 // 独立设备偏好，避免 Gist 同步在其他设备上触发大文件下载。
 const KEY = 'tsukuyomi:local-reranker';
@@ -22,7 +23,10 @@ class RerankerClient {
   }
   // 设备偏好独立持久化，实际预热和推理还需检查嵌入总开关。
   private get canRun() {
-    return !this.suspensions && this.enabled && isLocalEmbeddingAvailable();
+    if (this.suspensions || !this.enabled) return false;
+    // 只读 Pinia 当前快照。初始化设置仓库会反向引入嵌入队列和章节检索。
+    const state = getActivePinia()?.state.value.settings as { settings?: AppSettings } | undefined;
+    return state?.settings?.enableLocalEmbedding === true;
   }
   /** 设置保存是异步的，防止写入完成前迟到的查询重新拉起 Worker。 */
   suspend() {
