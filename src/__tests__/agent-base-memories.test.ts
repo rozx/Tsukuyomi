@@ -160,7 +160,7 @@ describe('基底 · 记忆（站内工具与外部 Agent 工具共用）', () =>
         { id: 'm1', summary: 'summary-m1' },
         { id: 'm2', summary: 'summary-m2' },
       ]);
-      expect(search).toHaveBeenCalledWith(BOOK_ID, '魔导炉 学院', 'zh-TW');
+      expect(search).toHaveBeenCalledWith(BOOK_ID, '魔导炉 学院', 'zh-TW', { rerank: false });
     });
 
     it('没有书或没有关键词时不搜索；搜索出错时当作没有', async () => {

@@ -8,6 +8,7 @@ import { getDB } from 'src/utils/indexed-db';
 import { generateShortId } from 'src/utils/id-generator';
 import type { Memory } from 'src/models/memory';
 import { memoryModifiedAt } from 'src/utils/memory-timestamps';
+import { rerankPassages } from './local-reranker';
 import type { ScoredMemory } from 'src/services/memory-scoring';
 import { splitTextForEmbedding } from 'src/utils/embedding-text-segments';
 import { isLocalEmbeddingEffectivelyEnabled } from 'src/utils/local-embedding';
@@ -50,6 +51,67 @@ import {
 } from 'src/services/memory-cache';
 
 const MAX_MEMORIES_PER_BOOK = 500;
+
+async function prepareMemoryQuery(bookId: string, queryText: string, language?: AppLocale) {
+  let chunkEmbeddings: Float32Array[] = [];
+  let expectedModelVersion: string | undefined;
+  try {
+    const { EmbeddingService } = await import('src/services/embedding-service');
+    if (
+      isLocalEmbeddingEffectivelyEnabled(useSettingsStore().settings.enableLocalEmbedding) &&
+      EmbeddingService.isReady()
+    ) {
+      const querySegments = splitTextForEmbedding(queryText, {
+        targetChars: 800,
+        maxSegments: 4,
+      });
+      const vectors = await EmbeddingService.embedBatch(querySegments, 'query');
+      chunkEmbeddings = vectors.filter((vector): vector is Float32Array => vector !== null);
+      if (chunkEmbeddings.length > 0) expectedModelVersion = MEMORY_EMBEDDING_VERSION;
+    }
+  } catch {
+    // 语义搜索不可用时静默降级
+  }
+
+  let expandedQuery = queryText;
+  try {
+    const [{ loadBookMetaFromDB }, { buildBookAliasIndex, expandQueryWithAliases }] =
+      await Promise.all([
+        import('src/utils/chapter-book-lookup'),
+        import('src/services/chapter-embedding-service'),
+      ]);
+    const book = await loadBookMetaFromDB(bookId);
+    expandedQuery = expandQueryWithAliases(
+      queryText,
+      buildBookAliasIndex(book, language ?? book?.targetLanguage ?? 'zh-CN'),
+    );
+  } catch {
+    // 元数据不可用时保留原始 query
+  }
+
+  return { chunkEmbeddings, expectedModelVersion, expandedQuery };
+}
+
+async function rerankMemorySearch(queryText: string, pool: SearchHit[]) {
+  // 只重排主动搜索的前四条。自动注入继续走 selectByBudget，不经过交叉编码器。
+  if (pool.length < 2 || pool[0]?.breakdown.matchedPhrase === queryText) return;
+  const head = pool.slice(0, 4);
+  const scores = await rerankPassages(
+    queryText,
+    head.map(({ memory, breakdown }) => ({
+      score: breakdown.total,
+      text: memory.summary.slice(0, 100) + '\n' + memory.content.slice(0, 240),
+    })),
+  );
+  if (scores) {
+    head.forEach((hit, i) => {
+      hit.rerankScore = scores[i]!;
+    });
+    pool.sort(
+      (a, b) => (b.rerankScore ?? b.breakdown.total) - (a.rerankScore ?? a.breakdown.total),
+    );
+  }
+}
 
 /** createMemoryWithId 的可选时间戳参数 */
 type MemoryTimestamps =
@@ -103,6 +165,11 @@ interface MemoryStorage {
   lastAccessedAt: number;
   embeddings?: number[][];
   embeddingModel?: string;
+}
+
+/** 主动搜索另存排序分，保留注入打分明细的 total = max(semantic, keyword) 约定。 */
+interface SearchHit extends ScoredMemory {
+  rerankScore?: number;
 }
 
 /** createMemoryWithId / createMemoriesWithIds 的一条输入 */
@@ -793,8 +860,8 @@ export class MemoryService {
     query: string,
     limit = 8,
     language?: AppLocale,
-    options: { ranked?: boolean } = {},
-  ): Promise<ScoredMemory[]> {
+    options: { ranked?: boolean; rerank?: boolean } = {},
+  ): Promise<SearchHit[]> {
     if (!bookId) {
       throw new LocalizedError('BOOK_ID_REQUIRED', 'aiEntityFeedback.bookRequired');
     }
@@ -807,42 +874,11 @@ export class MemoryService {
     try {
       const allMemories = await this.getAllBookMemories(bookId);
 
-      let chunkEmbeddings: Float32Array[] = [];
-      let expectedModelVersion: string | undefined;
-      try {
-        const { EmbeddingService } = await import('src/services/embedding-service');
-        if (
-          isLocalEmbeddingEffectivelyEnabled(useSettingsStore().settings.enableLocalEmbedding) &&
-          EmbeddingService.isReady()
-        ) {
-          const querySegments = splitTextForEmbedding(queryText, {
-            targetChars: 800,
-            maxSegments: 4,
-          });
-          const vectors = await EmbeddingService.embedBatch(querySegments, 'query');
-          chunkEmbeddings = vectors.filter((vector): vector is Float32Array => vector !== null);
-          if (chunkEmbeddings.length > 0) expectedModelVersion = MEMORY_EMBEDDING_VERSION;
-        }
-      } catch {
-        // 语义搜索不可用时静默降级
-      }
-
-      let expandedQuery = queryText;
-      try {
-        const [{ loadBookMetaFromDB }, { buildBookAliasIndex, expandQueryWithAliases }] =
-          await Promise.all([
-            import('src/utils/chapter-book-lookup'),
-            import('src/services/chapter-embedding-service'),
-          ]);
-        const book = await loadBookMetaFromDB(bookId);
-        expandedQuery = expandQueryWithAliases(
-          queryText,
-          buildBookAliasIndex(book, language ?? book?.targetLanguage ?? 'zh-CN'),
-        );
-      } catch {
-        // 元数据不可用时保留原始 query
-      }
-
+      const { chunkEmbeddings, expectedModelVersion, expandedQuery } = await prepareMemoryQuery(
+        bookId,
+        queryText,
+        language,
+      );
       const { scoreMemoriesBatch, selectTopRelevant, DEFAULT_MIN_SCORE } =
         await import('src/services/memory-scoring');
       const now = Date.now();
@@ -866,12 +902,18 @@ export class MemoryService {
         /* 保持默认 */
       }
 
-      const filtered = options.ranked
+      const count = Math.max(1, limit);
+      const canRank = !!expectedModelVersion && options.rerank !== false;
+      const poolSize = canRank ? Math.max(4, count) : count;
+      const pool: SearchHit[] = options.ranked
         ? scored
             .filter((s) => s.breakdown.keyword > 0 || s.breakdown.semantic > 0)
             .sort((a, b) => b.breakdown.total - a.breakdown.total)
-            .slice(0, Math.max(1, limit))
-        : selectTopRelevant(scored, minScore, Math.max(1, limit));
+            .slice(0, poolSize)
+        : selectTopRelevant(scored, minScore, poolSize);
+
+      if (canRank) await rerankMemorySearch(queryText, pool);
+      const filtered = pool.slice(0, count);
 
       const resultIds = filtered.map((s) => s.memory.id);
       if (resultIds.length > 0) {
@@ -892,8 +934,9 @@ export class MemoryService {
     bookId: string,
     query: string,
     language?: AppLocale,
+    options: { rerank?: boolean } = {},
   ): Promise<Memory[]> {
-    const scored = await this.searchMemoriesWithScores(bookId, query, 8, language);
+    const scored = await this.searchMemoriesWithScores(bookId, query, 8, language, options);
     return scored.map((item) => item.memory);
   }
 

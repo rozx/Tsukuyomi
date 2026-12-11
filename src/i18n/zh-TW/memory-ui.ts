@@ -1,5 +1,7 @@
 export default {
   memoryUi: {
+    retrievalHint:
+      "可在正文另起一行寫 {'@'}trigger 俺, 銀貨 指定短觸發詞，或寫 {'@'}chapter 章節ID 將這則摘要用於該章檢索。",
     title: '記憶管理',
     description: '管理小說的背景設定和劇情記憶，翻譯時會提供給 AI 作為上下文參考',
     searchPlaceholder: '搜尋記憶...',

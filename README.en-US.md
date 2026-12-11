@@ -49,7 +49,7 @@ Read source and translation side by side, paragraph by paragraph. Translate, pol
 
 ### 🧩 Glossary, characters, and memory
 
-A glossary keeps names consistent, character profiles record gender, voice, and aliases, and the memory bank holds world-building and plot threads. The relevant entries are attached to each translation automatically, with optional on-device embeddings for semantic search.
+A glossary keeps names consistent, character profiles record gender, voice, and aliases, and the memory bank holds world-building and plot threads. The relevant entries are attached to each translation automatically, with optional on-device embeddings for semantic search. Chapter search combines titles, passages, and local extracts. Horizon reranking is optional for active searches.
 
 </td>
 <td valign="top">

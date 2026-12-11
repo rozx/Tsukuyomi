@@ -22,7 +22,7 @@ describe('任意语言关键词进入实际记忆检索', () => {
         { paragraph_id: '11111111', include_memory: true },
         { bookId: 'fixture-book' },
       );
-      expect(search).toHaveBeenCalledWith('fixture-book', expected, 'zh-CN');
+      expect(search).toHaveBeenCalledWith('fixture-book', expected, 'zh-CN', { rerank: false });
     });
   }
 

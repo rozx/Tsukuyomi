@@ -1,5 +1,10 @@
 export default {
   embeddingUi: {
+    rerankerTitle: '搜索重排序',
+    rerankerEnable: '启用本地重排序',
+    rerankerHint:
+      '在这台设备上下载 Horizon Small（约 303 MB），用于模糊章节查询和主动记忆搜索。可能增加内存占用和查询时间，不影响翻译自动注入。',
+    rerankerFallback: '重排序不可用，已使用原有排名。',
     serviceNotReady: 'EmbeddingService 未就绪',
     calculationFailed: 'query embedding 计算失败',
     bookRequired: 'bookId 不能为空',

@@ -1,0 +1,141 @@
+import { isMobileDevice } from 'src/utils/platform';
+import type { RankReply, RankRequest, RankState } from 'src/models/local-reranker';
+
+// 独立设备偏好，避免 Gist 同步在其他设备上触发大文件下载。
+const KEY = 'tsukuyomi:local-reranker';
+type Complete = (scores: number[] | null) => void;
+class RerankerClient {
+  private worker: Worker | undefined;
+  private pending: Complete | undefined;
+  private timer?: ReturnType<typeof setTimeout>;
+  private listeners = new Set<() => void>();
+  state: RankState = { status: 'idle' };
+
+  get enabled() {
+    try {
+      return !isMobileDevice() && localStorage.getItem(KEY) === '1';
+    } catch {
+      return false;
+    }
+  }
+  setEnabled(value: boolean) {
+    if (value && isMobileDevice()) return;
+    try {
+      if (value) localStorage.setItem(KEY, '1');
+      else localStorage.removeItem(KEY);
+    } catch {
+      this.stop('failed');
+      return;
+    }
+    if (value) this.warmup();
+    else this.stop();
+  }
+  subscribe(listener: () => void) {
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+  private notify(state: RankState) {
+    this.state = state;
+    for (const listener of this.listeners) listener();
+  }
+  private finish(logits: number[] | null) {
+    clearTimeout(this.timer);
+    this.pending?.(logits);
+    this.pending = undefined;
+  }
+  stop(status: 'idle' | 'failed' = 'idle') {
+    this.worker?.terminate();
+    this.worker = undefined;
+    this.finish(null);
+    this.notify({ status });
+  }
+  private armTimeout(ms: number) {
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => this.stop('failed'), ms);
+  }
+  private start() {
+    const worker = new Worker(new URL('../workers/local-reranker.worker.ts', import.meta.url), {
+      type: 'module',
+    });
+    this.worker = worker;
+    worker.onmessage = ({ data }: MessageEvent<RankReply>) => {
+      if (this.worker !== worker) return;
+      if (data.status === 'failed') {
+        this.stop('failed');
+        return;
+      }
+      if (data.status === 'loading') {
+        this.armTimeout(120000);
+        this.notify(data);
+        return;
+      }
+      this.finish(data.logits ?? null);
+      this.notify({ status: 'ready', backend: data.backend });
+    };
+    worker.onerror = worker.onmessageerror = () => {
+      if (this.worker === worker) this.stop('failed');
+    };
+    this.notify({ status: 'loading' });
+    return worker;
+  }
+  warmup() {
+    if (!this.enabled || this.worker) return;
+    try {
+      this.start().postMessage(null);
+      this.armTimeout(120000);
+    } catch {
+      this.stop('failed');
+    }
+  }
+  async predict(query: string, passages: string[]): Promise<number[] | null> {
+    if (!this.enabled || this.pending || this.state.status === 'failed') return null;
+    // 冷启动在后台加载，首个查询和并发查询均可立即使用原检索结果。
+    if (!this.worker) this.warmup();
+    if (!this.worker || this.state.status !== 'ready') return null;
+    return new Promise((resolve) => {
+      this.pending = resolve;
+      this.armTimeout(30000);
+      try {
+        this.worker?.postMessage({ query, passages } satisfies RankRequest);
+      } catch {
+        this.stop('failed');
+      }
+    });
+  }
+}
+
+export const LocalReranker = new RerankerClient();
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if ((event.key === KEY || event.key === null) && !LocalReranker.enabled) LocalReranker.stop();
+  });
+}
+
+/** 排序证据只用于调整候选相对次序，不把 logit 当作检索置信度或统一的准入门槛。 */
+export async function rerankPassages(
+  query: string,
+  items: readonly { score: number; text: string }[],
+): Promise<number[] | null> {
+  if (items.length < 2 || !query.trim()) return null;
+  try {
+    const scores = await LocalReranker.predict(
+      query,
+      items.map((x) => x.text),
+    );
+    if (!scores || scores.length !== items.length || !scores.every(Number.isFinite)) return null;
+    const best = Math.max(...scores);
+    const worst = Math.min(...scores);
+    if (best - worst < 0.1 || best < -5) return null;
+    // 相对排名用于区分高分饱和的候选。分差很小时限制调整幅度。
+    return scores.map((score, i) => {
+      const ahead = scores.filter((x) => x > score).length;
+      const weight = 0.38 * Math.min(1, (best - worst) / 0.6);
+      return (1 - weight) * items[i]!.score + weight * (1 - ahead / (scores.length - 1));
+    });
+  } catch {
+    return null;
+  }
+}

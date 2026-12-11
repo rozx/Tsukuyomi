@@ -63,3 +63,38 @@ describe('MemoryService - 生产记忆搜索', () => {
     expect(result.some((item) => item.memory.id === 'unrelated-new')).toBe(false);
   });
 });
+
+test('主动记忆查询先精排再截取，关闭嵌入不调用重排', async () => {
+  const { LocalReranker } = await import('../services/local-reranker');
+  const { MEMORY_EMBEDDING_VERSION } = await import('../utils/memory-embedding-lookup');
+  try {
+    useSettingsStore().settings.enableLocalEmbedding = true;
+    spyOn(MemoryService, 'getAllBookMemories').mockResolvedValue(
+      ['公会登记', '复仇动机'].map((summary, i) =>
+        makeMemory({
+          id: String(i),
+          summary,
+          embeddings: [[1, 0]],
+          embeddingModel: MEMORY_EMBEDDING_VERSION,
+        }),
+      ),
+    );
+    spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
+    spyOn(EmbeddingService, 'embedBatch').mockResolvedValue([new Float32Array([1, 0])]);
+    const rank = spyOn(LocalReranker, 'predict').mockResolvedValue([-4, 4]);
+    const result = await MemoryService.searchMemoriesWithScores(
+      'book-search',
+      '雷因为什么要当冒险者',
+      1,
+    );
+    expect(result.map((r) => r.memory.id)).toEqual(['1']);
+    const { findRelatedMemories } = await import('../services/agent-base/worldbuilding/memories');
+    await findRelatedMemories('book-search', ['雷因'], 1);
+    expect(rank).toHaveBeenCalledTimes(1);
+    useSettingsStore().settings.enableLocalEmbedding = false;
+    await MemoryService.searchMemoriesWithScores('book-search', '雷因为什么要当冒险者', 1);
+    expect(rank).toHaveBeenCalledTimes(1);
+  } finally {
+    mock.restore();
+  }
+});

@@ -82,7 +82,9 @@ describe('基底 · 读取时顺带给出的相关记忆', () => {
       { id: 'm1', summary: 'summary-m1' },
       { id: 'm2', summary: 'summary-m2' },
     ]);
-    expect(search).toHaveBeenCalledWith(BOOK_ID, '勇者は剣を抜いた 魔王は', 'zh-TW');
+    expect(search).toHaveBeenCalledWith(BOOK_ID, '勇者は剣を抜いた 魔王は', 'zh-TW', {
+      rerank: false,
+    });
   });
 
   it('段落：没有关键词或没有段落文字时不搜索', async () => {
@@ -101,9 +103,9 @@ describe('基底 · 读取时顺带给出的相关记忆', () => {
       'zh-CN',
       5,
     );
-    expect(search).toHaveBeenLastCalledWith(BOOK_ID, '第1話 旅立ち', 'zh-CN');
+    expect(search).toHaveBeenLastCalledWith(BOOK_ID, '第1話 旅立ち', 'zh-CN', { rerank: false });
     await findChapterRelatedMemories(BOOK_ID, chapter('序章'), 'zh-CN', 5);
-    expect(search).toHaveBeenLastCalledWith(BOOK_ID, '序章', 'zh-CN');
+    expect(search).toHaveBeenLastCalledWith(BOOK_ID, '序章', 'zh-CN', { rerank: false });
   });
 
   it('章节：标题为空时不搜索', async () => {
@@ -118,10 +120,10 @@ describe('基底 · 读取时顺带给出的相关记忆', () => {
       1,
     );
     expect(found).toEqual([{ id: 'm1', summary: 'summary-m1' }]);
-    expect(search).toHaveBeenLastCalledWith(BOOK_ID, '月光之城 作者甲', 'zh-CN');
+    expect(search).toHaveBeenLastCalledWith(BOOK_ID, '月光之城 作者甲', 'zh-CN', { rerank: false });
 
     await findBookRelatedMemories({ id: BOOK_ID, title: '月光之城' }, 'zh-CN', 5);
-    expect(search).toHaveBeenLastCalledWith(BOOK_ID, '月光之城', 'zh-CN');
+    expect(search).toHaveBeenLastCalledWith(BOOK_ID, '月光之城', 'zh-CN', { rerank: false });
 
     search.mockClear();
     expect(await findBookRelatedMemories({ id: BOOK_ID, title: '' }, 'zh-CN', 5)).toEqual([]);

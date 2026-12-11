@@ -18,6 +18,7 @@ import ToastService from 'primevue/toastservice';
 import messages from '../i18n';
 import MemoryDetailDialog from '../components/novel/MemoryDetailDialog.vue';
 import MemoryPanel from '../components/novel/MemoryPanel.vue';
+import { MemoryService } from '../services/memory-service';
 import { EmbeddingQueue, type EmbeddingQueueProgress } from '../services/embedding-queue';
 import { useSettingsStore } from '../stores/settings';
 import { setPlatformOverride } from '../utils/platform';
@@ -158,4 +159,34 @@ describe('本地嵌入未生效时的记忆界面', () => {
     await nextTick();
     expect(embedButton()).toBeDefined();
   });
+});
+
+it('连续输入时旧的重排请求不能覆盖后来的结果', async () => {
+  setEmbedding(true);
+  vi.useFakeTimers();
+  try {
+    let resolveOld!: (rows: (typeof unembeddedMemory)[]) => void;
+    const first = new Promise<(typeof unembeddedMemory)[]>((resolve) => {
+      resolveOld = resolve;
+    });
+    vi.spyOn(MemoryService, 'getAllMemories').mockResolvedValue([]);
+    vi.spyOn(MemoryService, 'searchMemories')
+      .mockReturnValueOnce(first)
+      .mockResolvedValueOnce([{ ...unembeddedMemory, summary: '新的结果' }]);
+    mount(() => h(MemoryPanel, { book }));
+    await nextTick();
+    const input = document.querySelector<HTMLInputElement>('input.search-input')!;
+    for (const query of ['旧', '新']) {
+      input.value = query;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await nextTick();
+      await vi.advanceTimersByTimeAsync(350);
+    }
+    expect(document.body.textContent).toContain('新的结果');
+    resolveOld([unembeddedMemory]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(document.body.textContent).toContain('新的结果');
+  } finally {
+    vi.useRealTimers();
+  }
 });

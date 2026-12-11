@@ -87,6 +87,17 @@ export function findSourcePhraseMatch(
   entityNames: readonly string[] = [],
 ): SourcePhraseMatch | null {
   if (!sourceText) return null;
+  // 用户显式标记的原文写法允许一字触发，普通说明文字仍按原长度限制匹配。
+  const triggers = Array.from(
+    (memory.content ?? '').matchAll(/^@trigger[ \t]+(.+)$/gmu),
+    (m) => m[1]!,
+  )
+    .flatMap((line) => line.split(/[,，、]/u))
+    .map((term) => term.trim())
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length);
+  const trigger = triggers.find((term) => occursInSource(term, sourceText));
+  if (trigger) return { phrase: trigger, length: charLength(trigger), field: 'content' };
   let best: SourcePhraseMatch | null = null;
   const consider = (phrase: string, field: SourcePhraseMatch['field']) => {
     const length = charLength(phrase);

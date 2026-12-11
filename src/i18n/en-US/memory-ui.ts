@@ -1,5 +1,7 @@
 export default {
   memoryUi: {
+    retrievalHint:
+      "On a new line, use {'@'}trigger 俺, 銀貨 for short trigger words or {'@'}chapter chapterID to use this summary for chapter search.",
     title: 'Memory management',
     description: 'Manage story background and plot memories used as context during translation.',
     searchPlaceholder: 'Search memories...',
