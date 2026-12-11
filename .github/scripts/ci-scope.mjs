@@ -3,7 +3,9 @@ import { fileURLToPath } from 'node:url';
 
 // 只跳过明确的文档。src 中的 Markdown 等资源可能是运行时输入。
 const docs =
-  /^(?:(?:README(?:\.[\w-]+)?|AGENTS|CLAUDE)\.md|(?:docs|public\/help|openspec)\/.+\.md|openspec\/changes\/[^/]+\/\.openspec\.yaml)$/u;
+  /^(?:(?:README(?:\.[\w-]+)?|AGENTS|CLAUDE)\.md|(?:docs|openspec)\/.+\.md|openspec\/changes\/[^/]+\/\.openspec\.yaml)$/u;
+// 应用内帮助由 HelpService 在运行时读取，不能按纯文档跳过。
+const helpMarkdown = /^public\/help\/.+\.md$/u;
 const source = /^(?:src|src-electron)\/.+\.(?:tsx?|vue)$/u;
 
 // git diff --name-status -z --no-renames 将重命名拆为删除和新增。
@@ -18,7 +20,7 @@ export function selectMode(diff, full) {
     if (
       full ||
       !['A', 'M'].includes(status) ||
-      !source.test(path) ||
+      (!source.test(path) && !helpMarkdown.test(path)) ||
       path.endsWith('.d.ts') ||
       (path.includes('/__tests__/') && !path.endsWith('.test.ts'))
     ) {

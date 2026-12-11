@@ -8,12 +8,25 @@ import { fileURLToPath } from 'node:url';
 import { selectMode } from './ci-scope.mjs';
 
 test('文档白名单覆盖整个 PR，路径按 NUL 分隔，混合变更保留代码检查', () => {
-  const docs = 'M\0README.md\0A\0docs/a b.md\0D\0public/help/en-US/x.md\0';
+  const docs = 'M\0README.md\0A\0docs/a b.md\0D\0openspec/changes/a/tasks.md\0';
   assert.equal(selectMode(docs, false), 'docs');
   assert.equal(selectMode(docs, true), 'docs');
   assert.equal(selectMode(docs + 'M\0src/App.vue\0', false), 'related');
   assert.equal(selectMode('A\0src/__tests__/a.test.ts\0', false), 'related');
   assert.equal(selectMode('M\0src/a.ts\0', true), 'full');
+});
+
+test('应用内帮助和 Electron 主进程都需要执行文件读取测试', () => {
+  const help = 'public/help/en-US/ai-models-guide.md';
+  for (const path of [help, 'src-electron/electron-main.ts']) {
+    for (const status of ['A', 'M']) {
+      const diff = status + '\0' + path + '\0';
+      assert.equal(selectMode(diff, false), 'related', path);
+      assert.equal(selectMode(diff, true), 'full', path);
+    }
+  }
+  assert.equal(selectMode('D\0' + help + '\0', false), 'full');
+  assert.equal(selectMode('M\0public/help/en-US/index.json\0', false), 'full');
 });
 
 test('依赖、删除、测试基础设施和未知输入保守回退', () => {

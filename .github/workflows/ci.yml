@@ -135,6 +135,21 @@ jobs:
           BASE: ${{ needs.scope.outputs.base }}
         run: bun run test --changed "$BASE"
 
+      # --changed 只追踪模块依赖，无法识别 readFileSync 读取的源码和帮助文件。
+      - name: Run filesystem-based regression tests
+        if: needs.scope.outputs.mode == 'related'
+        run: |
+          tests=(
+            src/__tests__/electron-security.test.ts
+            src/__tests__/display-title-book-context.test.ts
+            src/__tests__/i18n-used-keys.test.ts
+            src/__tests__/help-collection-languages.test.ts
+          )
+          for file in "${tests[@]}"; do
+            test -f "$file"
+          done
+          bun run test "${tests[@]}"
+
       - name: Use static checks without estimated CRAP
         if: needs.scope.outputs.mode == 'related'
         run: |
