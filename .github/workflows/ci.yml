@@ -50,13 +50,26 @@ jobs:
               fi
               ;;
           esac
+          if [[ -n "$BASE" ]] && ! git diff --quiet "$BASE...HEAD" -- .github/workflows .github/scripts; then
+            echo "workflows=true" >> "$GITHUB_OUTPUT"
+          fi
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
-          echo "CI mode: **$mode**" >> "$GITHUB_STEP_SUMMARY"
+          echo "CI mode: **$mode**" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Validate GitHub Actions workflows
+        if: steps.scope.outputs.workflows == 'true'
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.9/actionlint_1.7.9_linux_amd64.tar.gz
+          echo "233b280d05e100837f4af1433c7b40a5dcb306e3aa68fb4f17f8a7f45a7df7b4  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes=
 
   lint-type-check-and-test:
     needs: scope
-    if: needs.scope.outputs.mode != 'docs'
+    if: needs.scope.outputs.mode == 'related' || needs.scope.outputs.mode == 'full'
     name: Lint and Type Check
     runs-on: ubuntu-latest
 
@@ -94,7 +107,7 @@ jobs:
 
   fallow:
     needs: scope
-    if: needs.scope.outputs.mode != 'docs'
+    if: needs.scope.outputs.mode == 'related' || needs.scope.outputs.mode == 'full'
     name: Fallow Codebase Health
     runs-on: ubuntu-latest
     permissions:

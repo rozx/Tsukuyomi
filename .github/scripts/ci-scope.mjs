@@ -8,6 +8,9 @@ const docs =
 const helpMarkdown = /^public\/help\/.+\.md$/u;
 const source = /^(?:src|src-electron)\/.+\.(?:tsx?|vue)$/u;
 
+// 只放行能由 actionlint 和本工作流自测覆盖的 CI 文件。
+const ci = /^\.github\/(?:workflows\/[^/]+\.ya?ml|scripts\/ci-scope(?:\.test)?\.mjs)$/u;
+
 // git diff --name-status -z --no-renames 将重命名拆为删除和新增。
 export function selectMode(diff, full) {
   if (!diff) return 'full';
@@ -17,9 +20,12 @@ export function selectMode(diff, full) {
     const status = entries[i];
     const path = entries[i + 1];
     if (docs.test(path)) continue;
+    if (full || !['A', 'M'].includes(status)) return 'full';
+    if (ci.test(path)) {
+      if (mode === 'docs') mode = 'ci';
+      continue;
+    }
     if (
-      full ||
-      !['A', 'M'].includes(status) ||
       (!source.test(path) && !helpMarkdown.test(path)) ||
       path.endsWith('.d.ts') ||
       (path.includes('/__tests__/') && !path.endsWith('.test.ts'))
