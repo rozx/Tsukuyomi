@@ -1,5 +1,6 @@
 import { isMobileDevice } from 'src/utils/platform';
 import type { RankReply, RankRequest, RankState } from 'src/models/local-reranker';
+import { isLocalEmbeddingAvailable } from './agent-base/tooling/tool-availability';
 
 // 独立设备偏好，避免 Gist 同步在其他设备上触发大文件下载。
 const KEY = 'tsukuyomi:local-reranker';
@@ -8,6 +9,7 @@ class RerankerClient {
   private worker: Worker | undefined;
   private pending: Complete | undefined;
   private timer?: ReturnType<typeof setTimeout>;
+  private suspensions = 0;
   private listeners = new Set<() => void>();
   state: RankState = { status: 'idle' };
 
@@ -17,6 +19,18 @@ class RerankerClient {
     } catch {
       return false;
     }
+  }
+  // 设备偏好独立持久化，实际预热和推理还需检查嵌入总开关。
+  private get canRun() {
+    return !this.suspensions && this.enabled && isLocalEmbeddingAvailable();
+  }
+  /** 设置保存是异步的，防止写入完成前迟到的查询重新拉起 Worker。 */
+  suspend() {
+    this.suspensions++;
+    this.stop();
+    return () => {
+      this.suspensions--;
+    };
   }
   setEnabled(value: boolean) {
     if (value && isMobileDevice()) return;
@@ -81,7 +95,7 @@ class RerankerClient {
     return worker;
   }
   warmup() {
-    if (!this.enabled || this.worker) return;
+    if (!this.canRun || this.worker) return;
     try {
       this.start().postMessage(null);
       this.armTimeout(120000);
@@ -90,7 +104,7 @@ class RerankerClient {
     }
   }
   async predict(query: string, passages: string[]): Promise<number[] | null> {
-    if (!this.enabled || this.pending || this.state.status === 'failed') return null;
+    if (!this.canRun || this.pending || this.state.status === 'failed') return null;
     // 冷启动在后台加载，首个查询和并发查询均可立即使用原检索结果。
     if (!this.worker) this.warmup();
     if (!this.worker || this.state.status !== 'ready') return null;

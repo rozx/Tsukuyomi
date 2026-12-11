@@ -1,7 +1,13 @@
 import './setup';
-import { it, expect, vi, afterEach } from 'vitest';
+import { it, expect, vi, afterEach, beforeEach } from 'vitest';
+import { createPinia, setActivePinia } from 'pinia';
+import { useSettingsStore } from '../stores/settings';
 import { LocalReranker, rerankPassages } from '../services/local-reranker';
 import { setPlatformOverride } from '../utils/platform';
+beforeEach(() => {
+  setActivePinia(createPinia());
+  useSettingsStore().settings.enableLocalEmbedding = true;
+});
 afterEach(() => {
   LocalReranker.setEnabled(false);
   setPlatformOverride(null);
@@ -55,6 +61,35 @@ function mockWorker() {
     worker.onmessage?.(new MessageEvent('message', { data: { status: 'ready', backend: 'wasm' } }));
   return { terminate, send, ready };
 }
+
+it('关闭嵌入后，迟到的查询和预热都不能重启模型，重新开启后保留偏好', async () => {
+  const { terminate, send } = mockWorker();
+  const settings = useSettingsStore().settings;
+  const lateQuery = Promise.resolve().then(() => LocalReranker.predict('迟到', ['a', 'b']));
+  settings.enableLocalEmbedding = false;
+  LocalReranker.stop();
+  expect(terminate).toHaveBeenCalledOnce();
+  expect(await lateQuery).toBeNull();
+  LocalReranker.warmup();
+  expect(send).toHaveBeenCalledTimes(1);
+  settings.enableLocalEmbedding = true;
+  LocalReranker.warmup();
+  expect(send).toHaveBeenCalledTimes(2);
+});
+
+it('总开关关闭操作尚未写入设置时也禁止重启 Worker', async () => {
+  const { send } = mockWorker();
+  const resume = LocalReranker.suspend();
+  try {
+    await LocalReranker.predict('查询', ['a', 'b']);
+    LocalReranker.warmup();
+    expect(send).toHaveBeenCalledTimes(1);
+  } finally {
+    resume();
+  }
+  LocalReranker.warmup();
+  expect(send).toHaveBeenCalledTimes(2);
+});
 
 it('冷启动和并发查询即时回退，关闭时中断推理并忽略旧消息', async () => {
   const { terminate, send, ready } = mockWorker();

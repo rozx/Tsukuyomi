@@ -128,8 +128,12 @@ const updateEnableLocalEmbedding = async (value: boolean) => {
   // 手机端强制禁用:拦截任何 update,防止通过 Gist 同步悄悄同步到移动端。
   if (isMobile.value) return;
   enableLocalEmbedding.value = value;
-  if (!value) LocalReranker.stop();
-  await settingsStore.updateSettings({ enableLocalEmbedding: value });
+  const resume = value ? undefined : LocalReranker.suspend();
+  try {
+    await settingsStore.updateSettings({ enableLocalEmbedding: value });
+  } finally {
+    resume?.();
+  }
 
   // 开启后自动触发 warmup:
   // - 浏览器 Cache Storage 里已缓存过 → 秒 ready(无网络)
