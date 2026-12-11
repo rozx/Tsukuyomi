@@ -2,10 +2,74 @@ name: CI
 
 on:
   pull_request:
-    types: [opened, synchronize]
+    types: [opened, reopened, synchronize, ready_for_review]
+  pull_request_review:
+    types: [submitted]
+  merge_group:
+    types: [checks_requested]
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ (github.event_name == 'pull_request' || github.event.review.state == 'approved') && github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
+  scope:
+    name: Select CI checks
+    if: github.event_name != 'pull_request_review' || github.event.review.state == 'approved'
+    runs-on: ubuntu-latest
+    outputs:
+      mode: ${{ steps.scope.outputs.mode }}
+      base: ${{ steps.scope.outputs.base }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Test scope selection
+        run: node --test .github/scripts/ci-scope.test.mjs
+      - name: Select checks for the entire change
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
+          FULL: ${{ github.event_name != 'pull_request' || github.event.action == 'ready_for_review' }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          mode=full
+          case "$GITHUB_EVENT_NAME" in
+            pull_request|pull_request_review)
+              mode=$(node .github/scripts/ci-scope.mjs "$BASE" "$FULL")
+              ;;
+            workflow_dispatch)
+              if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+                BASE=$(git rev-parse "origin/$DEFAULT_BRANCH")
+              fi
+              ;;
+          esac
+          if [[ -n "$BASE" ]] && ! git diff --quiet "$BASE...HEAD" -- .github/workflows .github/scripts; then
+            echo "workflows=true" >> "$GITHUB_OUTPUT"
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+          echo "CI mode: **$mode**" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      - name: Validate GitHub Actions workflows
+        if: steps.scope.outputs.workflows == 'true'
+        run: |
+          archive="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" \
+            https://github.com/rhysd/actionlint/releases/download/v1.7.9/actionlint_1.7.9_linux_amd64.tar.gz
+          echo "233b280d05e100837f4af1433c7b40a5dcb306e3aa68fb4f17f8a7f45a7df7b4  $archive" | sha256sum --check
+          tar -xzf "$archive" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -shellcheck= -pyflakes=
+
   lint-type-check-and-test:
+    needs: scope
+    if: needs.scope.outputs.mode == 'related' || needs.scope.outputs.mode == 'full'
     name: Lint and Type Check
     runs-on: ubuntu-latest
 
@@ -42,6 +106,8 @@ jobs:
         run: bun run type-check
 
   fallow:
+    needs: scope
+    if: needs.scope.outputs.mode == 'related' || needs.scope.outputs.mode == 'full'
     name: Fallow Codebase Health
     runs-on: ubuntu-latest
     permissions:
@@ -75,24 +141,56 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Generate Quasar tsconfig
-        run: bunx quasar prepare
+      # bun install 的 postinstall 已运行 quasar prepare。
+      - name: Run affected tests
+        if: needs.scope.outputs.mode == 'related'
+        env:
+          BASE: ${{ needs.scope.outputs.base }}
+        run: bun run test --changed "$BASE"
+
+      # --changed 只追踪模块依赖，无法识别 readFileSync 读取的源码和帮助文件。
+      - name: Run filesystem-based regression tests
+        if: needs.scope.outputs.mode == 'related'
+        run: |
+          tests=(
+            src/__tests__/electron-security.test.ts
+            src/__tests__/display-title-book-context.test.ts
+            src/__tests__/i18n-used-keys.test.ts
+            src/__tests__/help-collection-languages.test.ts
+          )
+          for file in "${tests[@]}"; do
+            test -f "$file"
+          done
+          bun run test "${tests[@]}"
+
+      - name: Use static checks without estimated CRAP
+        if: needs.scope.outputs.mode == 'related'
+        run: |
+          jq '.health.maxCrap = 0' .fallowrc.json > .fallow-static.json
+          echo "FALLOW_CONFIG=.fallow-static.json" >> "$GITHUB_ENV"
 
       - name: Generate test coverage
-        run: bun run test:coverage
+        if: needs.scope.outputs.mode == 'full'
+        run: |
+          bun run test:coverage
+          test -s coverage/coverage-final.json
+          echo "FALLOW_COVERAGE=coverage/coverage-final.json" >> "$GITHUB_ENV"
 
       - name: Run Fallow
         id: fallow
         uses: fallow-rs/fallow@v3
-        env:
-          FALLOW_COVERAGE: coverage/coverage-final.json
         with:
-          fail-on-issues: true
+          config: ${{ env.FALLOW_CONFIG || '.fallowrc.json' }}
+          changed-since: ${{ needs.scope.outputs.base }}
+          # PR 和合并候选只拦截增量问题。主分支的全仓报告包含历史问题。
+          fail-on-issues: ${{ needs.scope.outputs.base != '' }}
           format: sarif
           baseline: .fallow-baseline.json
 
       - name: Upload SARIF to Code Scanning
-        if: always() && steps.fallow.outputs.sarif != ''
+        if: >-
+          !cancelled() && steps.fallow.outputs.sarif != '' &&
+          (!github.event.pull_request || github.event.pull_request.head.repo.full_name == github.repository)
         uses: github/codeql-action/upload-sarif@v3
         with:
           sarif_file: ${{ steps.fallow.outputs.sarif }}
