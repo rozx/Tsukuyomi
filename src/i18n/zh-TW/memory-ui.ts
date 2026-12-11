@@ -1,5 +1,6 @@
 export default {
   memoryUi: {
+    retrievalHint: "AI 助理新增或修改記憶時會自行維護原文觸發詞（{'@'}trigger），無需手動填寫。",
     title: '記憶管理',
     description: '管理小說的背景設定和劇情記憶，翻譯時會提供給 AI 作為上下文參考',
     searchPlaceholder: '搜尋記憶...',

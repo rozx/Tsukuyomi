@@ -32,6 +32,8 @@ export interface ChapterEmbedding {
   chunkIndex: number;
   /** 384 维归一化向量 */
   vector: number[];
+  /** 附在标题记录上，与其他分块同事务写入。标题和抽取摘要单独编码。 */
+  overview?: { summary: string; summaryVector: number[]; titleVector?: number[] };
   /** 该 chunk 的前 200 字符,作为 query_chapter 返回的 preview */
   textSnippet: string;
   /** 嵌入模型版本(对齐 EmbeddingService.MODEL_VERSION) */

@@ -16,8 +16,10 @@ import PrimeVue from 'primevue/config';
 import ConfirmationService from 'primevue/confirmationservice';
 import ToastService from 'primevue/toastservice';
 import messages from '../i18n';
+import { translateText } from '../i18n/translate';
 import MemoryDetailDialog from '../components/novel/MemoryDetailDialog.vue';
 import MemoryPanel from '../components/novel/MemoryPanel.vue';
+import { MemoryService } from '../services/memory-service';
 import { EmbeddingQueue, type EmbeddingQueueProgress } from '../services/embedding-queue';
 import { useSettingsStore } from '../stores/settings';
 import { setPlatformOverride } from '../utils/platform';
@@ -27,6 +29,16 @@ vi.mock('src/composables/useToastHistory', () => ({ useToastWithHistory: () => f
 
 let app: App | undefined;
 let pinia: Pinia;
+
+it('三语记忆编辑提示只说明 AI 自行维护触发词，用户无需维护', () => {
+  for (const locale of ['zh-CN', 'zh-TW', 'en-US'] as const) {
+    const hint = translateText(locale, 'memoryUi.retrievalHint');
+    expect(hint).toMatch(/AI (助手|助理|assistant)/i);
+    expect(hint).toContain('@trigger');
+    expect(hint).toMatch(/无需手动|無需手動|no manual/i);
+    expect(hint).not.toMatch(/可以请|可以請|ask the/i);
+  }
+});
 
 const book = {
   id: 'b',
@@ -158,4 +170,34 @@ describe('本地嵌入未生效时的记忆界面', () => {
     await nextTick();
     expect(embedButton()).toBeDefined();
   });
+});
+
+it('连续输入时旧的重排请求不能覆盖后来的结果', async () => {
+  setEmbedding(true);
+  vi.useFakeTimers();
+  try {
+    let resolveOld!: (rows: (typeof unembeddedMemory)[]) => void;
+    const first = new Promise<(typeof unembeddedMemory)[]>((resolve) => {
+      resolveOld = resolve;
+    });
+    vi.spyOn(MemoryService, 'getAllMemories').mockResolvedValue([]);
+    vi.spyOn(MemoryService, 'searchMemories')
+      .mockReturnValueOnce(first)
+      .mockResolvedValueOnce([{ ...unembeddedMemory, summary: '新的结果' }]);
+    mount(() => h(MemoryPanel, { book }));
+    await nextTick();
+    const input = document.querySelector<HTMLInputElement>('input.search-input')!;
+    for (const query of ['旧', '新']) {
+      input.value = query;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      await nextTick();
+      await vi.advanceTimersByTimeAsync(350);
+    }
+    expect(document.body.textContent).toContain('新的结果');
+    resolveOld([unembeddedMemory]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(document.body.textContent).toContain('新的结果');
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -1,5 +1,7 @@
 export default {
   memoryUi: {
+    retrievalHint:
+      "The AI assistant maintains source triggers ({'@'}trigger) when it creates or updates a memory. No manual entry is needed.",
     title: 'Memory management',
     description: 'Manage story background and plot memories used as context during translation.',
     searchPlaceholder: 'Search memories...',

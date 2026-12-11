@@ -17,6 +17,14 @@ Chapter semantic vectors consistently encode the source text so translated and u
 
 For vague plot queries, a small set of candidates is reranked using source paragraphs so surrounding text does not obscure the relevant event. Queries with a clear match retain the full chunk context, and repeated queries reuse cached vectors. If reranking fails, the original ranking is retained. All computation stays in the browser and adds no AI API requests.
 
+**Chapter and memory retrieval**
+
+- The index encodes the original title separately and extracts representative passages from the beginning, middle and end of the chapter on this device. No generative AI calls are needed. Matching previous index layouts and signatures allow reuse of body vectors. Exact original and current translated titles take priority.
+- To supply a synopsis, enter it as a memory summary in the same book. Add `@chapter c37` on its own line in the body. Replace `c37` with the actual chapter ID, which you can ask the assistant to look up. Chapter numbers are separate. The most recently edited link wins. The synopsis contributes to keywords and reranking immediately and to semantic search once its memory vector is ready.
+- The AI assistant and external agents maintain triggers when they create or update translation memories. For example, a first-person pronoun rule might use `@trigger 俺`, and a currency rule might use `@trigger 銀貨, 銅貨`. Agents select terms from the source, add missing terms, and remove obsolete or duplicate ones. No manual upkeep is needed. Score, count and character limits still apply. Markers sync with the memory.
+- **Settings → Local embeddings → Search ranking** is off by default and applies to this device only. Enabling it downloads Horizon Small Q8 (about 303 MB including the tokenizer). The worker tries WebGPU first and falls back to single-threaded WASM. Ambiguous chapter queries select up to 8 of the top 24 candidates before final filtering and combine titles, summaries and matching passages. Active memory searches rerank at most 4 entries. Automatic translation context selection skips this step.
+- On a cold start, the first eligible search starts loading the model. Searches keep their original order while the worker is loading, busy or unavailable. Retry in Settings. Turning it off releases the worker and keeps the download cache. A relevance score cannot confirm that an event happened.
+
 When disabled:
 
 - Memories are recalled by literal evidence only: source spellings written on their own in a memory, the chapter title, and the terms and characters a memory mentions. Similar meaning expressed differently may be missed.

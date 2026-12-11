@@ -1,5 +1,10 @@
 export default {
   embeddingUi: {
+    rerankerTitle: 'Search ranking',
+    rerankerEnable: 'Enable local reranking',
+    rerankerHint:
+      'Download Horizon Small (about 303 MB) on this device for ambiguous chapter queries and manual or agent memory searches. This can increase memory use and search time. Automatic translation context stays unchanged.',
+    rerankerFallback: 'Reranker unavailable. Using the original ranking.',
     serviceNotReady: 'The embedding service is not ready',
     calculationFailed: 'Could not compute the query embedding',
     bookRequired: 'Book ID is required',

@@ -88,10 +88,10 @@ export function findSourcePhraseMatch(
 ): SourcePhraseMatch | null {
   if (!sourceText) return null;
   let best: SourcePhraseMatch | null = null;
-  const consider = (phrase: string, field: SourcePhraseMatch['field']) => {
+  const consider = (phrase: string, field: SourcePhraseMatch['field'], explicit = false) => {
     const length = charLength(phrase);
     if (best && length <= best.length) return;
-    if (entityNames.some((name) => name.includes(phrase))) return;
+    if (!explicit && entityNames.some((name) => name.includes(phrase))) return;
     if (!occursInSource(phrase, sourceText)) return;
     best = { phrase, length, field };
   };
@@ -107,7 +107,15 @@ export function findSourcePhraseMatch(
       best = { phrase: doubled, length: charLength(doubled), field: 'summary' };
     }
   }
-  for (const phrase of collectPhraseCandidates(memory.content ?? '', CONTENT_MIN_PHRASE_LENGTH)) {
+  // 显式触发词允许单字和条目名，仍与摘要和普通写法一起取最长匹配。
+  const content = memory.content ?? '';
+  for (const match of content.matchAll(/^@trigger[ \t]+(.+)$/gmu)) {
+    for (const term of match[1]!.split(/[,，、]/u)) {
+      const phrase = term.trim();
+      if (phrase) consider(phrase, 'content', true);
+    }
+  }
+  for (const phrase of collectPhraseCandidates(content, CONTENT_MIN_PHRASE_LENGTH)) {
     consider(phrase, 'content');
   }
   return best;

@@ -6,6 +6,7 @@ import { getActivePinia } from 'pinia';
 import PrimeVue from 'primevue/config';
 import { createAppI18n } from '../i18n/vue';
 import { useSettingsStore } from '../stores/settings';
+import { LocalReranker } from '../services/local-reranker';
 import { EmbeddingService } from '../services/embedding-service';
 import EmbeddingSettingsTab from '../components/settings/EmbeddingSettingsTab.vue';
 
@@ -88,4 +89,13 @@ describe('嵌入模型加载进度界面', () => {
     expect(root.querySelector('[role="progressbar"]')).toBeNull();
     expect(root.textContent).toContain('已就绪');
   });
+});
+
+it('搜索重排单独提示下载量，打开设置不会触发下载', async () => {
+  const load = vi.spyOn(LocalReranker, 'warmup');
+  const { root } = mountPanel();
+  await nextTick();
+  expect(root.textContent).toContain('启用本地重排序');
+  expect(root.textContent).toContain('303 MB');
+  expect(load).not.toHaveBeenCalled();
 });

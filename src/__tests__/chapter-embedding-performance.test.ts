@@ -124,7 +124,19 @@ describe('章节检索快照复用', () => {
     for (const chunk of chunks) {
       await db.put(
         'chapter-embeddings',
-        { ...chunk, vector: [0, 1] },
+        {
+          ...chunk,
+          vector: [0, 1],
+          ...(chunk.overview
+            ? {
+                overview: {
+                  summary: chunk.overview.summary,
+                  summaryVector: [0, 1],
+                  titleVector: [0, 1],
+                },
+              }
+            : {}),
+        },
         `${chunk.chapterId}:${chunk.kind}:${chunk.chunkIndex}`,
       );
     }

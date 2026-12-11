@@ -5,11 +5,11 @@
  * - 切 chunk(按段落边界,目标 ~100 字符)
  * - 原文作为语义输入，原文+目标译文保留在关键词与预览文本中
  * - 为每章额外生成一条 `kind: 'title'` chunk(章节标题 + 首段,截到 300 字),
- *   作为标题型 query 的语义锚点
+ *   附带独立原标题、跨段摘录及其向量，支持同书记忆梗概
  * - 调 EmbeddingService.embedBatch 生成向量(content + title 按最多八条分批)
  * - 原子替换 chapter-embeddings store 中该章节的所有 chunk(按 kind 分别清旧)
  * - 提供 queryChapters 做混合检索:语义置信度 + RRF 排名和关键词排名融合,
- *   章节级 semantic 取 max(title, content_max/top3 blend)
+ *   章节语义取标题、摘要与正文的最大值，用户可开启本地交叉编码器精排
  *
  * 存储布局:
  * - store: `chapter-embeddings`
@@ -20,6 +20,14 @@
  * - 不参与 Gist 上传;新设备通过 EmbeddingQueue 的 backlog 扫描本地重算
  */
 
+import {
+  extractOverview,
+  linkedSummaries,
+  matchesChapterTitle,
+  type LinkedSummary,
+} from './chapter-overview';
+import { addMemoryChangeListener } from './memory-cache';
+import { LocalReranker, rerankPassages } from './local-reranker';
 import { getDB } from 'src/utils/indexed-db';
 import type { TsukuyomiDB } from 'src/utils/indexed-db';
 import type { IDBPDatabase, IDBPTransaction } from 'idb';
@@ -135,7 +143,18 @@ function extractIdentifiersFromQuery(query: string): string[] {
   const lower = query.toLowerCase();
   const out: string[] = [];
   for (const m of lower.matchAll(QUERY_IDENTIFIER_RUN_GLOBAL)) {
-    if (isIdentifierUnit(m[0])) out.push(m[0]);
+    const unit = m[0];
+    // “第三皇女”“三人”中的数字不是章号。只认独立数字、序号符号和带单位的章节编号。
+    if (/^[0-9〇一二三四五六七八九十百千]+$/u.test(unit)) {
+      const prefix = lower.slice(0, m.index);
+      const suffix = lower.slice(m.index + unit.length);
+      if (
+        !/^[章話话卷回節节部篇]/u.test(suffix) &&
+        (/[\p{L}\p{N}]$/u.test(prefix) || /^[\p{L}\p{N}]/u.test(suffix))
+      )
+        continue;
+    }
+    if (isIdentifierUnit(unit)) out.push(unit);
   }
   return out;
 }
@@ -245,7 +264,8 @@ export const CHUNK_TARGET_CHARS = 100;
  * 与 MODEL_VERSION 分离的目的:memory 也用 MODEL_VERSION,但 memory 没有 chunking
  * 概念。chapter chunking 改动不应触发 memory 重嵌。
  */
-const CHAPTER_CHUNK_LAYOUT_VERSION = 'cs100-source-v2';
+const CHAPTER_CHUNK_LAYOUT_VERSION = 'cs100-overview-v3';
+const PREVIOUS_VERSION = MODEL_VERSION + '@cs100-source-v2';
 /**
  * 章节嵌入实际使用的版本号 = MODEL_VERSION + chunking version。
  * `writeChunksForChapter` 写入此值;`queryChapters` / `findChaptersNeedingEmbedding`
@@ -454,6 +474,8 @@ export function splitChapterIntoChunks(
 interface ChapterAgg {
   chapterId: string;
   titleSemantic: number;
+  summary: string;
+  summarySemantic: number;
   contentSemantics: number[];
   contentSnippets: Array<{ score: number; snippet: string; sourceText: string }>;
   titleSnippet: string;
@@ -472,6 +494,8 @@ function aggregateChunksByChapter(
   chunks: ChapterEmbedding[],
   rawCosines: number[],
   sourceTexts: Map<string, string>,
+  queryVec: Float32Array,
+  summaries: Map<string, LinkedSummary>,
 ): Map<string, ChapterAgg> {
   const byChapter = new Map<string, ChapterAgg>();
   for (let i = 0; i < chunks.length; i++) {
@@ -482,6 +506,8 @@ function aggregateChunksByChapter(
       agg = {
         chapterId: c.chapterId,
         titleSemantic: 0,
+        summary: '',
+        summarySemantic: 0,
         contentSemantics: [],
         contentSnippets: [],
         titleSnippet: '',
@@ -489,7 +515,14 @@ function aggregateChunksByChapter(
       byChapter.set(c.chapterId, agg);
     }
     if (c.kind === 'title') {
-      agg.titleSemantic = Math.max(agg.titleSemantic, raw);
+      agg.titleSemantic = Math.max(
+        agg.titleSemantic,
+        raw,
+        cosineSimilarity(queryVec, c.overview?.titleVector),
+      );
+      const linked = summaries.get(c.chapterId);
+      agg.summary = linked?.summary ?? c.overview?.summary ?? '';
+      agg.summarySemantic = cosineSimilarity(queryVec, linked?.vector ?? c.overview?.summaryVector);
       if (!agg.titleSnippet) agg.titleSnippet = c.textSnippet;
     } else {
       agg.contentSemantics.push(raw);
@@ -509,11 +542,13 @@ function buildChapterTitleLookups(
   language: AppLocale,
 ): {
   chapterTitleLookup: Map<string, string>;
+  originalTitles: Map<string, string>;
   volumeTitleLookup: Map<string, string>;
 } {
   const chapterTitleLookup = new Map<string, string>();
+  const originalTitles = new Map<string, string>();
   const volumeTitleLookup = new Map<string, string>();
-  if (!book?.volumes) return { chapterTitleLookup, volumeTitleLookup };
+  if (!book?.volumes) return { chapterTitleLookup, volumeTitleLookup, originalTitles };
   for (const v of book.volumes) {
     const volumeTitle =
       typeof v.title === 'string'
@@ -525,10 +560,11 @@ function buildChapterTitleLookups(
           ? ch.title
           : (getNameTranslation(ch.title, language)?.translation ?? ch.title.original);
       chapterTitleLookup.set(ch.id, title);
+      originalTitles.set(ch.id, typeof ch.title === 'string' ? ch.title : ch.title.original);
       volumeTitleLookup.set(ch.id, volumeTitle);
     }
   }
-  return { chapterTitleLookup, volumeTitleLookup };
+  return { chapterTitleLookup, volumeTitleLookup, originalTitles };
 }
 
 /** content 通道：融合 max 与 top-K mean；semantic = max(title, content_semantic) */
@@ -563,7 +599,10 @@ function computeChapterKeywordScore(
     const score = kwOnText(expandedQuery, '', cs.snippet, properNouns, idfWeights);
     if (score > contentKw) contentKw = score;
   }
-  return Math.min(1, titleKw + contentKw);
+  const summaryKw = agg.summary
+    ? kwOnText(expandedQuery, '', agg.summary, properNouns, idfWeights)
+    : 0;
+  return Math.min(1, titleKw + Math.max(summaryKw, contentKw));
 }
 
 /**
@@ -588,7 +627,127 @@ function pickChapterPreview(agg: ChapterAgg): string {
   return best.snippet;
 }
 
+function collectChapterCandidates(
+  snapshot: ChapterQuerySnapshot,
+  language: AppLocale,
+  query: string,
+  queryVec: Float32Array,
+) {
+  const { book, chunks, sourceTexts } = snapshot;
+  // ===== Pass 1:全池 raw cosine =====
+  const rawCosines = computeRawCosines(chunks, queryVec);
+
+  // ===== Pass 2:按 chapterId 聚合 — 先收缩到章节粒度，再做跨章节排名 =====
+  const byChapter = aggregateChunksByChapter(
+    chunks,
+    rawCosines,
+    sourceTexts,
+    queryVec,
+    snapshot.summaries,
+  );
+
+  // ===== 标题 / 卷标题 + 别名 / Identifier / IDF =====
+  // 直接从 IndexedDB 加载 book 元数据,避免 import stores/books 形成循环依赖
+  const { chapterTitleLookup, volumeTitleLookup, originalTitles } = buildChapterTitleLookups(
+    book,
+    language,
+  );
+  const aliasIndex = buildBookAliasIndex(book, language);
+  const expandedQuery = expandQueryWithAliases(query, aliasIndex);
+  const properNouns = aliasIndex.properNouns.size > 0 ? aliasIndex.properNouns : undefined;
+  // 用原 query 抽 identifier,避免别名扩展污染
+  const queryIdentifiers = extractIdentifiersFromQuery(query);
+  // 用扩展后的 query 抽 IDF unit,让同义词拿到正确权重
+  const idfWeights = computeQueryUnitIdf(expandedQuery, chunks);
+  const idfWeightsToPass = idfWeights.size > 0 ? idfWeights : undefined;
+
+  // ===== Pass 3:先计算每章原始信号 =====
+  const candidates: Array<{
+    agg: ChapterAgg;
+    title: string;
+    volumeTitle: string;
+    semanticRaw: number;
+    keywordRaw: number;
+  }> = [];
+  for (const agg of byChapter.values()) {
+    const chapterTitle = chapterTitleLookup.get(agg.chapterId) ?? '';
+    const volumeTitle = volumeTitleLookup.get(agg.chapterId) ?? '';
+    candidates.push({
+      agg,
+      title: chapterTitle,
+      volumeTitle,
+      semanticRaw: Math.max(agg.summarySemantic, computeChapterSemanticScore(agg)),
+      keywordRaw: computeChapterKeywordScore(
+        agg,
+        chapterTitle,
+        volumeTitle,
+        expandedQuery,
+        properNouns,
+        idfWeightsToPass,
+      ),
+    });
+  }
+
+  return { candidates, originalTitles, queryIdentifiers };
+}
+
+interface ChapterRankItem {
+  candidate: { agg: ChapterAgg; title: string; keywordRaw: number; semanticRaw: number };
+  original: string;
+  score: number;
+}
+
+/** 24 章中取综合排名和摘要排名的并集，最多 8 章进入交叉编码器。 */
+async function refineChapterPool(
+  query: string,
+  pool: ChapterRankItem[],
+  summaries: ReadonlyMap<string, LinkedSummary>,
+) {
+  const candidates = pool
+    .slice(0, 24)
+    .filter((item) => item.score > 0 || item.candidate.semanticRaw > 0.18);
+  if (candidates.length < 2) return;
+  const summaryLeaders = candidates
+    .filter((x) => x.candidate.agg.summarySemantic > 0.18)
+    .sort((a, b) => b.candidate.agg.summarySemantic - a.candidate.agg.summarySemantic)
+    .slice(0, 3);
+  const selected = [
+    ...new Set([...candidates.slice(0, 5), ...summaryLeaders, ...candidates]),
+  ].slice(0, 8);
+  const scores = await rerankPassages(
+    query,
+    selected.map(({ candidate, original, score }) => {
+      const { agg, title } = candidate;
+      const snippet = [...agg.contentSnippets].sort((a, b) => b.score - a.score)[0];
+      const heading = original && original !== title ? original + ' / ' + title : title;
+      const text = [
+        heading.slice(0, 64),
+        agg.summary.slice(0, 140),
+        (snippet?.sourceText || snippet?.snippet || '').slice(0, 160),
+      ]
+        .filter(Boolean)
+        .join('\n');
+      return { text, score };
+    }),
+  );
+  if (!scores) return;
+  // 摘录和正文可能重复同一组人名。没有额外梗概且首选不变时，保留原本的次选和分数，
+  // 避免重复证据把省略人名的事件章节挤出前三。仍允许精排换首选或救回门槛下的候选。
+  if (
+    selected[0] === pool[0] &&
+    selected[0]!.score >= CHAPTER_QUERY_MIN_SCORE &&
+    scores[0] === Math.max(...scores) &&
+    !selected.some(({ candidate }) => summaries.has(candidate.agg.chapterId))
+  )
+    return;
+  selected.forEach((item, i) => {
+    item.score = scores[i]!;
+  });
+  pool.sort((a, b) => b.score - a.score);
+}
+
 interface ChapterInputState {
+  originalTitle: string;
   targetLanguage: AppLocale;
   serialized: string;
   semanticSerialized: string;
@@ -658,6 +817,7 @@ function chapterInputState(
     ...(titleInput ? [titleInput] : []),
   ];
   return {
+    originalTitle: originalTitle.trim(),
     targetLanguage: language,
     // 译文虽然不参与语义编码，变化后仍须刷新关键词、预览和提交时的输入校验。
     serialized: JSON.stringify({
@@ -722,6 +882,66 @@ function hasCompleteChunkLayout(
   }
   const expectTitle = Boolean(snapshot.titleInput);
   return contentSeen.size === snapshot.contentDrafts.length && titleCount === (expectTitle ? 1 : 0);
+}
+
+// v2 的分块、标题+首段与签名算法保持不变；升级只补缺失的两路输入。
+function reusablePreviousRows(rows: ChapterEmbedding[], snapshot: ChapterInputSnapshot) {
+  return (
+    rows.length > 0 &&
+    hasCompleteChunkLayout(rows, snapshot) &&
+    rows.every(
+      (row) =>
+        row.model === PREVIOUS_VERSION &&
+        row.vector.length > 0 &&
+        row.semanticSignature === snapshot.semanticSignature,
+    )
+  );
+}
+
+type ChapterVector = Pick<
+  ChapterEmbedding,
+  'kind' | 'chunkIndex' | 'vector' | 'overview' | 'textSnippet'
+>;
+
+/** 原标题、摘录都由源输入确定。沿用 v2 签名，只用布局版本标记新增的向量。 */
+function planChapterVectors(snapshot: ChapterInputSnapshot, previous: ChapterEmbedding[]) {
+  const { contentDrafts, titleInput, titleSnippet } = snapshot;
+  const reuse = reusablePreviousRows(previous, snapshot);
+  const inputs = reuse ? [] : contentDrafts.map((d) => d.text);
+  const title = titleInput ? snapshot.originalTitle.slice(0, TITLE_INPUT_MAX_CHARS) : '';
+  const summary = titleInput ? extractOverview(contentDrafts.map((d) => d.text)) : '';
+  const titleIndex = title ? inputs.push(title) - 1 : -1;
+  const summaryIndex = summary ? inputs.push(summary) - 1 : -1;
+  if (titleInput && !reuse) inputs.push(titleInput);
+  // 必须完整还原同一份布局。任何缺失都在写事务之前失败，保留上一版缓存。
+  function build(vectors: Array<Float32Array | null>) {
+    const contentVectors = new Map<number, number[]>();
+    const oldTitle = previous.find((row) => row.kind === 'title');
+    if (reuse)
+      for (const row of previous)
+        if (row.kind === 'content') contentVectors.set(row.chunkIndex, row.vector);
+    const chunks: ChapterVector[] = contentDrafts.map(({ chunkIndex, snippet }, i) => ({
+      kind: 'content',
+      chunkIndex,
+      textSnippet: snippet,
+      vector: reuse ? contentVectors.get(chunkIndex)! : Array.from(vectors[i]!),
+    }));
+    if (titleInput) {
+      const chunk: ChapterVector = {
+        kind: 'title',
+        chunkIndex: TITLE_CHUNK_INDEX,
+        vector: reuse ? oldTitle!.vector : Array.from(vectors.at(-1)!),
+        textSnippet: (titleSnippet ?? titleInput).slice(0, PREVIEW_CHARS),
+      };
+      if (summaryIndex >= 0) {
+        chunk.overview = { summary, summaryVector: Array.from(vectors[summaryIndex]!) };
+        if (titleIndex >= 0) chunk.overview.titleVector = Array.from(vectors[titleIndex]!);
+      }
+      chunks.push(chunk);
+    }
+    return chunks;
+  }
+  return { inputs, build };
 }
 
 /** 评估单章 chunk 相对当前快照的真实状态（存量无 semanticSignature 且 inputSignature 匹配仍判 fresh）。 */
@@ -858,7 +1078,8 @@ async function classifyReconcilePlan(
         const evaluation = evaluateChapterChunks(rows, snapshot);
         if (evaluation === 'fresh') results.set(id, 'fresh');
         else if (evaluation === 'refreshable') toRefresh.push({ id, snapshot });
-        else if (deleteStale) toDelete.push({ id, snapshot, result: 'needs-embed' });
+        else if (deleteStale && !reusablePreviousRows(rows, snapshot))
+          toDelete.push({ id, snapshot, result: 'needs-embed' });
         else results.set(id, 'needs-embed');
       }),
     );
@@ -887,7 +1108,10 @@ async function deleteChapterRowsInTx(
   chapterId: string,
 ): Promise<boolean> {
   let deleted = false;
-  let cursor = await tx.objectStore('chapter-embeddings').index('by-chapterId').openCursor(chapterId);
+  let cursor = await tx
+    .objectStore('chapter-embeddings')
+    .index('by-chapterId')
+    .openCursor(chapterId);
   while (cursor) {
     await cursor.delete();
     deleted = true;
@@ -972,8 +1196,29 @@ interface ChapterQuerySnapshot {
   revision: number | undefined;
   chunks: ChapterEmbedding[];
   sourceTexts: Map<string, string>;
+  summaries: Map<string, LinkedSummary>;
   hasUnavailableInput: boolean;
 }
+function snapshotChanged(snapshot: ChapterQuerySnapshot, current: ChapterQuerySnapshot) {
+  const { book, chunks } = snapshot;
+  return (
+    current.revision !== snapshot.revision ||
+    current.book?.targetLanguage !== book?.targetLanguage ||
+    String(current.book?.lastEdited) !== String(book?.lastEdited) ||
+    current.chunks.length !== chunks.length ||
+    current.chunks.some((row, index) => {
+      const previous = chunks[index];
+      return (
+        row.chapterId !== previous?.chapterId ||
+        row.kind !== previous?.kind ||
+        row.chunkIndex !== previous?.chunkIndex ||
+        // 同一模型和输入重算只改变向量时间戳，旧快照仍可用于本次查询。
+        row.inputSignature !== previous?.inputSignature
+      );
+    })
+  );
+}
+
 interface CachedChapterQuery {
   revision: number;
   promise: Promise<ChapterQuerySnapshot>;
@@ -1002,6 +1247,11 @@ function chapterCacheChannel(): BroadcastChannel | undefined {
   return cacheChannel;
 }
 
+addMemoryChangeListener(({ detail }) => {
+  if (activeQueryDatabase && detail.action === 'embedding-updated')
+    invalidateQuerySnapshot(activeQueryDatabase, detail.bookId);
+});
+
 function invalidateQuerySnapshot(
   db: IDBPDatabase<TsukuyomiDB>,
   bookId: string,
@@ -1026,7 +1276,7 @@ async function loadQuerySnapshot(bookId: string, language: AppLocale) {
   activeQueryDatabase = db;
   chapterCacheChannel();
   const tx = db.transaction(
-    ['books', 'chapter-contents', 'chapter-embeddings', 'book-revisions'],
+    ['books', 'chapter-contents', 'chapter-embeddings', 'book-revisions', 'memories'],
     'readonly',
   );
   const revision = await tx.objectStore('book-revisions').get(bookId);
@@ -1061,7 +1311,7 @@ async function loadQuerySnapshot(bookId: string, language: AppLocale) {
 
 type QuerySnapshotTransaction = IDBPTransaction<
   TsukuyomiDB,
-  ['books', 'chapter-contents', 'chapter-embeddings', 'book-revisions'],
+  ['books', 'chapter-contents', 'chapter-embeddings', 'book-revisions', 'memories'],
   'readonly'
 >;
 
@@ -1071,9 +1321,10 @@ async function buildQuerySnapshot(
   language: AppLocale,
   revision: number | undefined,
 ): Promise<ChapterQuerySnapshot> {
-  const [book, rows] = await Promise.all([
+  const [book, rows, memories] = await Promise.all([
     tx.objectStore('books').get(bookId),
     tx.objectStore('chapter-embeddings').index('by-bookId').getAll(bookId),
+    tx.objectStore('memories').index('by-bookId').getAll(bookId),
   ]);
   const inputs = new Map<string, ChapterInputState>();
   const chapters = book?.volumes?.flatMap((volume) => volume.chapters ?? []) ?? [];
@@ -1095,7 +1346,7 @@ async function buildQuerySnapshot(
   );
   const chunks = rows.filter(
     (row) =>
-      !isChapterChunkStale(row) &&
+      (!isChapterChunkStale(row) || row.model === PREVIOUS_VERSION) &&
       row.targetLanguage === language &&
       row.inputSignature === signatures.get(row.chapterId),
   );
@@ -1104,6 +1355,7 @@ async function buildQuerySnapshot(
   return {
     book,
     revision,
+    summaries: linkedSummaries(memories),
     chunks,
     // 复用同一事务中已校验的原文，不额外加载候选章节，也不混入目标译文做段落编码。
     sourceTexts: new Map(
@@ -1202,12 +1454,7 @@ export class ChapterEmbeddingService {
   static async writeChunksForChapter(
     chapterId: string,
     bookId: string,
-    chunks: Array<{
-      kind: ChapterEmbeddingKind;
-      chunkIndex: number;
-      vector: number[];
-      textSnippet: string;
-    }>,
+    chunks: ChapterVector[],
     source?: ChapterInputSnapshot,
   ): Promise<'written' | 'stale-input'> {
     if (!chapterId) return 'written';
@@ -1245,6 +1492,7 @@ export class ChapterEmbeddingService {
           kind: chunk.kind,
           chunkIndex: chunk.chunkIndex,
           vector: chunk.vector,
+          ...(chunk.overview ? { overview: chunk.overview } : {}),
           textSnippet: chunk.textSnippet,
           model: CHAPTER_MODEL_VERSION,
           updatedAt: now,
@@ -1354,8 +1602,7 @@ export class ChapterEmbeddingService {
     }
     const snapshot = await loadChapterInput(bookId, chapterId);
     if (!snapshot) return true;
-    const { contentDrafts, titleInput, titleSnippet, batchInputs } = snapshot;
-    if (batchInputs.length === 0) {
+    if (snapshot.batchInputs.length === 0) {
       await this.writeChunksForChapter(chapterId, bookId, [], snapshot);
       return true;
     }
@@ -1364,10 +1611,13 @@ export class ChapterEmbeddingService {
       throw new Error('EmbeddingService 未就绪');
     }
 
+    const previous = options.force ? [] : await this.getChunksForChapter(chapterId);
+    const plan = planChapterVectors(snapshot, previous);
+    const inputsToEmbed = plan.inputs;
     const vectors: Array<Float32Array | null> = [];
-    for (let offset = 0; offset < batchInputs.length; offset += CHAPTER_EMBED_BATCH_SIZE) {
+    for (let offset = 0; offset < inputsToEmbed.length; offset += CHAPTER_EMBED_BATCH_SIZE) {
       if (!(await shouldContinue())) return false;
-      const inputs = batchInputs.slice(offset, offset + CHAPTER_EMBED_BATCH_SIZE);
+      const inputs = inputsToEmbed.slice(offset, offset + CHAPTER_EMBED_BATCH_SIZE);
       const batchVectors = await EmbeddingService.embedBatch(inputs, 'document');
       if (batchVectors.length !== inputs.length || batchVectors.some((vector) => !vector)) {
         throw new Error(`章节 ${chapterId} 的批次嵌入失败，已保留上一版缓存`);
@@ -1377,37 +1627,7 @@ export class ChapterEmbeddingService {
     }
     if (!(await shouldContinue())) return false;
 
-    const chunks: Array<{
-      kind: ChapterEmbeddingKind;
-      chunkIndex: number;
-      vector: number[];
-      textSnippet: string;
-    }> = [];
-
-    for (let i = 0; i < contentDrafts.length; i++) {
-      const draft = contentDrafts[i]!;
-      const vec = vectors[i];
-      if (!vec) continue; // 跳过失败的 chunk,其它仍写入
-      chunks.push({
-        kind: 'content',
-        chunkIndex: draft.chunkIndex,
-        vector: Array.from(vec),
-        textSnippet: draft.snippet,
-      });
-    }
-
-    if (titleInput) {
-      const titleVec = vectors[contentDrafts.length];
-      if (titleVec) {
-        chunks.push({
-          kind: 'title',
-          chunkIndex: TITLE_CHUNK_INDEX,
-          vector: Array.from(titleVec),
-          textSnippet: (titleSnippet ?? titleInput).slice(0, PREVIEW_CHARS),
-        });
-      }
-    }
-
+    const chunks = plan.build(vectors);
     if (chunks.length === 0) {
       // 全部失败,不改动已有 chunk(避免误删)
       throw new Error(`章节 ${chapterId} 的所有 chunk 嵌入失败`);
@@ -1422,11 +1642,11 @@ export class ChapterEmbeddingService {
    *
    * 流程(对应 design.md D3-D6):
    * 1. query 做 embed,与全书 chunk(content + title)算 raw cosine
-   * 2. 按 chapterId 聚合 raw cosine:semantic_raw = max(title, content_max/top3 blend)
+   * 2. 按 chapterId 聚合 raw cosine:semantic_raw = max(title, summary, content_max/top3 blend)
    * 3. 模糊查询先用候选原文段落重排，再在章节粒度融合 RRF 并校准语义绝对置信度
    * 4. 关键词通道:title_kw 扫 [章节标题 + 卷标题],content_kw 扫各 content chunk snippet
-   *    keyword = min(1, title_kw + content_kw)
-   * 5. total = 0.85 × semantic + 0.15 × keyword；过滤弱匹配后取 top limit
+   *    keyword = min(1, title_kw + max(summary_kw, content_kw))
+   * 5. total = 0.85 × semantic + 0.15 × keyword；可选本地精排，再过滤弱匹配并取 top limit
    *
    * EmbeddingService 未就绪时抛错,由调用方(工具 handler)处理结构化错误。
    */
@@ -1450,63 +1670,25 @@ export class ChapterEmbeddingService {
       throw new LocalizedError('QUERY_EMBEDDING_FAILED', 'embeddingUi.calculationFailed');
 
     const snapshot = await loadQuerySnapshot(bookId, language);
-    const { book, chunks, sourceTexts, hasUnavailableInput } = snapshot;
+    const { chunks, hasUnavailableInput } = snapshot;
     if (chunks.length === 0) {
       if (!hasUnavailableInput) return [];
       throw new LocalizedError('CHAPTER_CACHE_REBUILDING', 'aiBookFeedback.cacheRebuilding');
     }
 
-    // ===== Pass 1:全池 raw cosine =====
-    const rawCosines = computeRawCosines(chunks, queryVec);
-
-    // ===== Pass 2:按 chapterId 聚合 — 先收缩到章节粒度，再做跨章节排名 =====
-    const byChapter = aggregateChunksByChapter(chunks, rawCosines, sourceTexts);
-
-    // ===== 标题 / 卷标题 + 别名 / Identifier / IDF =====
-    // 直接从 IndexedDB 加载 book 元数据,避免 import stores/books 形成循环依赖
-    const { chapterTitleLookup, volumeTitleLookup } = buildChapterTitleLookups(book, language);
-    const aliasIndex = buildBookAliasIndex(book, language);
-    const expandedQuery = expandQueryWithAliases(query, aliasIndex);
-    const properNouns = aliasIndex.properNouns.size > 0 ? aliasIndex.properNouns : undefined;
-    // 用原 query 抽 identifier,避免别名扩展污染
-    const queryIdentifiers = extractIdentifiersFromQuery(query);
-    // 用扩展后的 query 抽 IDF unit,让同义词拿到正确权重
-    const idfWeights = computeQueryUnitIdf(expandedQuery, chunks);
-    const idfWeightsToPass = idfWeights.size > 0 ? idfWeights : undefined;
-
-    // ===== Pass 3:先计算每章原始信号 =====
-    const candidates: Array<{
-      agg: ChapterAgg;
-      title: string;
-      volumeTitle: string;
-      semanticRaw: number;
-      keywordRaw: number;
-    }> = [];
-    for (const agg of byChapter.values()) {
-      const chapterTitle = chapterTitleLookup.get(agg.chapterId) ?? '';
-      const volumeTitle = volumeTitleLookup.get(agg.chapterId) ?? '';
-      candidates.push({
-        agg,
-        title: chapterTitle,
-        volumeTitle,
-        semanticRaw: computeChapterSemanticScore(agg),
-        keywordRaw: computeChapterKeywordScore(
-          agg,
-          chapterTitle,
-          volumeTitle,
-          expandedQuery,
-          properNouns,
-          idfWeightsToPass,
-        ),
-      });
-    }
+    const { candidates, originalTitles, queryIdentifiers } = collectChapterCandidates(
+      snapshot,
+      language,
+      query,
+      queryVec,
+    );
 
     // ===== Pass 4:章节级 RRF + 置信度融合 =====
     const { scores: refined, queriedParagraphs } = await rerankChapterParagraphs(
       candidates.map((candidate) => ({
         chapterId: candidate.agg.chapterId,
         semanticRaw: candidate.semanticRaw,
-        titleSemantic: candidate.agg.titleSemantic,
+        titleSemantic: Math.max(candidate.agg.titleSemantic, candidate.agg.summarySemantic),
         sourceTexts: [...candidate.agg.contentSnippets]
           .sort((a, b) => b.score - a.score)
           .slice(0, 2)
@@ -1515,28 +1697,6 @@ export class ChapterEmbeddingService {
       queryVec,
       CHAPTER_SEMANTIC_CALIBRATION,
     );
-    // 即使段落推理失败，也不能把等待期间已经失效的旧语言或旧内容作为回退结果返回。
-    if (queriedParagraphs) {
-      const current = await loadQuerySnapshot(bookId, language);
-      const inputChanged =
-        current.revision !== snapshot.revision ||
-        current.book?.targetLanguage !== book?.targetLanguage ||
-        String(current.book?.lastEdited) !== String(book?.lastEdited) ||
-        current.chunks.length !== chunks.length ||
-        current.chunks.some((row, index) => {
-          const previous = chunks[index];
-          return (
-            row.chapterId !== previous?.chapterId ||
-            row.kind !== previous?.kind ||
-            row.chunkIndex !== previous?.chunkIndex ||
-            // 同一模型和输入重算只改变向量时间戳，旧快照仍可用于本次查询。
-            row.inputSignature !== previous?.inputSignature
-          );
-        });
-      if (inputChanged) {
-        throw new LocalizedError('CHAPTER_CACHE_REBUILDING', 'aiBookFeedback.cacheRebuilding');
-      }
-    }
     const semanticRawValues = candidates.map(
       (candidate) => refined.get(candidate.agg.chapterId) ?? candidate.semanticRaw,
     );
@@ -1549,29 +1709,47 @@ export class ChapterEmbeddingService {
       candidates.map((candidate) => (candidate.keywordRaw > 0 ? candidate.keywordRaw : null)),
     );
 
-    const results: ChapterQueryMatch[] = [];
-    candidates.forEach((candidate, index) => {
-      const semantic = (semanticRanks[index] ?? 0) * (semanticConfidences[index] ?? 0);
-      const keyword = candidate.keywordRaw * (keywordRanks[index] ?? 0);
-      const total = applyIdentifierPenalty(
-        CHAPTER_SEMANTIC_WEIGHT * semantic + CHAPTER_KEYWORD_WEIGHT * keyword,
-        queryIdentifiers,
-        candidate.title,
-        candidate.volumeTitle,
-      );
-      if (total < CHAPTER_QUERY_MIN_SCORE && candidate.keywordRaw < KEYWORD_FALLBACK_FLOOR) {
-        return;
+    const pool = candidates
+      .map((candidate, index) => {
+        const semantic = (semanticRanks[index] ?? 0) * (semanticConfidences[index] ?? 0);
+        const keyword = candidate.keywordRaw * (keywordRanks[index] ?? 0);
+        const total = applyIdentifierPenalty(
+          CHAPTER_SEMANTIC_WEIGHT * semantic + CHAPTER_KEYWORD_WEIGHT * keyword,
+          queryIdentifiers,
+          candidate.title,
+          candidate.volumeTitle,
+        );
+        const original = originalTitles.get(candidate.agg.chapterId) ?? '';
+        const exact =
+          matchesChapterTitle(original, query) || matchesChapterTitle(candidate.title, query);
+        return { candidate, original, exact, score: exact ? 1 : total };
+      })
+      .sort((a, b) => Number(b.exact) - Number(a.exact) || b.score - a.score);
+
+    // 保留门槛下的候选到精排之后。精确标题/指定章号不让模型改写。
+    const attemptedRanking =
+      LocalReranker.enabled && !pool[0]?.exact && queryIdentifiers.length === 0 && pool.length > 1;
+    if (attemptedRanking) await refineChapterPool(query, pool, snapshot.summaries);
+    // 即使段落推理失败，也不能把等待期间已经失效的旧语言或旧内容作为回退结果返回。
+    if (queriedParagraphs || attemptedRanking) {
+      const current = await loadQuerySnapshot(bookId, language);
+      if (snapshotChanged(snapshot, current)) {
+        throw new LocalizedError('CHAPTER_CACHE_REBUILDING', 'aiBookFeedback.cacheRebuilding');
       }
-      results.push({
+    }
+
+    return pool
+      .filter(
+        ({ score, candidate }) =>
+          score >= CHAPTER_QUERY_MIN_SCORE || candidate.keywordRaw >= KEYWORD_FALLBACK_FLOOR,
+      )
+      .slice(0, Math.max(1, limit))
+      .map(({ score, candidate }) => ({
         chapter_id: candidate.agg.chapterId,
         title: candidate.title,
-        score: total,
+        score,
         preview: pickChapterPreview(candidate.agg),
-      });
-    });
-
-    results.sort((a, b) => b.score - a.score);
-    return results.slice(0, Math.max(1, limit));
+      }));
   }
 
   /**

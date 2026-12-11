@@ -1,5 +1,10 @@
 export default {
   embeddingUi: {
+    rerankerTitle: '搜尋重新排序',
+    rerankerEnable: '啟用本機重新排序',
+    rerankerHint:
+      '在這台裝置下載 Horizon Small（約 303 MB），用於模糊章節查詢與主動記憶搜尋。可能增加記憶體用量和查詢時間，不影響翻譯自動注入。',
+    rerankerFallback: '無法重新排序，已使用原有排名。',
     serviceNotReady: '嵌入服務尚未就緒',
     calculationFailed: '無法計算查詢向量',
     bookRequired: 'bookId 不能為空',

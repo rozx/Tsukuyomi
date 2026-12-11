@@ -5,6 +5,7 @@ import type { SliderSlideEndEvent } from 'primevue/slider';
 import Button from 'primevue/button';
 import ProgressBar from 'primevue/progressbar';
 import { useSettingsStore } from 'src/stores/settings';
+import { LocalReranker } from 'src/services/local-reranker';
 import { EmbeddingService } from 'src/services/embedding-service';
 import { EmbeddingQueue } from 'src/services/embedding-queue';
 import type {
@@ -36,6 +37,24 @@ const isMobile = computed(() => isMobileDevice());
 /** 手机端强制禁用 — 与 `utils/local-embedding` 的判定保持一致 */
 const effectiveEnableLocalEmbedding = computed(() => !isMobile.value && enableLocalEmbedding.value);
 
+const rerankerEnabled = ref(LocalReranker.enabled);
+const rerankerState = ref(LocalReranker.state);
+const rerankerStatus = computed(() => {
+  const state = rerankerState.value;
+  if (state.status === 'ready')
+    return (
+      t('settingsUi.embedding.statusReady') +
+      ' · ' +
+      (state.backend === 'webgpu' ? 'WebGPU' : t('embeddingUi.slowWasm'))
+    );
+  if (state.status === 'loading')
+    return (
+      t('settingsUi.embedding.statusLoading') +
+      (state.percent === undefined ? '' : ' ' + state.percent + '%')
+    );
+  if (state.status === 'failed') return t('embeddingUi.rerankerFallback');
+  return t('settingsUi.embedding.statusIdle');
+});
 const embeddingStatus = ref<EmbeddingStatus>(EmbeddingService.getStatus());
 /** 实际运行的后端（WebGPU / WASM），模型加载后才确定 */
 const activeBackend = ref<EmbeddingBackend | null>(EmbeddingService.getActiveBackend());
@@ -109,7 +128,12 @@ const updateEnableLocalEmbedding = async (value: boolean) => {
   // 手机端强制禁用:拦截任何 update,防止通过 Gist 同步悄悄同步到移动端。
   if (isMobile.value) return;
   enableLocalEmbedding.value = value;
-  await settingsStore.updateSettings({ enableLocalEmbedding: value });
+  const resume = value ? undefined : LocalReranker.suspend();
+  try {
+    await settingsStore.updateSettings({ enableLocalEmbedding: value });
+  } finally {
+    resume?.();
+  }
 
   // 开启后自动触发 warmup:
   // - 浏览器 Cache Storage 里已缓存过 → 秒 ready(无网络)
@@ -163,7 +187,12 @@ const handleRetry = async () => {
   await EmbeddingService.reload();
 };
 
-const unsubscribers: Array<() => void> = [];
+const unsubscribers: Array<() => void> = [
+  LocalReranker.subscribe(() => {
+    rerankerState.value = LocalReranker.state;
+    rerankerEnabled.value = LocalReranker.enabled;
+  }),
+];
 
 onMounted(async () => {
   if (!settingsStore.isLoaded) {
@@ -352,6 +381,31 @@ const semanticDescription = computed(() => {
             }}</span>
           </dd>
         </dl>
+      </div>
+    </SettingsSection>
+
+    <SettingsSection v-if="effectiveEnableLocalEmbedding" :title="t('embeddingUi.rerankerTitle')">
+      <SettingsToggleRow
+        :label="t('embeddingUi.rerankerEnable')"
+        :hint="t('embeddingUi.rerankerHint')"
+        :model-value="rerankerEnabled"
+        @update:model-value="(value) => LocalReranker.setEnabled(value)"
+      />
+      <div
+        v-if="rerankerEnabled || rerankerState.status === 'failed'"
+        class="flex items-center justify-between gap-2"
+      >
+        <SettingsStatus :tone="rerankerState.status === 'failed' ? 'error' : 'muted'">
+          <span role="status">{{ rerankerStatus }}</span>
+        </SettingsStatus>
+        <Button
+          v-if="rerankerState.status === 'failed'"
+          :label="t('settingsUi.embedding.retry')"
+          size="small"
+          text
+          icon="pi pi-refresh"
+          @click="LocalReranker.setEnabled(true)"
+        />
       </div>
     </SettingsSection>
 

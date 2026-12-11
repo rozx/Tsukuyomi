@@ -132,7 +132,10 @@ export async function searchMemories(
     ok: true,
     mode: 'search',
     query,
-    hits: scored.map(({ memory, breakdown }) => ({ memory, score: breakdown.total })),
+    hits: scored.map(({ memory, breakdown, rerankScore }) => ({
+      memory,
+      score: rerankScore ?? breakdown.total,
+    })),
   };
 }
 
@@ -153,7 +156,9 @@ export async function findRelatedMemories(
 ): Promise<Array<{ id: string; summary: string }>> {
   if (!bookId || !keywords || keywords.length === 0) return [];
   try {
-    const memories = await MemoryService.searchMemories(bookId, keywords.join(' '), language);
+    const memories = await MemoryService.searchMemories(bookId, keywords.join(' '), language, {
+      rerank: false,
+    });
     return memories.slice(0, limit).map((memory) => ({ id: memory.id, summary: memory.summary }));
   } catch (error) {
     console.warn('Failed to search related memories:', error);

@@ -96,30 +96,31 @@ function isMemoryUnembedded(memory: Memory): boolean {
 // 混合搜索结果（异步）
 const searchResults = ref<Memory[] | null>(null);
 const isSearching = ref(false);
-let searchDebounceTimer: ReturnType<typeof setTimeout> | null = null;
-
-watch(searchQuery, (query) => {
-  if (searchDebounceTimer) clearTimeout(searchDebounceTimer);
+watch(searchQuery, (query, _previous, onCleanup) => {
   const trimmed = query.trim();
-  if (!trimmed) {
+  const bookId = props.book?.id;
+  if (!trimmed || !bookId) {
     searchResults.value = null;
+    isSearching.value = false;
     return;
   }
   isSearching.value = true;
-  searchDebounceTimer = setTimeout(async () => {
-    if (!props.book) {
-      searchResults.value = [];
-      isSearching.value = false;
-      return;
-    }
+  let current = true;
+  const timer = setTimeout(async () => {
     try {
-      searchResults.value = await MemoryService.searchMemories(props.book.id, trimmed);
+      const rows = await MemoryService.searchMemories(bookId, trimmed);
+      if (current) searchResults.value = rows;
     } catch {
-      searchResults.value = [];
+      if (current) searchResults.value = [];
     } finally {
-      isSearching.value = false;
+      if (current) isSearching.value = false;
     }
   }, 300);
+  // 精排可能晚于下一次查询返回；切书、清空和卸载时也丢弃过期结果。
+  onCleanup(() => {
+    current = false;
+    clearTimeout(timer);
+  });
 });
 
 // 筛选后的记忆列表
@@ -751,6 +752,7 @@ const handleFileSelect = createFileSelectHandler(async (file) => {
             :placeholder="t('memoryUi.contentPlaceholder')"
             class="w-full"
           />
+          <p class="mt-2 text-xs text-moon/60">{{ t('memoryUi.retrievalHint') }}</p>
         </div>
       </div>
 

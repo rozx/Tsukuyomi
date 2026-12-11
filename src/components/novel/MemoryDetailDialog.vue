@@ -305,6 +305,7 @@ onUnmounted(() => {
           :placeholder="t('memoryUi.detailContentPlaceholder')"
           class="w-full"
         />
+        <p v-if="isEditing" class="mt-2 text-xs text-moon/60">{{ t('memoryUi.retrievalHint') }}</p>
       </div>
 
       <!-- 元信息 -->

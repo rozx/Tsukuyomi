@@ -38,7 +38,8 @@
     "pack:electron": "bun scripts/desktop-release.ts pack",
     "check:i18n": "bun scripts/check-i18n.ts",
     "screenshots": "bun scripts/screenshots/capture.ts",
-    "eval:memory": "bun scripts/embedding-eval/run.ts"
+    "eval:memory": "bun scripts/embedding-eval/run.ts",
+    "eval:retrieval": "node scripts/embedding-eval/run-browser.mjs"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^4",
