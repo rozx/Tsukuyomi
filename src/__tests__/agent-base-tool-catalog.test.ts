@@ -28,7 +28,11 @@ describe('基底 · 工具目录（站内工具与外部 Agent 工具的参数�
     for (const operation of ['create_memory', 'update_memory'] as const) {
       const schema = catalogParameters(operation) as unknown as Schema;
       const instructions = schema.properties!.content!.description;
+      expect(instructions).toContain('新建或修改记忆时');
+      expect(instructions).toContain('自行');
       expect(instructions).toContain('@trigger');
+      expect(instructions).toContain('去重');
+      expect(instructions).toContain('不要让用户');
       expect(instructions).toContain('@chapter');
       expect(instructions).toContain('章节 ID');
       expect(instructions).toContain('单独一行');

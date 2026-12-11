@@ -69,6 +69,22 @@ describe('指南基底：规则与清单两边是同一份', () => {
     for (const section of unbound) expect(guide).toContain(section);
   });
 
+  it('批量翻译和外部 Agent 主动填写必要的原文触发词，单段翻译不引入写入步骤', () => {
+    const batch = buildTextTaskSystemPrompt('translation', {});
+    const guide = savedGuide('zh-CN');
+    for (const text of [batch, guide]) {
+      expect(text).toContain('@trigger 俺');
+      expect(text).toContain('新建或修改记忆时');
+      expect(text).toContain('自行');
+      expect(text).toContain('不要让用户');
+      expect(text).toContain('原文');
+      expect(text).toContain('去重');
+    }
+    expect(batch).toContain('create_memory/update_memory');
+    expect(guide).toContain('upsert_memory');
+    expect(buildTextTaskSystemPrompt('translation', {}, true)).not.toContain('@trigger');
+  });
+
   it('建不建术语、记忆怎么带出的标准写在共用规则里，外部指南的步骤不再另写一遍', () => {
     for (const audience of ['builtin', 'external'] as const) {
       expect(getDataManagementRules(audience)).toContain('无歧义的日常词不建术语');

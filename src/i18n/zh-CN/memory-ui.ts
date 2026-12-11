@@ -1,7 +1,6 @@
 export default {
   memoryUi: {
-    retrievalHint:
-      "可以请 AI 助手从原文中挑选触发词（{'@'}trigger），或查出章节 ID，把这条摘要关联到对应章节（{'@'}chapter）。",
+    retrievalHint: "AI 助手新建或修改记忆时会自行维护原文触发词（{'@'}trigger），无需手动填写。",
     title: '记忆管理',
     description: '管理小说的背景设定和剧情记忆，这些内容会在翻译过程中提供给 AI 作为上下文参考',
     searchPlaceholder: '搜索记忆...',

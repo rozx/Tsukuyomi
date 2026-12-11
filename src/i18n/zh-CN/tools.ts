@@ -1,5 +1,8 @@
+import { memoryTriggerRule } from './ai-text-tasks';
+
 const memoryRetrievalMarkers =
-  "检索标记可选，每个标记单独一行。翻译约定需要短词触发时，从原文选必要写法，如 {'@'}trigger 俺, 銀貨。仅在用户要求关联摘要时，核实本书章节 ID 后写 {'@'}chapter 加空格和实际 ID。不能用章节序号代替，也不要猜测。";
+  memoryTriggerRule +
+  "关联摘要时，核实本书章节 ID 后另起一行写 {'@'}chapter 加空格和实际 ID。不能用章节序号代替，也不要猜测。";
 
 export default {
   aiTools: {

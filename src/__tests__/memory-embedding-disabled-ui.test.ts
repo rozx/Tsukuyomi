@@ -30,12 +30,13 @@ vi.mock('src/composables/useToastHistory', () => ({ useToastWithHistory: () => f
 let app: App | undefined;
 let pinia: Pinia;
 
-it('三语记忆编辑提示都引导用户请 AI 助手填写可选检索标记', () => {
+it('三语记忆编辑提示只说明 AI 自行维护触发词，用户无需维护', () => {
   for (const locale of ['zh-CN', 'zh-TW', 'en-US'] as const) {
     const hint = translateText(locale, 'memoryUi.retrievalHint');
     expect(hint).toMatch(/AI (助手|助理|assistant)/i);
     expect(hint).toContain('@trigger');
-    expect(hint).toContain('@chapter');
+    expect(hint).toMatch(/无需手动|無需手動|no manual/i);
+    expect(hint).not.toMatch(/可以请|可以請|ask the/i);
   }
 });
 
