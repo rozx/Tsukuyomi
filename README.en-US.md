@@ -241,6 +241,10 @@ Issues and pull requests are welcome, and so is feedback on translation quality 
 2. For changes to runtime logic, write a failing test first, then implement (tests live in `src/__tests__/`).
 3. Check UI changes at desktop, tablet, and phone widths, and follow the device-variant rules in [AGENTS.md](AGENTS.md).
 
+Routine PR checks run ESLint, type checking, static Fallow analysis and affected tests. Documentation-only changes skip application checks. Deletions, dependency changes and configuration changes trigger the full suite.
+
+Before merging, check that the **latest commit** passed the full suite with coverage. Marking a PR ready for review, approving it or entering the merge queue triggers this check. After a later push, select the branch under **Actions → CI → Run workflow**. A direct merge does not trigger a pre-merge check. The default branch gets a daily repository-wide report at 03:17 UTC.
+
 ## 📄 License
 
 [Apache License 2.0](LICENSE)
