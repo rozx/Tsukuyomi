@@ -35,6 +35,23 @@ describe('本地检索增强', () => {
     expect(findSourcePhraseMatch(memory, '銅貨を拾った')?.phrase).toBe('銅貨');
     expect(findSourcePhraseMatch(memory, '金貨を拾った')).toBeNull();
   });
+  it('短触发词不能盖过已有的长写法，显式指定时仍可命中条目名', () => {
+    const memory = { summary: '称呼', content: '「ヴァシリ殿」译为「瓦西里阁下」\n@trigger 俺' };
+    expect(findSourcePhraseMatch(memory, '俺はヴァシリ殿に会いに行く。')).toEqual({
+      phrase: 'ヴァシリ殿',
+      length: 5,
+      field: 'content',
+    });
+    expect(findSourcePhraseMatch(memory, '俺は行く。', ['俺'])?.phrase).toBe('俺');
+  });
+  it('摘要与显式触发词同时命中时，取最长写法，同长时优先摘要', () => {
+    const memory = { summary: 'ヴァシリ殿', content: '@trigger 俺、ヴァシリ殿' };
+    expect(findSourcePhraseMatch(memory, '俺はヴァシリ殿に会いに行く。')?.field).toBe('summary');
+    memory.content = '@trigger 俺、ヴァシリ殿に';
+    expect(findSourcePhraseMatch(memory, '俺はヴァシリ殿に会いに行く。')?.phrase).toBe(
+      'ヴァシリ殿に',
+    );
+  });
   it('原标题单独编码，摘要包含跨段信息，精确命中不会被低相似度过滤', async () => {
     const embed = await fixture();
     await ChapterEmbeddingService.embedChapter('c37');
@@ -105,6 +122,59 @@ describe('本地检索增强', () => {
     await ChapterEmbeddingService.embedChapter('c37');
     expect(embed.mock.calls.flatMap(([texts]) => texts)).toHaveLength(2);
   });
+  it('只用最新梗概，忽略旧版向量，补写向量后重查不再复用旧快照', async () => {
+    const { MemoryService } = await import('../services/memory-service');
+    await fixture();
+    await ChapterEmbeddingService.embedChapter('c37');
+    const db = await getDB();
+    const memory = {
+      id: 'older',
+      bookId: 'fixture-book',
+      summary: '梗概',
+      content: '@chapter c37',
+      createdAt: 1,
+      lastAccessedAt: 1,
+      embeddingModel: MEMORY_EMBEDDING_VERSION,
+      embeddings: [[1, 0]],
+    };
+    await db.put('memories', memory);
+    await db.put('memories', { ...memory, id: 'newer', updatedAt: 2, embeddingModel: 'old' });
+    const query = () => ChapterEmbeddingService.queryChapters('fixture-book', '内心的挣扎');
+    expect(await query()).toEqual([]);
+    await MemoryService.updateMemoryEmbeddingOnly('newer', [[1, 0]], MEMORY_EMBEDDING_VERSION);
+    expect((await query())[0]?.chapter_id).toBe('c37');
+  });
+});
+
+it('只从前 24 章选至多 8 章重排，给摘要命中留位置，最后再截取一章', async () => {
+  const { LocalReranker } = await import('../services/local-reranker');
+  const chapters = Array.from({ length: 25 }, (_, i) => ({
+    ...translationChapter('pool' + i, 'p' + i),
+    title: '候选' + i,
+  }));
+  await chapterTranslationFixture(chapters);
+  vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
+  vi.spyOn(EmbeddingService, 'embed').mockResolvedValue(queryVector);
+  const vector = (cosine: number) => [cosine, Math.sqrt(1 - cosine ** 2)];
+  for (const [i, ch] of chapters.entries()) {
+    await ChapterEmbeddingService.writeChunksForChapter(ch.id, 'fixture-book', [
+      {
+        kind: 'title',
+        chunkIndex: 0,
+        vector: vector(0.92 - i * 0.01),
+        textSnippet: ch.title,
+        overview: { summary: '摘录' + i, summaryVector: vector(i >= 23 ? 0.42 : 0) },
+      },
+    ]);
+  }
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
+  const rank = vi.spyOn(LocalReranker, 'predict').mockResolvedValue(null);
+  const hits = await ChapterEmbeddingService.queryChapters('fixture-book', '御前断罪', 1);
+  expect(hits).toHaveLength(1);
+  const passages = rank.mock.calls[0]![1];
+  expect(passages).toHaveLength(8);
+  expect(passages).toContain('候选23\n摘录23');
+  expect(passages).not.toContain('候选24\n摘录24');
 });
 
 it('模糊章节在最终门槛前精排，保护精确标题、保留限额，加载失败回退', async () => {
@@ -135,6 +205,12 @@ it('模糊章节在最终门槛前精排，保护精确标题、保留限额，�
   expect(rank).not.toHaveBeenCalled();
   expect((await query('御前断罪'))[0]?.chapter_id).toBe('c1');
   expect(rank).toHaveBeenCalledTimes(1);
+  for (const text of ['第三皇女御前断罪', '三人目睹暴行']) {
+    await query(text);
+    expect(rank).toHaveBeenLastCalledWith(text, expect.any(Array));
+  }
+  await query('第3章');
+  expect(rank).toHaveBeenCalledTimes(3);
   rank.mockRejectedValue(new Error('download'));
   expect((await query('御前断罪'))[0]?.chapter_id).toBe('c0');
 });

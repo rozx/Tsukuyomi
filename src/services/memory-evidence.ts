@@ -87,22 +87,11 @@ export function findSourcePhraseMatch(
   entityNames: readonly string[] = [],
 ): SourcePhraseMatch | null {
   if (!sourceText) return null;
-  // 用户显式标记的原文写法允许一字触发，普通说明文字仍按原长度限制匹配。
-  const triggers = Array.from(
-    (memory.content ?? '').matchAll(/^@trigger[ \t]+(.+)$/gmu),
-    (m) => m[1]!,
-  )
-    .flatMap((line) => line.split(/[,，、]/u))
-    .map((term) => term.trim())
-    .filter(Boolean)
-    .sort((a, b) => b.length - a.length);
-  const trigger = triggers.find((term) => occursInSource(term, sourceText));
-  if (trigger) return { phrase: trigger, length: charLength(trigger), field: 'content' };
   let best: SourcePhraseMatch | null = null;
-  const consider = (phrase: string, field: SourcePhraseMatch['field']) => {
+  const consider = (phrase: string, field: SourcePhraseMatch['field'], explicit = false) => {
     const length = charLength(phrase);
     if (best && length <= best.length) return;
-    if (entityNames.some((name) => name.includes(phrase))) return;
+    if (!explicit && entityNames.some((name) => name.includes(phrase))) return;
     if (!occursInSource(phrase, sourceText)) return;
     best = { phrase, length, field };
   };
@@ -118,7 +107,15 @@ export function findSourcePhraseMatch(
       best = { phrase: doubled, length: charLength(doubled), field: 'summary' };
     }
   }
-  for (const phrase of collectPhraseCandidates(memory.content ?? '', CONTENT_MIN_PHRASE_LENGTH)) {
+  // 显式触发词允许单字和条目名，仍与摘要和普通写法一起取最长匹配。
+  const content = memory.content ?? '';
+  for (const match of content.matchAll(/^@trigger[ \t]+(.+)$/gmu)) {
+    for (const term of match[1]!.split(/[,，、]/u)) {
+      const phrase = term.trim();
+      if (phrase) consider(phrase, 'content', true);
+    }
+  }
+  for (const phrase of collectPhraseCandidates(content, CONTENT_MIN_PHRASE_LENGTH)) {
     consider(phrase, 'content');
   }
   return best;

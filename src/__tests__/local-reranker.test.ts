@@ -27,8 +27,10 @@ it('融合原分数，按候选位置打分，不因单个相似词永久丢掉�
   const scores = await rerankPassages('受审', passages);
   expect(scores![1]).toBeGreaterThan(scores![0]!);
   expect(scores![1]).toBeLessThan(1);
-  predict.mockResolvedValue([NaN, 2]);
-  expect(await rerankPassages('受审', passages)).toBeNull();
+  for (const invalid of [[NaN, 2], [1], [-8, -6], [1, 1.01]]) {
+    predict.mockResolvedValue(invalid);
+    expect(await rerankPassages('受审', passages)).toBeNull();
+  }
   predict.mockRejectedValue(new Error('worker failed'));
   expect(await rerankPassages('受审', passages)).toBeNull();
 });
