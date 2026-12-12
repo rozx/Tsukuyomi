@@ -499,7 +499,7 @@ export function scoreMemoriesBatch(memories: Memory[], context: ScoringContext):
             admission,
           );
 
-    const phrase = findSourcePhraseMatch(memory, sourceText, entityNames);
+    const phrase = findSourcePhraseMatch(memory, sourceText, entityNames, translating);
     const titleMention = translating ? findChapterTitleMention(memory, query) : null;
     const literal = [
       phrase ? phraseConfidence(phrase.length) : 0,

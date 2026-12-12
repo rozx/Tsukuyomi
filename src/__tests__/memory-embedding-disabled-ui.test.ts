@@ -8,7 +8,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import './setup';
-import { createApp, h, nextTick } from 'vue';
+import { createApp, h, nextTick, ref } from 'vue';
 import type { App } from 'vue';
 import { createPinia, setActivePinia, type Pinia } from 'pinia';
 import { createI18n } from 'vue-i18n';
@@ -20,6 +20,8 @@ import { translateText } from '../i18n/translate';
 import MemoryDetailDialog from '../components/novel/MemoryDetailDialog.vue';
 import MemoryPanel from '../components/novel/MemoryPanel.vue';
 import { MemoryService } from '../services/memory-service';
+import { dispatchMemoryChanged } from '../services/memory-cache';
+import * as lookup from '../utils/memory-embedding-lookup';
 import { EmbeddingQueue, type EmbeddingQueueProgress } from '../services/embedding-queue';
 import { useSettingsStore } from '../stores/settings';
 import { setPlatformOverride } from '../utils/platform';
@@ -170,6 +172,101 @@ describe('本地嵌入未生效时的记忆界面', () => {
     await nextTick();
     expect(embedButton()).toBeDefined();
   });
+});
+
+it('详情在本条向量写回时刷新状态和模型，迟到结果不能串到另一条', async () => {
+  setEmbedding(true);
+  const saved = {
+    ...unembeddedMemory,
+    embeddingModel: lookup.MEMORY_EMBEDDING_VERSION,
+    embeddings: [[1, 0]],
+  };
+  const read = vi.spyOn(lookup, 'getMemoryByIdFromDB').mockResolvedValue(saved);
+  const memory = ref(unembeddedMemory);
+  mount(() => h(MemoryDetailDialog, { visible: true, bookId: 'b', memory: memory.value }));
+  await nextTick();
+  const notify = (bookId: string) =>
+    dispatchMemoryChanged({ action: 'embedding-updated', bookId, memoryId: saved.id });
+  const edit = [...document.querySelectorAll('button')].find(
+    (button) => button.textContent?.trim() === translateText('en-US', 'memoryUi.edit'),
+  );
+  edit!.click();
+  await nextTick();
+  const draft = document.querySelector<HTMLTextAreaElement>('textarea')!;
+  draft.value = '未保存草稿';
+  draft.dispatchEvent(new Event('input', { bubbles: true }));
+  notify('other');
+  expect(read).not.toHaveBeenCalled();
+  notify('b');
+  await vi.waitFor(() => expect(embedButton()).toBeUndefined());
+  expect(document.body.textContent).toContain(saved.embeddingModel);
+  expect(document.querySelector('textarea')?.value).toBe('未保存草稿');
+  [...document.querySelectorAll('button')]
+    .find((button) => button.textContent?.trim() === translateText('en-US', 'memoryUi.cancel'))!
+    .click();
+  await nextTick();
+
+  const late = Promise.withResolvers<typeof saved>();
+  read.mockReturnValueOnce(late.promise);
+  notify('b');
+  memory.value = { ...unembeddedMemory, id: 'other' };
+  await nextTick();
+  late.resolve(saved);
+  await late.promise;
+  await nextTick();
+  expect(embedButton()).toBeDefined();
+  expect(document.body.textContent).not.toContain(saved.embeddingModel);
+});
+
+it('本书向量变化合并刷新活动搜索，忽略访问事件和其他书籍', async () => {
+  setEmbedding(true);
+  vi.useFakeTimers();
+  try {
+    vi.spyOn(MemoryService, 'getAllMemories').mockResolvedValue([]);
+    const search = vi
+      .spyOn(MemoryService, 'searchMemories')
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([unembeddedMemory]);
+    mount(() => h(MemoryPanel, { book }));
+    await nextTick();
+    const input = document.querySelector<HTMLInputElement>('input.search-input')!;
+    input.value = '剧情';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(350);
+    dispatchMemoryChanged({ bookId: 'other', action: 'embedding-updated' });
+    dispatchMemoryChanged({ bookId: 'b', action: 'accessed' });
+    await vi.advanceTimersByTimeAsync(600);
+    expect(search).toHaveBeenCalledTimes(1);
+    dispatchMemoryChanged({ bookId: 'b', action: 'updated' });
+    dispatchMemoryChanged({ bookId: 'b', action: 'embedding-updated' });
+    await vi.advanceTimersByTimeAsync(600);
+    expect(search).toHaveBeenCalledTimes(2);
+    expect(document.body.textContent).toContain(unembeddedMemory.summary);
+    dispatchMemoryChanged({ bookId: 'b', action: 'deleted' });
+    input.value = '';
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(600);
+    expect(search).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('切书后旧列表的迟到回调不会覆盖当前书', async () => {
+  const previous = Promise.withResolvers<(typeof unembeddedMemory)[]>();
+  vi.spyOn(MemoryService, 'getAllMemories')
+    .mockReturnValueOnce(previous.promise)
+    .mockResolvedValue([{ ...unembeddedMemory, bookId: 'next', summary: '新书摘要' }]);
+  const current = ref(book);
+  mount(() => h(MemoryPanel, { book: current.value }));
+  await nextTick();
+  current.value = { ...book, id: 'next' };
+  await vi.waitFor(() => expect(document.body.textContent).toContain('新书摘要'));
+  previous.resolve([unembeddedMemory]);
+  await previous.promise;
+  await nextTick();
+  expect(document.body.textContent).toContain('新书摘要');
+  expect(document.body.textContent).not.toContain(unembeddedMemory.summary);
 });
 
 it('连续输入时旧的重排请求不能覆盖后来的结果', async () => {

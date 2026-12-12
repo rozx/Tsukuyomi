@@ -9,6 +9,7 @@ import type {
 } from 'src/models/novel';
 import type { MemoryReference } from 'src/components/novel/memory-reference-types';
 import { getNameTranslation } from 'src/services/localization/selection';
+import { addMemoryChangeListener } from 'src/services/memory-cache';
 import {
   buildChapterSemanticQuery,
   selectRelevantMemoriesForChunk,
@@ -106,7 +107,13 @@ export function useMemoryReferences(
     }, delayMs);
   };
   watch(inputKey, () => scheduleMemoryPreview(), { immediate: true, flush: 'sync' });
+  const unsubscribeMemory = addMemoryChangeListener(({ detail }) => {
+    if (detail.bookId === book.value?.id && detail.action !== 'accessed') {
+      scheduleMemoryPreview();
+    }
+  });
   onUnmounted(() => {
+    unsubscribeMemory();
     disposed = true;
     ++requestId;
     if (timer) clearTimeout(timer);

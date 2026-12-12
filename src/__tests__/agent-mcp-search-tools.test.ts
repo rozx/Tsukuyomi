@@ -840,6 +840,12 @@ describe('AgentMcp 全书搜索与批量替换工具', () => {
       });
       await kernel.callTool(
         'search_chapters',
+        { book_id: BOOK_ID, query: '甲帮助乙', contrast: '乙帮助甲' },
+        { channel: 'desktop-mcp' },
+      );
+      expect(querySpy.mock.calls.at(-1)?.[4]).toMatchObject({ contrast: '乙帮助甲' });
+      await kernel.callTool(
+        'search_chapters',
         { book_id: BOOK_ID, query: '去高塔的那一章', rerank: false },
         { channel: 'desktop-mcp' },
       );

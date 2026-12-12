@@ -2,7 +2,7 @@
 import { useI18n } from 'vue-i18n';
 import { resolveAppLocale } from 'src/models/locale';
 
-import { computed, ref, watch, onUnmounted } from 'vue';
+import { computed, ref, shallowRef, watch, onUnmounted } from 'vue';
 import { useConfirm } from 'primevue/useconfirm';
 import { useToast } from 'primevue/usetoast';
 import Button from 'primevue/button';
@@ -13,7 +13,7 @@ import AdaptiveDialog from 'src/components/layout/AdaptiveDialog.vue';
 import type { Memory } from 'src/models/memory';
 import { EmbeddingQueue } from 'src/services/embedding-queue';
 import { MemoryService } from 'src/services/memory-service';
-import { getMemoryEmbeddingStatus } from 'src/services/memory-service';
+import { getMemoryByIdFromDB, getMemoryEmbeddingStatus } from 'src/utils/memory-embedding-lookup';
 import { formatRelativeTimeWithFallback } from 'src/utils/format';
 import { useLocalEmbeddingEnabled } from 'src/composables/useLocalEmbeddingEnabled';
 const { t, locale } = useI18n();
@@ -47,7 +47,8 @@ const dialogHeader = computed(() => {
 });
 
 // 嵌入状态
-const embeddingStatus = computed(() => getMemoryEmbeddingStatus(props.memory));
+const embeddingMemory = shallowRef(props.memory);
+const embeddingStatus = computed(() => getMemoryEmbeddingStatus(embeddingMemory.value));
 
 const embeddingStatusLabel = computed(() => {
   switch (embeddingStatus.value) {
@@ -225,13 +226,35 @@ watch(
   },
 );
 
-// 监听 memory-changed 事件，嵌入完成后刷新对话框内的 embedding 状态
-const unsubscribeMemoryChange = MemoryService.addMemoryChangeListener((event) => {
-  if (!props.visible || !props.memory) return;
-  const detail = event.detail;
-  if (detail.action !== 'embedding-updated') return;
-  if (detail.memoryId !== props.memory.id) return;
+// 回读向量不更新访问时间，也不覆盖用户正在编辑的正文。
+let embeddingRequest = 0;
+watch(
+  [() => props.visible, () => props.bookId, () => props.memory],
+  () => {
+    embeddingRequest++;
+    embeddingMemory.value = props.memory;
+    isEmbedding.value = false;
+  },
+  { flush: 'sync' },
+);
+
+const unsubscribeMemoryChange = MemoryService.addMemoryChangeListener(({ detail }) => {
+  const memory = props.memory;
+  if (!props.visible || !memory || detail.bookId !== props.bookId || detail.memoryId !== memory.id)
+    return;
+  if (
+    detail.action !== 'embedding-updated' &&
+    detail.action !== 'updated' &&
+    detail.action !== 'imported'
+  )
+    return;
+  const request = ++embeddingRequest;
   isEmbedding.value = false;
+  void getMemoryByIdFromDB(memory.id).then((latest) => {
+    if (request === embeddingRequest && latest?.bookId === props.bookId) {
+      embeddingMemory.value = latest;
+    }
+  });
 });
 
 // 嵌入队列出错时也重置 loading 状态
@@ -240,6 +263,7 @@ const unsubscribeQueueError = EmbeddingQueue.addEventListener('error', () => {
 });
 
 onUnmounted(() => {
+  embeddingRequest++;
   unsubscribeMemoryChange();
   unsubscribeQueueError();
 });
@@ -336,10 +360,13 @@ onUnmounted(() => {
             <span class="shrink-0 text-moon-100/50">{{ t('memoryUi.embeddingStatus') }}</span>
             <span class="min-w-0 text-moon-100/70">{{ embeddingStatusLabel }}</span>
           </div>
-          <div v-if="memory.embeddingModel" class="flex min-w-0 items-start gap-2 md:col-span-2">
+          <div
+            v-if="embeddingMemory?.embeddingModel"
+            class="flex min-w-0 items-start gap-2 md:col-span-2"
+          >
             <span class="shrink-0 text-moon-100/50">{{ t('memoryUi.embeddingModel') }}</span>
             <span class="memory-detail-identifier min-w-0 text-moon-100/50 font-mono text-xs">
-              {{ memory.embeddingModel }}
+              {{ embeddingMemory.embeddingModel }}
             </span>
           </div>
         </div>

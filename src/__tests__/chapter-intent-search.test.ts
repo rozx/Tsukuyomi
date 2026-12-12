@@ -1,7 +1,10 @@
 import './setup';
 import { afterEach, expect, it, vi } from 'vitest';
 import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
-import { ChapterEmbeddingService } from '../services/chapter-embedding-service';
+import {
+  ChapterEmbeddingService,
+  createChapterDiagnostics,
+} from '../services/chapter-embedding-service';
 import { EmbeddingService } from '../services/embedding-service';
 import { LocalReranker } from '../services/local-reranker';
 
@@ -113,6 +116,30 @@ it('原题和 Agent 的事件改写按章节融合，不依赖书籍语言', asy
   expect((await search(query, 5, ['El primer hechizo'])).ids[0]).toBe('c0');
 });
 
+it('单条命中改写和原题一起精排，向量失败或并列主题仍只用原题', async () => {
+  const batch = await seed([
+    ['施法', '战斗', 0.94],
+    ['初识魔法', '课堂', 0.8],
+  ]);
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
+  const predict = vi.spyOn(LocalReranker, 'predict').mockResolvedValue([1, 2]);
+  const query = 'How did she learn the spell?';
+  await search(query, 5, ['初识魔法']);
+  expect(predict.mock.calls.map(([q]) => q)).toEqual([query + '\n初识魔法']);
+
+  const longQuery = query.repeat(6);
+  await search(longQuery, 5, ['初识魔法']);
+  const combined = predict.mock.calls[1]![0];
+  expect(combined.startsWith(query)).toBe(true);
+  expect(combined.endsWith('初识魔法')).toBe(true);
+  expect(combined.length).toBeLessThanOrEqual(128);
+
+  batch.mockRejectedValueOnce(new Error('offline'));
+  await search(query, 5, ['初识魔法']);
+  await search(query, 5, ['施法', '初识魔法']);
+  expect(predict.mock.calls.slice(2).map(([q]) => q)).toEqual([query, query]);
+});
+
 it('词面共现不会给否定句或后续使用附加固定起源分', async () => {
   const batch = await seed([
     ['训练', '第一次学会雷击', 0.96],
@@ -176,6 +203,144 @@ it('区分模型未就绪、失败、无效数据和候选不足', async () => {
   vi.spyOn(LocalReranker, 'busy', 'get').mockReturnValue(true);
   expect((await search('时间')).diagnostics.fallbackReason).toBe('busy');
 });
+it('初排缺少强证据且整批精排都极低时不返回相对第一名，回放与诊断一致', async () => {
+  await seed([
+    ['雨夜', '雨声', 0.35],
+    ['白昼', '阳光', 0.33],
+  ]);
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
+  const predict = vi.spyOn(LocalReranker, 'predict').mockResolvedValue([-6, -8]);
+  const query = '远洋航线';
+  const initial = await search(query, 5, undefined, false);
+  expect(initial.ids).toEqual(['c0', 'c1']);
+  const report = vi.fn();
+  const replay = vi.fn();
+  const hits = await ChapterEmbeddingService.queryChapters('fixture-book', query, 5, 'en-US', {
+    report,
+    evaluateFusion: (rankAt) => replay(rankAt(0.55)),
+  });
+  expect(hits).toEqual([]);
+  expect(replay).toHaveBeenCalledWith([]);
+  expect(report).toHaveBeenCalledWith(
+    expect.objectContaining({
+      fallbackReason: 'low_relevance',
+      rerankerExecuted: true,
+      rerankerApplied: false,
+      fusionWeight: 0,
+      ranks: [],
+    }),
+  );
+  expect(predict).toHaveBeenCalledTimes(1);
+  predict.mockResolvedValueOnce([-4.6, -8]);
+  expect((await search(query)).diagnostics.fallbackReason).toBe('low_relevance');
+  predict.mockResolvedValueOnce([-3.9, -7]);
+  expect((await search(query)).ids[0]).toBe('c0');
+  predict.mockResolvedValueOnce([-5, -5]);
+  expect((await search(query)).ids).toEqual(initial.ids);
+  predict.mockResolvedValueOnce([-7, NaN]);
+  expect((await search(query)).ids).toEqual(initial.ids);
+  expect((await search('雨夜', 1)).ids).toEqual(['c0']);
+  expect((await search('雨声', 1)).ids).toEqual(['c0']);
+  expect((await search(query, 5, ['海上航路'])).ids.length).toBeGreaterThan(0);
+});
+
+it('事件方向按同批原文对照并随最终名次返回，分差不足或两边都很弱时不推断', async () => {
+  await seed(Array.from({ length: 9 }, (_, i) => ['片段' + i, '情节', 0.97 - i * 0.02]));
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
+  const scores = [2, 4, 3, -5, 0.6, 0, 0, 0];
+  const predict = vi
+    .spyOn(LocalReranker, 'predict')
+    .mockResolvedValueOnce(scores)
+    .mockResolvedValueOnce([4, 1, 2.9, -8, 1.8, 0, 0, 0]);
+  const query = '甲把书交给乙';
+  const contrast = '乙把书交给甲';
+  let diagnostics = createChapterDiagnostics();
+  const hits = await ChapterEmbeddingService.queryChapters('fixture-book', query, 9, 'en-US', {
+    contrast,
+    report: (d) => {
+      diagnostics = d;
+    },
+  });
+  expect(predict).toHaveBeenCalledTimes(2);
+  expect(predict.mock.calls[1]).toEqual([contrast, predict.mock.calls[0]![1]]);
+  const directions = new Map(
+    hits.map((hit, i) => [hit.chapter_id, diagnostics.ranks[i]?.direction]),
+  );
+  expect(directions.get('c0')).toBe('reverse');
+  expect(directions.get('c1')).toBe('forward');
+  expect(directions.get('c2')).toBe('unclear');
+  expect(directions.get('c3')).toBe('unclear');
+  expect(directions.get('c4')).toBe('unclear');
+  expect(directions.get('c8')).toBeNull();
+  expect(JSON.stringify(diagnostics)).not.toMatch(/交给|片段|情节/);
+  predict.mockResolvedValue(scores);
+  expect((await search(query, 9)).results).toEqual(hits);
+});
+
+it('方向分差小时只用正文或摘要中的独有连续写法，双向共现保留不确定', async () => {
+  await seed([
+    ['清晨', '旅商人が騎士を助けた。', 0.95],
+    ['入夜', '騎士が旅商人を助けた。', 0.9],
+    ['往事', '旅商人が騎士を助けた。騎士が旅商人を助けた。', 0.8],
+  ]);
+  const query = '旅商人が騎士を助ける';
+  const contrast = '騎士が旅商人を助ける';
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
+  vi.spyOn(LocalReranker, 'predict').mockResolvedValue([3, 2, 1]);
+  let diag = createChapterDiagnostics();
+  const hits = await ChapterEmbeddingService.queryChapters('fixture-book', query, 3, 'en-US', {
+    contrast,
+    report: (d) => {
+      diag = d;
+    },
+  });
+  expect(
+    Object.fromEntries(hits.map((hit, i) => [hit.chapter_id, diag.ranks[i]?.direction])),
+  ).toEqual({ c0: 'forward', c1: 'reverse', c2: 'unclear' });
+});
+
+it('对照失败保留原排序，精确标题、禁用、改写和无效方向参数不加推理', async () => {
+  await seed([
+    ['雨天', '落雨', 0.95],
+    ['晴天', '日出', 0.9],
+  ]);
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
+  const predict = vi.spyOn(LocalReranker, 'predict').mockResolvedValue([0, 3]);
+  const run = async (contrast: unknown, q = '甲追乙', options = {}) => {
+    let diag = createChapterDiagnostics();
+    await ChapterEmbeddingService.queryChapters('fixture-book', q, 5, 'en-US', {
+      contrast,
+      ...options,
+      report: (d) => {
+        diag = d;
+      },
+    });
+    expect(diag.ranks[0]).not.toHaveProperty('direction');
+    return diag;
+  };
+  for (const invalid of [undefined, 42, '', ' 甲追乙 ', '乙'.repeat(129)]) await run(invalid);
+  await run('乙追甲', '雨天');
+  await run('乙追甲', '甲追乙', { rerank: false });
+  await run('乙追甲', '甲追乙', { subqueries: ['甲が乙を追う'] });
+  expect(predict).toHaveBeenCalledTimes(6);
+  predict.mockResolvedValueOnce([0, 3]).mockRejectedValueOnce(new Error('offline'));
+  expect((await run('乙追甲')).rerankerApplied).toBe(true);
+  predict.mockResolvedValueOnce([0, 3]).mockResolvedValueOnce([NaN, 0]);
+  expect((await run('乙追甲')).ranks[0]?.initialRank).toBe(2);
+});
+
+it('语义证据充分时即使精排全低也保留原排序', async () => {
+  await seed([
+    ['东岸', '林间', 0.64],
+    ['西岸', '河畔', 0.56],
+  ]);
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
+  vi.spyOn(LocalReranker, 'predict').mockResolvedValue([-8, -6]);
+  const hit = await search('渡口');
+  expect(hit.ids).toEqual(['c0', 'c1']);
+  expect(hit.diagnostics.fallbackReason).toBe('weak_evidence');
+});
+
 it('仅有一个合格候选时不运行模型', async () => {
   await seed([['晴空', '早晨', 0.92]]);
   vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
@@ -225,4 +390,69 @@ it('显式 true 也不能绕过本机关闭的重排设置', async () => {
   const predict = vi.spyOn(LocalReranker, 'predict');
   expect((await search('时间', 5, undefined, true)).diagnostics.fallbackReason).toBe('disabled');
   expect(predict).not.toHaveBeenCalled();
+});
+
+it('逐行报告融合前名次和有效精排名次，回放四档权重只推理一次', async () => {
+  await seed([
+    ['朝', '日出', 0.95],
+    ['夜', '星光', 0.9],
+    ['昼', '云层', 0.85],
+  ]);
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
+  const predict = vi.spyOn(LocalReranker, 'predict').mockResolvedValue([1, 1, 3]);
+  const pages: string[][] = [];
+  let diag = createChapterDiagnostics();
+  const results = await ChapterEmbeddingService.queryChapters('fixture-book', '天色', 2, 'en-US', {
+    report: (d) => {
+      diag = d;
+    },
+    evaluateFusion: (rankAt) => {
+      for (const cap of [0.38, 0.45, 0.5, 0.55]) pages.push(rankAt(cap));
+    },
+  });
+  expect(pages).toHaveLength(4);
+  expect(pages.every((page) => page.length === 2)).toBe(true);
+  expect(predict).toHaveBeenCalledTimes(1);
+  expect(results.map((x) => x.chapter_id)).toEqual(['c2', 'c0']);
+  expect(diag).toMatchObject({
+    fusionWeight: 0.45,
+    ranks: [
+      { initialRank: 3, rerankRank: 1 },
+      { initialRank: 1, rerankRank: 2 },
+    ],
+  });
+  predict.mockResolvedValue([3, 3.15, 3.3]);
+  const close = await search('天色');
+  expect(close.diagnostics.fusionWeight).toBeCloseTo(diag.fusionWeight / 2);
+  const off = await search('天色', 1, undefined, false);
+  expect(off.diagnostics).toMatchObject({
+    fusionWeight: 0,
+    ranks: [{ initialRank: 1, rerankRank: null }],
+  });
+});
+
+it('末位精排分不能淘汰初排已达标的章节，仍按融合分截断并过滤弱命中', async () => {
+  await seed([
+    ['晴空', '日出', 0.9],
+    ['月色', '夜景', 0.31],
+    ['远山', '郊外', 0.1],
+  ]);
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
+  vi.spyOn(LocalReranker, 'predict').mockResolvedValue([3, 1]);
+  const initial = await search('天象', 5, undefined, false);
+  expect(initial.ids).toEqual(['c0', 'c1']);
+  const ranked = await search('天象');
+  expect(ranked.ids).toEqual(['c0', 'c1']);
+  expect(ranked.results[1]!.score).toBeLessThan(0.25);
+  expect((await search('天象', 1)).ids).toEqual(['c0']);
+});
+
+it('弱候选按初排保护，未进入模型的候选没有精排名次', async () => {
+  await seed(Array.from({ length: 9 }, (_, i) => ['候选' + i, '摘录', 0.98 - i * 0.02]));
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
+  vi.spyOn(LocalReranker, 'predict').mockResolvedValue([3, -4, -2, -3, -3, -3, -3, -3]);
+  const { ids, diagnostics } = await search('寻找线索', 9);
+  expect(diagnostics.ranks[ids.indexOf('c1')]).toEqual({ initialRank: 2, rerankRank: 2 });
+  expect(diagnostics.ranks[ids.indexOf('c2')]).toEqual({ initialRank: 3, rerankRank: 3 });
+  expect(diagnostics.ranks[ids.indexOf('c8')]).toEqual({ initialRank: 9, rerankRank: null });
 });

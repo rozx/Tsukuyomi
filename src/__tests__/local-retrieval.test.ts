@@ -227,49 +227,98 @@ it('人物头衔和剧情中的数字不能冒充章号，显式章号仍受保�
   expect(await score('第3章')).toBeLessThan(baseline);
 });
 
-it('在 27 个翻译片段中，显式短词覆盖人称和货币的 9 处必要记忆', async () => {
-  const { EVAL_MEMORIES, EVAL_CHUNKS, EVAL_CHARACTERS, EVAL_TERMS } =
-    await import('../../scripts/embedding-eval/dataset');
-  const {
-    scoreMemoriesBatch,
-    selectByBudget,
-    DEFAULT_CHAR_BUDGET,
-    HARD_ITEM_CAP,
-    DEFAULT_MIN_SCORE,
-  } = await import('../services/memory-scoring');
-  const triggers = new Map([
-    ['m-first-person', '俺'],
-    ['m-money', '銅貨、銀貨、金貨'],
-  ]);
-  const memories = EVAL_MEMORIES.filter((m) => triggers.has(m.id)).map((m) => ({
-    ...m,
+it('旧约定仅给翻译补齐明确的短原文，不改变主动搜索、正文或已有标记', async () => {
+  const { scoreMemoriesBatch } = await import('../services/memory-scoring');
+  const content = 'ユキ自称「僕」，译作「我」。白銅、青銅 分別譯為白铜、青铜。';
+  const memory = Object.freeze({
+    id: 'm',
     bookId: 'b',
+    summary: '翻译约定',
+    content,
     createdAt: 1,
     lastAccessedAt: 1,
-    content: m.content + '\n@trigger ' + triggers.get(m.id),
-    embeddings: [[0, 1]], // 语义没有命中时，验证显式原文词的兜底召回
-  }));
-  let needed = 0;
-  for (const { text, gold, optional } of EVAL_CHUNKS) {
-    const chunkEntities = [...EVAL_CHARACTERS, ...EVAL_TERMS]
-      .filter((e) => text.includes(e.name))
-      .map((e) => ({ name: e.name, alternates: [e.translation] }));
-    const scored = scoreMemoriesBatch(memories, {
-      chunkEntities,
-      chunkText: text,
+  });
+  function matched(chunkText: string, body = content, name = '') {
+    return scoreMemoriesBatch([{ ...memory, content: body }], {
       now: 1,
-      chunkEmbeddings: [new Float32Array([1, 0])],
-    });
-    const hits = selectByBudget(scored, DEFAULT_CHAR_BUDGET, HARD_ITEM_CAP, DEFAULT_MIN_SCORE).map(
-      (m) => m.id,
-    );
-    const expected = gold.filter((id) => triggers.has(id));
-    needed += expected.length;
-    expect(hits).toEqual(expect.arrayContaining(expected));
-    expect(hits.filter((id) => !gold.includes(id) && !optional.includes(id))).toEqual([]);
+      chunkText,
+      chunkEntities: name ? [{ name, alternates: [] }] : [],
+    })[0]!.breakdown.matchedPhrase;
   }
-  expect(needed).toBe(9);
+  expect(matched('僕だ')).toBe('僕');
+  expect(matched('青銅の扉')).toBe('青銅');
+  const mapping = '2. 金属：白銅→白铜、青銅→青铜、鉄鉱石→铁矿石';
+  expect(matched('青銅の扉', mapping)).toBe('青銅');
+  expect(matched('青铜的门', mapping)).toBeUndefined();
+  expect(matched('青銅の扉', '青銅→青铜')).toBeUndefined();
+  expect(matched('青銅の扉', '青銅→青铜、白銅→')).toBeUndefined();
+  expect(matched('青銅の扉', mapping + '\n@trigger 白銅')).toBeUndefined();
+  expect(matched('青銅の扉', '@chapter c1\n' + mapping)).toBeUndefined();
+  expect(matched('我拿着青铜')).toBeUndefined();
+  expect(matched('僕だ', content, '僕')).toBeUndefined();
+  expect(matched('僕だ', content + '\n@trigger 私')).toBeUndefined();
+  expect(matched('僕だ', '@chapter abcdef12\n' + content)).toBeUndefined();
+  expect(matched('僕だ', '不要把「僕」译作「我」。')).toBeUndefined();
+  expect(matched('僕だ', 'ユキ不自称「僕」，译作「我」。')).toBeUndefined();
+  expect(matched('僕だ', '「僕」译作「」')).toBeUndefined();
+  expect(matched('青銅の扉', '白銅、青銅 分別譯為白铜、青铜。\n@trigger 金')).toBeUndefined();
+  expect(matched('青銅の扉', '白銅、青銅 分别译作白铜。')).toBeUndefined();
+  expect(matched('僕だ', '「僕」只是普通剧情中的台词。')).toBeUndefined();
+  expect(
+    scoreMemoriesBatch([memory], { now: 1, rawQuery: '僕だ', chunkEntities: [] })[0]!.breakdown
+      .matchedPhrase,
+  ).toBeUndefined();
 });
+
+it.each([false, true])(
+  '27 个翻译片段中人称和货币覆盖 9 处必要记忆，显式标记 %s',
+  async (explicit) => {
+    const { EVAL_MEMORIES, EVAL_CHUNKS, EVAL_CHARACTERS, EVAL_TERMS } =
+      await import('../../scripts/embedding-eval/dataset');
+    const {
+      scoreMemoriesBatch,
+      selectByBudget,
+      DEFAULT_CHAR_BUDGET,
+      HARD_ITEM_CAP,
+      DEFAULT_MIN_SCORE,
+    } = await import('../services/memory-scoring');
+    const triggers = new Map([
+      ['m-first-person', '俺'],
+      ['m-money', '銅貨、銀貨、金貨'],
+    ]);
+    const memories = EVAL_MEMORIES.filter((m) => triggers.has(m.id)).map((m) => ({
+      ...m,
+      bookId: 'b',
+      createdAt: 1,
+      lastAccessedAt: 1,
+      content: explicit ? m.content + '\n@trigger ' + triggers.get(m.id) : m.content,
+      embeddings: [[0, 1]], // 语义没有命中时，验证显式原文词的兜底召回
+    }));
+    let needed = 0;
+    for (const { text, gold, optional } of EVAL_CHUNKS) {
+      const chunkEntities = [...EVAL_CHARACTERS, ...EVAL_TERMS]
+        .filter((e) => text.includes(e.name))
+        .map((e) => ({ name: e.name, alternates: [e.translation] }));
+      const scored = scoreMemoriesBatch(memories, {
+        chunkEntities,
+        chunkText: text,
+        now: 1,
+        chunkEmbeddings: [new Float32Array([1, 0])],
+      });
+      const hits = selectByBudget(
+        scored,
+        DEFAULT_CHAR_BUDGET,
+        HARD_ITEM_CAP,
+        DEFAULT_MIN_SCORE,
+      ).map((m) => m.id);
+      const expected = gold.filter((id) => triggers.has(id));
+      needed += expected.length;
+      expect(hits).toEqual(expect.arrayContaining(expected));
+      expect(hits.filter((id) => !gold.includes(id) && !optional.includes(id))).toEqual([]);
+    }
+    expect(needed).toBe(9);
+  },
+);
 
 it('只有原文摘录且两轮同意首选时仍允许有效精排调整次选', async () => {
   const { LocalReranker } = await import('../services/local-reranker');
@@ -298,7 +347,7 @@ it('巨龙吞人精排收到标题、关联梗概和最高分原文，双语预�
   const { LocalReranker } = await import('../services/local-reranker');
   const prologue = translationChapter('prologue', 'opening');
   prologue.title = '序章';
-  prologue.content![0]!.text = '雨の中で橋を渡った。'.repeat(12);
+  prologue.content![0]!.text = '雨の中で橋を渡った。'.repeat(18) + '古い石碑を発見した。';
   const source = '巨大な竜が青年を丸ごと呑み込んだ。';
   const translation = 'The dragon swallowed him whole.';
   prologue.content!.push({
@@ -341,4 +390,31 @@ it('巨龙吞人精排收到标题、关联梗概和最高分原文，双语预�
   expect(passage).toContain(source);
   expect(passage).not.toContain(translation);
   expect(hits.find((h) => h.chapter_id === 'prologue')?.preview).toContain(translation);
+
+  await ChapterEmbeddingService.queryChapters('fixture-book', '巨龙吞人', 5, undefined, {
+    subqueries: ['初めて橋を渡った場面'],
+  });
+  const rewritten = predict.mock.calls[1]?.[1].find((text) => text.startsWith('序章'));
+  expect(rewritten).toContain('橋を渡った');
+  expect(rewritten).toContain(source);
+  expect(rewritten).not.toContain(translation);
+  await ChapterEmbeddingService.queryChapters('fixture-book', '巨龙吞人', 5, undefined, {
+    subqueries: ['竜が青年を呑み込む'],
+  });
+  expect(predict.mock.calls[2]?.[1].find((text) => text.startsWith('序章'))).toBe(passage);
+  // 改写向量仍偏向吞咽片段，另一段独有的连续原文能定位到更早的场景。
+  await ChapterEmbeddingService.queryChapters('fixture-book', '巨龙吞人', 5, undefined, {
+    subqueries: ['雨の中で初めて出会う'],
+  });
+  const anchored = predict.mock.calls[3]?.[1].find((text) => text.startsWith('序章'));
+  expect(anchored).toContain('雨の中で');
+  expect(anchored).toContain(source);
+  await ChapterEmbeddingService.queryChapters('fixture-book', '巨龙吞人', 5, undefined, {
+    subqueries: ['古い石碑の発見'],
+  });
+  expect(predict.mock.calls[4]?.[1].find((text) => text.startsWith('序章'))).toContain('古い石碑');
+  await ChapterEmbeddingService.queryChapters('fixture-book', '古い石碑在哪里', 5, undefined, {
+    subqueries: ['雨の中で古い石碑の発見'],
+  });
+  expect(predict.mock.calls[5]?.[1].find((text) => text.startsWith('序章'))).toContain('古い石碑');
 });

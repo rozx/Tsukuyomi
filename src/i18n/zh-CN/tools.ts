@@ -256,11 +256,13 @@ export default {
       '获取按卷分组的书籍章节列表。当需要了解书籍的分卷结构、按卷查找章节或查看每卷包含的章节详情时使用此工具。返回结果包含卷信息和该卷下的章节列表（含ID、标题、摘要）。',
     list_chapters_by_volume__parameters__properties__volume_ids: '要获取章节的卷 ID 列表',
     query_chapter:
-      '混合检索章节：语义、标题/正文关键词、稀有词 IDF 与章号/卷号 identifier 加权。返回章节 ID、标题、得分及前200字预览。diagnostics 含候选数、子查询数及重排状态，rerankerExecuted 表示收到模型分数，rerankerApplied 表示采用了融合分，名次可能不变。未采用时看 fallbackReason。可用 rerank=false 对照初排。得分不等于正确率。需要全文时用 {chapterReadTool}。本地嵌入未就绪时返回结构化错误，稍后重试。优先使用原始标题或系列词、人物身份加具体动作及独特细节、事件锚点；避免抽象读后感、仅人名无动作或不存在的系列词。转述与原始标题字面差异大时优先原文标题词或强锚点。结果为候选，默认看 Top3-5，不确定时 limit 8-10。已维护的原名与目标译名可跨语言归一，没有记录时使用原名。',
+      '混合检索章节：语义、标题/正文关键词、稀有词 IDF 与章号/卷号 identifier 加权。返回章节 ID、标题、得分及前200字预览。diagnostics 含候选数、子查询数及重排状态，rerankerExecuted 表示收到模型分数，rerankerApplied 表示采用了融合分，名次可能不变。fusionWeight 是实际融合权重。ranks 按返回顺序列出过滤前初排 initialRank 与有效精排 rerankRank，名次从 1 起算，未融合为 null。未采用时看 fallbackReason。追问想通办法或首次领悟的场景时主动填写一条起源 subqueries。可用 rerank=false 对照初排。得分不等于正确率。需要全文时用 {chapterReadTool}。本地嵌入未就绪时返回结构化错误，稍后重试。优先使用原始标题或系列词、人物身份加具体动作及独特细节、事件锚点；避免抽象读后感、仅人名无动作或不存在的系列词。转述与原始标题字面差异大时优先原文标题词或强锚点。结果为候选，默认看 Top3-5，不确定时 limit 8-10。已维护的原名与目标译名可跨语言归一，没有记录时使用原名。',
     query_chapter__parameters__properties__query:
-      '任意语言的自然语言查询。优先原始标题/系列词、人物加具体动作细节或事件锚点，避免抽象读后感或仅人名无动作。已维护的名称可跨语言归一，原文标题词通常是更强锚点。',
+      '任意语言的自然语言查询。优先原始标题/系列词、人物加具体动作细节或事件锚点，避免抽象读后感或仅人名无动作。已维护的名称可跨语言归一，原文标题词通常是更强锚点。遇到 low_relevance 时用已知原文线索改查。相似事件需读正文核实谁对谁做了什么和实际结果，主客体颠倒时指出差异。',
     query_chapter__parameters__properties__subqueries:
-      '由 Agent 根据书籍语言填写，无需用户提供。并列问题写两个补全主语的独立查询。追溯起源时写一个明确描述首次发生或习得的改写，查阅正文核实，排除否定和后续使用。不要猜测情节。其他情况省略。每条不超过 256 字符。',
+      '由 Agent 根据书籍语言填写。并列问题写两个独立查询。问如何想通、何时学会或决定采用时，保留原 query，主动补一条改写，按所问区分首次领悟、习得、首次尝试与实战。写出已知主体和原文术语，查阅正文核实，排除否定和后续使用。若只见回顾，核对前一章结尾。只问使用场景时省略。勿猜测，每条限 256 字符。',
+    query_chapter__parameters__properties__contrast:
+      '动作方向容易混淆时，提供与 query 同语言、仅交换施事和受事的反向陈述。两句各限 128 字符，单独使用，不与 subqueries 同用。启用重排时可多一次本地推理。diagnostics.ranks 中 direction 为 forward 或 reverse 表示原句或反向句更受支持，unclear 表示证据不足，null 或缺失表示没有对照。必须回查正文核实，不凭分数断言。',
     query_chapter__parameters__properties__rerank:
       '省略或 true 沿用本机设置。false 只关闭本次 Horizon 重排，保留原有召回和子查询，通常返回 disabled_by_request。对照时保持 query、subqueries 和 limit 一致，核对 diagnostics 和实际名次。',
     query_chapter__parameters__properties__limit:

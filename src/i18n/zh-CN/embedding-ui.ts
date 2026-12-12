@@ -53,6 +53,12 @@ export default {
     saveFailed: '保存失败',
     deleted: '已删除',
     deleteFailed: '删除失败',
+    rankingSummary: '排名对照 · 实际权重 {weight}',
+    rankingHint:
+      '仅列本次返回的章节。百分比列表示不同权重上限下的名次，横线表示未参与精排或未进前五。',
+    rankingFallback: '未采用重排',
+    initialRank: '初排',
+    rerankRank: '精排',
     queryFailed: '向量查询失败',
     unknownError: '操作失败',
     // 任务中心「后台 · 向量化」区

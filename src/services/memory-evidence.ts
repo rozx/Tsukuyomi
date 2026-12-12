@@ -74,6 +74,53 @@ function occursInSource(phrase: string, sourceText: string): boolean {
   return false;
 }
 
+// 兼容旧约定中带引号的明确译法和逐项对应的词表，只取原文一侧。
+const QUOTED_TRANSLATION =
+  /^[「『“"]([\p{L}\p{M}]{1,2})[」』”"]\s*[,，]?\s*(?:[译譯][作成为為]|→|=>|translates as)\s*[「『“"][^」』”"]+[」』”"]$/iu;
+// 只移除可明确区分的假名或西文姓名，避免把前面的否定说明当作姓名。
+const SPEAKER_PREFIX =
+  /^(?:[\p{Script=Katakana}\p{Script=Hiragana}\p{Script=Latin}ー・·]+)?自[称稱]\s*/u;
+const PARALLEL_TRANSLATION = /^(.+?)分[别別][译譯][作成为為](.+)$/u;
+const SHORT_SOURCE =
+  /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]{1,2}$/u;
+
+/** 旧词表可能带分类前缀。要求整组都是成对写法，避免把叙述里的单个箭头当约定。 */
+function shortMappingSources(rule: string): string[] {
+  const list = rule.slice(Math.max(rule.lastIndexOf('：'), rule.lastIndexOf(':')) + 1);
+  const entries = list.split(/[,，、]/u);
+  if (entries.length < 2) return [];
+  const sources: string[] = [];
+  for (const entry of entries) {
+    const source = /^([\p{L}\p{M}]+)\s*→\s*[\p{L}\p{M}]+$/u.exec(entry.trim())?.[1];
+    if (!source) return [];
+    if (SHORT_SOURCE.test(source)) sources.push(source);
+  }
+  return sources;
+}
+
+function legacyTranslationSources(content: string): string[] {
+  if (/^\s*@(trigger|chapter)\b/mu.test(content)) return [];
+  const sources: string[] = [];
+  for (const sentence of content.split(/[。；;\n]/u)) {
+    const rule = sentence.trim();
+    if (rule.includes('→')) sources.push(...shortMappingSources(rule));
+    const quoted = QUOTED_TRANSLATION.exec(rule.replace(SPEAKER_PREFIX, ''))?.[1];
+    if (quoted) {
+      if (SHORT_SOURCE.test(quoted)) sources.push(quoted);
+      continue;
+    }
+    const pair = PARALLEL_TRANSLATION.exec(rule);
+    if (!pair) continue;
+    const originals = pair[1]!.split(/[,，、]/u).map((term) => term.trim());
+    const translations = pair[2]!.split(/[,，、]/u).map((term) => term.trim());
+    if (originals.length < 2 || originals.length !== translations.length) continue;
+    if (originals.every((term) => SHORT_SOURCE.test(term)) && translations.every(Boolean)) {
+      sources.push(...originals);
+    }
+  }
+  return sources;
+}
+
 /**
  * 记忆里单独写出的原文写法是否出现在正在翻译的原文里；出现时返回最长的那个写法。
  *
@@ -85,6 +132,7 @@ export function findSourcePhraseMatch(
   memory: Pick<Memory, 'summary' | 'content'>,
   sourceText: string | undefined,
   entityNames: readonly string[] = [],
+  includeLegacyTranslations = false,
 ): SourcePhraseMatch | null {
   if (!sourceText) return null;
   let best: SourcePhraseMatch | null = null;
@@ -117,6 +165,9 @@ export function findSourcePhraseMatch(
   }
   for (const phrase of collectPhraseCandidates(content, CONTENT_MIN_PHRASE_LENGTH)) {
     consider(phrase, 'content');
+  }
+  if (includeLegacyTranslations) {
+    for (const phrase of legacyTranslationSources(content)) consider(phrase, 'content');
   }
   return best;
 }

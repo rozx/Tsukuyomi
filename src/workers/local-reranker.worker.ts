@@ -1,5 +1,5 @@
 import type { EmbeddingBackend, EmbeddingProgressEvent } from 'src/models/embedding';
-import type { RankReply, RankRequest } from 'src/models/local-reranker';
+import { RERANK_QUERY_LIMIT, type RankReply, type RankRequest } from 'src/models/local-reranker';
 import { EmbeddingDownloadProgress } from 'src/services/embedding-download-progress';
 
 const MODEL = 'Horizon-Labs/multilingual-reranker-small';
@@ -35,7 +35,7 @@ async function load(backend: EmbeddingBackend) {
       for (let offset = 0; offset < passages.length; offset += 4) {
         const batch = passages.slice(offset, offset + 4);
         const inputs = tokenizer(
-          batch.map(() => query.slice(0, 128)),
+          batch.map(() => query.slice(0, RERANK_QUERY_LIMIT)),
           {
             text_pair: batch,
             padding: true,

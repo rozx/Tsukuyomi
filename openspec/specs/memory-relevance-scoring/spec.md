@@ -71,15 +71,48 @@ When scoring all memories of a book together, the system SHALL convert semantic 
 
 ### Requirement: Keyword signal
 
-The keyword signal SHALL be the stronger of the entity hit ratio and the natural-language query score.
+记忆的字面信号 SHALL 取适用证据中的最高置信度。证据包括原文写法、章节标题、主动查询的字面重合以及缺少可用向量时的条目命中。显式短词沿用原文写法证据。
 
 #### Scenario: Entity and query sources
 
-- **GIVEN** the chunk's terms, characters, and character aliases, and an optional chapter-level query text
-- **WHEN** a memory's keyword signal is computed
-- **THEN** it is `max(entityHitRatio, queryKeywordScore)`
-- **AND** `entityHitRatio` is the fraction of entity names that appear literally in the memory's summary or content
-- **AND** `queryKeywordScore` matches query units against the memory, weighting summary hits 1.0 and content hits 0.5
+- **GIVEN** 本块命中的术语、角色、别名和查询文本
+- **WHEN** 系统计算记忆的字面证据
+- **THEN** 主动检索 SHALL 计算查询和记忆的字面重合，翻译阶段 SHALL 只把完整的章节标题匹配作为标题证据
+- **AND** 记忆有可用语义相似度时，单独提及角色或术语不得直接成为字面准入证据
+
+#### Scenario: Agent 创建或修改记忆
+
+- **WHEN** 站内助手使用 `create_memory`、`update_memory` 或外部 Agent 使用 `upsert_memory`
+- **THEN** 工具说明 SHALL 要求 Agent 自行从原文选择能触发该约定的写法，在正文单独一行填写 `@trigger`，不等用户提出要求
+- **AND** 修改时 SHALL 保留仍适用的写法、补充遗漏、删除过时写法并去重，不得编造原文或让用户维护
+- **AND** 编辑提示 SHALL 说明由 AI 助手维护触发词，无需用户输入标记或专门发出指令
+- **AND** 关联章节摘要的 `@chapter` 标记独立处理，工具说明 SHALL 要求先核实本书章节 ID，不能猜测或使用章节序号
+
+#### Scenario: 翻译流程中由模型补充触发词
+
+- **WHEN** 站内批量翻译或外部 Agent 维护可复用的翻译约定，且原文中的短写法对再次召回该约定有帮助
+- **THEN** 共用的记忆管理规则 SHALL 指导模型主动从原文选取必要写法，在记忆正文中单独一行填写 `@trigger`，更新时保留有效标记并去重
+- **AND** 模型不得为普通词批量加标记或为触发词另建重复记忆，仍遵守各通道原有的可写阶段和工具权限
+
+#### Scenario: 显式指定短触发词
+
+- **GIVEN** 记忆正文某行写有 `@trigger 俺, 銀貨、銅貨`
+- **WHEN** 查询或翻译原文出现其中一个写法
+- **THEN** 系统 SHALL 允许单字或双字提供字面证据，并在打分明细中记录命中的写法
+- **AND** 英文逗号、中文逗号和顿号均可分隔触发词，空项忽略，多个触发词匹配时优先最长者
+- **AND** 正常的相关性阈值、仅靠写法命中的条数上限和注入预算仍然生效
+
+#### Scenario: 显式触发词和普通写法同时匹配
+
+- **GIVEN** 正文包含 `「ヴァシリ殿」译为「瓦西里阁下」` 和单独一行 `@trigger 俺`
+- **WHEN** 原文为 `俺はヴァシリ殿に会いに行く。`
+- **THEN** 系统 SHALL 在摘要、正文和显式触发词中选择最长的有效写法 `ヴァシリ殿`，按五字计算证据强度
+- **AND** 同长时优先摘要，显式触发词允许命中条目名，普通写法仍须排除条目名及其子串
+
+#### Scenario: 未指定短触发词
+
+- **WHEN** 一条记忆只在普通正文中提到“俺”或“銀貨”，没有显式短词标记
+- **THEN** 系统 SHALL 保持普通正文原有的最短写法限制，不把该短词自动视为用户指定的原文写法
 
 ### Requirement: Selection pipeline
 
@@ -126,3 +159,57 @@ Memories SHALL be selected for injection by an absolute threshold, then relative
 - **GIVEN** `memoryInjection.enableSemantic` is `false`
 - **WHEN** memories are scored
 - **THEN** no query embeddings are computed and scoring runs in fallback mode
+
+### Requirement: 旧翻译约定中的短原文
+
+系统 SHALL 在翻译召回时为缺少显式触发词的旧约定补充明确原文证据，保留记忆原文、版本和向量。
+
+#### Scenario: 单词和并列译法
+
+- **WHEN** 约定明确写出引号中的原文及其译法，或一一对应的并列原词和译词
+- **THEN** 翻译时命中的短原词 SHALL 沿用字面证据与预算规则。Agent 在允许维护记忆的阶段核实并为旧约定补齐触发词
+- **AND** 已有显式标记、梗概、普通叙述、否定、条目名和只有译文匹配时 SHALL 跳过短词补齐
+
+### Requirement: 记忆变更后及时刷新
+
+界面 SHALL 在当前书记忆变动后更新检索相关视图，不将访问时间更新当成内容变化。
+
+#### Scenario: 打开详情时完成向量化
+
+- **WHEN** 同书同条记忆的向量写入完成
+- **THEN** 详情 SHALL 以最新状态和模型版本替换旧状态，保留正在编辑的内容。其他书、其他记忆及过期请求不得覆盖当前详情
+
+#### Scenario: 搜索或预览期间更新记忆
+
+- **WHEN** 当前书记忆内容或向量变化
+- **THEN** 活动搜索和章节预览 SHALL 合并连续通知并重新检索，不依赖全局队列空闲，不接受过期结果
+- **AND** 无关书籍、访问时间更新及卸载后的事件 SHALL NOT 触发重查
+
+### Requirement: 主动记忆搜索的可选重排
+
+主动搜索 SHALL 在原模式的筛选之后、按调用方条数截断之前，选择最多四条记忆的摘要和正文片段参与本地重排。注入打分明细与主动搜索排序分必须保持独立。
+
+#### Scenario: 请求一条结果
+
+- **WHEN** 查询有可用的本地语义向量、至少两条合格候选，且原首选未按完整查询命中原文写法，用户启用了重排序并请求一条结果
+- **THEN** 至多四条候选 SHALL 有机会成为首选，最终只返回一条
+- **AND** 工具 SHALL 优先展示重排后的排序分，未重排时沿用原分数
+
+#### Scenario: 附带记忆、翻译注入和明确命中
+
+- **WHEN** 记忆来自其他工具的附带查找、翻译自动注入，或主动查询已精确命中首选的原文写法
+- **THEN** 系统 SHALL NOT 为该请求启动交叉编码器推理
+
+#### Scenario: 迟到的搜索结果
+
+- **WHEN** 用户在记忆面板连续输入、清空查询或切换书籍
+- **THEN** 过期请求 SHALL NOT 覆盖当前列表和当前查询的加载状态
+
+### Requirement: 并列箭头映射的翻译召回
+
+翻译时系统 SHALL 识别旧约定中并列成组的原词和译词，沿用现有的预算与匹配顺序。
+
+#### Scenario: 单向且完整的对应表
+
+- **WHEN** 同一行有多项明确的原词到译词映射且原文命中短原词
+- **THEN** 对应约定 SHALL 获得字面证据，单独的短词箭头、译文侧、已有显式触发词和章节摘要不触发此补充

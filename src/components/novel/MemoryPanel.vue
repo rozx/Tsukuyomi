@@ -96,7 +96,8 @@ function isMemoryUnembedded(memory: Memory): boolean {
 // 混合搜索结果（异步）
 const searchResults = ref<Memory[] | null>(null);
 const isSearching = ref(false);
-watch(searchQuery, (query, _previous, onCleanup) => {
+const searchRevision = ref(0);
+watch([searchQuery, searchRevision], ([query], _previous, onCleanup) => {
   const trimmed = query.trim();
   const bookId = props.book?.id;
   if (!trimmed || !bookId) {
@@ -202,17 +203,21 @@ const formData = ref({
 });
 
 // 加载 Memory 列表
+let listRequest = 0;
 const loadMemories = async () => {
+  const request = ++listRequest;
   if (!props.book) {
     memories.value = [];
+    isLoading.value = false;
     return;
   }
 
   isLoading.value = true;
   try {
     const allMemories = await MemoryService.getAllMemories(props.book.id);
-    memories.value = allMemories;
+    if (request === listRequest) memories.value = allMemories;
   } catch (error) {
+    if (request !== listRequest) return;
     console.error('加载 Memory 失败:', error);
     toast.add({
       severity: 'error',
@@ -221,14 +226,19 @@ const loadMemories = async () => {
       life: 3000,
     });
   } finally {
-    isLoading.value = false;
+    if (request === listRequest) isLoading.value = false;
   }
 };
 
 // 监听书籍变化
+let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 watch(
   () => props.book?.id,
   () => {
+    if (refreshTimer) clearTimeout(refreshTimer);
+    memories.value = [];
+    selectedMemory.value = null;
+    showDetailDialog.value = false;
     loadMemories();
     clearFilters();
   },
@@ -237,7 +247,6 @@ watch(
 
 // 监听 Memory 变更（同步/其他入口写入 IndexedDB 时也能刷新 UI）
 let unsubscribeMemoryListener: (() => void) | null = null;
-let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
 const scheduleRefresh = () => {
   if (refreshTimer) clearTimeout(refreshTimer);
@@ -254,9 +263,9 @@ onMounted(() => {
     const currentBookId = props.book?.id;
     if (!currentBookId) return;
 
-    // 只刷新当前书籍的 Memory，避免无谓刷新
+    // 搜索本身会更新访问时间，不能由此重新触发搜索。
     if (event.detail.bookId !== currentBookId) return;
-
+    if (event.detail.action !== 'accessed' && searchQuery.value.trim()) searchRevision.value++;
     scheduleRefresh();
   });
 
@@ -266,6 +275,7 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  listRequest++;
   if (unsubscribeMemoryListener) unsubscribeMemoryListener();
   unsubscribeMemoryListener = null;
 

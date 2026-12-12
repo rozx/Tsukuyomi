@@ -1,6 +1,12 @@
 import { getActivePinia } from 'pinia';
+import { distinctPhrases } from './chapter-search-intents';
 import { isMobileDevice } from 'src/utils/platform';
-import type { RankReply, RankRequest, RankState } from 'src/models/local-reranker';
+import {
+  RERANK_QUERY_LIMIT,
+  type RankReply,
+  type RankRequest,
+  type RankState,
+} from 'src/models/local-reranker';
 import type { AppSettings } from 'src/models/settings';
 
 // 独立设备偏好，避免 Gist 同步在其他设备上触发大文件下载。
@@ -149,16 +155,62 @@ export interface RankDiagnostics {
     | 'not_ready'
     | 'inference_failed'
     | 'invalid_scores'
+    | 'low_relevance'
     | 'weak_evidence'
     | null;
 }
 
+export type EventDirection = 'forward' | 'reverse' | 'unclear';
+
+/** 用同一段正文比较两种表述。只提供核实线索，不参与融合和准入。 */
+async function compareDirection(
+  query: string,
+  contrast: unknown,
+  passages: string[],
+  scores: number[],
+): Promise<EventDirection[] | undefined> {
+  const reverse = typeof contrast === 'string' ? contrast.trim() : '';
+  if (
+    !reverse ||
+    reverse === query.trim() ||
+    reverse.length > RERANK_QUERY_LIMIT ||
+    query.length > RERANK_QUERY_LIMIT ||
+    !LocalReranker.enabled
+  )
+    return;
+  const other = await LocalReranker.predict(reverse, passages).catch(() => null);
+  if (!other || other.length !== scores.length || !other.every(Number.isFinite)) return;
+  const forwardPhrases = distinctPhrases(query, reverse);
+  const reversePhrases = distinctPhrases(reverse, query);
+  return scores.map((score, i) => {
+    const opposite = other[i]!;
+    if (Math.max(score, opposite) < -3) return 'unclear';
+    // 跳过首行章名，只在摘要和正文核实角色与动作的相邻写法。
+    const passage = passages[i]!;
+    const body = passage.slice(passage.indexOf('\n') + 1);
+    const forwardHit = forwardPhrases.some((phrase) => body.includes(phrase));
+    const reverseHit = reversePhrases.some((phrase) => body.includes(phrase));
+    // 两句都像同一场景时，要求更大分差，避免把角色共现误当成方向。
+    const margin = Math.min(score, opposite) >= 0 ? 2 : 1;
+    if (forwardHit && reverseHit) return 'unclear';
+    if (forwardHit) return opposite - score >= margin ? 'unclear' : 'forward';
+    if (reverseHit) return score - opposite >= margin ? 'unclear' : 'reverse';
+    if (Math.abs(score - opposite) < margin) return 'unclear';
+    return score > opposite ? 'forward' : 'reverse';
+  });
+}
+
 /** 排序证据只用于调整候选相对次序，不把 logit 当作检索置信度或统一的准入门槛。 */
-export async function rerankPassages(
+export async function rankPassageEvidence(
   query: string,
   items: readonly { score: number; text: string }[],
-  options?: { diagnostics: RankDiagnostics; excerptOnly: boolean },
-): Promise<number[] | null> {
+  options?: {
+    diagnostics: RankDiagnostics;
+    excerptOnly: boolean;
+    rejectLowRelevance?: boolean;
+    contrast?: unknown;
+  },
+) {
   const diagnostics = options?.diagnostics;
   const fallback = (reason: RankDiagnostics['fallbackReason']) => {
     if (diagnostics) diagnostics.fallbackReason = reason;
@@ -167,10 +219,8 @@ export async function rerankPassages(
   if (items.length < 2 || !query.trim()) return fallback('insufficient_candidates');
   const busy = LocalReranker.busy;
   try {
-    const scores = await LocalReranker.predict(
-      query,
-      items.map((x) => x.text),
-    );
+    const passages = items.map((x) => x.text);
+    const scores = await LocalReranker.predict(query, passages);
     if (!scores) {
       if (busy) return fallback('busy');
       return fallback(LocalReranker.state.status === 'failed' ? 'inference_failed' : 'not_ready');
@@ -180,19 +230,41 @@ export async function rerankPassages(
       return fallback('invalid_scores');
     const best = Math.max(...scores);
     const worst = Math.min(...scores);
-    if (best - worst < 0.1 || best < -5) return fallback('weak_evidence');
+    if (best < -5) return fallback(options?.rejectLowRelevance ? 'low_relevance' : 'weak_evidence');
+    if (best - worst < 0.1) return fallback('weak_evidence');
+    // 初排没有强证据时，即使候选间有分差，也要防止把一组负例的首位抬成强命中。
+    if (options?.rejectLowRelevance && best < -4) return fallback('low_relevance');
     if (diagnostics) diagnostics.rerankerApplied = true;
     // 相对排名用于区分高分饱和的候选。分差很小时限制调整幅度。
     // 自动摘录可能省略关键人物。仅在弱证据组内部沿用初排，保留有力的次选调整。
     const weak = (s: number) => options?.excerptOnly && s < 0 && best - s >= 1;
-    return scores.map((score, i) => {
+    const ranks = scores.map((score, i) => {
       const ahead = scores.filter((x, j) =>
         weak(score) && weak(x) ? items[j]!.score > items[i]!.score : x > score,
       ).length;
-      const weight = 0.38 * Math.min(1, (best - worst) / 0.6);
-      return (1 - weight) * items[i]!.score + weight * (1 - ahead / (scores.length - 1));
+      return ahead + 1;
     });
+    const directions = options?.contrast
+      ? await compareDirection(query, options.contrast, passages, scores)
+      : undefined;
+    return { ranks, scale: Math.min(1, (best - worst) / 0.6), directions };
   } catch {
     return fallback('inference_failed');
   }
+}
+
+export function blendPassageScore(initial: number, rank: number, count: number, weight: number) {
+  return (1 - weight) * initial + weight * (1 - (rank - 1) / (count - 1));
+}
+
+/** 主动记忆检索保留原有权重，不随章节实验调节。 */
+export async function rerankPassages(
+  query: string,
+  items: readonly { score: number; text: string }[],
+) {
+  const evidence = await rankPassageEvidence(query, items);
+  if (!evidence) return null;
+  return evidence.ranks.map((rank, i) =>
+    blendPassageScore(items[i]!.score, rank, items.length, 0.38 * evidence.scale),
+  );
 }

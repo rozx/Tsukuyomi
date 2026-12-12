@@ -5,6 +5,7 @@ import type { App } from 'vue';
 import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
 import { getDB } from '../utils/indexed-db';
 import { MemoryService } from '../services/memory-service';
+import { dispatchMemoryChanged } from '../services/memory-cache';
 import { EmbeddingService } from '../services/embedding-service';
 import { setNameTranslation } from '../services/localization/selection';
 import { getRelatedMemoriesForChunk } from '../services/ai/tasks/utils/context-builder';
@@ -235,6 +236,37 @@ describe('页面记忆预览目标与请求归属', () => {
     await pending;
     expect(preview.usedMemoryReferences.value).toEqual([]);
     expect(preview.isLoadingMemoryReferences.value).toBe(false);
+  });
+
+  it('本书记忆向量写回后自动重查预览，无需等待章节队列空闲', async () => {
+    const { preview, en } = await fixture();
+    await preview.refreshReferencedMemories();
+    const read = vi.spyOn(MemoryService, 'getAllBookMemories').mockResolvedValue([]);
+    vi.useFakeTimers();
+    try {
+      const notify = () =>
+        dispatchMemoryChanged({
+          action: 'embedding-updated',
+          bookId: en.bookId,
+          memoryId: en.id,
+        });
+      dispatchMemoryChanged({ action: 'accessed', bookId: en.bookId });
+      dispatchMemoryChanged({ action: 'embedding-updated', bookId: 'other' });
+      await vi.advanceTimersByTimeAsync(600);
+      expect(read).not.toHaveBeenCalled();
+      notify();
+      notify();
+      await vi.advanceTimersByTimeAsync(600);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(preview.usedMemoryReferences.value).toEqual([]);
+      app!.unmount();
+      app = undefined;
+      notify();
+      await vi.advanceTimersByTimeAsync(600);
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('英文目标标题与实际预览评分一致，切目标自动刷新', async () => {

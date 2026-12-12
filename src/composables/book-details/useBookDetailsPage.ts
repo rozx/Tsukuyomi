@@ -1365,7 +1365,6 @@ function createBookDetailsPageContext() {
         triggerBackfill();
         scheduleMemoryPreview();
       }),
-      EmbeddingQueue.addEventListener('idle', () => scheduleMemoryPreview()),
     );
   });
 
@@ -1706,11 +1705,7 @@ function createBookDetailsPageContext() {
         return;
       }
       if (detailMemory.value?.id === memoryId) {
-        detailMemory.value = {
-          ...detailMemory.value,
-          summary: saved.memory.summary,
-          content: saved.memory.content,
-        };
+        detailMemory.value = saved.memory;
       }
       await refreshReferencedMemories();
     } catch (error) {

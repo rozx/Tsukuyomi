@@ -1,5 +1,13 @@
 /** 仅在独立、空白的浏览器配置中运行。模拟文本和人工梗概均为评测专用。 */
-import { compareEvent, eventProbes, eventScenes, measureDragonPair } from './event-probes';
+import {
+  fusionProbes,
+  weightCaps,
+  compareEvent,
+  directionVerdict,
+  eventProbes,
+  eventScenes,
+  measureDragonPair,
+} from './event-probes';
 import {
   createChapterDiagnostics,
   ChapterEmbeddingService as chapters,
@@ -139,6 +147,27 @@ const probes: Probe[] = [
   ['谁在图书馆找到了失传的航海图', []],
 ];
 
+// 单列跨语言正反例。复用原组无答案题，保留比剑场景中动作方向相反的提问。
+const relevanceProbes: Probe[] = [
+  ...probes.filter(([, gold]) => gold?.length === 0),
+  ['老骑士比剑时打飞了阿莉亚的木剑', ['honorific']],
+  ['セリカが旅支度で何をしたか', ['94']],
+  ['Who intervened when a drunk man hit a merchant?', ['84']],
+  ['失踪骑士的下落', ['65']],
+  ['父亲把女儿关在什么地方', ['99']],
+  ['宝石竞价的场面', ['66']],
+  ['セリカ在巷子里制止暴行', ['84']],
+  ['有只眼睛的怪物从林中走出来', ['18']],
+  ['第三皇女向各国大使问好', ['86']],
+  ['飞行员在暴风雪中迫降直升机', []],
+  ['在太空站修复氧气循环系统', []],
+  ['The doctor performed an emergency heart transplant', []],
+  ['王女が宇宙船で月に行った経緯', []],
+  ['新幹線の運転士が切符を確認する', []],
+  ['谁用手机打电话给家人', []],
+  ['皇帝将第三皇女流放到火星', []],
+];
+
 async function measure(
   label: string,
   queries: Probe[],
@@ -254,16 +283,38 @@ async function searchChapters(
   subqueries?: string[],
   limit = 20,
   rerank = true,
+  contrast?: string,
 ) {
   let diagnostics = createChapterDiagnostics();
   const hits = await chapters.queryChapters(bookId, q, limit, undefined, {
     rerank,
+    contrast,
     subqueries,
     report: (d) => {
       diagnostics = d;
     },
   });
   return { ids: hits.map((x) => x.chapter_id), diagnostics };
+}
+
+async function measureDirections(bookId: string) {
+  const pairs = [
+    ['honorific', '老骑士打飞了阿莉亚的木剑', '阿莉亚打飞了老骑士的木剑'],
+    ['honorific', '老騎士がアリアの木剣を弾き飛ばした', 'アリアが老騎士の木剣を弾き飛ばした'],
+    ['honorific', 'The old knight disarmed Aria', 'Aria disarmed the old knight'],
+    ['84', '醉汉殴打了商人', '商人殴打了醉汉'],
+    ['84', '酔った男が旅商人を殴った', '旅商人が酔った男を殴った'],
+    ['84', 'The drunk man hit the merchant', 'The merchant hit the drunk man'],
+  ] as const;
+  const rows = [];
+  for (const [target, forward, reverse] of pairs) {
+    for (const expected of ['forward', 'reverse'] as const) {
+      const [query, contrast] = expected === 'forward' ? [forward, reverse] : [reverse, forward];
+      const result = await searchChapters(bookId, query, undefined, 5, true, contrast);
+      rows.push({ query, target, expected, ...directionVerdict(result, target, expected) });
+    }
+  }
+  return rows;
 }
 
 const eventPrefix = 'event-';
@@ -291,6 +342,71 @@ async function measureEvents(bookId: string) {
   return results;
 }
 
+/** 每题只推理一次，重新计算整池的最终排序，避免仅对前五名重排产生偏差。 */
+async function measureFusion(book: string, eventBook: string) {
+  async function run(probe: (typeof fusionProbes)[number], rewrite = true) {
+    const { query, gold, event } = probe;
+    const subqueries = rewrite ? probe.subqueries : undefined;
+    const prefix = event ? eventPrefix : '';
+    const strip = (id: string) => id.slice(prefix.length);
+    const variants = new Map<number, string[]>();
+    let diagnostics = createChapterDiagnostics();
+    const hits = await chapters.queryChapters(event ? eventBook : book, query, 5, undefined, {
+      subqueries,
+      report: (d) => {
+        diagnostics = d;
+      },
+      evaluateFusion: (rankAt) => {
+        for (const cap of weightCaps) variants.set(cap, rankAt(cap).map(strip));
+      },
+    });
+    return {
+      query,
+      gold,
+      subqueries,
+      diagnostics,
+      ids: hits.map((x) => strip(x.chapter_id)),
+      variants,
+    };
+  }
+  const trials: Awaited<ReturnType<typeof run>>[] = [];
+  for (const probe of fusionProbes) trials.push(await run(probe));
+  const origin = fusionProbes.find((p) => p.subqueries)!;
+  const plain = await run(origin, false);
+  const sweep = weightCaps.map((cap) => {
+    const results = trials.map(({ query, gold, variants }) => {
+      const ids = variants.get(cap) ?? [];
+      const rank = ids.findIndex((id) => gold.includes(id)) + 1;
+      return {
+        query,
+        ids,
+        rank: rank || null,
+        correct3: ids.slice(0, 3).filter((id) => gold.includes(id)).length,
+      };
+    });
+    const n = results.length;
+    return {
+      cap,
+      p1: results.filter((r) => r.rank === 1).length / n,
+      p3: results.reduce((sum, r) => sum + r.correct3, 0) / (3 * n),
+      mrr: results.reduce((sum, r) => sum + (r.rank ? 1 / r.rank : 0), 0) / n,
+      results,
+      originWithoutRewrite: plain.variants.get(cap) ?? [],
+    };
+  });
+  return {
+    current: trials.map(({ query, gold, subqueries, diagnostics, ids }) => ({
+      query,
+      gold,
+      subqueries,
+      diagnostics,
+      ids,
+    })),
+    originControl: { ids: plain.ids, diagnostics: plain.diagnostics },
+    sweep,
+  };
+}
+
 export async function evaluateRetrieval() {
   const db = await getDB();
   if ((await db.count('books')) || (await db.count('memories')))
@@ -302,8 +418,8 @@ export async function evaluateRetrieval() {
   const eventIds = new Set(eventScenes.map(([id]) => id));
   const eventCorpus = [...eventScenes, ...scenes.filter(([id]) => !eventIds.has(id))];
   const eventBook = await seedBook(eventCorpus, eventPrefix);
-  const run = (label: string) =>
-    measure(label, probes, (q, subqueries) => searchChapters(bookId, q, subqueries));
+  const run = (label: string, queries = probes) =>
+    measure(label, queries, (q, subqueries) => searchChapters(bookId, q, subqueries));
   const memoryBook = crypto.randomUUID();
   setActivePinia(createPinia());
   useSettingsStore().settings.enableLocalEmbedding = true;
@@ -349,14 +465,22 @@ export async function evaluateRetrieval() {
       await new Promise((resolve) => setTimeout(resolve, 100));
     if (LocalReranker.state.status !== 'ready') throw Error('Horizon 未就绪');
     const linked = await measureEvents(eventBook);
+    const linkedSweep = await measureFusion(bookId, eventBook);
     reports.push(await run('关联梗概 + Horizon'));
+    const linkedRelevance = await run('关联梗概相关性', relevanceProbes);
+    const linkedDirections = await measureDirections(bookId);
     reports.push(await memorySearch('记忆检索 + Horizon'));
     // 只清掉本轮插入的测试梗概，测量没有手工干预时重排本身的收益。
     await withMemoryWrite(async (store) => {
       for (const id of linkedIds) await store.delete(id);
     });
     reports.push(await run('自动摘录 + Horizon'));
+    const relevance = {
+      linked: linkedRelevance,
+      excerpt: await run('自动摘录相关性', relevanceProbes),
+    };
     const excerpt = await measureEvents(eventBook);
+    const fusion = { linked: linkedSweep, excerpt: await measureFusion(bookId, eventBook) };
     const dragonPair = [];
     for (const probe of eventProbes.filter((p) => p.target === 'prologue')) {
       dragonPair.push(
@@ -364,8 +488,9 @@ export async function evaluateRetrieval() {
       );
     }
     if (LocalReranker.state.status !== 'ready') throw Error('Horizon 已降级');
-    const events = { excerpt, linked, dragonPair };
-    return { backend, reranker: LocalReranker.state.backend, reports, events };
+    const directions = { linked: linkedDirections, excerpt: await measureDirections(bookId) };
+    const events = { excerpt, linked, dragonPair, directions };
+    return { backend, reranker: LocalReranker.state.backend, reports, events, fusion, relevance };
   } finally {
     LocalReranker.setEnabled(wasEnabled);
   }
