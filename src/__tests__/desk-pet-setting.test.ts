@@ -56,3 +56,30 @@ describe('设置 → 通用设置：月詠桌宠开关', () => {
     expect(root.querySelector<HTMLInputElement>('#desk-pet-enabled')!.checked).toBe(false);
   });
 });
+
+describe('通用设置中的阅读背景', () => {
+  it('切换风格、调整速度和透明度、关闭时分别提交修改', async () => {
+    const { root, settings } = mount();
+    const save = vi.spyOn(settings, 'setReadingBackground').mockResolvedValue();
+    root.querySelector<HTMLButtonElement>('[data-style="orbit"]')!.click();
+    expect(save).toHaveBeenCalledWith({ style: 'orbit' });
+    for (const [id, value] of [
+      ['speed', 1.25],
+      ['transparency', 98],
+    ] as const) {
+      const input = root.querySelector<HTMLInputElement>('#reading-background-' + id)!;
+      input.value = String(value);
+      input.dispatchEvent(new Event('input'));
+      await nextTick();
+      expect(root.textContent).toContain(String(value));
+      expect(save).not.toHaveBeenCalledWith({ [id]: value });
+      input.dispatchEvent(new Event('change'));
+      expect(save).toHaveBeenCalledWith({ [id]: value });
+    }
+    root.querySelector('#reading-background-enabled')!.dispatchEvent(new Event('change'));
+    expect(save).toHaveBeenCalledWith({ enabled: false });
+    settings.settings.readingBackground = { ...settings.readingBackground, enabled: false };
+    await nextTick();
+    expect(root.querySelector('#reading-background-speed')).toBeNull();
+  });
+});

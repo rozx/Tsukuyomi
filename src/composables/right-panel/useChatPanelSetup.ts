@@ -39,6 +39,7 @@ export function useChatPanelSetup() {
     inputMessage: panel.inputMessage,
     messageDisplayItemsById: panel.messageDisplayItemsById,
     isSending: panel.isSending,
+    assistantPose: panel.assistantPose,
     sendMessage: panel.sendMessage,
     stopGeneration: panel.stopGeneration,
     recentSessions: panel.recentSessions,

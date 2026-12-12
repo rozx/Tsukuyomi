@@ -55,6 +55,7 @@ export interface MessageItemHandlers {
  */
 export interface ChatMessageListData {
   messages: ChatSessionMessage[];
+  isSending: boolean;
   messageDisplayItemsById: Record<string, MessageDisplayItem[]>;
   displayedThinkingProcess: Record<string, string>;
   displayedThinkingPreview: Record<string, string>;

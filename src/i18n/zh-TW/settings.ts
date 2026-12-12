@@ -12,6 +12,18 @@ export default {
       importExport: '匯入/匯出',
       about: '關於',
     },
+    background: {
+      title: '動態背景',
+      show: '顯示動態背景',
+      hint: '套用至桌面與平板的所有頁面。系統開啟減少動態效果時顯示靜態背景。',
+      style: '背景風格',
+      moonlit: '月下讀書',
+      orbit: '銀藍星軌',
+      speed: '動畫速度',
+      transparency: '透明度',
+      transparencyHint: '數值越高，背景越淡。100% 時完全隱藏。',
+      saveFailed: '無法儲存動態背景設定',
+    },
     deskPet: {
       title: '月詠桌寵',
       show: '顯示月詠桌寵',
@@ -21,7 +33,8 @@ export default {
     taskQueue: {
       title: '任務佇列',
       maxConcurrent: '最大同時進行任務',
-      maxConcurrentHint: '所有書籍共用的上限（1–5）。調高後排隊中的章節任務會立即開始；調低不會中斷正在執行的任務。',
+      maxConcurrentHint:
+        '所有書籍共用的上限（1–5）。調高後排隊中的章節任務會立即開始；調低不會中斷正在執行的任務。',
       saveFailed: '無法儲存任務佇列設定',
     },
     general: {

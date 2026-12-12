@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 桌面端右下角的月詠桌宠（只由 MainLayoutDesktop 挂载）：现有月詠头像 + 对话气泡，
+ * 桌面端右下角的月詠桌宠（只由 MainLayoutDesktop 挂载）：月詠表情 + 对话气泡，
  * 在任务中心与助手面板收起时转述翻译类任务和助手的进度。状态与规则见 useDeskPet，
  * 头像、小结与任务进度分别在 DeskPetAvatar / DeskPetSummary / DeskPetTaskBubble。
  */

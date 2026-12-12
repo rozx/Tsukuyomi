@@ -10,6 +10,7 @@ import { useAIProcessingStore, type AIProcessingTask } from '../stores/ai-proces
 import { useSettingsStore } from '../stores/settings';
 import { useUiStore } from '../stores/ui';
 import type { TaskQueueItem } from '../models/task-queue';
+import DeskPetAvatar from '../components/desk-pet/DeskPetAvatar.vue';
 import DeskPet from '../components/desk-pet/DeskPet.vue';
 
 let app: App | undefined;
@@ -54,8 +55,20 @@ describe('月詠桌宠组件', () => {
     const { host, ui } = await mount();
     expect(host.querySelector('.dp--idle')).not.toBeNull();
     expect(host.querySelector('.dp-bubble')).toBeNull();
-    expect(host.textContent).toContain('zzz');
-    expect(host.querySelectorAll('.dpa-zzz .dpa-z')).toHaveLength(3);
+    const pose = () => avatar(host).querySelector('img')?.getAttribute('src');
+    expect(avatar(host).querySelector('img')!.width).toBeGreaterThanOrEqual(64);
+    expect(avatar(host).querySelector('.assistant-avatar--portrait')).toBeNull();
+    expect(pose()).toContain('/idle.svg');
+    avatar(host).dispatchEvent(new Event('pointerenter'));
+    await nextTick();
+    expect(pose()).toContain('/awake.svg');
+    avatar(host).focus();
+    avatar(host).dispatchEvent(new Event('pointerleave'));
+    await nextTick();
+    expect(pose()).toContain('/awake.svg');
+    avatar(host).blur();
+    await nextTick();
+    expect(pose()).toContain('/idle.svg');
     avatar(host).click();
     await nextTick();
     expect(ui.rightPanelOpen).toBe(true);
@@ -92,6 +105,8 @@ describe('月詠桌宠组件', () => {
     ];
     const { host, ui } = await mount();
     expect(host.querySelector('.dp--running')).not.toBeNull();
+    expect(avatar(host).querySelector('img')?.src).toContain('/running.svg');
+    expect(avatar(host).querySelector('.dpa-badge')?.textContent).toBe('1');
     const bubble = host.querySelector('.dp-bubble')!;
     expect(bubble.textContent).toContain('工具');
     expect(bubble.textContent).toContain('query_chapter');
@@ -117,4 +132,25 @@ describe('月詠桌宠组件', () => {
     await nextTick();
     expect(host.querySelector('[data-testid="desk-pet"]')).toBeNull();
   });
+});
+
+it.each([
+  ['ok', 'success', 'ok'],
+  ['fail', 'failure', 'fail'],
+  ['neutral', 'stopped', null],
+] as const)('小结 %s 使用对应表情和角标', (tone, pose, badge) => {
+  const host = document.createElement('div');
+  app = createApp(DeskPetAvatar, {
+    mood: 'review',
+    summaryTone: tone,
+    runningCount: 0,
+    failed: tone === 'fail' ? 2 : 0,
+  });
+  app.use(createAppI18n('zh-CN')).mount(host);
+  expect(avatar(host).querySelector('img')?.src).toContain('/' + pose + '.svg');
+  expect(
+    avatar(host).querySelector<HTMLSourceElement>('source[media*="reduced-motion"]')?.srcset,
+  ).toContain('/' + pose + '.webp');
+  if (badge) expect(avatar(host).querySelector('.dpa-badge--' + badge)).not.toBeNull();
+  else expect(avatar(host).querySelector('.dpa-badge')).toBeNull();
 });

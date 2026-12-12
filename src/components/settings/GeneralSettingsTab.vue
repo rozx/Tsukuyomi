@@ -21,6 +21,8 @@
       </SettingsField>
     </SettingsSection>
 
+    <ReadingBackgroundSection />
+
     <SettingsSection :title="t('settings.taskQueue.title')">
       <SettingsField
         :label="t('settings.taskQueue.maxConcurrent')"
@@ -61,6 +63,7 @@ import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import Select from 'primevue/select';
 import InputNumber from 'primevue/inputnumber';
+import ReadingBackgroundSection from './ReadingBackgroundSection.vue';
 import SettingsPanel from './form/SettingsPanel.vue';
 import SettingsSection from './form/SettingsSection.vue';
 import SettingsField from './form/SettingsField.vue';

@@ -31,7 +31,11 @@ const continueLabel = computed(() =>
 
 <template>
   <header class="icb-appbar">
-    <AssistantAvatar :size="28" class="tcp-appbar-avatar" />
+    <AssistantAvatar
+      :pose="store.isRunning ? 'running' : 'awake'"
+      :size="28"
+      class="tcp-appbar-avatar"
+    />
     <div class="tcp-appbar-text">
       <div class="tcp-appbar-title">{{ t('importUi.chat.title') }}</div>
       <div class="tcp-appbar-sub">

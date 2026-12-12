@@ -63,7 +63,12 @@ const shouldRenderMessage = (message: ChatSessionMessage): boolean =>
     !!message.thinkingProcess ||
     (props.messageDisplayItemsById[message.id]?.length ?? 0) > 0);
 
-const isMessageThinking = (id: string): boolean => props.thinkingActive.get(id) === true;
+// 只给进行中的最后一条回复播放动画，避免历史消息同时眨眼。
+const workingId = computed(() => {
+  const last = props.messages.at(-1);
+  if (last?.role !== 'assistant') return undefined;
+  return props.isSending || props.thinkingActive.get(last.id) ? last.id : undefined;
+});
 
 const messageAlignClass = (role: 'user' | 'assistant'): string =>
   role === 'user' ? 'items-end' : 'items-start';
@@ -87,8 +92,9 @@ const itemCountFor = (id: string): number => props.messageDisplayItemsById[id]?.
           <AssistantAvatar
             v-if="message.role === 'assistant'"
             :size="32"
-            :pulse="isMessageThinking(message.id)"
-            :glowing="isMessageThinking(message.id)"
+            :pose="workingId === message.id ? 'running' : 'awake'"
+            :animated="workingId === message.id"
+            :glowing="workingId === message.id"
             class="mt-1"
           />
           <div class="flex flex-col gap-2 min-w-0 flex-1" :class="messageAlignClass(message.role)">

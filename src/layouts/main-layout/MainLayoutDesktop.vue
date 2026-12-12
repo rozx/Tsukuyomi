@@ -56,6 +56,7 @@ watch(
     <div class="desktop-shell-body">
       <div class="desktop-shell-rail" :style="{ width: ui.sideMenuOpen ? '14rem' : '4rem' }">
         <div class="desktop-shell-rail-inner">
+          <div id="reading-sky-rail" aria-hidden="true" />
           <AppSideMenu :collapsed="!ui.sideMenuOpen" />
         </div>
       </div>
@@ -118,6 +119,17 @@ watch(
   overflow: hidden;
 }
 
+.desktop-shell-rail-inner {
+  position: relative;
+  isolation: isolate;
+}
+#reading-sky-rail {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+}
+
 .desktop-shell-rail-inner,
 .desktop-shell-aside-inner {
   height: 100%;
@@ -137,6 +149,8 @@ watch(
 }
 
 .desktop-shell-canvas {
+  isolation: isolate;
+  position: relative;
   flex: 1;
   overflow-y: auto;
   overflow-x: hidden;

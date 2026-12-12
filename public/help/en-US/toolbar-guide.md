@@ -43,10 +43,10 @@ From left to right:
 | State    | Display                 | Meaning                                                              |
 | :------- | :---------------------- | :------------------------------------------------------------------- |
 | Disabled | Cloud / Sync            | No Gist configuration or automatic sync disabled                     |
-| Unsynced | Cloud / Not synced      | Local and remote state have not aligned                              |
-| Synced   | Cloud check / countdown | Time until the next sync                                             |
-| Pending  | Up arrow / N changes    | Books, models, covers, settings, memories, or deletions await upload |
-| Syncing  | Spinner / Syncing       | Upload, download, or merge in progress                               |
+| Unsynced | Clock / Not synced      | Local and remote state have not aligned                              |
+| Synced   | Check mark / countdown | Time until the next sync                                             |
+| Pending  | Cloud upload / N changes    | Books, models, covers, settings, memories, or deletions await upload |
+| Syncing  | Rotating arrows / Syncing       | Upload, download, or merge in progress                               |
 
 Click to open the "Sync status" panel: "Last synced", "Next sync", the "Pending changes" list, and "Remote data" counts (books / AI models). While syncing, it shows an "Overall progress" percentage and bar; the percentage never goes backwards. The current stage appears under the bar: "Preparing local data" / "Downloading" / "Uploading" / "Applying" / "Merging" / "Saving sync state". The bottom of the panel has a "Sync" button; turning on "Force push local data to remote (replace remote)" changes it to "Force push to remote". The button is unavailable when Gist sync is disabled, a sync is running, or deleted items are being restored.
 
@@ -99,9 +99,9 @@ See [Settings → About](/help/settings-guide).
 
 ### 5) Tsukuyomi desk companion {#toolbar-guide-desk-pet}
 
-Desktop only (including Electron): a desk companion sits in the bottom-right corner of the page, shown with the existing Tsukuyomi avatar. While the task center or the assistant panel is closed, a speech bubble above the avatar shows the progress of translation, polishing, and proofreading tasks and of assistant replies. Everything comes from the tasks' own records, with no extra AI calls. Tablet and phone layouts don't show it.
+Desktop only (including Electron): a desk companion sits in the bottom-right corner of the page. While the task center or the assistant panel is closed, a speech bubble above the avatar shows the progress of translation, polishing, and proofreading tasks and of assistant replies. Everything comes from the tasks' own records, with no extra AI calls. Tablet and phone layouts don't show it.
 
-- **Avatar states**: while tasks run, the ring turns light blue, breathes with a soft glow, and has a spinning arc; the avatar sways as it works, and the badge shows how many tasks are running. After a task ends and its summary hasn't been seen, the ring turns green, it hops every few seconds, and the badge shows ✓. If something failed, the ring turns red, it shakes its head, and the badge shows the failure count. When idle, it shrinks, dims, nods off, and lets out a "zzz"; hover over it to wake it up. With "reduce motion" turned on in your system, all animation stops and only the colors and badge remain.
+- **Expressions and badges** — Tsukuyomi dozes on a book when idle. Hover or focus with the keyboard to see her wave. A quill and a blue count indicate running tasks. She celebrates with a green check on success, sways with a red failure count on errors, or tilts her head in thought if all tasks stopped. Each result plays once. Reduced motion retains still expressions and badges.
 - **Click the avatar**: in any state, clicking the avatar opens the assistant panel on the right so you can talk to Tsukuyomi.
 - **Bubble content**: a title line with the chapter title and paragraph progress (or "Assistant"), then the latest activity, labeled "Thinking" (the end of the reasoning text), "Tool" (a short line, with the tool name and status in small text), or "Output" (the end of the translation or reply).
 - **Collapse and expand**: click the arrow at the top-right of the bubble. Collapsed shows only the latest activity; expanded shows a log of the last 8 entries, with "Open task center" at the bottom and ‹ › to switch when several tasks are running. Your choice is remembered.

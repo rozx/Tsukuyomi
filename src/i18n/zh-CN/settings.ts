@@ -12,6 +12,18 @@ export default {
       importExport: '导入/导出',
       about: '关于',
     },
+    background: {
+      title: '动态背景',
+      show: '显示动态背景',
+      hint: '应用于桌面和平板的所有页面。系统开启减少动态效果时显示静态背景。',
+      style: '背景风格',
+      moonlit: '月下读书',
+      orbit: '银蓝星轨',
+      speed: '动画速度',
+      transparency: '透明度',
+      transparencyHint: '数值越高，背景越淡。100% 时完全隐藏。',
+      saveFailed: '无法保存动态背景设置',
+    },
     deskPet: {
       title: '月詠桌宠',
       show: '显示月詠桌宠',
@@ -21,7 +33,8 @@ export default {
     taskQueue: {
       title: '任务队列',
       maxConcurrent: '最大同时进行任务',
-      maxConcurrentHint: '所有书籍共用的上限（1–5）。调高后排队中的章节任务会立即开始；调低不会中断正在运行的任务。',
+      maxConcurrentHint:
+        '所有书籍共用的上限（1–5）。调高后排队中的章节任务会立即开始；调低不会中断正在运行的任务。',
       saveFailed: '无法保存任务队列设置',
     },
     general: {

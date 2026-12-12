@@ -21,6 +21,7 @@ const flushPendingChanges = async () => {
 describe('useSyncPendingChanges', () => {
   const settingsStore = reactive({
     uiLocale: 'zh-CN',
+    isSyncing: false,
     gistSync: {
       enabled: true,
       lastSyncTime: 1_000,
@@ -41,6 +42,8 @@ describe('useSyncPendingChanges', () => {
 
   beforeEach(() => {
     settingsStore.uiLocale = 'zh-CN';
+    settingsStore.gistSync.enabled = true;
+    settingsStore.isSyncing = false;
     settingsStore.gistSync.lastSyncTime = 1_000;
     settingsStore.gistSync.deletedNovelIds = [];
     settingsStore.gistSync.deletedModelIds = [];
@@ -185,6 +188,37 @@ describe('useSyncPendingChanges', () => {
     expect(reads).not.toHaveBeenCalled();
 
     scope.stop();
+  });
+
+  it('同步面板与系统栏在五种状态使用一致且可区分的图标', async () => {
+    booksStore.books = [];
+    settingsStore.gistSync.enabled = false;
+    settingsStore.gistSync.lastSyncTime = 0;
+    const scope = effectScope();
+    const state = scope.run(() =>
+      useSyncStatusDisplay({ disabled: '', syncing: '', pending: '', synced: '', unsynced: '' }),
+    )!;
+    const check = (status: typeof state.syncState.value, icon: typeof state.syncIcon.value) => {
+      expect(state.syncStatus.value.icon).toBe(icon);
+      expect(state.syncState.value).toBe(status);
+      expect(state.syncIcon.value).toBe(icon);
+    };
+    try {
+      check('idle', 'pi pi-cloud');
+      settingsStore.gistSync.enabled = true;
+      check('pending', 'pi pi-clock');
+      settingsStore.isSyncing = true;
+      check('syncing', 'pi pi-spin pi-sync');
+      settingsStore.gistSync.lastSyncTime = 1000;
+      settingsStore.isSyncing = false;
+      await flushPendingChanges();
+      check('ok', 'pi pi-check-circle');
+      settingsStore.gistSync.deletedNovelIds = [{ id: 'removed', deletedAt: 2000 }] as never;
+      await flushPendingChanges();
+      check('changes', 'pi pi-cloud-upload');
+    } finally {
+      scope.stop();
+    }
   });
 
   it('删除记录与状态文案跟随界面语言', async () => {

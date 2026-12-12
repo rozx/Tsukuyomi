@@ -145,6 +145,7 @@ useOverlayCloseStack({
 }
 
 main {
+  isolation: isolate;
   overflow-y: auto;
   overflow-x: hidden;
   min-height: 0;

@@ -12,16 +12,30 @@ export default {
       importExport: 'Import / export',
       about: 'About',
     },
+    background: {
+      title: 'Animated background',
+      show: 'Show animated background',
+      hint: 'Applies to every desktop and tablet page. Stays still when reduced motion is enabled.',
+      style: 'Background style',
+      moonlit: 'Moonlit reading',
+      orbit: 'Silver orbits',
+      speed: 'Animation speed',
+      transparency: 'Transparency',
+      transparencyHint: 'Higher values fade the background. At 100% it is fully hidden.',
+      saveFailed: 'Could not save animated background settings',
+    },
     deskPet: {
       title: 'Desk companion',
       show: 'Show Tsukuyomi desk companion',
-      showHint: 'Desktop only. While the task center or assistant panel is closed, Tsukuyomi in the bottom-right corner shows translation and assistant progress.',
+      showHint:
+        'Desktop only. While the task center or assistant panel is closed, Tsukuyomi in the bottom-right corner shows translation and assistant progress.',
       saveFailed: "Couldn't save the desk companion setting",
     },
     taskQueue: {
       title: 'Task queue',
       maxConcurrent: 'Max concurrent tasks',
-      maxConcurrentHint: 'Shared across all books (1–5). Raising it starts queued chapter tasks right away; lowering it does not interrupt running tasks.',
+      maxConcurrentHint:
+        'Shared across all books (1–5). Raising it starts queued chapter tasks right away; lowering it does not interrupt running tasks.',
       saveFailed: "Couldn't save task queue settings",
     },
     general: {

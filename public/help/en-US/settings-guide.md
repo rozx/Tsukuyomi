@@ -39,6 +39,12 @@ A manual choice persists across restarts and is included in settings sync. A syn
 
 A new book takes the interface language as its target when actually created. Change an existing target under **Book details → Settings → Translation settings**. Running AI tasks retain their startup languages; new executions use the changed settings.
 
+### Animated background {#settings-guide-reading-background}
+
+The home page, library, reader and other pages share one background on desktop and tablet. The default **Moonlit reading** scene shows Tsukuyomi blinking, nodding and turning a page. While the assistant panel is open, only stars and mist remain along the right edge. The illustration returns when you close the panel. Choose **Silver orbits** for a sky without the character, or turn off **Show animated background**. In both styles, mist drifts along the edges and follows the same speed and transparency settings. Stars drift and twinkle along the margins as you read. Stars and mist shift with your reading progress. Nearby layers move farther than distant ones. In both styles, the moon moves with its orbits and glow. In Moonlit reading, Tsukuyomi rides the crescent. When you stop scrolling, the scene holds its position while the stars keep twinkling. The cards preview **Animation speed** (0.25–1.5×, default 0.75×) and **Transparency** (default 72%, fully hidden at 100%). Switching off the background keeps your preferences. Phone layouts omit the background. Reduced motion keeps the scene still.
+
+All four preferences sync together. The most recent background change wins, even if you later change an unrelated setting on another device.
+
 ### Task queue {#settings-guide-task-queue}
 
 **Max concurrent tasks** sets how many chapter translation, polishing, and proofreading tasks run at once (1–5, default 2), shared across all books. Raising it starts queued tasks right away; lowering it does not interrupt running tasks. Single-paragraph tasks and assistant chats do not use these slots. See [Task queue and task center](/help/book-details-translation#book-details-translation-section-9).

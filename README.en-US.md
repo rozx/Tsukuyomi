@@ -1,27 +1,32 @@
 <div align="center">
 
-<img src="public/icons/android-chrome-192x192.png" width="112" height="112" alt="Tsukuyomi" />
+<h1>
+  <a href="https://tsukuyomi.rozx.moe/"><img src="docs/assets/tsukuyomi.svg" alt="Tsukuyomi · 月詠 — AI translation for novels" width="100%" /></a>
+</h1>
 
-# Tsukuyomi · 月詠
+**“What shall we read tonight?”**
 
-**An AI workspace for importing, reading, and translating novels**
+**Read and translate novels with Tsukuyomi.** Compare AI translations with the original and keep your favorite lines.<br />
+Translate from any language into Simplified Chinese, Traditional Chinese, or English. Japanese web novels and light novels get extra support.
 
-Source text can be in any language; translate into Simplified Chinese, Traditional Chinese, or English, with dedicated support for Japanese web novels and light novels.<br />
-Bring your own API key. Your data stays on your own device.
+<sub>Your API key · Local library · Optional device sync</sub>
 
-[![Release](https://img.shields.io/github/v/release/rozx/Tsukuyomi?style=flat-square&color=7c8cd9)](https://github.com/rozx/Tsukuyomi/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/rozx/Tsukuyomi/total?style=flat-square&color=7c8cd9)](https://github.com/rozx/Tsukuyomi/releases)
-[![Stars](https://img.shields.io/github/stars/rozx/Tsukuyomi?style=flat-square&color=e3b341)](https://github.com/rozx/Tsukuyomi/stargazers)
-[![License](https://img.shields.io/badge/license-Apache_2.0-blue?style=flat-square)](LICENSE)
-[![Last commit](https://img.shields.io/github/last-commit/rozx/Tsukuyomi?style=flat-square)](https://github.com/rozx/Tsukuyomi/commits/main)
+[![Release](https://img.shields.io/github/v/release/rozx/Tsukuyomi?style=flat-square&labelColor=36344f&color=7770b6)](https://github.com/rozx/Tsukuyomi/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/rozx/Tsukuyomi/total?style=flat-square&labelColor=36344f&color=536f9c)](https://github.com/rozx/Tsukuyomi/releases)
+[![Stars](https://img.shields.io/github/stars/rozx/Tsukuyomi?style=flat-square&labelColor=36344f&color=a17558)](https://github.com/rozx/Tsukuyomi/stargazers)
+[![License](https://img.shields.io/badge/license-Apache_2.0-blue?style=flat-square&labelColor=36344f&color=6561a1)](LICENSE)
+[![Last commit](https://img.shields.io/github/last-commit/rozx/Tsukuyomi?style=flat-square&labelColor=36344f&color=546281)](https://github.com/rozx/Tsukuyomi/commits/main)
 
-[**Open the web app**](https://tsukuyomi.rozx.moe/) · [**Download for desktop**](https://github.com/rozx/Tsukuyomi/releases/latest) · [Documentation](#-documentation) · [Changelog](https://github.com/rozx/Tsukuyomi/releases) · [Report an issue](https://github.com/rozx/Tsukuyomi/issues)
+[**Web app**](https://tsukuyomi.rozx.moe/) · [**Download**](https://github.com/rozx/Tsukuyomi/releases/latest) · [**Quick start**](#-quick-start)<br />
+[Documentation](#-documentation) · [Changelog](https://github.com/rozx/Tsukuyomi/releases) · [Report an issue](https://github.com/rozx/Tsukuyomi/issues)
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · **English**
 
 <a href="https://tsukuyomi.rozx.moe/">
   <img src="public/screenshots/en-US/desktop-reader-chat.webp" alt="Tsukuyomi bilingual reader with the Tsukuyomi assistant" width="100%" />
 </a>
+
+<sub>Reading Night on the Galactic Railroad? Ask Tsukuyomi, “If I translate both 銀河 and 天の川 as ‘the Milky Way,’ what gets lost?”</sub>
 
 </div>
 
@@ -31,25 +36,92 @@ Bring your own API key. Your data stays on your own device.
 <tr>
 <td width="50%" valign="top">
 
-### 📥 AI import workspace
+### [📥 AI import workspace](public/help/en-US/import-guide.md)
 
-Give it a novel URL or TXT, Markdown, HTML, or EPUB files, and Tsukuyomi inspects the sources, extracts the text, and organizes volumes and chapters. Nothing is written to your library until you confirm the import plan, and an import can be undone afterwards.
+Give Tsukuyomi a link or a TXT, Markdown, HTML, or EPUB file. She extracts the text and sorts it into volumes and chapters. Review the draft before importing. You can undo an import, too.
 
 </td>
 <td width="50%" valign="top">
 
-### 📖 Bilingual reader with translation versions
+### [📖 Compare translations](public/help/en-US/book-details-translation.md)
 
-Read source and translation side by side, paragraph by paragraph. Translate, polish, or proofread a whole chapter or a single paragraph, keep several versions from different models, and switch between them at any time.
+Literal or lyrical? Keep translations from several models and compare them with the original, paragraph by paragraph. Translate, polish, or proofread a passage or an entire chapter.
 
 </td>
 </tr>
 <tr>
 <td valign="top">
 
-### 🧩 Glossary, characters, and memory
+### [🧩 Glossary, characters, and memory](public/help/en-US/book-details-memory.md)
 
-A glossary keeps names consistent, character profiles record gender, voice, and aliases, and the memory bank holds world-building and plot threads. The relevant entries are attached to each translation automatically, with optional on-device embeddings for semantic search. Chapter search combines titles, passages, and local extracts. Horizon reranking is optional for active searches.
+Keep names consistent, record a character’s gender, aliases, and voice, or save a clue for later. Tsukuyomi brings the relevant entries into each translation.
+
+</td>
+<td valign="top">
+
+### [📋 Task center](public/help/en-US/book-details-translation.md)
+
+Queue chapters from the table of contents. Choose how many tasks to run at once, pause or stop them, and follow translation, polishing, and proofreading in the live logs.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### [💬 Tsukuyomi assistant](public/help/en-US/chat-assistant-guide.md)
+
+“When did she first call him her brother?” Ask Tsukuyomi to find the passage, update your glossary, characters, memories, or instructions, or look up an app feature in the built-in help.
+
+</td>
+<td valign="top">
+
+### [🔌 External agents over MCP](public/help/en-US/agent-mcp-guide.md)
+
+Connect a local agent such as Claude Code over MCP. It can read and update your library and translate a novel in chunks using your existing agent subscription.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### [🔑 Bring your own key](public/help/en-US/ai-models-guide.md)
+
+Use OpenAI-compatible APIs, Gemini, or Anthropic. Choose different models for translation, proofreading and polishing, glossary terms, and chat. Override those defaults for any book.
+
+</td>
+<td valign="top">
+
+### [☁️ Local first, sync optional](public/help/en-US/settings-guide.md)
+
+Read and edit saved books offline. To pick up on another device, sync your library and settings to your own GitHub Gist. Check [Privacy and data](#-privacy-and-data) before enabling sync.
+
+</td>
+</tr>
+</table>
+
+### 🌙 What’s Tsukuyomi up to?
+
+<p align="center">
+  <img src="public/assistant/idle.svg" width="14%" alt="Dozing until the next task" title="Dozing until the next task" />
+  <img src="public/assistant/awake.svg" width="14%" alt="Waving hello, ready to chat" title="Waving hello, ready to chat" />
+  <img src="public/assistant/running.svg" width="14%" alt="Quill in hand, working" title="Quill in hand, working" />
+  <img src="public/assistant/success.svg" width="14%" alt="Celebrating a completed task" title="Celebrating a completed task" />
+  <img src="public/assistant/failure.svg" width="14%" alt="A worried look when a task fails" title="A worried look when a task fails" />
+  <img src="public/assistant/stopped.svg" width="14%" alt="A puzzled look after a task stops" title="A puzzled look after a task stops" />
+</p>
+
+On desktop, Tsukuyomi dozes over a book in the bottom right. Hover to wake her up and she’ll wave. Click her to [talk about the book](public/help/en-US/chat-assistant-guide.md).
+
+While she writes, the blue badge counts active tasks. A raised fist means success. A tilted head means a task stopped. If she looks worried, check the [task center](public/help/en-US/book-details-translation.md) to see what went wrong.
+
+**Choose your night sky.** On desktop or tablet, open [Settings → General → Animated background](public/help/en-US/settings-guide.md) and pick **Moonlit reading** or **Silver orbits**. As you scroll, nearby clouds drift farther than distant stars. Adjust speed and transparency, or turn the background off.
+
+Available on the web and on Windows, macOS, and Linux, with layouts for desktop, tablet, and phone. The interface and help are available in Simplified Chinese, Traditional Chinese, and English.
+
+<details>
+<summary><b>Under the hood · How Tsukuyomi finds and ranks earlier passages</b></summary>
+
+Enable [on-device embeddings](public/help/en-US/local-embedding.md) to search memories and chapters by meaning. Chapter search combines titles, text, and local excerpts. You can also use Horizon reranking for active searches.
 
 The assistant and MCP agents can use `subqueries` to supply two separate topics or one rephrasing of a first event in the language of the book. Check the passage to confirm the event. The assistant and MCP return `diagnostics` showing whether the model returned scores, whether reranking was applied and why it fell back. When reranking is enabled on this device, repeat a query with `rerank: false` to see the initial ranking. This affects only that request. Run `bun run eval:retrieval` to compare nine probes and inspect event rankings and passage context in a separate synthetic book.
 
@@ -57,65 +129,22 @@ For ambiguous actions, the assistant and MCP agents can pass a `contrast` senten
 
 On a book’s details page, open Tasks and choose Test vector search from the vector indexing menu. Search for chapters and expand Ranking comparison to see the initial rank, effective rerank and actual weight. When reranking applies, four weight caps share a single model run. The evaluation also runs eight synthetic probes with both automatic excerpts and linked summaries.
 
-</td>
-<td valign="top">
-
-### 📋 Task center
-
-Whole-chapter translation, polishing, and proofreading run through one global queue. Start chapters in batches, set the concurrency, pause or stop at any time, and follow each task’s live log.
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-### 💬 Tsukuyomi assistant
-
-Ask questions about the book you are working on, and let the assistant maintain terms, characters, memories, and special instructions through its tools. For questions about the app itself, it looks up the built-in help.
-
-</td>
-<td valign="top">
-
-### 🔌 External agents over MCP
-
-Let local agents such as Claude Code read and write your library and translate chunk by chunk over MCP, using the subscription you already have.
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-### 🔑 Bring your own key
-
-Connect OpenAI-compatible endpoints, Gemini, and Anthropic. Choose separate default models for translation, proofreading and polishing, term translation, and the assistant, and override them per book.
-
-</td>
-<td valign="top">
-
-### ☁️ Local first, sync optional
-
-Data lives in IndexedDB on your device, so saved content can be read and edited offline. To work across devices, sync to your own GitHub Gist.
-
-</td>
-</tr>
-</table>
-
-The web app and the Windows, macOS, and Linux desktop builds share one codebase, with dedicated layouts for desktop, tablet, and phone. The interface and help are available in Simplified Chinese, Traditional Chinese, and English.
+</details>
 
 ## 🆕 What’s new in v0.21.1
 
-- **Dual-signature cache without redundant rebuilds**: chapter embeddings track a source-only semantic signature so editing translations, translated chapter titles, or switching target language refreshes previews in place and reuses existing vectors; narrower edit maintenance and unified inspection eliminate empty-chapter and single-segment memory loops.
-- **Accurate queue accounting and multi-tab coordination**: the embedding queue enforces strict in-flight, pending, completed, and failed count conservation, estimates ETA separately for memories and chapters, coalesces concurrent scans, and coordinates inference across tabs with Web Locks and broadcast updates.
-- **Task center and memory panel alignment**: "Background · Embeddings" shows scanning state, remaining count including in-flight items, and live session progress during rebuilds, automatically resuming a manual pause on explicit actions; the memory panel progress banner tracks memory jobs only.
+- **Edit a translation without rebuilding the index.** If the source text hasn’t changed, edits to a translation or translated chapter title and changes to the target language refresh the preview and reuse existing chapter vectors. Empty chapters and long single-paragraph memories no longer trigger repeated work.
+- **Open several tabs without duplicating work.** Tabs coordinate embedding jobs. The queue tracks waiting, running, completed, and failed jobs, with separate time estimates for memories and chapters.
+- **How long will the rebuild take?** Check scanning status, remaining jobs, and live progress under **Background · Embeddings** in the task center. Filling gaps or rebuilding resumes a paused queue. The memory panel shows only memory jobs.
 
 [Read the v0.21.1 release notes (Chinese)](public/releaseNotes/RELEASE_NOTES_v0.21.1.md) · [Full changelog](https://github.com/rozx/Tsukuyomi/releases)
 
 ## 🚀 Quick start
 
-1. **Open the app**: use the [web app](https://tsukuyomi.rozx.moe/) or [download the desktop app](https://github.com/rozx/Tsukuyomi/releases/latest). No account is needed.
-2. **Add a model**: open **AI models**, add a model with your API key, and choose the default models for translation, proofreading and polishing, and the assistant.
-3. **Import a novel**: open **AI import**, create a task, add a novel URL or files, click **Let Tsukuyomi organize**, review the draft volumes and chapters, then confirm the import.
-4. **Translate**: open a chapter on the book page and click **Translate chapter**, or select several chapters in the table of contents to start them as a batch and follow progress in the task center.
+1. **Open Tsukuyomi.** Use the [web app](https://tsukuyomi.rozx.moe/) or [download the desktop app](https://github.com/rozx/Tsukuyomi/releases/latest). No Tsukuyomi account needed.
+2. **Choose a model.** In **AI models**, add a model with your API key. Set defaults for translation, proofreading and polishing, and the assistant.
+3. **Bring a book.** Create a task in **AI import**, add a link or files, and click **Let Tsukuyomi organize**. Review the draft chapters and confirm the import.
+4. **Translate a chapter.** Open a chapter and click **Translate chapter**. Ready for more? Select several chapters in the table of contents and follow the batch in the task center.
 
 > [!TIP]
 > The Japanese novel sites `ncode.syosetu.com`, `novel18.syosetu.com`, `kakuyomu.jp`, and `syosetu.org` have built-in rules: choose **Import from website** in the library to fetch a book directly, then check for updates from the library later.
@@ -256,5 +285,6 @@ Before merging, check that the **latest commit** passed the full suite with cove
 [Apache License 2.0](LICENSE)
 
 <div align="center">
-<sub>Tsukuyomi · every page turn as smooth as moonlight</sub>
+<img src="public/icons/favicon-96x96.png" width="40" height="40" alt="Tsukuyomi · 月詠" /><br />
+<sub>“You said just one chapter… Shall we turn one more page?”</sub>
 </div>

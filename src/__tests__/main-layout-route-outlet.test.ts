@@ -3,6 +3,9 @@ import './setup';
 import { createApp, defineComponent, h, nextTick, onMounted, ref } from 'vue';
 import type { App } from 'vue';
 import { createMemoryHistory, createRouter } from 'vue-router';
+import { createPinia } from 'pinia';
+import { useSettingsStore } from '../stores/settings';
+import { useUiStore } from '../stores/ui';
 import { createAppI18n } from '../i18n/vue';
 
 const variant = vi.hoisted(() => ({ current: undefined as unknown as { value: string } }));
@@ -38,6 +41,14 @@ vi.mock('src/components/dialogs/QuickStartGuideDialog.vue', () => ({
   default: { render: () => null },
 }));
 
+vi.mock('src/components/novel/ReadingSky.vue', () => ({
+  __esModule: true,
+  default: defineComponent({
+    props: { panelOpen: Boolean },
+    setup: (props) => () => h('div', { class: 'test-sky', 'data-panel': props.panelOpen }),
+  }),
+}));
+
 const { default: MainLayout } = await import('src/layouts/MainLayout.vue');
 
 let app: App | undefined;
@@ -48,6 +59,7 @@ afterEach(() => {
 });
 
 async function flush() {
+  await vi.dynamicImportSettled();
   for (let i = 0; i < 4; i++) {
     await Promise.resolve();
     await nextTick();
@@ -55,6 +67,80 @@ async function flush() {
 }
 
 describe('主布局的页面出口', () => {
+  it('背景跟随右侧助手和常驻导入对话，切换时复用原画布', async () => {
+    variant.current.value = 'desktop';
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/:any(.*)*', component: { render: () => h('main') } }],
+    });
+    await router.push('/books/1');
+    const pinia = createPinia();
+    const ui = useUiStore(pinia);
+    const host = document.body.appendChild(document.createElement('div'));
+    app = createApp(MainLayout);
+    app.use(pinia).use(router).use(createAppI18n('zh-CN')).mount(host);
+    await flush();
+    const sky = host.querySelector<HTMLElement>('.test-sky')!;
+    expect(sky.dataset.panel).toBe('false');
+    ui.openRightPanel();
+    await flush();
+    expect(sky.dataset.panel).toBe('true');
+    ui.closeRightPanel();
+    await flush();
+    expect(sky.dataset.panel).toBe('false');
+    await router.push('/import');
+    await flush();
+    expect(host.querySelector('.test-sky')).toBe(sky);
+    expect(sky.dataset.panel).toBe('true');
+    variant.current.value = 'tablet';
+    await router.push('/');
+    await flush();
+    ui.openRightPanel();
+    await flush();
+    expect(host.querySelector<HTMLElement>('.test-sky')!.dataset.panel).toBe('true');
+    variant.current.value = 'desktop';
+  });
+
+  it('桌面、平板的首页和书库共用一层星空，关闭、完全透明和手机布局不显示', async () => {
+    variant.current.value = 'desktop';
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/:any(.*)*', component: { render: () => h('main') } }],
+    });
+    await router.push('/');
+    const host = document.body.appendChild(document.createElement('div'));
+    const pinia = createPinia();
+    app = createApp(MainLayout);
+    app.use(pinia).use(router).use(createAppI18n('zh-CN')).mount(host);
+    await flush();
+    const sky = host.querySelector('.test-sky');
+    expect(sky).not.toBeNull();
+    await router.push('/books');
+    await flush();
+    expect(host.querySelector('.test-sky')).toBe(sky);
+    variant.current.value = 'tablet';
+    await flush();
+    expect(host.querySelectorAll('.test-sky')).toHaveLength(1);
+    const settings = useSettingsStore(pinia);
+    settings.settings.readingBackground = { ...settings.readingBackground, enabled: false };
+    await flush();
+    expect(host.querySelector('.test-sky')).toBeNull();
+    settings.settings.readingBackground = {
+      ...settings.readingBackground,
+      enabled: true,
+      transparency: 100,
+    };
+    await flush();
+    expect(host.querySelector('.test-sky')).toBeNull();
+    settings.settings.readingBackground.transparency = 0;
+    await flush();
+    expect(host.querySelector('.test-sky')).not.toBeNull();
+    variant.current.value = 'mobile';
+    await flush();
+    expect(host.querySelector('.test-sky')).toBeNull();
+    variant.current.value = 'desktop';
+  });
+
   it('断点切换只移动页面 DOM，页面组件不重新挂载，状态保留', async () => {
     let mounts = 0;
     const Page = defineComponent({
@@ -73,7 +159,7 @@ describe('主布局的页面出口', () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     app = createApp(MainLayout);
-    app.use(router).use(createAppI18n('zh-CN'));
+    app.use(createPinia()).use(router).use(createAppI18n('zh-CN'));
     app.mount(host);
     await flush();
 

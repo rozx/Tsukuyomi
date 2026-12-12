@@ -12,6 +12,7 @@ import type {
   AppSettings,
   ImportResult,
   MemoryInjectionSettings,
+  ReadingBackgroundSettings,
   ProxySiteMappingEntry,
 } from 'src/models/settings';
 import type { SyncConfig } from 'src/models/sync';
@@ -21,6 +22,7 @@ import {
   DEFAULT_AGENT_MCP_SETTINGS,
   GENERAL_SETTINGS_TAB,
   isDeskPetEnabled,
+  normalizeReadingBackground,
 } from 'src/models/settings';
 import {
   TASK_QUEUE_MAX_CONCURRENT_DEFAULT,
@@ -39,6 +41,7 @@ import { getDB } from 'src/utils/indexed-db';
 import { isAppLocale, resolveAppLocale } from 'src/models/locale';
 import type { AppLocale } from 'src/models/locale';
 import { LocalizedError } from 'src/utils/localized-error';
+import { readBackgroundPreference } from 'src/services/settings/reading-background';
 import { normalizeTaskModelSettings } from 'src/services/settings/task-default-models';
 import { pruneDeletionStateForImport } from 'src/services/settings/import-deletion-state';
 import { API_KEY_FIELDS, normalizeApiKeySettings } from 'src/services/settings/api-keys';
@@ -191,6 +194,7 @@ function normalizeLoadedSettings(raw: unknown): AppSettings {
     taskDefaultModels: {},
     taskDefaultModelsUpdatedAt: {},
     ...normalizeTaskModelSettings(settings),
+    ...readBackgroundPreference(settings),
     tavilyApiKey: undefined,
     firecrawlApiKey: undefined,
     apiKeysUpdatedAt: {},
@@ -468,6 +472,8 @@ export const useSettingsStore = defineStore('settings', {
       };
     },
 
+    readingBackground: (state) => normalizeReadingBackground(state.settings.readingBackground),
+
     /** 是否显示桌面端月詠桌宠（缺省开启） */
     deskPetEnabled: (state): boolean => isDeskPetEnabled(state.settings),
 
@@ -689,9 +695,17 @@ export const useSettingsStore = defineStore('settings', {
       await this.updateSettings({ scraperConcurrencyLimit: limit });
     },
 
-    /**
-     * 设置是否显示月詠桌宠（仅桌面端）
-     */
+    async setReadingBackground(patch: Partial<ReadingBackgroundSettings>): Promise<void> {
+      await this.updateSettings((latest) => ({
+        readingBackground: normalizeReadingBackground({ ...latest.readingBackground, ...patch }),
+        readingBackgroundUpdatedAt: Math.max(
+          Date.now(),
+          (latest.readingBackgroundUpdatedAt ?? -1) + 1,
+        ),
+      }));
+    },
+
+    /** 设置是否显示月詠桌宠（仅桌面端） */
     async setShowDeskPet(show: boolean): Promise<void> {
       await this.updateSettings({ showDeskPet: show });
     },
@@ -756,10 +770,13 @@ export const useSettingsStore = defineStore('settings', {
           tavilyApiKey: _tavilyKey,
           firecrawlApiKey: _firecrawlKey,
           apiKeysUpdatedAt: _keyTimes,
+          readingBackground: _background,
+          readingBackgroundUpdatedAt: _backgroundTime,
           ...settingsWithoutSpecial
         } = stripAgentMcpFromAppSettings(settings);
         const mergedSettings: Partial<AppSettings> = {
           ...settingsWithoutSpecial,
+          ...readBackgroundPreference(settings),
         };
         const currentKeys = normalizeApiKeySettings(this.settings);
         const incomingKeys = normalizeApiKeySettings(settings);

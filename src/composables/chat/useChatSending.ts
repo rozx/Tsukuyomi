@@ -1,4 +1,4 @@
-import { ref, type Ref } from 'vue';
+import { computed, ref, type Ref } from 'vue';
 import { v4 as uuidv4 } from 'uuid';
 import type { Router } from 'vue-router';
 import {
@@ -59,6 +59,9 @@ export function useChatSending(
   const settingsStore = useSettingsStore();
   const t = (key: MessageKey) => translateText(settingsStore.uiLocale, key);
   const isSending = ref(false);
+  // 仅保留当前会话最后一次发送的反馈，不写入历史消息。
+  const lastResult = ref<'awake' | 'success' | 'failure' | 'stopped'>('awake');
+  const assistantPose = computed(() => (isSending.value ? 'running' : lastResult.value));
 
   const { handleAction } = useChatActionHandler(
     router,
@@ -109,6 +112,7 @@ export function useChatSending(
     };
     messages.value.push(userMessage);
     inputMessage.value = '';
+    lastResult.value = 'awake';
     isSending.value = true;
     scrollToBottom();
     const assistantMessageIdRef = { value: uuidv4() };
@@ -320,6 +324,7 @@ export function useChatSending(
 
   const resetActiveSendState = () => {
     activeSendRunId += 1;
+    lastResult.value = 'awake';
     sendInFlight = false;
     isSending.value = false;
     currentTaskId.value = null;
@@ -355,7 +360,13 @@ export function useChatSending(
         );
         applyFinalTextFallback(chatResult, assistantMessageIdRef, sessionIdAtSend);
         persistChatResult(chatResult, sessionIdAtSend);
+        if (runId === activeSendRunId && isStillOnSession(sessionIdAtSend)) {
+          lastResult.value = 'success';
+        }
       } catch (error) {
+        if (runId === activeSendRunId && isStillOnSession(sessionIdAtSend)) {
+          lastResult.value = isCancelledError(error) ? 'stopped' : 'failure';
+        }
         handleChatSendError(error, assistantMessageIdRef, sessionIdAtSend);
       } finally {
         finalizeChatSend(assistantMessageIdRef, sessionIdAtSend, runId);
@@ -369,6 +380,7 @@ export function useChatSending(
 
   return {
     isSending,
+    assistantPose,
     sendMessage,
     resetActiveSendState,
   };

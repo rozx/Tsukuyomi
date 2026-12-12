@@ -36,6 +36,7 @@ import type { Memory } from 'src/models/memory';
 import type { DeletionRecord, SyncConfig } from 'src/models/sync';
 import type { AppSettings, ImportResult } from 'src/models/settings';
 import { importMemoriesPreservingIdentity } from './settings/memory-import';
+import { mergeBackgroundPreference } from './settings/reading-background';
 import { mergeTaskModelSettings } from './settings/task-default-models';
 import { mergeApiKeySettings } from './settings/api-keys';
 import { isEqual, omit } from 'lodash';
@@ -853,10 +854,15 @@ function dedupeCoverHistoryByUrl(
   return Array.from(map.values());
 }
 
-/**
- * 合并快速开始关闭状态（单调语义）
- * 规则：任一端为 true，合并结果即为 true，避免“已关闭”回退为“未关闭”。
- */
+// 这些选项有独立的修改时间，整份设置的时间不能决定它们的归属。
+function mergeIndependentPreferences(local: Partial<AppSettings>, remote: Partial<AppSettings>) {
+  return {
+    ...mergeTaskModelSettings(local, remote),
+    ...mergeApiKeySettings(local, remote),
+    ...mergeBackgroundPreference(local, remote),
+  };
+}
+
 /** 导入 / 恢复 / 合并写入记忆时保留的内容时间与设备访问时间 */
 function importedMemoryTimestamps(memory: Memory): {
   createdAt: number;
@@ -870,6 +876,10 @@ function importedMemoryTimestamps(memory: Memory): {
   };
 }
 
+/**
+ * 合并快速开始关闭状态（单调语义）
+ * 规则：任一端为 true，合并结果即为 true，避免“已关闭”回退为“未关闭”。
+ */
 function mergeQuickStartDismissedFlag(
   localAppSettings: { quickStartDismissed?: unknown } | null | undefined,
   remoteAppSettings: { quickStartDismissed?: unknown } | null | undefined,
@@ -2012,14 +2022,12 @@ export class SyncDataService {
     const uiLocale = shouldApplyRemoteSettings
       ? mergeUiLocalePreference(remoteAppSettings.uiLocale, localSettings.uiLocale)
       : mergeUiLocalePreference(localSettings.uiLocale, remoteAppSettings.uiLocale);
-    const taskModels = mergeTaskModelSettings(localSettings, remoteAppSettings);
-    const apiKeys = mergeApiKeySettings(localSettings, remoteAppSettings);
+    const independent = mergeIndependentPreferences(localSettings, remoteAppSettings);
     if (shouldApplyRemoteSettings) {
       const currentGistSync = GlobalConfig.getGistSyncSnapshot();
       await settingsStore.importSettings({
         ...remoteAppSettings,
-        ...(!isManualRetrieval ? taskModels : {}),
-        ...(!isManualRetrieval ? apiKeys : {}),
+        ...(!isManualRetrieval ? independent : {}),
         ...(uiLocale ? { uiLocale } : {}),
         quickStartDismissed: mergedQuickStartDismissed,
       });
@@ -2027,7 +2035,7 @@ export class SyncDataService {
         await settingsStore.updateGistSync(currentGistSync);
       }
     } else {
-      const updates: Partial<AppSettings> = { ...taskModels, ...apiKeys };
+      const updates: Partial<AppSettings> = independent;
       if (mergedQuickStartDismissed && localSettings.quickStartDismissed !== true) {
         updates.quickStartDismissed = true;
       }
@@ -2591,8 +2599,7 @@ export class SyncDataService {
       remoteAppSettings,
       'upload',
     );
-    const taskModels = mergeTaskModelSettings(localAppSettings, remoteAppSettings);
-    const apiKeys = mergeApiKeySettings(localAppSettings, remoteAppSettings);
+    const independent = mergeIndependentPreferences(localAppSettings, remoteAppSettings);
 
     if (
       !SyncDataService.shouldUseRemoteForUpload(
@@ -2602,8 +2609,7 @@ export class SyncDataService {
     ) {
       return {
         ...localAppSettings,
-        ...taskModels,
-        ...apiKeys,
+        ...independent,
         uiLocale: mergeUiLocalePreference(localAppSettings.uiLocale, remoteAppSettings.uiLocale),
         quickStartDismissed: mergedQuickStartDismissed,
       };
@@ -2633,8 +2639,7 @@ export class SyncDataService {
 
     return {
       ...remoteAppSettings,
-      ...taskModels,
-      ...apiKeys,
+      ...independent,
       uiLocale: mergeUiLocalePreference(remoteAppSettings.uiLocale, localAppSettings.uiLocale),
       syncs: mergedSyncs,
       quickStartDismissed: mergedQuickStartDismissed,
@@ -2779,7 +2784,10 @@ export class SyncDataService {
   ): boolean {
     if (
       remoteAppSettings &&
-      !isTimeDifferent(localAppSettings.lastEdited, remoteAppSettings.lastEdited)
+      !isTimeDifferent(localAppSettings.lastEdited, remoteAppSettings.lastEdited) &&
+      localAppSettings.readingBackgroundUpdatedAt ===
+        remoteAppSettings.readingBackgroundUpdatedAt &&
+      isEqual(localAppSettings.readingBackground, remoteAppSettings.readingBackground)
     ) {
       return false;
     }
@@ -2947,8 +2955,7 @@ export class SyncDataService {
     const remoteTime = remoteSettings.lastEdited
       ? new Date(remoteSettings.lastEdited as unknown as string).getTime()
       : 0;
-    const taskModels = mergeTaskModelSettings(localSettings, remoteSettings);
-    const apiKeys = mergeApiKeySettings(localSettings, remoteSettings);
+    const independent = mergeIndependentPreferences(localSettings, remoteSettings);
     if (remoteTime > localTime) {
       // quickStartDismissed 按单调语义合并（任一端为 true 即 true），
       // 与 legacy 路径的 mergeQuickStartDismissedFlag 保持一致，
@@ -2960,12 +2967,11 @@ export class SyncDataService {
       );
       await settingsStore.importSettings({
         ...remoteSettings,
-        ...taskModels,
-        ...apiKeys,
+        ...independent,
         quickStartDismissed,
       });
-    } else if (Object.keys(taskModels).length || Object.keys(apiKeys).length) {
-      await settingsStore.importSettings({ ...taskModels, ...apiKeys });
+    } else if (Object.keys(independent).length) {
+      await settingsStore.importSettings(independent);
     }
   }
 
