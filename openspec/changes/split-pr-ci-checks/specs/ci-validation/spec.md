@@ -30,6 +30,17 @@
 - **WHEN** 普通 PR 新增或修改可追踪的源文件
 - **THEN** 系统 SHALL 运行受影响的测试、ESLint、类型检查和静态 Fallow，不生成或复用 Istanbul 覆盖率
 
+#### Scenario: 检索评测源码
+
+- **WHEN** 普通 PR 新增或修改 scripts/embedding-eval 下的 browser-retrieval.ts 或 event-probes.ts
+- **THEN** 系统 SHALL 运行受影响测试和静态检查，允许没有受影响测试时继续文件读取测试。删除文件、混入未知脚本或强制全量事件仍 SHALL 运行全量检查
+
+#### Scenario: 大范围依赖变更
+
+- **WHEN** 普通 PR 进入受影响检查且涉及 src/i18n 下的源码、IndexedDB、章节向量服务或本地重排服务
+- **THEN** 系统 SHALL 使用同一 PR 基准将受影响测试并行分为三片，三片并集等于未分片的测试集，任一片失败都必须使检查失败
+- **AND** 其他受影响检查 SHALL 使用单片。静态 Fallow 和额外的文件读取测试 SHALL 各执行一次
+
 #### Scenario: 测试直接读取文件
 
 - **WHEN** 日常 PR 进入受影响测试路径，即使 Vitest 的变更选择未匹配任何测试

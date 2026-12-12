@@ -246,6 +246,17 @@ The system SHALL compute chapter retrieval scores by combining a population-awar
 - **AND** 服务 SHALL NOT 用特定语言的动作、否定或连接词表推断意图或加分，包含“没学会”“未学会”或“覚えたことがない”的描述不得仅因词面共现被判定为起源
 - **AND** 未提供有效子查询、精确标题或显式章号时 SHALL 跳过扩召
 
+#### Scenario: 单次关闭章节重排
+
+- **WHEN** 站内 query_chapter 或 MCP search_chapters 显式传入可选布尔参数 rerank=false
+- **THEN** 仅本次请求 SHALL 跳过 Horizon，保留原有召回、子查询、精确查询保护和结果上限，不读写重排偏好或干扰并发请求
+- **AND** 一般查询 SHALL 返回 disabled_by_request、零个送选候选以及未执行和未融合标识。空书、精确章名和指定章号保留各自原因
+
+#### Scenario: 不得绕过设备偏好
+
+- **WHEN** 省略 rerank 或传入 true
+- **THEN** 章节查询 SHALL 沿用设备开关与现有降级规则，不能强制启用、下载或重置模型
+
 #### Scenario: 每次查询独立诊断
 
 - **WHEN** 站内 query_chapter 或 MCP search_chapters 成功返回

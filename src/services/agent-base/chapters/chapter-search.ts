@@ -66,7 +66,11 @@ export async function queryRelevantChapters(
   bookId: string,
   query: string,
   language: AppLocale,
-  options: ChapterSearchLimitOptions & { limit?: unknown; subqueries?: unknown } = {},
+  options: ChapterSearchLimitOptions & {
+    limit?: unknown;
+    subqueries?: unknown;
+    rerank?: unknown;
+  } = {},
 ) {
   let diagnostics = createChapterDiagnostics();
   const matches = await ChapterEmbeddingService.queryChapters(
@@ -76,6 +80,7 @@ export async function queryRelevantChapters(
     language,
     {
       subqueries: options.subqueries,
+      ...(options.rerank === false ? { rerank: false } : {}),
       report: (result) => {
         diagnostics = result;
       },

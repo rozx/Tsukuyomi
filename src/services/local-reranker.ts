@@ -141,6 +141,7 @@ export interface RankDiagnostics {
   fallbackReason:
     | 'empty'
     | 'disabled'
+    | 'disabled_by_request'
     | 'exact_title'
     | 'identifier'
     | 'insufficient_candidates'

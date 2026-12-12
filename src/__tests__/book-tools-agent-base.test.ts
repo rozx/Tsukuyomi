@@ -171,7 +171,7 @@ describe('站内书籍工具 · 与外部 Agent 共用基底', () => {
 
     const response = JSON.parse(
       await tool('query_chapter').handler(
-        { query: '月光石', limit: 500, subqueries: ['piedra lunar'] },
+        { query: '月光石', limit: 500, subqueries: ['piedra lunar'], rerank: false },
         context,
       ),
     );
@@ -181,7 +181,11 @@ describe('站内书籍工具 · 与外部 Agent 共用基底', () => {
       '月光石',
       20,
       'zh-CN',
-      expect.objectContaining({ report: expect.any(Function), subqueries: ['piedra lunar'] }),
+      expect.objectContaining({
+        report: expect.any(Function),
+        subqueries: ['piedra lunar'],
+        rerank: false,
+      }),
     );
     await tool('query_chapter').handler({ query: '月光石', limit: 0 }, context);
     expect(query).toHaveBeenLastCalledWith(
