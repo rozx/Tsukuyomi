@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 36" width="220" height="36">
+  <defs>
+    <linearGradient id="beam" gradientUnits="userSpaceOnUse" x2="220">
+      <stop stop-color="#9287cb" stop-opacity="0"/>
+      <stop offset=".5" stop-color="#9287cb" stop-opacity=".9"/>
+      <stop offset="1" stop-color="#9287cb" stop-opacity="0"/>
+    </linearGradient>
+  </defs>
+  <path d="M0 18H92M128 18H220" stroke="url(#beam)" vector-effect="non-scaling-stroke"/>
+  <path d="M110 6Q111 17 119 18Q111 19 110 30Q109 19 101 18Q109 17 110 6" fill="#9b8ad2"/>
+  <path d="M96 18l2-3 2 3-2 3zm24 0 2-3 2 3-2 3z" fill="#d2aa6a"/>
+</svg>

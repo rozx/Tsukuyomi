@@ -4,7 +4,7 @@
   <a href="https://tsukuyomi.rozx.moe/"><img src="docs/assets/tsukuyomi.svg" alt="Tsukuyomi · 月詠 — AI translation for novels" width="100%" /></a>
 </h1>
 
-<img src="public/assistant/awake.svg" width="72" height="72" align="middle" alt="" /> **“What shall we read tonight?”**
+**“What shall we read tonight?”**
 
 **Read and translate novels with Tsukuyomi.** Compare AI translations with the original and keep your favorite lines.<br />
 Translate from any language into Simplified Chinese, Traditional Chinese, or English. Japanese web novels and light novels get extra support.
@@ -22,11 +22,17 @@ Translate from any language into Simplified Chinese, Traditional Chinese, or Eng
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · **English**
 
-<a href="https://tsukuyomi.rozx.moe/">
-  <img src="public/screenshots/en-US/desktop-reader-chat.webp" alt="Tsukuyomi bilingual reader with the Tsukuyomi assistant" width="100%" />
-</a>
+<p>
+  <a href="https://tsukuyomi.rozx.moe/">
+    <img src="public/screenshots/en-US/desktop-reader-chat.webp" alt="Tsukuyomi bilingual reader with the Tsukuyomi assistant" width="100%" />
+  </a>
+</p>
 
-<sub>Reading Night on the Galactic Railroad? Ask Tsukuyomi, “If I translate both 銀河 and 天の川 as ‘the Milky Way,’ what gets lost?”</sub>
+<img src="docs/assets/starlight.svg" width="26%" align="middle" alt="" />
+<img src="public/assistant/running.svg" width="96" height="96" align="middle" alt="" />
+<img src="docs/assets/starlight.svg" width="26%" align="middle" alt="" /><br />
+<sub>Ask Tsukuyomi · <i>Night on the Galactic Railroad</i></sub><br />
+Should 銀河 and 天の川 both be “the&nbsp;Milky&nbsp;Way”?
 
 </div>
 
@@ -91,8 +97,6 @@ Queue chapters from the table of contents. Choose how many tasks to run at once,
 </tr>
 <tr>
 <td valign="top">
-
-<img src="public/assistant/running.svg" width="82" height="82" align="right" alt="" />
 
 💬 **[Tsukuyomi assistant](public/help/en-US/chat-assistant-guide.md)**
 
@@ -268,6 +272,8 @@ Before merging, check that the **latest commit** passed the full suite with cove
 [Apache License 2.0](LICENSE)
 
 <div align="center">
-<img src="public/assistant/idle.svg" width="96" height="96" alt="" /><br />
-<sub>“You said just one chapter… Shall we turn one more page?”</sub>
+<img src="docs/assets/starlight.svg" width="26%" align="middle" alt="" />
+<img src="public/assistant/idle.svg" width="96" height="96" align="middle" alt="" />
+<img src="docs/assets/starlight.svg" width="26%" align="middle" alt="" /><br />
+“Just one chapter… One more page?”
 </div>

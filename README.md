@@ -4,7 +4,7 @@
   <a href="https://tsukuyomi.rozx.moe/"><img src="docs/assets/tsukuyomi.svg" alt="Tsukuyomi · 月詠，AI 小说翻译工作台" width="100%" /></a>
 </h1>
 
-<img src="public/assistant/awake.svg" width="72" height="72" align="middle" alt="" /> **「今夜，想和妾身一起读哪一本？」**
+**「今夜，想和妾身一起读哪一本？」**
 
 **Tsukuyomi（月詠）是一款 AI 小说翻译工作台。** 逐段对照原文，试几种译法，留下最喜欢的那句。<br />
 原文不限语言，可译为简中、繁中或英文。特别支持日文网络小说和轻小说。
@@ -22,11 +22,17 @@
 
 **简体中文** · [繁體中文](README.zh-TW.md) · [English](README.en-US.md)
 
-<a href="https://tsukuyomi.rozx.moe/">
-  <img src="public/screenshots/zh-CN/desktop-reader-chat.webp" alt="Tsukuyomi 的双语阅读器与月詠助手" width="100%" />
-</a>
+<p>
+  <a href="https://tsukuyomi.rozx.moe/">
+    <img src="public/screenshots/zh-CN/desktop-reader-chat.webp" alt="Tsukuyomi 的双语阅读器与月詠助手" width="100%" />
+  </a>
+</p>
 
-<sub>读到《银河铁道之夜》，你也可以问月詠：「『銀河』和『天の川』都译成『银河』，会不会少了点什么？」</sub>
+<img src="docs/assets/starlight.svg" width="26%" align="middle" alt="" />
+<img src="public/assistant/running.svg" width="96" height="96" align="middle" alt="" />
+<img src="docs/assets/starlight.svg" width="26%" align="middle" alt="" /><br />
+<sub>读《银河铁道之夜》时，问问月詠</sub><br />
+「銀河」和「天の川」都译成银河吗？
 
 </div>
 
@@ -91,8 +97,6 @@
 </tr>
 <tr>
 <td valign="top">
-
-<img src="public/assistant/running.svg" width="82" height="82" align="right" alt="" />
 
 💬 **[月詠助手](public/help/zh-CN/chat-assistant-guide.md)**
 
@@ -268,6 +272,8 @@ bun run dev
 [Apache License 2.0](LICENSE)
 
 <div align="center">
-<img src="public/assistant/idle.svg" width="96" height="96" alt="" /><br />
-<sub>「说好只读一章的呀……还要再翻一页吗？」</sub>
+<img src="docs/assets/starlight.svg" width="26%" align="middle" alt="" />
+<img src="public/assistant/idle.svg" width="96" height="96" align="middle" alt="" />
+<img src="docs/assets/starlight.svg" width="26%" align="middle" alt="" /><br />
+「说好只读一章的呀……再翻一页？」
 </div>
