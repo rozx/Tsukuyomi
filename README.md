@@ -56,14 +56,72 @@
 
 支持网页、Windows、macOS 和 Linux。桌面、平板与手机各有专门的布局，界面和帮助文档均提供简体中文、繁體中文和 English。
 
-- **[AI 导入工作台](public/help/zh-CN/import-guide.md)** 导入网址或 TXT、Markdown、HTML、EPUB 文件，确认卷章后入库。
-- **[双语阅读与多版本译文](public/help/zh-CN/book-details-translation.md)** 逐段对照原文和多个模型的译文，选用喜欢的版本。
-- **[术语、角色与记忆](public/help/zh-CN/book-details-memory.md)** 统一译名、称呼和说话习惯，让翻译参考前文。
-- **[任务中心](public/help/zh-CN/book-details-translation.md)** 批量翻译、润色或校对，随时查看进度、暂停或停止。
-- **[月詠助手](public/help/zh-CN/chat-assistant-guide.md)** 查找情节、整理术语和角色。切换书籍时，会话也随之切换。
-- **[外部 Agent / MCP](public/help/zh-CN/agent-mcp-guide.md)** 让 Claude Code 等本地 Agent 通过 MCP 读写书库、分块翻译。
-- **[自带密钥（BYOK）](public/help/zh-CN/ai-models-guide.md)** 接入 OpenAI 兼容接口、Gemini 或 Anthropic，按任务或书籍选择模型。
-- **[本地优先，可选同步](public/help/zh-CN/settings-guide.md)** 离线阅读和编辑，按需用自己的 GitHub Gist 同步书库和设置。
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### [📥 AI 导入工作台](public/help/zh-CN/import-guide.md)
+
+给月詠一个小说网址，或交给她 TXT、Markdown、HTML、EPUB 文件。她会提取正文、整理卷章，等你确认后再入库。导错了也可以撤销。
+
+</td>
+<td width="50%" valign="top">
+
+### [📖 双语阅读与多版本译文](public/help/zh-CN/book-details-translation.md)
+
+同一句话，直译好还是意译好？保留多个模型的译文，逐段对照、切换，也可以选一段或整章翻译、润色和校对。
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### [🧩 术语、角色与记忆](public/help/zh-CN/book-details-memory.md)
+
+把译名记进术语表，在角色设定里记录性别、别名和说话习惯。翻译时，月詠会自动参考这些条目和相关记忆，照应前文埋下的伏笔。
+
+</td>
+<td valign="top">
+
+### [📋 任务中心](public/help/zh-CN/book-details-translation.md)
+
+在目录里选好几章，让翻译、润色和校对排队进行。你可以调整并发数，暂停或停止任务，也可以展开日志看进展。
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### [💬 月詠助手](public/help/zh-CN/chat-assistant-guide.md)
+
+「她第一次叫他哥哥，是在哪一章？」让月詠回书里找线索，帮你更新术语、角色、记忆和特殊指令。问起软件用法，她还会翻阅内置帮助。
+
+</td>
+<td valign="top">
+
+### [🔌 外部 Agent / MCP](public/help/zh-CN/agent-mcp-guide.md)
+
+通过 MCP 让 Claude Code 等本地 Agent 读写书库、分块翻译。也可以用已有的 Agent 订阅额度处理整本书。
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### [🔑 自带密钥（BYOK）](public/help/zh-CN/ai-models-guide.md)
+
+接入 OpenAI 兼容接口、Gemini 或 Anthropic。翻译、校对与润色、术语翻译和助手可以各选模型，还能为某一本书单独指定。
+
+</td>
+<td valign="top">
+
+### [☁️ 本地优先，可选同步](public/help/zh-CN/settings-guide.md)
+
+书籍和译文存放在本机，离线也能阅读和编辑。换设备时，可用自己的 GitHub Gist 同步书库和设置。开启前请先看[隐私与数据](#-隐私与数据)。
+
+</td>
+</tr>
+</table>
 
 ## <img src="public/assistant/idle.svg" width="44" height="44" align="middle" alt="" /> 界面预览
 

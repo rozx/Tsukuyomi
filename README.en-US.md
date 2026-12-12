@@ -56,14 +56,72 @@ For a fuller walkthrough, see [Quick start](public/help/en-US/front-page.md) and
 
 Available on the web and on Windows, macOS, and Linux, with layouts for desktop, tablet, and phone. The interface and help are available in Simplified Chinese, Traditional Chinese, and English.
 
-- **[AI import workspace](public/help/en-US/import-guide.md)** Import URLs, TXT, Markdown, HTML or EPUB and review the chapter structure before saving.
-- **[Compare translations](public/help/en-US/book-details-translation.md)** Compare versions against the original and pick a translation for each paragraph.
-- **[Glossary, characters, and memory](public/help/en-US/book-details-memory.md)** Keep names, forms of address and character voices consistent across chapters.
-- **[Task center](public/help/en-US/book-details-translation.md)** Queue chapters for translation, polishing or proofreading. Track progress, pause or stop jobs.
-- **[Tsukuyomi assistant](public/help/en-US/chat-assistant-guide.md)** Find scenes and update terms and characters. Chat switches sessions when you change books.
-- **[External agents over MCP](public/help/en-US/agent-mcp-guide.md)** Connect local agents such as Claude Code to edit your library and translate books in chunks.
-- **[Bring your own key](public/help/en-US/ai-models-guide.md)** Use OpenAI-compatible APIs, Gemini or Anthropic and choose models by task or book.
-- **[Local first, sync optional](public/help/en-US/settings-guide.md)** Read and edit offline. Optionally sync your library and settings with your own GitHub Gist.
+<table>
+<tr>
+<td width="50%" valign="top">
+
+### [📥 AI import workspace](public/help/en-US/import-guide.md)
+
+Give Tsukuyomi a link or a TXT, Markdown, HTML, or EPUB file. She extracts the text and sorts it into volumes and chapters. Review the draft before importing. You can undo an import, too.
+
+</td>
+<td width="50%" valign="top">
+
+### [📖 Compare translations](public/help/en-US/book-details-translation.md)
+
+Literal or lyrical? Keep translations from several models and compare them with the original, paragraph by paragraph. Translate, polish, or proofread a passage or an entire chapter.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### [🧩 Glossary, characters, and memory](public/help/en-US/book-details-memory.md)
+
+Keep names consistent, record a character’s gender, aliases, and voice, or save a clue for later. Tsukuyomi brings the relevant entries into each translation.
+
+</td>
+<td valign="top">
+
+### [📋 Task center](public/help/en-US/book-details-translation.md)
+
+Queue chapters from the table of contents. Choose how many tasks to run at once, pause or stop them, and follow translation, polishing, and proofreading in the live logs.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### [💬 Tsukuyomi assistant](public/help/en-US/chat-assistant-guide.md)
+
+“When did she first call him her brother?” Ask Tsukuyomi to find the passage, update your glossary, characters, memories, or instructions, or look up an app feature in the built-in help.
+
+</td>
+<td valign="top">
+
+### [🔌 External agents over MCP](public/help/en-US/agent-mcp-guide.md)
+
+Connect a local agent such as Claude Code over MCP. It can read and update your library and translate a novel in chunks using your existing agent subscription.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+### [🔑 Bring your own key](public/help/en-US/ai-models-guide.md)
+
+Use OpenAI-compatible APIs, Gemini, or Anthropic. Choose different models for translation, proofreading and polishing, glossary terms, and chat. Override those defaults for any book.
+
+</td>
+<td valign="top">
+
+### [☁️ Local first, sync optional](public/help/en-US/settings-guide.md)
+
+Read and edit saved books offline. To pick up on another device, sync your library and settings to your own GitHub Gist. Check [Privacy and data](#-privacy-and-data) before enabling sync.
+
+</td>
+</tr>
+</table>
 
 ## <img src="public/assistant/idle.svg" width="44" height="44" align="middle" alt="" /> Screenshots
 
