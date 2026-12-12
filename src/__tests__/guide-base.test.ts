@@ -74,6 +74,8 @@ describe('指南基底：规则与清单两边是同一份', () => {
     const guide = savedGuide('zh-CN');
     for (const text of [batch, guide]) {
       expect(text).toContain('@trigger 俺');
+      expect(text).toContain('旧约定');
+      expect(text).toContain('原记忆');
       expect(text).toContain('新建或修改记忆时');
       expect(text).toContain('自行');
       expect(text).toContain('不要让用户');

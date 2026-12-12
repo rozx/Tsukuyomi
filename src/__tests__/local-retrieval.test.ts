@@ -227,49 +227,91 @@ it('人物头衔和剧情中的数字不能冒充章号，显式章号仍受保�
   expect(await score('第3章')).toBeLessThan(baseline);
 });
 
-it('在 27 个翻译片段中，显式短词覆盖人称和货币的 9 处必要记忆', async () => {
-  const { EVAL_MEMORIES, EVAL_CHUNKS, EVAL_CHARACTERS, EVAL_TERMS } =
-    await import('../../scripts/embedding-eval/dataset');
-  const {
-    scoreMemoriesBatch,
-    selectByBudget,
-    DEFAULT_CHAR_BUDGET,
-    HARD_ITEM_CAP,
-    DEFAULT_MIN_SCORE,
-  } = await import('../services/memory-scoring');
-  const triggers = new Map([
-    ['m-first-person', '俺'],
-    ['m-money', '銅貨、銀貨、金貨'],
-  ]);
-  const memories = EVAL_MEMORIES.filter((m) => triggers.has(m.id)).map((m) => ({
-    ...m,
+it('旧约定仅给翻译补齐明确的短原文，不改变主动搜索、正文或已有标记', async () => {
+  const { scoreMemoriesBatch } = await import('../services/memory-scoring');
+  const content = 'ユキ自称「僕」，译作「我」。白銅、青銅 分別譯為白铜、青铜。';
+  const memory = Object.freeze({
+    id: 'm',
     bookId: 'b',
+    summary: '翻译约定',
+    content,
     createdAt: 1,
     lastAccessedAt: 1,
-    content: m.content + '\n@trigger ' + triggers.get(m.id),
-    embeddings: [[0, 1]], // 语义没有命中时，验证显式原文词的兜底召回
-  }));
-  let needed = 0;
-  for (const { text, gold, optional } of EVAL_CHUNKS) {
-    const chunkEntities = [...EVAL_CHARACTERS, ...EVAL_TERMS]
-      .filter((e) => text.includes(e.name))
-      .map((e) => ({ name: e.name, alternates: [e.translation] }));
-    const scored = scoreMemoriesBatch(memories, {
-      chunkEntities,
-      chunkText: text,
+  });
+  function matched(chunkText: string, body = content, name = '') {
+    return scoreMemoriesBatch([{ ...memory, content: body }], {
       now: 1,
-      chunkEmbeddings: [new Float32Array([1, 0])],
-    });
-    const hits = selectByBudget(scored, DEFAULT_CHAR_BUDGET, HARD_ITEM_CAP, DEFAULT_MIN_SCORE).map(
-      (m) => m.id,
-    );
-    const expected = gold.filter((id) => triggers.has(id));
-    needed += expected.length;
-    expect(hits).toEqual(expect.arrayContaining(expected));
-    expect(hits.filter((id) => !gold.includes(id) && !optional.includes(id))).toEqual([]);
+      chunkText,
+      chunkEntities: name ? [{ name, alternates: [] }] : [],
+    })[0]!.breakdown.matchedPhrase;
   }
-  expect(needed).toBe(9);
+  expect(matched('僕だ')).toBe('僕');
+  expect(matched('青銅の扉')).toBe('青銅');
+  expect(matched('我拿着青铜')).toBeUndefined();
+  expect(matched('僕だ', content, '僕')).toBeUndefined();
+  expect(matched('僕だ', content + '\n@trigger 私')).toBeUndefined();
+  expect(matched('僕だ', '@chapter abcdef12\n' + content)).toBeUndefined();
+  expect(matched('僕だ', '不要把「僕」译作「我」。')).toBeUndefined();
+  expect(matched('僕だ', 'ユキ不自称「僕」，译作「我」。')).toBeUndefined();
+  expect(matched('僕だ', '「僕」译作「」')).toBeUndefined();
+  expect(matched('青銅の扉', '白銅、青銅 分別譯為白铜、青铜。\n@trigger 金')).toBeUndefined();
+  expect(matched('青銅の扉', '白銅、青銅 分别译作白铜。')).toBeUndefined();
+  expect(matched('僕だ', '「僕」只是普通剧情中的台词。')).toBeUndefined();
+  expect(
+    scoreMemoriesBatch([memory], { now: 1, rawQuery: '僕だ', chunkEntities: [] })[0]!.breakdown
+      .matchedPhrase,
+  ).toBeUndefined();
 });
+
+it.each([false, true])(
+  '27 个翻译片段中人称和货币覆盖 9 处必要记忆，显式标记 %s',
+  async (explicit) => {
+    const { EVAL_MEMORIES, EVAL_CHUNKS, EVAL_CHARACTERS, EVAL_TERMS } =
+      await import('../../scripts/embedding-eval/dataset');
+    const {
+      scoreMemoriesBatch,
+      selectByBudget,
+      DEFAULT_CHAR_BUDGET,
+      HARD_ITEM_CAP,
+      DEFAULT_MIN_SCORE,
+    } = await import('../services/memory-scoring');
+    const triggers = new Map([
+      ['m-first-person', '俺'],
+      ['m-money', '銅貨、銀貨、金貨'],
+    ]);
+    const memories = EVAL_MEMORIES.filter((m) => triggers.has(m.id)).map((m) => ({
+      ...m,
+      bookId: 'b',
+      createdAt: 1,
+      lastAccessedAt: 1,
+      content: explicit ? m.content + '\n@trigger ' + triggers.get(m.id) : m.content,
+      embeddings: [[0, 1]], // 语义没有命中时，验证显式原文词的兜底召回
+    }));
+    let needed = 0;
+    for (const { text, gold, optional } of EVAL_CHUNKS) {
+      const chunkEntities = [...EVAL_CHARACTERS, ...EVAL_TERMS]
+        .filter((e) => text.includes(e.name))
+        .map((e) => ({ name: e.name, alternates: [e.translation] }));
+      const scored = scoreMemoriesBatch(memories, {
+        chunkEntities,
+        chunkText: text,
+        now: 1,
+        chunkEmbeddings: [new Float32Array([1, 0])],
+      });
+      const hits = selectByBudget(
+        scored,
+        DEFAULT_CHAR_BUDGET,
+        HARD_ITEM_CAP,
+        DEFAULT_MIN_SCORE,
+      ).map((m) => m.id);
+      const expected = gold.filter((id) => triggers.has(id));
+      needed += expected.length;
+      expect(hits).toEqual(expect.arrayContaining(expected));
+      expect(hits.filter((id) => !gold.includes(id) && !optional.includes(id))).toEqual([]);
+    }
+    expect(needed).toBe(9);
+  },
+);
 
 it('只有原文摘录且两轮同意首选时仍允许有效精排调整次选', async () => {
   const { LocalReranker } = await import('../services/local-reranker');
