@@ -80,7 +80,11 @@ describe('基底 · 按语义找章节', () => {
     const query = vi
       .spyOn(ChapterEmbeddingService, 'queryChapters')
       .mockImplementation((...args) => {
-        args[4]?.({ ...createChapterDiagnostics(), candidateCount: 1, fallbackReason: 'disabled' });
+        args[4]?.report?.({
+          ...createChapterDiagnostics(),
+          candidateCount: 1,
+          fallbackReason: 'disabled',
+        });
         return Promise.resolve(matches);
       });
 
@@ -88,9 +92,21 @@ describe('基底 · 按语义找章节', () => {
       matches,
       diagnostics: expect.objectContaining({ candidateCount: 1, fallbackReason: 'disabled' }),
     });
-    expect(query).toHaveBeenCalledWith('book', '去高塔的那一章', 20, 'zh-TW', expect.any(Function));
+    expect(query).toHaveBeenCalledWith(
+      'book',
+      '去高塔的那一章',
+      20,
+      'zh-TW',
+      expect.objectContaining({ report: expect.any(Function) }),
+    );
 
     await queryRelevantChapters('book', '月光石', 'zh-CN');
-    expect(query).toHaveBeenLastCalledWith('book', '月光石', 5, 'zh-CN', expect.any(Function));
+    expect(query).toHaveBeenLastCalledWith(
+      'book',
+      '月光石',
+      5,
+      'zh-CN',
+      expect.objectContaining({ report: expect.any(Function) }),
+    );
   });
 });

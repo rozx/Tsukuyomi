@@ -186,7 +186,7 @@ export const TOOL_CATALOG = {
 
   // 书籍与章节
   query_chapter: {
-    parameters: { query: text, limit: limited(TOOL_LIMITS.chapterSearch) },
+    parameters: { query: text, subqueries: texts, limit: limited(TOOL_LIMITS.chapterSearch) },
     required: ['query'],
   },
   get_chapter_info: {

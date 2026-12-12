@@ -808,7 +808,7 @@ describe('AgentMcp 全书搜索与批量替换工具', () => {
       const querySpy = vi
         .spyOn(ChapterEmbeddingService, 'queryChapters')
         .mockImplementation((...args) => {
-          args[4]?.({
+          args[4]?.report?.({
             ...createChapterDiagnostics(),
             candidateCount: 8,
             rerankerCandidates: 6,
@@ -824,7 +824,7 @@ describe('AgentMcp 全书搜索与批量替换工具', () => {
 
       const res = await kernel.callTool(
         'search_chapters',
-        { book_id: BOOK_ID, query: '去高塔的那一章', limit: 3 },
+        { book_id: BOOK_ID, query: '去高塔的那一章', limit: 3, subqueries: ['the tower'] },
         { channel: 'desktop-mcp' },
       );
       expect(res.isError).toBe(false);
@@ -833,7 +833,7 @@ describe('AgentMcp 全书搜索与批量替换工具', () => {
         '去高塔的那一章',
         3,
         'zh-CN',
-        expect.any(Function),
+        expect.objectContaining({ report: expect.any(Function), subqueries: ['the tower'] }),
       );
       expect(res.data).toMatchObject({
         diagnostics: { rerankerApplied: true, rerankerCandidates: 6, fallbackReason: null },

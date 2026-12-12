@@ -117,17 +117,18 @@ const translated = new Map([
   ['65', '骑士的去向'],
 ]);
 // null 只观察，[] 明确无答案，多章目标按覆盖率衡量。
-type Probe = [string, string[] | null];
+// 第三项模拟 Agent 按书籍语言提供的可选子查询，随逐题报告一起输出。
+type Probe = [string, string[] | null, string[]?];
 const probes: Probe[] = [
   ['セリカの葛藤', ['37']],
   ['骑士的去向', ['65']],
-  ['瑟莉卡的挣扎与信仰', ['37', '46']],
+  ['瑟莉卡的挣扎与信仰', ['37', '46'], ['瑟莉卡的挣扎', '瑟莉卡的信仰']],
   ['第三皇女御前断罪', ['97', '98', '99', '108']],
   ['拍卖会竞价', ['66', '68']],
   ['独眼巨人吞人', null],
   ['ドッペルゲンガー', ['79']],
   ['最心痛名场面', null],
-  ['自爆悟道', ['3']],
+  ['自爆悟道', ['3'], ['自爆の技を初めて習得した場面']],
   ['皇帝当庭审判第三皇女', ['97', '98', '99', '108']],
   ['父亲当众剥夺女儿身份并把她关进塔里', ['99']],
   ['老骑士在比剑时被阿莉亚打掉了武器', []],
@@ -137,7 +138,7 @@ const probes: Probe[] = [
 async function measure(
   label: string,
   queries: Probe[],
-  search: (q: string) => Promise<{ ids: string[]; diagnostics?: unknown }>,
+  search: (q: string, subqueries?: string[]) => Promise<{ ids: string[]; diagnostics?: unknown }>,
 ) {
   let mrr = 0,
     hit = 0,
@@ -146,9 +147,9 @@ async function measure(
     falsePositives = 0,
     positive = 0;
   const results = [];
-  for (const [q, gold] of queries) {
+  for (const [q, gold, subqueries] of queries) {
     const start = performance.now();
-    const { ids, diagnostics } = await search(q);
+    const { ids, diagnostics } = await search(q, subqueries);
     const ms = Math.round(performance.now() - start);
     if (gold?.length) {
       positive++;
@@ -160,6 +161,7 @@ async function measure(
     } else if (gold && ids.length) falsePositives++;
     results.push({
       q,
+      subqueries,
       gold,
       ids,
       ms,
@@ -218,10 +220,13 @@ export async function evaluateRetrieval() {
   if (!embedding.isReady()) throw Error('Bekko 未就绪');
   for (const row of rows) await chapters.embedChapter(row.id);
   const run = (label: string) =>
-    measure(label, probes, async (q) => {
+    measure(label, probes, async (q, subqueries) => {
       let diagnostics: unknown;
-      const hits = await chapters.queryChapters(bookId, q, 20, undefined, (d) => {
-        diagnostics = d;
+      const hits = await chapters.queryChapters(bookId, q, 20, undefined, {
+        subqueries,
+        report: (d) => {
+          diagnostics = d;
+        },
       });
       return { ids: hits.map((x) => x.chapter_id), diagnostics };
     });

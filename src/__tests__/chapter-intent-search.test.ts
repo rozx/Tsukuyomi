@@ -37,15 +37,12 @@ async function seed(rows: [string, string, number][]) {
   }
   return batch;
 }
-async function search(q: string, limit = 5) {
+async function search(q: string, limit = 5, subqueries?: string[]) {
   const report = vi.fn();
-  const results = await ChapterEmbeddingService.queryChapters(
-    'fixture-book',
-    q,
-    limit,
-    'en-US',
+  const results = await ChapterEmbeddingService.queryChapters('fixture-book', q, limit, 'en-US', {
     report,
-  );
+    subqueries,
+  });
   expect(report).toHaveBeenCalledTimes(1);
   return { ids: results.map((x) => x.chapter_id), diagnostics: report.mock.calls[0]![0], results };
 }
@@ -86,7 +83,8 @@ it('并列召回保留整句，用共享主语找回原排名 24 之外的两章
   ]);
   rows.push(['瑟莉卡的挣扎', '葛藤', 0.02], ['瑟莉卡的信仰', '祈祷', 0.01]);
   const batch = await seed(rows);
-  const hit = await search('瑟莉卡的挣扎与信仰');
+  const parts = ['瑟莉卡的挣扎', '瑟莉卡的信仰'];
+  const hit = await search('瑟莉卡的挣扎与信仰', 5, parts);
   expect(batch.mock.calls[0]?.[0]).toEqual(['瑟莉卡的挣扎', '瑟莉卡的信仰']);
   expect(hit.ids).toEqual(expect.arrayContaining(['c26', 'c27', 'c0']));
   expect(new Set(hit.ids).size).toBe(5);
@@ -95,60 +93,73 @@ it('并列召回保留整句，用共享主语找回原排名 24 之外的两章
     candidateCount: 24,
     fallbackReason: 'disabled',
   });
-  expect((await search('瑟莉卡的挣扎与信仰', 1)).ids).toHaveLength(1);
+  expect((await search('瑟莉卡的挣扎与信仰', 1, parts)).ids).toHaveLength(1);
   batch.mockRejectedValue(new Error('not ready'));
-  expect((await search('瑟莉卡的挣扎与信仰')).ids[0]).toBe('c0');
+  expect((await search('瑟莉卡的挣扎与信仰', 5, parts)).ids[0]).toBe('c0');
 });
-it('只提升与主题共现的习得证据，不为更早章节或再次使用加分', async () => {
-  await seed([
-    ['旧事', '首次学会治疗。再次使用自爆。', 0.94],
-    ['出击', '又一次自爆。', 0.86],
-    ['觉醒', '初めて自爆の技を悟った。', 0.75],
+it('原题和 Agent 的事件改写按章节融合，不依赖书籍语言', async () => {
+  const batch = await seed([
+    ['El combate', 'Un hechizo conocido', 0.94],
+    ['El primer hechizo', 'La lección', 0.8],
   ]);
-  const use = await search('使用自爆');
-  expect(use.ids[0]).toBe('c0');
-  const origin = await search('自爆悟道');
-  expect(origin.ids[0]).toBe('c2');
-  expect(origin.diagnostics.originMatches).toBe(1);
-  expect((await search('首次获得治疗')).ids[0]).toBe('c0');
-  expect((await search('首次获得飞行')).diagnostics.originMatches).toBe(0);
+  const query = 'When did she first learn the spell?';
+  expect((await search(query)).ids[0]).toBe('c0');
+  const result = await search(query, 5, ['El primer hechizo']);
+  expect(batch.mock.calls[0]?.[0]).toEqual(['El primer hechizo']);
+  expect(result.ids[0]).toBe('c1');
+  expect(result.diagnostics.subqueryCount).toBe(1);
+  batch.mockRejectedValueOnce(new Error('unavailable'));
+  expect((await search(query, 5, ['El primer hechizo'])).ids[0]).toBe('c0');
 });
+
+it('词面共现不会给否定句或后续使用附加固定起源分', async () => {
+  const batch = await seed([
+    ['训练', '第一次学会雷击', 0.96],
+    ['练习', '他没学会雷击', 0.03],
+    ['失败', '他未学会雷击', 0.03],
+    ['往事', '雷击を覚えたことがない', 0.03],
+    ['戦い', '雷撃を覚えたことがない', 0.03],
+    ['Later', 'She never learned lightning', 0.03],
+  ]);
+  for (const q of ['学会雷击', '学会雷撃', 'learn lightning']) {
+    const hits = await ChapterEmbeddingService.queryChapters('fixture-book', q, 5, 'en-US');
+    expect(hits.filter((x) => x.score >= 0.7).map((x) => x.chapter_id)).toEqual(['c0']);
+  }
+  expect(batch).not.toHaveBeenCalled();
+});
+
 it('精确标题和章节编号不分解，空库也能诊断', async () => {
   const batch = await seed([['战争与和平', '故事', 0.8]]);
-  expect((await search('战争与和平')).results[0]?.score).toBe(1);
-  await search('第2章风雨与信仰');
+  expect((await search('战争与和平', 5, ['战争', '和平'])).results[0]?.score).toBe(1);
+  await search('第2章风雨与信仰', 5, ['风雨', '信仰']);
   expect(batch).not.toHaveBeenCalled();
   const empty = vi.fn();
-  await ChapterEmbeddingService.queryChapters('empty', '空书', 5, undefined, empty);
+  await ChapterEmbeddingService.queryChapters('empty', '空书', 5, undefined, { report: empty });
   expect(empty).toHaveBeenCalledWith(
     expect.objectContaining({ candidateCount: 0, fallbackReason: 'empty' }),
   );
 });
 
-it('只在明确并列时分解，跳过词内部的连接字和多重并列', async () => {
-  const { chapterSubqueries } = await import('../services/chapter-search-intents');
-  expect(chapterSubqueries('雨夜参与战斗')).toEqual([]);
-  expect(chapterSubqueries('长篇故事以及后记')).toEqual(['长篇故事', '后记']);
-  expect(chapterSubqueries('骑士的誓言和归宿')).toEqual(['骑士的誓言', '骑士的归宿']);
-  expect(chapterSubqueries('セリカの葛藤と信仰')).toEqual(['セリカの葛藤', 'セリカの信仰']);
-  expect(chapterSubqueries('誓言与归宿与祈祷')).toEqual([]);
-  expect(chapterSubqueries('誓言与誓言')).toEqual([]);
+it('只采用 Agent 提供的前两个有效子查询，原题本身不触发分词', async () => {
+  const batch = await seed([['a', 'b', 0.92]]);
+  const q = '誓言与归宿';
+  await search(q);
+  await search(q, 5, [' ', q, 'x'.repeat(4000)]);
+  expect(batch).not.toHaveBeenCalled();
+  await search(q, 5, [' обещание ', 'обещание', 'عودة', 'oath']);
+  expect(batch).toHaveBeenCalledExactlyOnceWith(['обещание', 'عودة'], 'query');
 });
-it('区分首次使用与获得，排除否定和相邻分句中无关能力', async () => {
-  const { chapterOrigin, hasOriginEvidence } = await import('../services/chapter-search-intents');
-  const learned = chapterOrigin('主角第一次领悟雷击')!;
-  expect(learned.topic).toBe('雷击');
-  const has = (text: string) => hasOriginEvidence(learned, ['雷击', '雷撃'], text);
-  expect(has('他没有领悟雷击')).toBe(false);
-  expect(has('他学会治疗，随后用雷击。')).toBe(false);
-  expect(has('初めて雷撃を覚えた。')).toBe(true);
-  const use = chapterOrigin('首次使用雷击')!;
-  expect(hasOriginEvidence(use, ['雷击'], '他使用雷击')).toBe(false);
-  expect(hasOriginEvidence(use, ['雷击'], '他首次使用雷击')).toBe(true);
-  const obtained = chapterOrigin('第一次获得月光石')!;
-  expect(hasOriginEvidence(obtained, ['月光石'], '他终于拿到了月光石。')).toBe(true);
-  expect(chapterOrigin('使用雷击')).toBeUndefined();
+
+it('整句缺少证据时只允许命中真实标题的子查询', async () => {
+  const batch = await seed([['La tempête', 'Un vent violent', 0.02]]);
+  const result = await search('数据库事务隔离', 5, ['deadlock', 'concurrency']);
+  expect(result.ids).toEqual([]);
+  expect(batch).not.toHaveBeenCalled();
+  const title = await search('暴风雨开始', 5, ['La tempête', 'orage']);
+  expect(batch).toHaveBeenCalledExactlyOnceWith(['La tempête'], 'query');
+  expect(title.ids[0]).toBe('c0');
 });
+
 it('区分模型未就绪、失败、无效数据和候选不足', async () => {
   await seed([
     ['甲', '早晨', 0.92],

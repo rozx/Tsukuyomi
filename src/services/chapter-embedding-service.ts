@@ -27,7 +27,7 @@ import {
   type LinkedSummary,
 } from './chapter-overview';
 import { addMemoryChangeListener } from './memory-cache';
-import { chapterOrigin, chapterSubqueries, hasOriginEvidence } from './chapter-search-intents';
+import { chapterSubqueries } from './chapter-search-intents';
 import { LocalReranker, rerankPassages, type RankDiagnostics } from './local-reranker';
 import { getDB } from 'src/utils/indexed-db';
 import type { TsukuyomiDB } from 'src/utils/indexed-db';
@@ -696,7 +696,6 @@ export interface ChapterSearchDiagnostics extends RankDiagnostics {
   candidateCount: number;
   rerankerCandidates: number;
   subqueryCount: number;
-  originMatches: number;
 }
 
 export function createChapterDiagnostics(): ChapterSearchDiagnostics {
@@ -707,7 +706,6 @@ export function createChapterDiagnostics(): ChapterSearchDiagnostics {
     rerankerApplied: false,
     fallbackReason: 'empty',
     subqueryCount: 0,
-    originMatches: 0,
   };
 }
 
@@ -747,27 +745,8 @@ function rankChapters(
 }
 type ChapterRankItem = ReturnType<typeof rankChapters>[number];
 
-async function addSubqueryLeaders(
-  parts: string[],
-  snapshot: ChapterQuerySnapshot,
-  language: AppLocale,
-  boosts: Map<string, number>,
-) {
-  const vectors = await EmbeddingService.embedBatch(parts, 'query').catch(() => []);
-  for (const [i, part] of parts.entries()) {
-    const vector = vectors[i];
-    if (!vector) continue;
-    const best = rankChapters(part, collectChapterCandidates(snapshot, language, part, vector))[0];
-    if (!best || best.score < CHAPTER_QUERY_MIN_SCORE) continue;
-    const id = best.candidate.agg.chapterId;
-    // 保留整句，子查询的精确标题也不视为整句的满分命中。
-    boosts.set(id, Math.max(boosts.get(id) ?? 0, 0.9 * best.score));
-  }
-}
-
-/** 整句完全缺少证据时，不用无关的子句试探性扩召。子句直接命中标题仍可检索。 */
-function supportedSubqueries(query: string, pool: ChapterRankItem[]) {
-  const parts = chapterSubqueries(query);
+/** 整句缺少证据时，只接受能直接命中标题的子查询。 */
+function supportedSubqueries(parts: string[], pool: ChapterRankItem[]) {
   if (!parts.length || (pool[0]?.score ?? 0) >= CHAPTER_QUERY_MIN_SCORE) return parts;
   return parts.filter((part) =>
     pool.some(
@@ -778,45 +757,31 @@ function supportedSubqueries(query: string, pool: ChapterRankItem[]) {
 }
 
 async function supplementChapters(
-  query: string,
+  parts: string[],
   pool: ChapterRankItem[],
   snapshot: ChapterQuerySnapshot,
   language: AppLocale,
-  diagnostics: ChapterSearchDiagnostics,
 ) {
-  const parts = supportedSubqueries(query, pool);
-  const intent = chapterOrigin(query);
-  if (!parts.length && !intent) return;
-  const boosts = new Map<string, number>();
-  diagnostics.subqueryCount = parts.length;
-  if (parts.length) await addSubqueryLeaders(parts, snapshot, language, boosts);
-  if (intent) {
-    const index = buildBookAliasIndex(snapshot.book, language);
-    const topic = intent.topic.toLowerCase();
-    const topics = [
-      topic,
-      ...index.aliasGroups
-        .filter((g) => g.includes(topic))
-        .flat()
-        .filter((t) => t.length >= 2),
-    ];
-    for (const item of pool) {
-      const { agg, title } = item.candidate;
-      const relevant = (s: string) => hasOriginEvidence(intent, topics, s);
-      if (
-        ![item.original, title, agg.summary].some(relevant) &&
-        !agg.contentSnippets.some((c) => relevant(c.sourceText) || relevant(c.snippet))
-      )
-        continue;
-      diagnostics.originMatches++;
-      boosts.set(
-        agg.chapterId,
-        Math.max(boosts.get(agg.chapterId) ?? 0, item.score + 0.7 * (1 - item.score)),
-      );
+  const vectors = await EmbeddingService.embedBatch(parts, 'query').catch(() => []);
+  for (const [i, part] of parts.entries()) {
+    const vector = vectors[i];
+    if (!vector) continue;
+    const ranked = rankChapters(part, collectChapterCandidates(snapshot, language, part, vector));
+    const best = ranked[0];
+    if (!best || best.score < CHAPTER_QUERY_MIN_SCORE) continue;
+    if (parts.length === 1) {
+      // 一次改写仍在问同一件事，按章节等权融合两次检索的证据。
+      const scores = new Map(ranked.map((x) => [x.candidate.agg.chapterId, x.score]));
+      for (const item of pool) {
+        const score = scores.get(item.candidate.agg.chapterId);
+        if (score !== undefined) item.score = (item.score + score) / 2;
+      }
+    } else {
+      // 并列目标彼此独立，只补充各自首选，不让另一主题的低分抵消它。
+      const leader = pool.find((x) => x.candidate.agg.chapterId === best.candidate.agg.chapterId);
+      if (leader) leader.score = Math.max(leader.score, 0.9 * best.score);
     }
   }
-  for (const item of pool)
-    item.score = Math.max(item.score, boosts.get(item.candidate.agg.chapterId) ?? 0);
   pool.sort((a, b) => b.score - a.score);
 }
 
@@ -825,6 +790,7 @@ async function applyChapterIntentsAndRerank(
   query: string,
   pool: ChapterRankItem[],
   hasIdentifier: boolean,
+  subqueries: unknown,
   snapshot: ChapterQuerySnapshot,
   language: AppLocale,
   diagnostics: ChapterSearchDiagnostics,
@@ -834,7 +800,9 @@ async function applyChapterIntentsAndRerank(
     diagnostics.fallbackReason = pool[0]?.exact ? 'exact_title' : 'identifier';
     return false;
   }
-  await supplementChapters(query, pool, snapshot, language, diagnostics);
+  const parts = supportedSubqueries(chapterSubqueries(query, subqueries), pool);
+  diagnostics.subqueryCount = parts.length;
+  if (parts.length) await supplementChapters(parts, pool, snapshot, language);
   if (!LocalReranker.enabled) {
     diagnostics.fallbackReason = 'disabled';
     return diagnostics.subqueryCount > 0;
@@ -1801,7 +1769,10 @@ export class ChapterEmbeddingService {
     query: string,
     limit = 5,
     targetLanguage?: AppLocale,
-    report?: (diagnostics: ChapterSearchDiagnostics) => void,
+    options: {
+      subqueries?: unknown;
+      report?: (diagnostics: ChapterSearchDiagnostics) => void;
+    } = {},
   ): Promise<ChapterQueryMatch[]> {
     if (!bookId) throw new LocalizedError('BOOK_ID_REQUIRED', 'embeddingUi.bookRequired');
     if (!query || !query.trim())
@@ -1821,7 +1792,7 @@ export class ChapterEmbeddingService {
     const { chunks, hasUnavailableInput } = snapshot;
     if (chunks.length === 0) {
       if (!hasUnavailableInput) {
-        report?.(diagnostics);
+        options.report?.(diagnostics);
         return [];
       }
       throw new LocalizedError('CHAPTER_CACHE_REBUILDING', 'aiBookFeedback.cacheRebuilding');
@@ -1853,6 +1824,7 @@ export class ChapterEmbeddingService {
       query,
       pool,
       queryIdentifiers.length > 0,
+      options.subqueries,
       snapshot,
       language,
       diagnostics,
@@ -1865,7 +1837,7 @@ export class ChapterEmbeddingService {
       }
     }
 
-    report?.(diagnostics);
+    options.report?.(diagnostics);
     return pool
       .filter(
         ({ score, candidate }) =>
