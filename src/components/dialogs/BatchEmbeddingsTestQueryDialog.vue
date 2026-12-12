@@ -13,7 +13,8 @@ import BatchQueryResults from './BatchQueryResults.vue';
 import { type TestTarget, type TestResultItem } from './batch-query-types';
 import {
   ChapterEmbeddingService,
-  type ChapterQueryMatch,
+  createChapterDiagnostics,
+  type ChapterSearchDiagnostics,
 } from 'src/services/chapter-embedding-service';
 import {
   deleteMemory,
@@ -56,6 +57,12 @@ const errorMessage = computed(() =>
       ),
 );
 const results = ref<TestResultItem[]>([]);
+const caps = [0.38, 0.45, 0.5, 0.55];
+const comparison = ref<{ diagnostics: ChapterSearchDiagnostics; positions: number[][] } | null>(
+  null,
+);
+const percent = (value: number) =>
+  new Intl.NumberFormat(locale.value, { style: 'percent', maximumFractionDigits: 2 }).format(value);
 let queryRequest = 0;
 onUnmounted(() => queryRequest++);
 
@@ -93,6 +100,7 @@ watch(
       lastTarget.value = null;
       queryError.value = null;
       results.value = [];
+      comparison.value = null;
       memoryDetailVisible.value = false;
       selectedMemory.value = null;
     }
@@ -107,25 +115,33 @@ watch(
     lastTarget.value = null;
     queryError.value = null;
     results.value = [];
+    comparison.value = null;
     memoryDetailVisible.value = false;
     selectedMemory.value = null;
   },
 );
 
 // 章节向量查询：将匹配结果映射为展示项
-async function queryChaptersForDisplay(id: string, q: string): Promise<TestResultItem[]> {
-  const matches: ChapterQueryMatch[] = await ChapterEmbeddingService.queryChapters(
-    id,
-    q,
-    QUERY_LIMIT,
-  );
-  return matches.map((m) => ({
+async function queryChaptersForDisplay(id: string, q: string) {
+  let diagnostics = createChapterDiagnostics();
+  let variants: string[][] = [];
+  const matches = await ChapterEmbeddingService.queryChapters(id, q, QUERY_LIMIT, undefined, {
+    report: (d) => {
+      diagnostics = d;
+    },
+    evaluateFusion: (rankAt) => {
+      if (diagnostics.rerankerApplied) variants = caps.map(rankAt);
+    },
+  });
+  const items = matches.map((m) => ({
     kind: 'chapter' as const,
     targetId: m.chapter_id,
     title: m.title || '',
     score: m.score,
     preview: m.preview,
   }));
+  const positions = matches.map((m) => variants.map((ids) => ids.indexOf(m.chapter_id) + 1));
+  return { items, comparison: { diagnostics, positions } };
 }
 
 // 记忆查询：与 Agent 的记忆搜索用基底的同一个函数（dense + keyword 排名融合，套用翻译注入时的
@@ -157,13 +173,17 @@ async function runQuery(target: TestTarget): Promise<void> {
   loading.value = true;
   queryError.value = null;
   results.value = [];
+  comparison.value = null;
 
   try {
     const found =
       target === 'chapter'
         ? await queryChaptersForDisplay(id, q)
-        : await queryMemoriesForDisplay(id, q);
-    if (isCurrent()) results.value = found;
+        : { items: await queryMemoriesForDisplay(id, q), comparison: null };
+    if (isCurrent()) {
+      results.value = found.items;
+      comparison.value = found.comparison;
+    }
   } catch (error) {
     if (isCurrent()) queryError.value = error;
   } finally {
@@ -381,6 +401,46 @@ async function handleMemoryDelete(memory: Memory): Promise<void> {
       </div>
 
       <div v-else-if="showResults" class="vq-results" aria-live="polite">
+        <details v-if="comparison && results.length" class="vq-ranking">
+          <summary>
+            {{
+              t('embeddingUi.rankingSummary', {
+                weight: percent(comparison.diagnostics.fusionWeight),
+              })
+            }}
+          </summary>
+          <p v-if="comparison.diagnostics.rerankerApplied">{{ t('embeddingUi.rankingHint') }}</p>
+          <p v-else>
+            {{ t('embeddingUi.rankingFallback') }}
+            <code>{{ comparison.diagnostics.fallbackReason }}</code>
+          </p>
+          <div class="vq-ranking-scroll">
+            <table>
+              <thead>
+                <tr>
+                  <th scope="col">{{ t('embeddingUi.chapter') }}</th>
+                  <th scope="col">{{ t('embeddingUi.initialRank') }}</th>
+                  <th scope="col">{{ t('embeddingUi.rerankRank') }}</th>
+                  <template v-if="comparison.diagnostics.rerankerApplied">
+                    <th v-for="cap in caps" :key="cap" scope="col">{{ percent(cap) }}</th>
+                  </template>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="(item, i) in results" :key="item.targetId">
+                  <th scope="row" :title="item.title">
+                    {{ i + 1 }}. {{ item.title || t('embeddingUi.noTitle') }}
+                  </th>
+                  <td>{{ comparison.diagnostics.ranks[i]?.initialRank ?? '—' }}</td>
+                  <td>{{ comparison.diagnostics.ranks[i]?.rerankRank ?? '—' }}</td>
+                  <td v-for="(position, j) in comparison.positions[i]" :key="j">
+                    {{ position || '—' }}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </details>
         <BatchQueryResults
           :results="results"
           :target-label="targetLabel"
@@ -576,6 +636,38 @@ async function handleMemoryDelete(memory: Memory): Promise<void> {
   flex-direction: column;
   gap: 12px;
   min-width: 0;
+}
+
+.vq-ranking {
+  font-size: 0.875rem;
+  color: var(--moon-opacity-75);
+}
+.vq-ranking summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.vq-ranking p {
+  margin: 8px 0;
+}
+.vq-ranking-scroll {
+  overflow-x: auto;
+}
+.vq-ranking table {
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+  border-collapse: collapse;
+}
+.vq-ranking :is(th, td) {
+  text-align: center;
+  padding: 6px;
+  white-space: nowrap;
+  border-bottom: 1px solid var(--white-opacity-6);
+}
+.vq-ranking th:first-child {
+  text-align: left;
+  max-width: 12rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .vq-error {

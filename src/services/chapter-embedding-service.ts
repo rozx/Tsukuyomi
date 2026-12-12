@@ -28,7 +28,12 @@ import {
 } from './chapter-overview';
 import { addMemoryChangeListener } from './memory-cache';
 import { chapterSubqueries } from './chapter-search-intents';
-import { LocalReranker, rerankPassages, type RankDiagnostics } from './local-reranker';
+import {
+  LocalReranker,
+  rankPassageEvidence,
+  blendPassageScore,
+  type RankDiagnostics,
+} from './local-reranker';
 import { getDB } from 'src/utils/indexed-db';
 import type { TsukuyomiDB } from 'src/utils/indexed-db';
 import type { IDBPDatabase, IDBPTransaction } from 'idb';
@@ -697,12 +702,16 @@ interface ChapterQueryOptions {
   /** 只有显式 false 才会跳过本次交叉编码器，true 仍服从本机偏好。 */
   rerank?: boolean;
   report?: (diagnostics: ChapterSearchDiagnostics) => void;
+  /** 仅供诊断界面和浏览器评测对同一批候选重放，工具参数不暴露调权入口。 */
+  evaluateFusion?: (rankAt: (cap: number) => string[]) => void;
 }
 
 export interface ChapterSearchDiagnostics extends RankDiagnostics {
   candidateCount: number;
   rerankerCandidates: number;
   subqueryCount: number;
+  fusionWeight: number;
+  ranks: Array<{ initialRank: number; rerankRank: number | null }>;
 }
 
 export function createChapterDiagnostics(): ChapterSearchDiagnostics {
@@ -713,6 +722,8 @@ export function createChapterDiagnostics(): ChapterSearchDiagnostics {
     rerankerApplied: false,
     fallbackReason: 'empty',
     subqueryCount: 0,
+    fusionWeight: 0,
+    ranks: [],
   };
 }
 
@@ -805,18 +816,18 @@ async function applyChapterIntentsAndRerank(
   diagnostics.candidateCount = Math.min(24, pool.length);
   if (pool[0]?.exact || hasIdentifier) {
     diagnostics.fallbackReason = pool[0]?.exact ? 'exact_title' : 'identifier';
-    return false;
+    return { needsRecheck: false, fusion: null };
   }
   const parts = supportedSubqueries(chapterSubqueries(query, options.subqueries), pool);
   diagnostics.subqueryCount = parts.length;
   if (parts.length) await supplementChapters(parts, pool, snapshot, language);
   if (options.rerank === false || !LocalReranker.enabled) {
     diagnostics.fallbackReason = options.rerank === false ? 'disabled_by_request' : 'disabled';
-    return diagnostics.subqueryCount > 0;
+    return { needsRecheck: parts.length > 0, fusion: null };
   }
   diagnostics.fallbackReason = null;
-  await refineChapterPool(query, pool, snapshot.summaries, diagnostics);
-  return true;
+  const fusion = await refineChapterPool(query, pool, snapshot.summaries, diagnostics);
+  return { needsRecheck: true, fusion };
 }
 
 /** 24 章中取综合排名和摘要排名的并集，最多 8 章进入交叉编码器。 */
@@ -831,7 +842,7 @@ async function refineChapterPool(
     .filter((item) => item.score > 0 || item.candidate.semanticRaw > 0.18);
   if (candidates.length < 2) {
     diagnostics.fallbackReason = 'insufficient_candidates';
-    return;
+    return null;
   }
   const summaryLeaders = candidates
     .filter((x) => x.candidate.agg.summarySemantic > 0.18)
@@ -841,7 +852,7 @@ async function refineChapterPool(
     ...new Set([...candidates.slice(0, 5), ...summaryLeaders, ...candidates]),
   ].slice(0, 8);
   diagnostics.rerankerCandidates = selected.length;
-  const scores = await rerankPassages(
+  const evidence = await rankPassageEvidence(
     query,
     selected.map(({ candidate, original, score }) => {
       const { agg, title } = candidate;
@@ -860,11 +871,34 @@ async function refineChapterPool(
       excerptOnly: !selected.some(({ candidate }) => summaries.has(candidate.agg.chapterId)),
     },
   );
-  if (!scores) return;
-  selected.forEach((item, i) => {
-    item.score = scores[i]!;
-  });
-  pool.sort((a, b) => b.score - a.score);
+  if (!evidence) return null;
+  return {
+    scale: evidence.scale,
+    ranks: new Map(selected.map((item, i) => [item, evidence.ranks[i]!])),
+  };
+}
+
+const CHAPTER_FUSION_CAP = 0.38;
+type ChapterFusion = Awaited<ReturnType<typeof refineChapterPool>>;
+
+/** 初排池保持原序。实际检索和评测重放共享过滤、稳定排序和截断。 */
+function chapterPage(pool: ChapterRankItem[], fusion: ChapterFusion, limit: number, cap: number) {
+  const weight = fusion ? cap * fusion.scale : 0;
+  const rows = pool
+    .map((item, i) => {
+      const rank = fusion?.ranks.get(item) ?? null;
+      const score =
+        fusion && rank !== null
+          ? blendPassageScore(item.score, rank, fusion.ranks.size, weight)
+          : item.score;
+      return { candidate: item.candidate, score, initialRank: i + 1, rerankRank: rank };
+    })
+    .filter(
+      ({ score, candidate }) =>
+        score >= CHAPTER_QUERY_MIN_SCORE || candidate.keywordRaw >= KEYWORD_FALLBACK_FLOOR,
+    );
+  if (fusion) rows.sort((a, b) => b.score - a.score);
+  return { weight, rows: rows.slice(0, Math.max(1, limit)) };
 }
 
 interface ChapterInputState {
@@ -1824,7 +1858,7 @@ export class ChapterEmbeddingService {
       CHAPTER_SEMANTIC_CALIBRATION,
     );
     const pool = rankChapters(query, { candidates, originalTitles, queryIdentifiers }, refined);
-    const needsRecheck = await applyChapterIntentsAndRerank(
+    const { needsRecheck, fusion } = await applyChapterIntentsAndRerank(
       query,
       pool,
       queryIdentifiers.length > 0,
@@ -1841,19 +1875,19 @@ export class ChapterEmbeddingService {
       }
     }
 
+    const { weight, rows } = chapterPage(pool, fusion, limit, CHAPTER_FUSION_CAP);
+    diagnostics.fusionWeight = weight;
+    diagnostics.ranks = rows.map(({ initialRank, rerankRank }) => ({ initialRank, rerankRank }));
     options.report?.(diagnostics);
-    return pool
-      .filter(
-        ({ score, candidate }) =>
-          score >= CHAPTER_QUERY_MIN_SCORE || candidate.keywordRaw >= KEYWORD_FALLBACK_FLOOR,
-      )
-      .slice(0, Math.max(1, limit))
-      .map(({ score, candidate }) => ({
-        chapter_id: candidate.agg.chapterId,
-        title: candidate.title,
-        score,
-        preview: pickChapterPreview(candidate.agg),
-      }));
+    options.evaluateFusion?.((cap) =>
+      chapterPage(pool, fusion, limit, cap).rows.map((row) => row.candidate.agg.chapterId),
+    );
+    return rows.map(({ score, candidate }) => ({
+      chapter_id: candidate.agg.chapterId,
+      title: candidate.title,
+      score,
+      preview: pickChapterPreview(candidate.agg),
+    }));
   }
 
   /**

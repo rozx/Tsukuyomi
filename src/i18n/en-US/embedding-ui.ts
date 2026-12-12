@@ -54,6 +54,12 @@ export default {
     saveFailed: 'Could not save',
     deleted: 'Deleted',
     deleteFailed: 'Could not delete',
+    rankingSummary: 'Ranking comparison · actual weight {weight}',
+    rankingHint:
+      'Only the current results are listed. Percentages show the weight limits. A dash means the chapter was not reranked or fell outside the top five.',
+    rankingFallback: 'Reranking skipped',
+    initialRank: 'Initial',
+    rerankRank: 'Rerank',
     queryFailed: 'Vector search failed',
     unknownError: 'Action failed',
     // Task center "Background · Embeddings" section

@@ -1,5 +1,12 @@
 /** 仅在独立、空白的浏览器配置中运行。模拟文本和人工梗概均为评测专用。 */
-import { compareEvent, eventProbes, eventScenes, measureDragonPair } from './event-probes';
+import {
+  fusionProbes,
+  weightCaps,
+  compareEvent,
+  eventProbes,
+  eventScenes,
+  measureDragonPair,
+} from './event-probes';
 import {
   createChapterDiagnostics,
   ChapterEmbeddingService as chapters,
@@ -291,6 +298,71 @@ async function measureEvents(bookId: string) {
   return results;
 }
 
+/** 每题只推理一次，重新计算整池的最终排序，避免仅对前五名重排产生偏差。 */
+async function measureFusion(book: string, eventBook: string) {
+  async function run(probe: (typeof fusionProbes)[number], rewrite = true) {
+    const { query, gold, event } = probe;
+    const subqueries = rewrite ? probe.subqueries : undefined;
+    const prefix = event ? eventPrefix : '';
+    const strip = (id: string) => id.slice(prefix.length);
+    const variants = new Map<number, string[]>();
+    let diagnostics = createChapterDiagnostics();
+    const hits = await chapters.queryChapters(event ? eventBook : book, query, 5, undefined, {
+      subqueries,
+      report: (d) => {
+        diagnostics = d;
+      },
+      evaluateFusion: (rankAt) => {
+        for (const cap of weightCaps) variants.set(cap, rankAt(cap).map(strip));
+      },
+    });
+    return {
+      query,
+      gold,
+      subqueries,
+      diagnostics,
+      ids: hits.map((x) => strip(x.chapter_id)),
+      variants,
+    };
+  }
+  const trials: Awaited<ReturnType<typeof run>>[] = [];
+  for (const probe of fusionProbes) trials.push(await run(probe));
+  const origin = fusionProbes.find((p) => p.subqueries)!;
+  const plain = await run(origin, false);
+  const sweep = weightCaps.map((cap) => {
+    const results = trials.map(({ query, gold, variants }) => {
+      const ids = variants.get(cap) ?? [];
+      const rank = ids.findIndex((id) => gold.includes(id)) + 1;
+      return {
+        query,
+        ids,
+        rank: rank || null,
+        correct3: ids.slice(0, 3).filter((id) => gold.includes(id)).length,
+      };
+    });
+    const n = results.length;
+    return {
+      cap,
+      p1: results.filter((r) => r.rank === 1).length / n,
+      p3: results.reduce((sum, r) => sum + r.correct3, 0) / (3 * n),
+      mrr: results.reduce((sum, r) => sum + (r.rank ? 1 / r.rank : 0), 0) / n,
+      results,
+      originWithoutRewrite: plain.variants.get(cap) ?? [],
+    };
+  });
+  return {
+    current: trials.map(({ query, gold, subqueries, diagnostics, ids }) => ({
+      query,
+      gold,
+      subqueries,
+      diagnostics,
+      ids,
+    })),
+    originControl: { ids: plain.ids, diagnostics: plain.diagnostics },
+    sweep,
+  };
+}
+
 export async function evaluateRetrieval() {
   const db = await getDB();
   if ((await db.count('books')) || (await db.count('memories')))
@@ -349,6 +421,7 @@ export async function evaluateRetrieval() {
       await new Promise((resolve) => setTimeout(resolve, 100));
     if (LocalReranker.state.status !== 'ready') throw Error('Horizon 未就绪');
     const linked = await measureEvents(eventBook);
+    const linkedSweep = await measureFusion(bookId, eventBook);
     reports.push(await run('关联梗概 + Horizon'));
     reports.push(await memorySearch('记忆检索 + Horizon'));
     // 只清掉本轮插入的测试梗概，测量没有手工干预时重排本身的收益。
@@ -357,6 +430,7 @@ export async function evaluateRetrieval() {
     });
     reports.push(await run('自动摘录 + Horizon'));
     const excerpt = await measureEvents(eventBook);
+    const fusion = { linked: linkedSweep, excerpt: await measureFusion(bookId, eventBook) };
     const dragonPair = [];
     for (const probe of eventProbes.filter((p) => p.target === 'prologue')) {
       dragonPair.push(
@@ -365,7 +439,7 @@ export async function evaluateRetrieval() {
     }
     if (LocalReranker.state.status !== 'ready') throw Error('Horizon 已降级');
     const events = { excerpt, linked, dragonPair };
-    return { backend, reranker: LocalReranker.state.backend, reports, events };
+    return { backend, reranker: LocalReranker.state.backend, reports, events, fusion };
   } finally {
     LocalReranker.setEnabled(wasEnabled);
   }

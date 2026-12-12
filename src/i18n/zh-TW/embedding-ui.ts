@@ -53,6 +53,12 @@ export default {
     saveFailed: '儲存失敗',
     deleted: '已刪除',
     deleteFailed: '刪除失敗',
+    rankingSummary: '排名對照 · 實際權重 {weight}',
+    rankingHint:
+      '僅列這次傳回的章節。百分比欄顯示各權重上限下的名次，橫線表示未參與重排序或未進前五名。',
+    rankingFallback: '未採用重排序',
+    initialRank: '初排',
+    rerankRank: '重排',
     queryFailed: '向量查詢失敗',
     unknownError: '操作失敗',
     // 任務中心「背景 · 向量化」區

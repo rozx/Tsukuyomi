@@ -1,7 +1,10 @@
 import './setup';
 import { afterEach, expect, it, vi } from 'vitest';
 import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
-import { ChapterEmbeddingService } from '../services/chapter-embedding-service';
+import {
+  ChapterEmbeddingService,
+  createChapterDiagnostics,
+} from '../services/chapter-embedding-service';
 import { EmbeddingService } from '../services/embedding-service';
 import { LocalReranker } from '../services/local-reranker';
 
@@ -225,4 +228,53 @@ it('显式 true 也不能绕过本机关闭的重排设置', async () => {
   const predict = vi.spyOn(LocalReranker, 'predict');
   expect((await search('时间', 5, undefined, true)).diagnostics.fallbackReason).toBe('disabled');
   expect(predict).not.toHaveBeenCalled();
+});
+
+it('逐行报告融合前名次和有效精排名次，回放四档权重只推理一次', async () => {
+  await seed([
+    ['朝', '日出', 0.95],
+    ['夜', '星光', 0.9],
+    ['昼', '云层', 0.85],
+  ]);
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
+  const predict = vi.spyOn(LocalReranker, 'predict').mockResolvedValue([1, 1, 3]);
+  const pages: string[][] = [];
+  let diag = createChapterDiagnostics();
+  const results = await ChapterEmbeddingService.queryChapters('fixture-book', '天色', 2, 'en-US', {
+    report: (d) => {
+      diag = d;
+    },
+    evaluateFusion: (rankAt) => {
+      for (const cap of [0.38, 0.45, 0.5, 0.55]) pages.push(rankAt(cap));
+    },
+  });
+  expect(pages).toHaveLength(4);
+  expect(pages.every((page) => page.length === 2)).toBe(true);
+  expect(predict).toHaveBeenCalledTimes(1);
+  expect(results.map((x) => x.chapter_id)).toEqual(['c2', 'c0']);
+  expect(diag).toMatchObject({
+    fusionWeight: 0.38,
+    ranks: [
+      { initialRank: 3, rerankRank: 1 },
+      { initialRank: 1, rerankRank: 2 },
+    ],
+  });
+  predict.mockResolvedValue([3, 3.15, 3.3]);
+  const close = await search('天色');
+  expect(close.diagnostics.fusionWeight).toBeCloseTo(diag.fusionWeight / 2);
+  const off = await search('天色', 1, undefined, false);
+  expect(off.diagnostics).toMatchObject({
+    fusionWeight: 0,
+    ranks: [{ initialRank: 1, rerankRank: null }],
+  });
+});
+
+it('弱候选按初排保护，未进入模型的候选没有精排名次', async () => {
+  await seed(Array.from({ length: 9 }, (_, i) => ['候选' + i, '摘录', 0.98 - i * 0.02]));
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
+  vi.spyOn(LocalReranker, 'predict').mockResolvedValue([3, -4, -2, -3, -3, -3, -3, -3]);
+  const { ids, diagnostics } = await search('寻找线索', 9);
+  expect(diagnostics.ranks[ids.indexOf('c1')]).toEqual({ initialRank: 2, rerankRank: 2 });
+  expect(diagnostics.ranks[ids.indexOf('c2')]).toEqual({ initialRank: 3, rerankRank: 3 });
+  expect(diagnostics.ranks[ids.indexOf('c8')]).toEqual({ initialRank: 9, rerankRank: null });
 });

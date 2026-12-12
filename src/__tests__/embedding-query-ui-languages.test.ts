@@ -10,7 +10,10 @@ import ConfirmationService from 'primevue/confirmationservice';
 import ToastService from 'primevue/toastservice';
 import messages from '../i18n';
 import BatchEmbeddingsTestQueryDialog from '../components/dialogs/BatchEmbeddingsTestQueryDialog.vue';
-import { ChapterEmbeddingService } from '../services/chapter-embedding-service';
+import {
+  ChapterEmbeddingService,
+  createChapterDiagnostics,
+} from '../services/chapter-embedding-service';
 import { LocalizedError } from '../utils/localized-error';
 vi.mock('src/components/layout/AdaptiveDialog.vue', () => ({
   default: {
@@ -90,9 +93,11 @@ describe('向量查询界面语言', () => {
   });
 
   it('查询错误按当前UI重绘，输入和原始ID保留', async () => {
-    vi.spyOn(ChapterEmbeddingService, 'queryChapters').mockRejectedValue(
-      new LocalizedError('QUERY_FAILED', 'embeddingUi.queryFailed', {}, 'zh-CN'),
-    );
+    const search = vi
+      .spyOn(ChapterEmbeddingService, 'queryChapters')
+      .mockRejectedValue(
+        new LocalizedError('QUERY_FAILED', 'embeddingUi.queryFailed', {}, 'zh-CN'),
+      );
     const i18n = createI18n({ legacy: false, locale: 'en-US', messages });
     const router = createRouter({
       history: createMemoryHistory(),
@@ -125,5 +130,31 @@ describe('向量查询界面语言', () => {
     await nextTick();
     expect(document.body.textContent).toContain('向量查詢失敗');
     expect(input.value).toBe('用户查询原文');
+    search.mockImplementation((_book, _q, _limit, _locale, opts) => {
+      opts?.report?.({
+        ...createChapterDiagnostics(),
+        fallbackReason: null,
+        rerankerApplied: true,
+        rerankerExecuted: true,
+        fusionWeight: 0.45,
+        ranks: [{ initialRank: 3, rerankRank: 1 }],
+      });
+      opts?.evaluateFusion?.((cap) => (cap === 0.38 ? ['other', 'test'] : ['test']));
+      return Promise.resolve([{ chapter_id: 'test', title: '開端', score: 0.8, preview: '雨' }]);
+    });
+    document.querySelector<HTMLButtonElement>('.vq-button-primary')!.click();
+    await vi.waitFor(() => expect(document.querySelector('summary')?.textContent).toContain('45%'));
+    const cells = [...document.querySelectorAll('details tbody td')].map((td) =>
+      td.textContent?.trim(),
+    );
+    expect(cells).toEqual(['3', '1', '2', '1', '1', '1']);
+    expect(search).toHaveBeenCalledTimes(2);
+    i18n.global.locale.value = 'en-US';
+    await nextTick();
+    expect(document.querySelector('summary')?.textContent).toContain('Ranking');
+    search.mockRejectedValueOnce(new Error('offline'));
+    document.querySelector<HTMLButtonElement>('.vq-button-primary')!.click();
+    await nextTick();
+    expect(document.querySelector('details')).toBeNull();
   });
 });

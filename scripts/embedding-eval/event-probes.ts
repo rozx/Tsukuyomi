@@ -19,8 +19,8 @@ const dragonPair = [
     title: '隠し場所',
     previous: '検問を抜けると、少女は苦しそうに胸を押さえた。僕は慌てて彼女の背中をさすった。',
     fragment: '少女の喉が蠕動した。涙を拭った彼女から、僕は小さな包みを受け取った。',
-    next: '中には青い指輪があった。見つからないように呑み込んで運んだらしい。',
-    summary: '検問を通るために指輪を呑み込んだ少女が、それを吐き出して仲間に渡す。',
+    next: '中には青い指輪と小さな水晶玉があった。見つからないように呑み込んで運んだらしい。',
+    summary: '検問を通るために指輪と水晶玉を呑み込んだ少女が、それを吐き出して仲間に渡す。',
   },
 ] as const;
 
@@ -34,6 +34,12 @@ export const eventScenes: Scene[] = [
       s.summary,
     ],
   ),
+  [
+    '58',
+    '青い光',
+    '検問で取り上げられないよう、彼女は水晶玉を呑み込み、川を渡ってから吐き出して仲間に渡したのだ。',
+    '少女が体内に隠して運んだ水晶玉の由来を聞く。',
+  ],
   [
     '33',
     '追放案件',
@@ -136,3 +142,26 @@ export async function measureDragonPair(
     };
   });
 }
+
+export const weightCaps = [0.38, 0.45, 0.5, 0.55] as const;
+interface FusionProbe {
+  query: string;
+  gold: string[];
+  subqueries?: string[];
+  event?: boolean;
+}
+
+export const fusionProbes: FusionProbe[] = [
+  { query: 'セリカの葛藤', gold: ['37'] },
+  { query: '骑士的去向', gold: ['65'] },
+  { query: '皇帝宣判第三皇女有罪并剥夺她的皇籍', gold: ['108'] },
+  { query: '拍卖会竞价', gold: ['66', '68'] },
+  { query: '被指控有罪、放逐审判', gold: ['33'], event: true },
+  { query: rescueQuery, gold: ['prologue'], event: true },
+  {
+    query: '主人公怎样想出了自爆的招式',
+    gold: ['3'],
+    subqueries: ['自爆の技を初めて習得した場面'],
+  },
+  { query: '女孩吐出藏起来的水晶球并交给同伴', gold: ['57', '58'], event: true },
+];

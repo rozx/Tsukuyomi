@@ -53,6 +53,8 @@ A glossary keeps names consistent, character profiles record gender, voice, and 
 
 The assistant and MCP agents can use `subqueries` to supply two separate topics or one rephrasing of a first event in the language of the book. Check the passage to confirm the event. The assistant and MCP return `diagnostics` showing whether the model returned scores, whether reranking was applied and why it fell back. When reranking is enabled on this device, repeat a query with `rerank: false` to see the initial ranking. This affects only that request. Run `bun run eval:retrieval` to compare nine probes and inspect event rankings and passage context in a separate synthetic book.
 
+On a book’s details page, open Tasks and choose Test vector search from the vector indexing menu. Search for chapters and expand Ranking comparison to see the initial rank, effective rerank and actual weight. When reranking applies, four weight caps share a single model run. The evaluation also runs eight synthetic probes with both automatic excerpts and linked summaries.
+
 </td>
 <td valign="top">
 

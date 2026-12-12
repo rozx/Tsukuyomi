@@ -154,11 +154,11 @@ export interface RankDiagnostics {
 }
 
 /** 排序证据只用于调整候选相对次序，不把 logit 当作检索置信度或统一的准入门槛。 */
-export async function rerankPassages(
+export async function rankPassageEvidence(
   query: string,
   items: readonly { score: number; text: string }[],
   options?: { diagnostics: RankDiagnostics; excerptOnly: boolean },
-): Promise<number[] | null> {
+) {
   const diagnostics = options?.diagnostics;
   const fallback = (reason: RankDiagnostics['fallbackReason']) => {
     if (diagnostics) diagnostics.fallbackReason = reason;
@@ -185,14 +185,30 @@ export async function rerankPassages(
     // 相对排名用于区分高分饱和的候选。分差很小时限制调整幅度。
     // 自动摘录可能省略关键人物。仅在弱证据组内部沿用初排，保留有力的次选调整。
     const weak = (s: number) => options?.excerptOnly && s < 0 && best - s >= 1;
-    return scores.map((score, i) => {
+    const ranks = scores.map((score, i) => {
       const ahead = scores.filter((x, j) =>
         weak(score) && weak(x) ? items[j]!.score > items[i]!.score : x > score,
       ).length;
-      const weight = 0.38 * Math.min(1, (best - worst) / 0.6);
-      return (1 - weight) * items[i]!.score + weight * (1 - ahead / (scores.length - 1));
+      return ahead + 1;
     });
+    return { ranks, scale: Math.min(1, (best - worst) / 0.6) };
   } catch {
     return fallback('inference_failed');
   }
+}
+
+export function blendPassageScore(initial: number, rank: number, count: number, weight: number) {
+  return (1 - weight) * initial + weight * (1 - (rank - 1) / (count - 1));
+}
+
+/** 主动记忆检索保留原有权重，不随章节实验调节。 */
+export async function rerankPassages(
+  query: string,
+  items: readonly { score: number; text: string }[],
+) {
+  const evidence = await rankPassageEvidence(query, items);
+  if (!evidence) return null;
+  return evidence.ranks.map((rank, i) =>
+    blendPassageScore(items[i]!.score, rank, items.length, 0.38 * evidence.scale),
+  );
 }

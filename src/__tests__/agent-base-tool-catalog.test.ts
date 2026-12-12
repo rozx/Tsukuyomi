@@ -1,3 +1,4 @@
+import './setup';
 import { describe, expect, it } from 'vitest';
 import {
   catalogParameter,
@@ -59,6 +60,8 @@ describe('基底 · 工具目录（站内工具与外部 Agent 工具的参数�
       expect(param).toMatchObject({ type: 'array', items: { type: 'string' } });
       expect(param.description).toContain('由 Agent 根据书籍语言填写');
       expect(param.description).toContain('排除否定和后续使用');
+      expect(param.description).toContain('想通');
+      expect(param.description).toContain('首次领悟');
     }
   });
 

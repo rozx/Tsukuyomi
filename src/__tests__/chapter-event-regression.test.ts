@@ -81,3 +81,19 @@ it('固定对照只改变上下文，逐对比较原始模型输出并保留平�
   await expect(measureDragonPair(() => Promise.resolve(null))).rejects.toThrow();
   await expect(measureDragonPair(() => Promise.resolve([1]))).rejects.toThrow();
 });
+
+it('八针包含双语标题、宣判、竞价、放逐、保护、起源及水晶球，四档不改变题集', async () => {
+  const { fusionProbes, weightCaps } = await import('../../scripts/embedding-eval/event-probes');
+  expect(weightCaps).toEqual([0.38, 0.45, 0.5, 0.55]);
+  expect(fusionProbes.map((p) => p.gold)).toEqual([
+    ['37'],
+    ['65'],
+    ['108'],
+    ['66', '68'],
+    ['33'],
+    ['prologue'],
+    ['3'],
+    ['57', '58'],
+  ]);
+  expect(fusionProbes.find((p) => p.gold.includes('3'))?.subqueries).toHaveLength(1);
+});
