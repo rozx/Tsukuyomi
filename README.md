@@ -4,7 +4,7 @@
   <a href="https://tsukuyomi.rozx.moe/"><img src="docs/assets/tsukuyomi.svg" alt="Tsukuyomi · 月詠，AI 小说翻译工作台" width="100%" /></a>
 </h1>
 
-<img src="public/assistant/awake.svg" width="52" height="52" align="middle" alt="" /> **「今夜，想和妾身一起读哪一本？」**
+**「今夜，想和妾身一起读哪一本？」**
 
 **Tsukuyomi（月詠）是一款 AI 小说翻译工作台。** 逐段对照原文，试几种译法，留下最喜欢的那句。<br />
 原文不限语言，可译为简中、繁中或英文。特别支持日文网络小说和轻小说。
@@ -17,8 +17,8 @@
 [![License](https://img.shields.io/badge/license-Apache_2.0-blue?style=flat-square&labelColor=36344f&color=6561a1)](LICENSE)
 [![Last commit](https://img.shields.io/github/last-commit/rozx/Tsukuyomi?style=flat-square&labelColor=36344f&color=546281)](https://github.com/rozx/Tsukuyomi/commits/main)
 
-[**打开网页版**](https://tsukuyomi.rozx.moe/) · [**下载桌面版**](https://github.com/rozx/Tsukuyomi/releases/latest) · [**快速开始**](#-快速开始)<br />
-[使用文档](#-文档) · [更新日志](https://github.com/rozx/Tsukuyomi/releases) · [反馈问题](https://github.com/rozx/Tsukuyomi/issues)
+[**打开网页版**](https://tsukuyomi.rozx.moe/) · [**下载桌面版**](https://github.com/rozx/Tsukuyomi/releases/latest) · [**快速开始**](#quick-start)<br />
+[使用文档](#docs) · [更新日志](https://github.com/rozx/Tsukuyomi/releases) · [反馈问题](https://github.com/rozx/Tsukuyomi/issues)
 
 **简体中文** · [繁體中文](README.zh-TW.md) · [English](README.en-US.md)
 
@@ -30,7 +30,9 @@
 
 </div>
 
-## 🚀 快速开始
+<a name="quick-start"></a>
+
+## <img src="public/assistant/awake.svg" width="44" height="44" align="middle" alt="" /> 快速开始
 
 1. **打开月詠。** 选择[网页版](https://tsukuyomi.rozx.moe/)或[桌面版](https://github.com/rozx/Tsukuyomi/releases/latest)，无需注册月詠账号。
 2. **选好模型。** 在「AI 列表」中填入 API Key，添加模型，为翻译、校对与润色、助手选择默认模型。
@@ -42,7 +44,7 @@
 
 更详细的步骤见[快速开始](public/help/zh-CN/front-page.md)和 [AI 导入工作台指南](public/help/zh-CN/import-guide.md)。
 
-## 🆕 v0.22.0 更新亮点
+## <img src="public/assistant/success.svg" width="44" height="44" align="middle" alt="" /> v0.22.0 更新亮点
 
 - **查找情节**。按章名、原文摘录和梗概搜索，用[本地重排序](public/help/zh-CN/local-embedding.md)对照候选章节。
 - **阅读背景**。桌面和平板可在[设置](public/help/zh-CN/settings-guide.md)中选择「月下读书」或「银蓝星轨」。
@@ -50,7 +52,7 @@
 
 [阅读 v0.22.0 发布说明](public/releaseNotes/RELEASE_NOTES_v0.22.0.md) · [全部更新日志](https://github.com/rozx/Tsukuyomi/releases)
 
-## ✨ 特性
+## <img src="public/assistant/running.svg" width="44" height="44" align="middle" alt="" /> 特性
 
 支持网页、Windows、macOS 和 Linux。桌面、平板与手机各有专门的布局，界面和帮助文档均提供简体中文、繁體中文和 English。
 
@@ -63,7 +65,7 @@
 - **[自带密钥（BYOK）](public/help/zh-CN/ai-models-guide.md)** 接入 OpenAI 兼容接口、Gemini 或 Anthropic，按任务或书籍选择模型。
 - **[本地优先，可选同步](public/help/zh-CN/settings-guide.md)** 离线阅读和编辑，按需用自己的 GitHub Gist 同步书库和设置。
 
-## 📸 界面预览
+## <img src="public/assistant/idle.svg" width="44" height="44" align="middle" alt="" /> 界面预览
 
 <details>
 <summary><b>桌面版</b></summary>
@@ -112,7 +114,7 @@
 
 <sub>截图中的演示书库取自<a href="https://www.aozora.gr.jp/">青空文库</a>的公有领域作品，封面由截图脚本生成。</sub>
 
-## 🔒 隐私与数据
+## <img src="public/assistant/stopped.svg" width="44" height="44" align="middle" alt="" /> 隐私与数据
 
 - **本地存储**：书籍、译文、术语、记忆、配置和导入任务保存在当前浏览器或桌面版数据目录的 IndexedDB 中。
 - **AI 请求**：翻译、聊天和 AI 导入会把所需文本发送给你配置的模型服务。浏览器端的公网请求默认经过 CORS 代理，可以按模型关闭；桌面版直连。
@@ -120,7 +122,9 @@
 - **本地嵌入**：记忆与章节的语义检索在浏览器或桌面版内部运行，不把文本上传到外部嵌入服务。
 - **Gist 同步**：默认关闭。开启后同步书籍、记忆、模型、封面和应用设置；AI 导入任务与草稿只留在当前设备。
 
-## 📖 文档
+<a name="docs"></a>
+
+## <img src="public/assistant/idle.svg" width="44" height="44" align="middle" alt="" /> 文档
 
 应用内「帮助」可以直接查阅全部文档，也可以在 [GitHub Wiki](https://github.com/rozx/Tsukuyomi/wiki) 阅读。
 
@@ -133,7 +137,7 @@
 | 助手     | [月詠 · 聊天助手](public/help/zh-CN/chat-assistant-guide.md) · [外部 Agent / MCP 接入](public/help/zh-CN/agent-mcp-guide.md)                                                                                                   |
 | 更新日志 | [GitHub Releases](https://github.com/rozx/Tsukuyomi/releases) · [历史发布说明](public/releaseNotes)                                                                                                                            |
 
-## 🛠️ 开发
+## <img src="public/assistant/running.svg" width="44" height="44" align="middle" alt="" /> 开发
 
 需要 [Bun](https://bun.sh) 和 Node.js 22.22 及以上（版本见 `.nvmrc`）。
 
@@ -185,7 +189,7 @@ bun run dev
 
 开发者文档：[构建故障排查](docs/BUILD_TROUBLESHOOTING.md) · [主题指南](docs/THEME_GUIDE.md) · [翻译指南](docs/TRANSLATION_GUIDE.md) · [Wiki 同步](docs/WIKI_SYNC.md) · [代理协作指南](AGENTS.md)
 
-## 🤝 贡献
+## <img src="public/assistant/success.svg" width="44" height="44" align="middle" alt="" /> 贡献
 
 欢迎提交 Issue 和 Pull Request，也欢迎反馈翻译效果和使用体验。提交代码前请：
 
@@ -202,7 +206,7 @@ bun run dev
 
 </details>
 
-## 📄 许可证
+## <img src="public/assistant/awake.svg" width="44" height="44" align="middle" alt="" /> 许可证
 
 [Apache License 2.0](LICENSE)
 
