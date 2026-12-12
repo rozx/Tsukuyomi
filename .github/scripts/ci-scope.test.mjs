@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { selectMode } from './ci-scope.mjs';
+import { affectedShards, selectMode } from './ci-scope.mjs';
 
 test('文档白名单覆盖整个 PR，路径按 NUL 分隔，混合变更保留代码检查', () => {
   const docs = 'M\0README.md\0A\0docs/a b.md\0D\0openspec/changes/a/tasks.md\0';
@@ -102,5 +102,49 @@ test('按 PR 基准比较，后续只改文档不能漏掉此前的源码改动'
   commit();
   assert.equal(run(base), 'related');
   assert.equal(run(base, true), 'full');
+  const output = join(cwd, 'github-output');
+  const cli = fileURLToPath(new URL('./ci-scope.mjs', import.meta.url));
+  const mode = execFileSync(process.execPath, [cli, base, 'false', output], {
+    cwd,
+    encoding: 'utf8',
+  });
+  assert.equal(mode.trim(), 'related');
+  assert.equal(readFileSync(output, 'utf8'), 'shards=["1/1"]\n');
   assert.throws(() => run('0'.repeat(40)));
+});
+
+test('浏览器检索评测按源码检查，仅放行两个已知入口', () => {
+  for (const file of ['browser-retrieval.ts', 'event-probes.ts']) {
+    const path = 'scripts/embedding-eval/' + file;
+    const mixed = 'M\0.github/workflows/ci.yml\0M\0src/i18n/zh-CN/tools.ts\0';
+    for (const status of ['A', 'M']) {
+      const diff = status + '\0' + path + '\0';
+      assert.equal(selectMode(diff, false), 'related');
+      assert.equal(selectMode(mixed + diff, false), 'related');
+      assert.equal(selectMode(diff + mixed, false), 'related');
+      assert.equal(selectMode(diff, true), 'full');
+      assert.equal(selectMode(diff + 'M\0bun.lock\0', false), 'full');
+    }
+    assert.equal(selectMode('D\0' + path + '\0', false), 'full');
+  }
+  for (const other of ['run-browser.mjs', 'unknown.ts', 'nested/event-probes.ts']) {
+    assert.equal(selectMode('M\0scripts/embedding-eval/' + other + '\0', false), 'full');
+  }
+});
+
+test('只有高依赖路径的受影响测试使用三片，路径顺序不影响分片', () => {
+  const small = 'M\0scripts/embedding-eval/event-probes.ts\0A\0src/App.vue\0';
+  assert.deepEqual(affectedShards(small), ['1/1']);
+  for (const path of [
+    'src/i18n/zh-CN/tools.ts',
+    'src/i18n/en-US/index.ts',
+    'src/utils/indexed-db.ts',
+    'src/services/chapter-embedding-service.ts',
+    'src/services/local-reranker.ts',
+  ]) {
+    const diff = 'M\0' + path + '\0';
+    for (const change of [small + diff, diff + small]) {
+      assert.deepEqual(affectedShards(change), ['1/3', '2/3', '3/3']);
+    }
+  }
 });

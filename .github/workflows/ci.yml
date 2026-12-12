@@ -26,6 +26,7 @@ jobs:
     outputs:
       mode: ${{ steps.scope.outputs.mode }}
       base: ${{ steps.scope.outputs.base }}
+      shards: ${{ steps.scope.outputs.shards }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -42,7 +43,7 @@ jobs:
           mode=full
           case "$GITHUB_EVENT_NAME" in
             pull_request|pull_request_review)
-              mode=$(node .github/scripts/ci-scope.mjs "$BASE" "$FULL")
+              mode=$(node .github/scripts/ci-scope.mjs "$BASE" "$FULL" "$GITHUB_OUTPUT")
               ;;
             workflow_dispatch)
               if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
@@ -105,6 +106,48 @@ jobs:
       - name: Run Type Check
         run: bun run type-check
 
+  affected-tests:
+    needs: scope
+    if: needs.scope.outputs.mode == 'related'
+    name: Affected tests (${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        shard: ${{ fromJSON(needs.scope.outputs.shards) }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # @quasar/app-vite 3 要求 Node >= 22.22（bun install 的 postinstall 会跑 quasar prepare）
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Cache Bun dependencies
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('**/bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      # 同一基准，Vitest 先选出受影响文件再分片。仅修改评测入口时可以没有匹配项。
+      - name: Run affected tests
+        env:
+          BASE: ${{ needs.scope.outputs.base }}
+          SHARD: ${{ matrix.shard }}
+        run: bun run test --changed "$BASE" --shard "$SHARD" --passWithNoTests
+
   fallow:
     needs: scope
     if: needs.scope.outputs.mode == 'related' || needs.scope.outputs.mode == 'full'
@@ -140,13 +183,6 @@ jobs:
 
       - name: Install dependencies
         run: bun install --frozen-lockfile
-
-      # bun install 的 postinstall 已运行 quasar prepare。
-      - name: Run affected tests
-        if: needs.scope.outputs.mode == 'related'
-        env:
-          BASE: ${{ needs.scope.outputs.base }}
-        run: bun run test --changed "$BASE"
 
       # --changed 只追踪模块依赖，无法识别 readFileSync 读取的源码和帮助文件。
       - name: Run filesystem-based regression tests
