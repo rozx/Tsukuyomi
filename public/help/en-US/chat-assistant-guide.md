@@ -43,6 +43,7 @@ Tsukuyomi is a calm, learned priestess of the moon. Her normally composed tone o
 
 ## 🧠 Context and sessions {#chat-assistant-guide-section-6}
 
+- When you switch books, the assistant switches to the corresponding session. Replies still in progress stay in the original conversation.
 - The assistant reads the current book, chapter, and paragraph context.
 - Sessions are saved independently. Create, clear, or switch recent sessions.
 - Near the context limit, older conversation is compressed into a structured summary: goals, constraints/preferences, progress, decisions, questions/answers, next steps, and identifiers. Recent conversation remains intact. Compression is checked before sending, between tool steps, and after a provider context-limit error (one automatic retry). If summarization fails, the full history is retained and an error is shown.

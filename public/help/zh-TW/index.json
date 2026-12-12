@@ -553,6 +553,15 @@
     }
   },
   {
+    "id": "v0.22.0",
+    "title": "v0.22.0",
+    "file": "RELEASE_NOTES_v0.22.0.md",
+    "path": "releaseNotes",
+    "category": "更新紀錄",
+    "description": "月夜閱讀背景與助手表情、章節搜尋與本機重新排序、記憶觸發詞、大型書庫同步與備份改善、跨書會話修正",
+    "categoryId": "release-notes"
+  },
+  {
     "id": "v0.21.1",
     "title": "v0.21.1",
     "file": "RELEASE_NOTES_v0.21.1.md",

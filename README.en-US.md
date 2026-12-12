@@ -4,7 +4,7 @@
   <a href="https://tsukuyomi.rozx.moe/"><img src="docs/assets/tsukuyomi.svg" alt="Tsukuyomi · 月詠 — AI translation for novels" width="100%" /></a>
 </h1>
 
-**“What shall we read tonight?”**
+<img src="public/assistant/awake.svg" width="52" height="52" align="middle" alt="" /> **“What shall we read tonight?”**
 
 **Read and translate novels with Tsukuyomi.** Compare AI translations with the original and keep your favorite lines.<br />
 Translate from any language into Simplified Chinese, Traditional Chinese, or English. Japanese web novels and light novels get extra support.
@@ -30,115 +30,6 @@ Translate from any language into Simplified Chinese, Traditional Chinese, or Eng
 
 </div>
 
-## ✨ Features
-
-<table>
-<tr>
-<td width="50%" valign="top">
-
-### [📥 AI import workspace](public/help/en-US/import-guide.md)
-
-Give Tsukuyomi a link or a TXT, Markdown, HTML, or EPUB file. She extracts the text and sorts it into volumes and chapters. Review the draft before importing. You can undo an import, too.
-
-</td>
-<td width="50%" valign="top">
-
-### [📖 Compare translations](public/help/en-US/book-details-translation.md)
-
-Literal or lyrical? Keep translations from several models and compare them with the original, paragraph by paragraph. Translate, polish, or proofread a passage or an entire chapter.
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-### [🧩 Glossary, characters, and memory](public/help/en-US/book-details-memory.md)
-
-Keep names consistent, record a character’s gender, aliases, and voice, or save a clue for later. Tsukuyomi brings the relevant entries into each translation.
-
-</td>
-<td valign="top">
-
-### [📋 Task center](public/help/en-US/book-details-translation.md)
-
-Queue chapters from the table of contents. Choose how many tasks to run at once, pause or stop them, and follow translation, polishing, and proofreading in the live logs.
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-### [💬 Tsukuyomi assistant](public/help/en-US/chat-assistant-guide.md)
-
-“When did she first call him her brother?” Ask Tsukuyomi to find the passage, update your glossary, characters, memories, or instructions, or look up an app feature in the built-in help.
-
-</td>
-<td valign="top">
-
-### [🔌 External agents over MCP](public/help/en-US/agent-mcp-guide.md)
-
-Connect a local agent such as Claude Code over MCP. It can read and update your library and translate a novel in chunks using your existing agent subscription.
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-### [🔑 Bring your own key](public/help/en-US/ai-models-guide.md)
-
-Use OpenAI-compatible APIs, Gemini, or Anthropic. Choose different models for translation, proofreading and polishing, glossary terms, and chat. Override those defaults for any book.
-
-</td>
-<td valign="top">
-
-### [☁️ Local first, sync optional](public/help/en-US/settings-guide.md)
-
-Read and edit saved books offline. To pick up on another device, sync your library and settings to your own GitHub Gist. Check [Privacy and data](#-privacy-and-data) before enabling sync.
-
-</td>
-</tr>
-</table>
-
-### 🌙 What’s Tsukuyomi up to?
-
-<p align="center">
-  <img src="public/assistant/idle.svg" width="14%" alt="Dozing until the next task" title="Dozing until the next task" />
-  <img src="public/assistant/awake.svg" width="14%" alt="Waving hello, ready to chat" title="Waving hello, ready to chat" />
-  <img src="public/assistant/running.svg" width="14%" alt="Quill in hand, working" title="Quill in hand, working" />
-  <img src="public/assistant/success.svg" width="14%" alt="Celebrating a completed task" title="Celebrating a completed task" />
-  <img src="public/assistant/failure.svg" width="14%" alt="A worried look when a task fails" title="A worried look when a task fails" />
-  <img src="public/assistant/stopped.svg" width="14%" alt="A puzzled look after a task stops" title="A puzzled look after a task stops" />
-</p>
-
-On desktop, Tsukuyomi dozes over a book in the bottom right. Hover to wake her up and she’ll wave. Click her to [talk about the book](public/help/en-US/chat-assistant-guide.md).
-
-While she writes, the blue badge counts active tasks. A raised fist means success. A tilted head means a task stopped. If she looks worried, check the [task center](public/help/en-US/book-details-translation.md) to see what went wrong.
-
-**Choose your night sky.** On desktop or tablet, open [Settings → General → Animated background](public/help/en-US/settings-guide.md) and pick **Moonlit reading** or **Silver orbits**. As you scroll, nearby clouds drift farther than distant stars. Adjust speed and transparency, or turn the background off.
-
-Available on the web and on Windows, macOS, and Linux, with layouts for desktop, tablet, and phone. The interface and help are available in Simplified Chinese, Traditional Chinese, and English.
-
-<details>
-<summary><b>Under the hood · How Tsukuyomi finds and ranks earlier passages</b></summary>
-
-Enable [on-device embeddings](public/help/en-US/local-embedding.md) to search memories and chapters by meaning. Chapter search combines titles, text, and local excerpts. You can also use Horizon reranking for active searches.
-
-The assistant and MCP agents can use `subqueries` to supply two separate topics or one rephrasing of a first event in the language of the book. Check the passage to confirm the event. The assistant and MCP return `diagnostics` showing whether the model returned scores, whether reranking was applied and why it fell back. When reranking is enabled on this device, repeat a query with `rerank: false` to see the initial ranking. This affects only that request. Run `bun run eval:retrieval` to compare nine probes and inspect event rankings and passage context in a separate synthetic book.
-
-For ambiguous actions, the assistant and MCP agents can pass a `contrast` sentence with the roles swapped. Check `direction` in `diagnostics.ranks` against the source passage.
-
-On a book’s details page, open Tasks and choose Test vector search from the vector indexing menu. Search for chapters and expand Ranking comparison to see the initial rank, effective rerank and actual weight. When reranking applies, four weight caps share a single model run. The evaluation also runs eight synthetic probes with both automatic excerpts and linked summaries.
-
-</details>
-
-## 🆕 What’s new in v0.21.1
-
-- **Edit a translation without rebuilding the index.** If the source text hasn’t changed, edits to a translation or translated chapter title and changes to the target language refresh the preview and reuse existing chapter vectors. Empty chapters and long single-paragraph memories no longer trigger repeated work.
-- **Open several tabs without duplicating work.** Tabs coordinate embedding jobs. The queue tracks waiting, running, completed, and failed jobs, with separate time estimates for memories and chapters.
-- **How long will the rebuild take?** Check scanning status, remaining jobs, and live progress under **Background · Embeddings** in the task center. Filling gaps or rebuilding resumes a paused queue. The memory panel shows only memory jobs.
-
-[Read the v0.21.1 release notes (Chinese)](public/releaseNotes/RELEASE_NOTES_v0.21.1.md) · [Full changelog](https://github.com/rozx/Tsukuyomi/releases)
-
 ## 🚀 Quick start
 
 1. **Open Tsukuyomi.** Use the [web app](https://tsukuyomi.rozx.moe/) or [download the desktop app](https://github.com/rozx/Tsukuyomi/releases/latest). No Tsukuyomi account needed.
@@ -151,7 +42,31 @@ On a book’s details page, open Tasks and choose Test vector search from the ve
 
 For a fuller walkthrough, see [Quick start](public/help/en-US/front-page.md) and the [AI import workspace guide](public/help/en-US/import-guide.md).
 
+## 🆕 What’s new in v0.22.0
+
+- **Find a scene.** Search titles, excerpts and summaries, then compare chapter rankings with [on-device reranking](public/help/en-US/local-embedding.md).
+- **Reading backgrounds.** Choose Moonlit reading or Silver orbits in [Settings](public/help/en-US/settings-guide.md) on desktop and tablet.
+- **Large libraries.** Gist sync reuses hashes for unchanged books. Full backups process records in chunks to reduce memory use.
+
+[Read the v0.22.0 release notes (Chinese)](public/releaseNotes/RELEASE_NOTES_v0.22.0.md) · [Full changelog](https://github.com/rozx/Tsukuyomi/releases)
+
+## ✨ Features
+
+Available on the web and on Windows, macOS, and Linux, with layouts for desktop, tablet, and phone. The interface and help are available in Simplified Chinese, Traditional Chinese, and English.
+
+- **[AI import workspace](public/help/en-US/import-guide.md)** Import URLs, TXT, Markdown, HTML or EPUB and review the chapter structure before saving.
+- **[Compare translations](public/help/en-US/book-details-translation.md)** Compare versions against the original and pick a translation for each paragraph.
+- **[Glossary, characters, and memory](public/help/en-US/book-details-memory.md)** Keep names, forms of address and character voices consistent across chapters.
+- **[Task center](public/help/en-US/book-details-translation.md)** Queue chapters for translation, polishing or proofreading. Track progress, pause or stop jobs.
+- **[Tsukuyomi assistant](public/help/en-US/chat-assistant-guide.md)** Find scenes and update terms and characters. Chat switches sessions when you change books.
+- **[External agents over MCP](public/help/en-US/agent-mcp-guide.md)** Connect local agents such as Claude Code to edit your library and translate books in chunks.
+- **[Bring your own key](public/help/en-US/ai-models-guide.md)** Use OpenAI-compatible APIs, Gemini or Anthropic and choose models by task or book.
+- **[Local first, sync optional](public/help/en-US/settings-guide.md)** Read and edit offline. Optionally sync your library and settings with your own GitHub Gist.
+
 ## 📸 Screenshots
+
+<details>
+<summary><b>Desktop</b></summary>
 
 <table>
 <tr>
@@ -171,6 +86,8 @@ For a fuller walkthrough, see [Quick start](public/help/en-US/front-page.md) and
 <td><img src="public/screenshots/en-US/desktop-agent-mcp.webp" alt="External Agent workspace" /><p align="center"><b>External Agent</b> · MCP setup and call activity</p></td>
 </tr>
 </table>
+
+</details>
 
 <details>
 <summary><b>Tablet and phone</b></summary>
@@ -276,9 +193,14 @@ Issues and pull requests are welcome, and so is feedback on translation quality 
 2. For changes to runtime logic, write a failing test first, then implement (tests live in `src/__tests__/`).
 3. Check UI changes at desktop, tablet, and phone widths, and follow the device-variant rules in [AGENTS.md](AGENTS.md).
 
+<details>
+<summary><b>PR checks and coverage</b></summary>
+
 Routine PR checks run ESLint, type checking, static Fallow analysis and affected tests. A separate test run checks Electron security, chapter and volume titles, translation keys and help content in all three languages. In-app help Markdown also triggers these checks. The same checks cover `browser-retrieval.ts` and `event-probes.ts`. Changes to translations, IndexedDB, chapter embeddings or the local reranker split affected tests across three parallel jobs. Documentation-only changes skip application checks. PRs that only add or edit workflows, the CI scope selector or its tests run actionlint and CI self-tests. Mixed changes also run the applicable application checks. Source deletions, dependency changes and test configuration changes trigger the full suite.
 
 Before merging, check that the **latest commit** passed the full suite with coverage. Marking a PR ready for review, approving it or entering the merge queue triggers this check. After a later push, select the branch under **Actions → CI → Run workflow**. A direct merge does not trigger a pre-merge check. The default branch gets a daily repository-wide report at 03:17 UTC.
+
+</details>
 
 ## 📄 License
 
