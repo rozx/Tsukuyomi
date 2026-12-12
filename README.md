@@ -32,7 +32,7 @@
 
 <a name="quick-start"></a>
 
-## 快速开始
+## 🚀 快速开始
 
 1. **打开月詠。** 选择[网页版](https://tsukuyomi.rozx.moe/)或[桌面版](https://github.com/rozx/Tsukuyomi/releases/latest)，无需注册月詠账号。
 2. **选好模型。** 在「AI 列表」中填入 API Key，添加模型，为翻译、校对与润色、助手选择默认模型。
@@ -44,7 +44,7 @@
 
 更详细的步骤见[快速开始](public/help/zh-CN/front-page.md)和 [AI 导入工作台指南](public/help/zh-CN/import-guide.md)。
 
-## v0.22.0 更新亮点
+## 🆕 v0.22.0 更新亮点
 
 - **查找情节**。按章名、原文摘录和梗概搜索，用[本地重排序](public/help/zh-CN/local-embedding.md)对照候选章节。
 - **阅读背景**。桌面和平板可在[设置](public/help/zh-CN/settings-guide.md)中选择「月下读书」或「银蓝星轨」。
@@ -52,7 +52,7 @@
 
 [阅读 v0.22.0 发布说明](public/releaseNotes/RELEASE_NOTES_v0.22.0.md) · [全部更新日志](https://github.com/rozx/Tsukuyomi/releases)
 
-## 特性
+## ✨ 特性
 
 支持网页、Windows、macOS 和 Linux。桌面、平板与手机各有专门的布局，界面和帮助文档均提供简体中文、繁體中文和 English。
 
@@ -125,7 +125,9 @@
 </tr>
 </table>
 
-## 界面预览
+<a name="界面预览"></a>
+
+## 📸 界面预览
 
 ### 桌面
 
@@ -167,7 +169,9 @@
 
 <sub>截图中的演示书库取自<a href="https://www.aozora.gr.jp/">青空文库</a>的公有领域作品，封面由截图脚本生成。</sub>
 
-## 隐私与数据
+<a name="隐私与数据"></a>
+
+## 🔒 隐私与数据
 
 - **本地存储**：书籍、译文、术语、记忆、配置和导入任务保存在当前浏览器或桌面版数据目录的 IndexedDB 中。
 - **AI 请求**：翻译、聊天和 AI 导入会把所需文本发送给你配置的模型服务。浏览器端的公网请求默认经过 CORS 代理，可以按模型关闭；桌面版直连。
@@ -177,7 +181,7 @@
 
 <a name="docs"></a>
 
-## 文档
+## 📖 文档
 
 应用内「帮助」可以直接查阅全部文档，也可以在 [GitHub Wiki](https://github.com/rozx/Tsukuyomi/wiki) 阅读。
 
@@ -190,7 +194,7 @@
 | 助手     | [月詠 · 聊天助手](public/help/zh-CN/chat-assistant-guide.md) · [外部 Agent / MCP 接入](public/help/zh-CN/agent-mcp-guide.md)                                                                                                   |
 | 更新日志 | [GitHub Releases](https://github.com/rozx/Tsukuyomi/releases) · [历史发布说明](public/releaseNotes)                                                                                                                            |
 
-## 开发
+## 🛠️ 开发
 
 需要 [Bun](https://bun.sh) 和 Node.js 22.22 及以上（版本见 `.nvmrc`）。
 
@@ -242,7 +246,7 @@ bun run dev
 
 开发者文档：[构建故障排查](docs/BUILD_TROUBLESHOOTING.md) · [主题指南](docs/THEME_GUIDE.md) · [翻译指南](docs/TRANSLATION_GUIDE.md) · [Wiki 同步](docs/WIKI_SYNC.md) · [代理协作指南](AGENTS.md)
 
-## 贡献
+## 🤝 贡献
 
 欢迎提交 Issue 和 Pull Request，也欢迎反馈翻译效果和使用体验。提交代码前请：
 
@@ -259,7 +263,7 @@ bun run dev
 
 </details>
 
-## 许可证
+## 📄 许可证
 
 [Apache License 2.0](LICENSE)
 
