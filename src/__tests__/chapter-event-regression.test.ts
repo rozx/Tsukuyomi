@@ -1,3 +1,4 @@
+import './setup';
 import { expect, it } from 'vitest';
 import { compareEvent, eventProbes, eventScenes } from '../../scripts/embedding-eval/event-probes';
 import { createChapterDiagnostics } from '../services/chapter-embedding-service';
