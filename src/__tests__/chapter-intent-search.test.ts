@@ -253,7 +253,7 @@ it('逐行报告融合前名次和有效精排名次，回放四档权重只推�
   expect(predict).toHaveBeenCalledTimes(1);
   expect(results.map((x) => x.chapter_id)).toEqual(['c2', 'c0']);
   expect(diag).toMatchObject({
-    fusionWeight: 0.38,
+    fusionWeight: 0.5,
     ranks: [
       { initialRank: 3, rerankRank: 1 },
       { initialRank: 1, rerankRank: 2 },

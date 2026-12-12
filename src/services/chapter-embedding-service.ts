@@ -878,7 +878,7 @@ async function refineChapterPool(
   };
 }
 
-const CHAPTER_FUSION_CAP = 0.38;
+const CHAPTER_FUSION_CAP = 0.5;
 type ChapterFusion = Awaited<ReturnType<typeof refineChapterPool>>;
 
 /** 初排池保持原序。实际检索和评测重放共享过滤、稳定排序和截断。 */
