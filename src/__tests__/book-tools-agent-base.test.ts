@@ -169,10 +169,28 @@ describe('站内书籍工具 · 与外部 Agent 共用基底', () => {
     vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
     const query = vi.spyOn(ChapterEmbeddingService, 'queryChapters').mockResolvedValue([]);
 
-    await tool('query_chapter').handler({ query: '月光石', limit: 500 }, context);
-    expect(query).toHaveBeenLastCalledWith(BOOK_ID, '月光石', 20, 'zh-CN');
+    const response = JSON.parse(
+      await tool('query_chapter').handler(
+        { query: '月光石', limit: 500, subqueries: ['piedra lunar'] },
+        context,
+      ),
+    );
+    expect(response.diagnostics).toMatchObject({ fallbackReason: 'empty', rerankerApplied: false });
+    expect(query).toHaveBeenLastCalledWith(
+      BOOK_ID,
+      '月光石',
+      20,
+      'zh-CN',
+      expect.objectContaining({ report: expect.any(Function), subqueries: ['piedra lunar'] }),
+    );
     await tool('query_chapter').handler({ query: '月光石', limit: 0 }, context);
-    expect(query).toHaveBeenLastCalledWith(BOOK_ID, '月光石', 1, 'zh-CN');
+    expect(query).toHaveBeenLastCalledWith(
+      BOOK_ID,
+      '月光石',
+      1,
+      'zh-CN',
+      expect.objectContaining({ report: expect.any(Function) }),
+    );
   });
 
   it('外部 Agent 的 create_book 也去掉重复的标签', async () => {

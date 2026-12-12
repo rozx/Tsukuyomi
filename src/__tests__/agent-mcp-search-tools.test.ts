@@ -2,7 +2,10 @@ import './setup';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Chapter, Novel, Paragraph } from 'src/models/novel';
 import { ChapterContentService } from 'src/services/chapter-content-service';
-import { ChapterEmbeddingService } from 'src/services/chapter-embedding-service';
+import {
+  ChapterEmbeddingService,
+  createChapterDiagnostics,
+} from 'src/services/chapter-embedding-service';
 import { EmbeddingService } from 'src/services/embedding-service';
 import { getLanguageTranslation } from 'src/services/localization/selection';
 import { useBooksStore } from 'src/stores/books';
@@ -804,16 +807,37 @@ describe('AgentMcp 全书搜索与批量替换工具', () => {
       vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
       const querySpy = vi
         .spyOn(ChapterEmbeddingService, 'queryChapters')
-        .mockResolvedValue([{ chapter_id: 'ch-2', title: '第2話', score: 0.82, preview: '塔…' }]);
+        .mockImplementation((...args) => {
+          args[4]?.report?.({
+            ...createChapterDiagnostics(),
+            candidateCount: 8,
+            rerankerCandidates: 6,
+            rerankerExecuted: true,
+            rerankerApplied: true,
+            fallbackReason: null,
+          });
+          return Promise.resolve([
+            { chapter_id: 'ch-2', title: '第2話', score: 0.82, preview: '塔…' },
+          ]);
+        });
       const kernel = createAgentMcpKernel({ tools: agentMcpSearchTools });
 
       const res = await kernel.callTool(
         'search_chapters',
-        { book_id: BOOK_ID, query: '去高塔的那一章', limit: 3 },
+        { book_id: BOOK_ID, query: '去高塔的那一章', limit: 3, subqueries: ['the tower'] },
         { channel: 'desktop-mcp' },
       );
       expect(res.isError).toBe(false);
-      expect(querySpy).toHaveBeenCalledWith(BOOK_ID, '去高塔的那一章', 3, 'zh-CN');
+      expect(querySpy).toHaveBeenCalledWith(
+        BOOK_ID,
+        '去高塔的那一章',
+        3,
+        'zh-CN',
+        expect.objectContaining({ report: expect.any(Function), subqueries: ['the tower'] }),
+      );
+      expect(res.data).toMatchObject({
+        diagnostics: { rerankerApplied: true, rerankerCandidates: 6, fallbackReason: null },
+      });
       expect((res.data as { chapters: unknown[] }).chapters).toEqual([
         { chapter_id: 'ch-2', title: '第2話', score: 0.82, preview: '塔…' },
       ]);

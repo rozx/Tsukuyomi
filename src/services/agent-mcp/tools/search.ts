@@ -335,10 +335,16 @@ async function executeSearchChapters(args: Record<string, unknown>, ctx: AgentMc
         );
   }
 
-  const chapters = await queryRelevantChapters(book.id, query, targetLanguage, {
-    limit: args.limit,
-  });
-  return { book_id: book.id, query, chapters };
+  const { matches: chapters, diagnostics } = await queryRelevantChapters(
+    book.id,
+    query,
+    targetLanguage,
+    {
+      limit: args.limit,
+      subqueries: args.subqueries,
+    },
+  );
+  return { book_id: book.id, query, chapters, diagnostics };
 }
 
 export const agentMcpSearchTools: AgentMcpToolSpec[] = [
@@ -507,6 +513,7 @@ export const agentMcpSearchTools: AgentMcpToolSpec[] = [
       properties: {
         book_id: BOOK_ID_PROPERTY,
         query: sharedParameter('query_chapter.query'),
+        subqueries: sharedParameter('query_chapter.subqueries'),
         limit: sharedParameter('query_chapter.limit'),
       },
       required: ['query'],

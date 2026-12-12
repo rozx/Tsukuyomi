@@ -5,7 +5,10 @@ import {
   queryRelevantChapters,
   resolveChapterSearchLimit,
 } from 'src/services/agent-base/chapters/chapter-search';
-import { ChapterEmbeddingService } from 'src/services/chapter-embedding-service';
+import {
+  ChapterEmbeddingService,
+  createChapterDiagnostics,
+} from 'src/services/chapter-embedding-service';
 import { EmbeddingService } from 'src/services/embedding-service';
 import { useSettingsStore } from 'src/stores/settings';
 import { setPlatformOverride } from 'src/utils/platform';
@@ -74,14 +77,36 @@ describe('基底 · 按语义找章节', () => {
 
   it('查询：带上限制后的条数与目标语言，原样返回匹配的章节', async () => {
     const matches = [{ chapter_id: 'c2', title: '第2話', score: 0.8, preview: '塔…' }];
-    const query = vi.spyOn(ChapterEmbeddingService, 'queryChapters').mockResolvedValue(matches);
+    const query = vi
+      .spyOn(ChapterEmbeddingService, 'queryChapters')
+      .mockImplementation((...args) => {
+        args[4]?.report?.({
+          ...createChapterDiagnostics(),
+          candidateCount: 1,
+          fallbackReason: 'disabled',
+        });
+        return Promise.resolve(matches);
+      });
 
-    expect(await queryRelevantChapters('book', '去高塔的那一章', 'zh-TW', { limit: 99 })).toEqual(
+    expect(await queryRelevantChapters('book', '去高塔的那一章', 'zh-TW', { limit: 99 })).toEqual({
       matches,
+      diagnostics: expect.objectContaining({ candidateCount: 1, fallbackReason: 'disabled' }),
+    });
+    expect(query).toHaveBeenCalledWith(
+      'book',
+      '去高塔的那一章',
+      20,
+      'zh-TW',
+      expect.objectContaining({ report: expect.any(Function) }),
     );
-    expect(query).toHaveBeenCalledWith('book', '去高塔的那一章', 20, 'zh-TW');
 
     await queryRelevantChapters('book', '月光石', 'zh-CN');
-    expect(query).toHaveBeenLastCalledWith('book', '月光石', 5, 'zh-CN');
+    expect(query).toHaveBeenLastCalledWith(
+      'book',
+      '月光石',
+      5,
+      'zh-CN',
+      expect.objectContaining({ report: expect.any(Function) }),
+    );
   });
 });

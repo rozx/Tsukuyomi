@@ -51,6 +51,8 @@ Read source and translation side by side, paragraph by paragraph. Translate, pol
 
 A glossary keeps names consistent, character profiles record gender, voice, and aliases, and the memory bank holds world-building and plot threads. The relevant entries are attached to each translation automatically, with optional on-device embeddings for semantic search. Chapter search combines titles, passages, and local extracts. Horizon reranking is optional for active searches.
 
+The assistant and MCP agents can use `subqueries` to supply two separate topics or one rephrasing of a first event in the language of the book. Check the passage to confirm the event. The assistant and MCP return `diagnostics` showing whether the model returned scores, whether reranking was applied and why it fell back. Run `bun run eval:retrieval` to compare nine probes on an isolated synthetic book. Subjective and mistaken-premise probes are observational only.
+
 </td>
 <td valign="top">
 

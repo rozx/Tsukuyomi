@@ -228,10 +228,29 @@ The system SHALL compute chapter retrieval scores by combining a population-awar
 - **AND** 每个候选 SHALL 提供可用的标题、梗概或摘录、最相关的原文片段
 - **AND** 最终返回数量 SHALL 受调用方的正数上限约束
 
-#### Scenario: 摘录重复正文证据
+#### Scenario: 首选一致时调整其他名次
 
-- **WHEN** 所选候选均无关联梗概，原首选已达到质量门槛且精排后首选相同
-- **THEN** 系统 SHALL 保留原来的分数和相对顺序
+- **WHEN** 只有自动摘录，模型给出有效且有区分度的排序证据，融合后的第一名不变
+- **THEN** 系统 SHALL 采用融合后的次序与分数，允许第四名进入前三
+
+#### Scenario: 多语言多目标召回
+
+- **WHEN** Agent 通过 query_chapter 或 search_chapters 在可选的 subqueries 中给出两个独立的目标
+- **THEN** 系统 SHALL 保留原始查询并最多补充两个去重的短查询，合并有证据的候选，按章节去重后统一排序
+- **AND** 子查询失败时 SHALL 保留整句检索。整句低于质量门槛时只允许有精确标题证据的子句扩召
+
+#### Scenario: 多语言起源改写与否定
+
+- **WHEN** 用户询问首次习得或获得某项能力
+- **THEN** 工具说明 SHALL 引导 Agent 按书籍语言提供一个明确的事件改写，并核实正文。服务应融合有证据的改写与原始查询，不要求用户维护词表
+- **AND** 服务 SHALL NOT 用特定语言的动作、否定或连接词表推断意图或加分，包含“没学会”“未学会”或“覚えたことがない”的描述不得仅因词面共现被判定为起源
+- **AND** 未提供有效子查询、精确标题或显式章号时 SHALL 跳过扩召
+
+#### Scenario: 每次查询独立诊断
+
+- **WHEN** 站内 query_chapter 或 MCP search_chapters 成功返回
+- **THEN** 系统 SHALL 保留原结果字段，并提供 diagnostics，含内部候选数、送选数量、推理是否返回分数、融合是否生效、回退原因和子查询数量
+- **AND** 诊断 SHALL 区分空库、禁用、精确标题、章号、候选不足、模型尚未可用、推理失败和弱证据，不包含书籍内容或其他查询状态
 
 #### Scenario: 等待期间章节发生变化
 

@@ -39,6 +39,18 @@ describe('基底 · 工具目录（站内工具与外部 Agent 工具的参数�
     }
   });
 
+  it('由 Agent 选择书籍语言和事件改写，原查询仍是唯一必填项', () => {
+    expect(catalogParameters('query_chapter').required).toEqual(['query']);
+    for (const param of [
+      catalogParameter('query_chapter.subqueries'),
+      catalogParameter('query_chapter.subqueries', { audience: 'external' }),
+    ]) {
+      expect(param).toMatchObject({ type: 'array', items: { type: 'string' } });
+      expect(param.description).toContain('由 Agent 根据书籍语言填写');
+      expect(param.description).toContain('排除否定和后续使用');
+    }
+  });
+
   it('整套参数：类型、取值、必填来自目录，说明取自简中文字', () => {
     const schema = catalogParameters('create_character') as unknown as Schema;
     expect(schema.type).toBe('object');

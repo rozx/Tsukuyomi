@@ -833,6 +833,7 @@ export const bookTools: ToolDefinition[] = [
     handler: async (args, context) => {
       const { bookId, onAction, language, parsedArgs } = bookToolInput<{
         query: string;
+        subqueries?: string[];
         limit?: number;
       }>(args, context);
       if (!bookId) {
@@ -881,13 +882,15 @@ export const bookTools: ToolDefinition[] = [
           });
         }
 
-        const matches = await queryRelevantChapters(bookId, query, language, {
+        const { matches, diagnostics } = await queryRelevantChapters(bookId, query, language, {
           limit: parsedArgs.limit,
+          subqueries: parsedArgs.subqueries,
         });
 
         return JSON.stringify({
           success: true,
           matches,
+          diagnostics,
         });
       } catch (error) {
         return caughtToolErrorJson(error, 'CHAPTER_QUERY_FAILED', 'aiBookFeedback.queryFailed');
