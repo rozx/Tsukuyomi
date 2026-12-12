@@ -17,8 +17,8 @@
 [![License](https://img.shields.io/badge/license-Apache_2.0-blue?style=flat-square&labelColor=36344f&color=6561a1)](LICENSE)
 [![Last commit](https://img.shields.io/github/last-commit/rozx/Tsukuyomi?style=flat-square&labelColor=36344f&color=546281)](https://github.com/rozx/Tsukuyomi/commits/main)
 
-[**開啟網頁版**](https://tsukuyomi.rozx.moe/) · [**下載桌面版**](https://github.com/rozx/Tsukuyomi/releases/latest) · [**快速開始**](#-快速開始)<br />
-[使用文件](#-文件) · [更新紀錄](https://github.com/rozx/Tsukuyomi/releases) · [回報問題](https://github.com/rozx/Tsukuyomi/issues)
+[**開啟網頁版**](https://tsukuyomi.rozx.moe/) · [**下載桌面版**](https://github.com/rozx/Tsukuyomi/releases/latest) · [**快速開始**](#quick-start)<br />
+[使用文件](#docs) · [更新紀錄](https://github.com/rozx/Tsukuyomi/releases) · [回報問題](https://github.com/rozx/Tsukuyomi/issues)
 
 [简体中文](README.md) · **繁體中文** · [English](README.en-US.md)
 
@@ -30,7 +30,31 @@
 
 </div>
 
-## ✨ 特性
+<a name="quick-start"></a>
+
+## <img src="public/assistant/awake.svg" width="44" height="44" align="middle" alt="" /> 快速開始
+
+1. **開啟月詠。** 選擇[網頁版](https://tsukuyomi.rozx.moe/)或[桌面版](https://github.com/rozx/Tsukuyomi/releases/latest)，無須註冊月詠帳號。
+2. **選好模型。** 在「AI 列表」中填入 API Key，新增模型，為翻譯、校對與潤飾、助手選擇預設模型。
+3. **帶來一本書。** 在「AI 匯入」中建立任務，加入網址或檔案，點選「讓月詠開始整理」。看過卷章草稿，再確認匯入。
+4. **先譯一章。** 開啟書籍和章節，點選「翻譯本章」。滿意後，可以在目錄裡多選章節，批次啟動並在任務中心查看進度。
+
+> [!TIP]
+> 日文小說網站 `ncode.syosetu.com`、`novel18.syosetu.com`、`kakuyomu.jp`、`syosetu.org` 有內建規則，可以在書庫中選擇「從網站匯入」直接擷取，之後在書庫裡檢查更新。
+
+更詳細的步驟見[快速開始](public/help/zh-TW/front-page.md)和 [AI 匯入工作台指南](public/help/zh-TW/import-guide.md)。
+
+## <img src="public/assistant/success.svg" width="44" height="44" align="middle" alt="" /> v0.22.0 更新亮點
+
+- **搜尋情節**。依章名、原文摘錄和梗概搜尋，用[本機重新排序](public/help/zh-TW/local-embedding.md)對照候選章節。
+- **閱讀背景**。桌面和平板可在[設定](public/help/zh-TW/settings-guide.md)中選擇「月下讀書」或「銀藍星軌」。
+- **大型書庫同步**。Gist 同步沿用未變更書籍的雜湊值，整個書庫的備份會分塊產生，減少記憶體用量。
+
+[閱讀 v0.22.0 發布說明（簡體中文）](public/releaseNotes/RELEASE_NOTES_v0.22.0.md) · [全部更新紀錄](https://github.com/rozx/Tsukuyomi/releases)
+
+## <img src="public/assistant/running.svg" width="44" height="44" align="middle" alt="" /> 特性
+
+支援網頁、Windows、macOS 和 Linux。桌面、平板與手機各有專屬版面，介面和說明文件均提供简体中文、繁體中文和 English。
 
 <table>
 <tr>
@@ -99,59 +123,10 @@
 </tr>
 </table>
 
-### 🌙 月詠在忙什麼？
-
-<p align="center">
-  <img src="public/assistant/idle.svg" width="14%" alt="抱著書打盹，等待任務" title="抱著書打盹，等待任務" />
-  <img src="public/assistant/awake.svg" width="14%" alt="醒來揮手，準備對話" title="醒來揮手，準備對話" />
-  <img src="public/assistant/running.svg" width="14%" alt="提筆書寫，任務進行中" title="提筆書寫，任務進行中" />
-  <img src="public/assistant/success.svg" width="14%" alt="舉手慶祝，任務成功" title="舉手慶祝，任務成功" />
-  <img src="public/assistant/failure.svg" width="14%" alt="露出委屈的表情，有任務失敗" title="露出委屈的表情，有任務失敗" />
-  <img src="public/assistant/stopped.svg" width="14%" alt="歪頭思考，任務已停止" title="歪頭思考，任務已停止" />
-</p>
-
-在桌面上，月詠抱著書在右下角打盹。把滑鼠移過去，她就會揮手。點一下她，就能[聊聊手上的書](public/help/zh-TW/chat-assistant-guide.md)。
-
-她提筆時，藍色角標顯示執行中的任務數。舉手慶祝表示成功，歪頭表示任務已停止。看到她露出委屈的表情？到[任務中心](public/help/zh-TW/book-details-translation.md)看看哪一步出了錯。
-
-**今晚看哪片星空？** 在桌面或平板開啟[設定 → 一般設定 → 動態背景](public/help/zh-TW/settings-guide.md)，選擇「月下讀書」或「銀藍星軌」。捲動書頁時，近處的雲比遠處的星移動得更快。想安靜讀書，也能調慢速度、提高透明度，或關閉背景。
-
-支援網頁、Windows、macOS 和 Linux。桌面、平板與手機各有專屬版面，介面和說明文件均提供简体中文、繁體中文和 English。
+## <img src="public/assistant/idle.svg" width="44" height="44" align="middle" alt="" /> 介面預覽
 
 <details>
-<summary><b>進階閱讀 · 月詠如何找回前文？查看章節檢索與排名對照</b></summary>
-
-開啟[本地嵌入](public/help/zh-TW/local-embedding.md)後，可以依語意查找記憶和章節。章節搜尋結合標題、正文與本機摘錄，主動搜尋還可以選用 Horizon 重新排序。
-
-助手與 MCP 的 Agent 可依書籍語言用 `subqueries` 提交兩個獨立主題，或用一個改寫追溯首次發生的事件。請搭配正文確認結果。助手與 MCP 的章節搜尋結果中，`diagnostics` 會區分模型是否傳回分數、是否採用重排及回退原因。本機已啟用重新排序時，可保留其他參數並傳入 `rerank: false` 比較初始排名。它只影響本次查詢。執行 `bun run eval:retrieval` 可比較九個問題，並在另一組模擬章節中查看事件排名和上下文對照。
-
-當動作雙方容易混淆時，助手與 MCP 也能用 `contrast` 提交一句互換雙方的描述，搭配 `diagnostics.ranks` 中的 `direction` 與原文確認方向。
-
-在書籍詳情頁開啟「任務」→「向量化」→「更多操作」→「測試向量查詢」，查詢章節後展開「排名對照」。可查看初排、有效重排和實際權重。採用重排時，四檔權重上限共用同一次推論。評測另含八條合成探針，分別測試自動摘錄和關聯梗概。
-
-</details>
-
-## 🆕 v0.21.1 更新亮點
-
-- **改譯文，少等一輪。** 只要原文沒變，修改譯文、章節譯名或切換目標語言時，月詠就會更新預覽並沿用既有的章節向量。空章節和只有一個長段落的記憶也不會再反覆計算。
-- **多開分頁，少做重複工作。** 各分頁會協調向量化任務，避免重複推論。佇列分別統計等待、執行中、完成和失敗的任務，並為記憶和章節分開估算剩餘時間。
-- **重建還要多久？** 在任務中心的「背景 · 向量化」查看掃描狀態、未完成總數和重建進度。點選「補齊缺失」或「重建」會自動恢復已暫停的佇列。記憶面板只顯示記憶的進度。
-
-[閱讀 v0.21.1 發布說明（簡體中文）](public/releaseNotes/RELEASE_NOTES_v0.21.1.md) · [全部更新紀錄](https://github.com/rozx/Tsukuyomi/releases)
-
-## 🚀 快速開始
-
-1. **開啟月詠。** 選擇[網頁版](https://tsukuyomi.rozx.moe/)或[桌面版](https://github.com/rozx/Tsukuyomi/releases/latest)，無須註冊月詠帳號。
-2. **選好模型。** 在「AI 列表」中填入 API Key，新增模型，為翻譯、校對與潤飾、助手選擇預設模型。
-3. **帶來一本書。** 在「AI 匯入」中建立任務，加入網址或檔案，點選「讓月詠開始整理」。看過卷章草稿，再確認匯入。
-4. **先譯一章。** 開啟書籍和章節，點選「翻譯本章」。滿意後，可以在目錄裡多選章節，批次啟動並在任務中心查看進度。
-
-> [!TIP]
-> 日文小說網站 `ncode.syosetu.com`、`novel18.syosetu.com`、`kakuyomu.jp`、`syosetu.org` 有內建規則，可以在書庫中選擇「從網站匯入」直接擷取，之後在書庫裡檢查更新。
-
-更詳細的步驟見[快速開始](public/help/zh-TW/front-page.md)和 [AI 匯入工作台指南](public/help/zh-TW/import-guide.md)。
-
-## 📸 介面預覽
+<summary><b>桌面版</b></summary>
 
 <table>
 <tr>
@@ -171,6 +146,8 @@
 <td><img src="public/screenshots/zh-TW/desktop-agent-mcp.webp" alt="外部 Agent 工作台" /><p align="center"><b>外部 Agent</b> · MCP 接入與呼叫紀錄</p></td>
 </tr>
 </table>
+
+</details>
 
 <details>
 <summary><b>平板與手機</b></summary>
@@ -195,7 +172,7 @@
 
 <sub>截圖中的示範書庫取自<a href="https://www.aozora.gr.jp/">青空文庫</a>的公有領域作品，封面由截圖指令碼產生。</sub>
 
-## 🔒 隱私與資料
+## <img src="public/assistant/stopped.svg" width="44" height="44" align="middle" alt="" /> 隱私與資料
 
 - **本機儲存**：書籍、譯文、術語、記憶、設定和匯入任務儲存在目前瀏覽器或桌面版資料目錄的 IndexedDB 中。
 - **AI 請求**：翻譯、聊天和 AI 匯入會把所需文字傳送給你設定的模型服務。瀏覽器端的公網請求預設經過 CORS 代理，可以按模型關閉；桌面版直連。
@@ -203,7 +180,9 @@
 - **本地嵌入**：記憶與章節的語意檢索在瀏覽器或桌面版內部執行，不把文字上傳到外部嵌入服務。
 - **Gist 同步**：預設關閉。開啟後同步書籍、記憶、模型、封面和應用程式設定；AI 匯入任務與草稿只留在目前的裝置。
 
-## 📖 文件
+<a name="docs"></a>
+
+## <img src="public/assistant/idle.svg" width="44" height="44" align="middle" alt="" /> 文件
 
 應用程式內「說明」可以直接查閱全部文件，也可以在 [GitHub Wiki](https://github.com/rozx/Tsukuyomi/wiki) 閱讀。
 
@@ -216,7 +195,7 @@
 | 助手     | [月詠 · 聊天助手](public/help/zh-TW/chat-assistant-guide.md) · [外部 Agent / MCP 接入](public/help/zh-TW/agent-mcp-guide.md)                                                                                                   |
 | 更新紀錄 | [GitHub Releases](https://github.com/rozx/Tsukuyomi/releases) · [歷史發布說明（簡體中文）](public/releaseNotes)                                                                                                                |
 
-## 🛠️ 開發
+## <img src="public/assistant/running.svg" width="44" height="44" align="middle" alt="" /> 開發
 
 需要 [Bun](https://bun.sh) 和 Node.js 22.22 以上（版本見 `.nvmrc`）。
 
@@ -268,7 +247,7 @@ bun run dev
 
 開發者文件（簡體中文）：[建置問題排查](docs/BUILD_TROUBLESHOOTING.md) · [主題指南](docs/THEME_GUIDE.md) · [翻譯指南](docs/TRANSLATION_GUIDE.md) · [Wiki 同步](docs/WIKI_SYNC.md) · [代理協作指南](AGENTS.md)
 
-## 🤝 貢獻
+## <img src="public/assistant/success.svg" width="44" height="44" align="middle" alt="" /> 貢獻
 
 歡迎提交 Issue 和 Pull Request，也歡迎回饋翻譯效果和使用體驗。提交程式碼前請：
 
@@ -276,11 +255,16 @@ bun run dev
 2. 執行階段邏輯的改動先寫失敗的測試，再實作（測試在 `src/__tests__/`）。
 3. 介面改動在桌面、平板和手機三種寬度下驗證，並遵循 [AGENTS.md](AGENTS.md) 的裝置變體規則。
 
+<details>
+<summary><b>PR 檢查與覆蓋率</b></summary>
+
 日常 PR 檢查會執行 ESLint、型別檢查、靜態 Fallow 和受影響的測試，並另外執行 Electron 安全性、卷章標題、翻譯鍵和三語說明測試。應用程式內的說明 Markdown 也會執行這些檢查。檢索評測的 `browser-retrieval.ts` 和 `event-probes.ts` 也按原始碼檢查。涉及翻譯資源、IndexedDB、章節向量或本機重排序模組時，受影響的測試分三組並行執行。純文件變更略過應用程式檢查。僅新增或修改工作流程、CI 範圍選擇指令碼及其測試時，只執行 actionlint 和 CI 自測。混合變更還會執行相應的應用程式檢查。刪除原始碼、修改相依套件或測試設定會觸發完整檢查。
 
 合併前請確認**最新提交**已通過完整檢查。切換為可審查、核准審查或進入合併佇列時，會執行完整測試和覆蓋率分析。若之後又推送程式碼，可在 **Actions → CI → Run workflow** 選取該分支執行。直接合併不會自動觸發合併前檢查。預設分支每天 03:17 UTC 產生全專案報告。
 
-## 📄 授權條款
+</details>
+
+## <img src="public/assistant/awake.svg" width="44" height="44" align="middle" alt="" /> 授權條款
 
 [Apache License 2.0](LICENSE)
 

@@ -553,6 +553,15 @@
     }
   },
   {
+    "id": "v0.22.0",
+    "title": "v0.22.0",
+    "file": "RELEASE_NOTES_v0.22.0.md",
+    "path": "releaseNotes",
+    "category": "Release notes",
+    "description": "Moonlit reading backgrounds, assistant expressions, on-device reranking, memory triggers, faster library sync and backups, and fixes for chat sessions across books",
+    "categoryId": "release-notes"
+  },
+  {
     "id": "v0.21.1",
     "title": "v0.21.1",
     "file": "RELEASE_NOTES_v0.21.1.md",

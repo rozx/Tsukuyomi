@@ -553,6 +553,15 @@
     }
   },
   {
+    "id": "v0.22.0",
+    "title": "v0.22.0",
+    "file": "RELEASE_NOTES_v0.22.0.md",
+    "path": "releaseNotes",
+    "category": "更新日志",
+    "description": "月夜阅读背景与助手表情、章节搜索与本地重排序、记忆触发词、大书库同步与备份优化、跨书会话修复",
+    "categoryId": "release-notes"
+  },
+  {
     "id": "v0.21.1",
     "title": "v0.21.1",
     "file": "RELEASE_NOTES_v0.21.1.md",

@@ -121,6 +121,8 @@ Outside a book details page, the section shows only the global queue status, wit
 - Before a search, the dialog shows a "Find scenes and memories" prompt.
 - While a search runs, a loading state appears.
 - Results are ranked by relevance, each with its rank number and score (hover tooltip "Relevance"). Select a chapter result to open the chapter, or a memory result to view its details.
+- Expand Ranking comparison after a chapter search returns results to see the initial rank, rerank and actual weight. When reranking applies, the percentage columns show how different weight caps affect rank using a single model run. A dash means the chapter skipped reranking or fell outside the top five.
+- The assistant and MCP agents can use `subqueries` to supply two separate topics or one rephrasing of a first event in the language of the book. Check the passage to confirm the event. The assistant and MCP return `diagnostics` showing whether the model returned scores, whether reranking was applied and why it fell back. When reranking is enabled on this device, repeat a query with `rerank: false` to see the initial ranking. This affects only that request. For ambiguous actions, the assistant and MCP agents can pass a `contrast` sentence with the roles swapped. Check `direction` in `diagnostics.ranks` against the source passage.
 - This helps tune settings or investigate why a memory was not injected.
 
 ### Refresh and compute cost {#local-embedding-section-11}
