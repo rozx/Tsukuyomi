@@ -1,5 +1,7 @@
 import type { EmbeddingBackend } from './embedding';
 
+export const RERANK_QUERY_LIMIT = 128;
+
 export interface RankRequest {
   query: string;
   passages: string[];

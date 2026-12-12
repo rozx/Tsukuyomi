@@ -149,6 +149,7 @@ export interface RankDiagnostics {
     | 'not_ready'
     | 'inference_failed'
     | 'invalid_scores'
+    | 'low_relevance'
     | 'weak_evidence'
     | null;
 }
@@ -157,7 +158,7 @@ export interface RankDiagnostics {
 export async function rankPassageEvidence(
   query: string,
   items: readonly { score: number; text: string }[],
-  options?: { diagnostics: RankDiagnostics; excerptOnly: boolean },
+  options?: { diagnostics: RankDiagnostics; excerptOnly: boolean; rejectLowRelevance?: boolean },
 ) {
   const diagnostics = options?.diagnostics;
   const fallback = (reason: RankDiagnostics['fallbackReason']) => {
@@ -180,7 +181,8 @@ export async function rankPassageEvidence(
       return fallback('invalid_scores');
     const best = Math.max(...scores);
     const worst = Math.min(...scores);
-    if (best - worst < 0.1 || best < -5) return fallback('weak_evidence');
+    if (best < -5) return fallback(options?.rejectLowRelevance ? 'low_relevance' : 'weak_evidence');
+    if (best - worst < 0.1) return fallback('weak_evidence');
     if (diagnostics) diagnostics.rerankerApplied = true;
     // 相对排名用于区分高分饱和的候选。分差很小时限制调整幅度。
     // 自动摘录可能省略关键人物。仅在弱证据组内部沿用初排，保留有力的次选调整。

@@ -51,6 +51,16 @@ describe('基底 · 工具目录（站内工具与外部 Agent 工具的参数�
     }
   });
 
+  it('两个章节查询通道都会提示核实事件方向和处理低相关性', () => {
+    for (const param of [
+      catalogParameter('query_chapter.query'),
+      catalogParameter('query_chapter.query', { audience: 'external' }),
+    ]) {
+      expect(param.description).toContain('low_relevance');
+      expect(param.description).toContain('谁对谁做了什么');
+    }
+  });
+
   it('由 Agent 选择书籍语言和事件改写，原查询仍是唯一必填项', () => {
     expect(catalogParameters('query_chapter').required).toEqual(['query']);
     for (const param of [

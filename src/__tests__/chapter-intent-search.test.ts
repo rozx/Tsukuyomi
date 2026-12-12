@@ -116,6 +116,30 @@ it('原题和 Agent 的事件改写按章节融合，不依赖书籍语言', asy
   expect((await search(query, 5, ['El primer hechizo'])).ids[0]).toBe('c0');
 });
 
+it('单条命中改写和原题一起精排，向量失败或并列主题仍只用原题', async () => {
+  const batch = await seed([
+    ['施法', '战斗', 0.94],
+    ['初识魔法', '课堂', 0.8],
+  ]);
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
+  const predict = vi.spyOn(LocalReranker, 'predict').mockResolvedValue([1, 2]);
+  const query = 'How did she learn the spell?';
+  await search(query, 5, ['初识魔法']);
+  expect(predict.mock.calls.map(([q]) => q)).toEqual([query + '\n初识魔法']);
+
+  const longQuery = query.repeat(6);
+  await search(longQuery, 5, ['初识魔法']);
+  const combined = predict.mock.calls[1]![0];
+  expect(combined.startsWith(query)).toBe(true);
+  expect(combined.endsWith('初识魔法')).toBe(true);
+  expect(combined.length).toBeLessThanOrEqual(128);
+
+  batch.mockRejectedValueOnce(new Error('offline'));
+  await search(query, 5, ['初识魔法']);
+  await search(query, 5, ['施法', '初识魔法']);
+  expect(predict.mock.calls.slice(2).map(([q]) => q)).toEqual([query, query]);
+});
+
 it('词面共现不会给否定句或后续使用附加固定起源分', async () => {
   const batch = await seed([
     ['训练', '第一次学会雷击', 0.96],
@@ -179,6 +203,55 @@ it('区分模型未就绪、失败、无效数据和候选不足', async () => {
   vi.spyOn(LocalReranker, 'busy', 'get').mockReturnValue(true);
   expect((await search('时间')).diagnostics.fallbackReason).toBe('busy');
 });
+it('初排缺少强证据且整批精排都极低时不返回相对第一名，回放与诊断一致', async () => {
+  await seed([
+    ['雨夜', '雨声', 0.35],
+    ['白昼', '阳光', 0.33],
+  ]);
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
+  const predict = vi.spyOn(LocalReranker, 'predict').mockResolvedValue([-6, -8]);
+  const query = '远洋航线';
+  const initial = await search(query, 5, undefined, false);
+  expect(initial.ids).toEqual(['c0', 'c1']);
+  const report = vi.fn();
+  const replay = vi.fn();
+  const hits = await ChapterEmbeddingService.queryChapters('fixture-book', query, 5, 'en-US', {
+    report,
+    evaluateFusion: (rankAt) => replay(rankAt(0.55)),
+  });
+  expect(hits).toEqual([]);
+  expect(replay).toHaveBeenCalledWith([]);
+  expect(report).toHaveBeenCalledWith(
+    expect.objectContaining({
+      fallbackReason: 'low_relevance',
+      rerankerExecuted: true,
+      rerankerApplied: false,
+      fusionWeight: 0,
+      ranks: [],
+    }),
+  );
+  expect(predict).toHaveBeenCalledTimes(1);
+  predict.mockResolvedValueOnce([-5, -5]);
+  expect((await search(query)).ids).toEqual(initial.ids);
+  predict.mockResolvedValueOnce([-7, NaN]);
+  expect((await search(query)).ids).toEqual(initial.ids);
+  expect((await search('雨夜', 1)).ids).toEqual(['c0']);
+  expect((await search('雨声', 1)).ids).toEqual(['c0']);
+  expect((await search(query, 5, ['海上航路'])).ids.length).toBeGreaterThan(0);
+});
+
+it('语义证据充分时即使精排全低也保留原排序', async () => {
+  await seed([
+    ['东岸', '林间', 0.64],
+    ['西岸', '河畔', 0.56],
+  ]);
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
+  vi.spyOn(LocalReranker, 'predict').mockResolvedValue([-8, -6]);
+  const hit = await search('渡口');
+  expect(hit.ids).toEqual(['c0', 'c1']);
+  expect(hit.diagnostics.fallbackReason).toBe('weak_evidence');
+});
+
 it('仅有一个合格候选时不运行模型', async () => {
   await seed([['晴空', '早晨', 0.92]]);
   vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
@@ -253,7 +326,7 @@ it('逐行报告融合前名次和有效精排名次，回放四档权重只推�
   expect(predict).toHaveBeenCalledTimes(1);
   expect(results.map((x) => x.chapter_id)).toEqual(['c2', 'c0']);
   expect(diag).toMatchObject({
-    fusionWeight: 0.5,
+    fusionWeight: 0.45,
     ranks: [
       { initialRank: 3, rerankRank: 1 },
       { initialRank: 1, rerankRank: 2 },
@@ -267,6 +340,22 @@ it('逐行报告融合前名次和有效精排名次，回放四档权重只推�
     fusionWeight: 0,
     ranks: [{ initialRank: 1, rerankRank: null }],
   });
+});
+
+it('末位精排分不能淘汰初排已达标的章节，仍按融合分截断并过滤弱命中', async () => {
+  await seed([
+    ['晴空', '日出', 0.9],
+    ['月色', '夜景', 0.31],
+    ['远山', '郊外', 0.1],
+  ]);
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
+  vi.spyOn(LocalReranker, 'predict').mockResolvedValue([3, 1]);
+  const initial = await search('天象', 5, undefined, false);
+  expect(initial.ids).toEqual(['c0', 'c1']);
+  const ranked = await search('天象');
+  expect(ranked.ids).toEqual(['c0', 'c1']);
+  expect(ranked.results[1]!.score).toBeLessThan(0.25);
+  expect((await search('天象', 1)).ids).toEqual(['c0']);
 });
 
 it('弱候选按初排保护，未进入模型的候选没有精排名次', async () => {

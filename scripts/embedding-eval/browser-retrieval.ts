@@ -146,6 +146,27 @@ const probes: Probe[] = [
   ['谁在图书馆找到了失传的航海图', []],
 ];
 
+// 单列跨语言正反例。复用原组无答案题，保留比剑场景中动作方向相反的提问。
+const relevanceProbes: Probe[] = [
+  ...probes.filter(([, gold]) => gold?.length === 0),
+  ['老骑士比剑时打飞了阿莉亚的木剑', ['honorific']],
+  ['セリカが旅支度で何をしたか', ['94']],
+  ['Who intervened when a drunk man hit a merchant?', ['84']],
+  ['失踪骑士的下落', ['65']],
+  ['父亲把女儿关在什么地方', ['99']],
+  ['宝石竞价的场面', ['66']],
+  ['セリカ在巷子里制止暴行', ['84']],
+  ['有只眼睛的怪物从林中走出来', ['18']],
+  ['第三皇女向各国大使问好', ['86']],
+  ['飞行员在暴风雪中迫降直升机', []],
+  ['在太空站修复氧气循环系统', []],
+  ['The doctor performed an emergency heart transplant', []],
+  ['王女が宇宙船で月に行った経緯', []],
+  ['新幹線の運転士が切符を確認する', []],
+  ['谁用手机打电话给家人', []],
+  ['皇帝将第三皇女流放到火星', []],
+];
+
 async function measure(
   label: string,
   queries: Probe[],
@@ -374,8 +395,8 @@ export async function evaluateRetrieval() {
   const eventIds = new Set(eventScenes.map(([id]) => id));
   const eventCorpus = [...eventScenes, ...scenes.filter(([id]) => !eventIds.has(id))];
   const eventBook = await seedBook(eventCorpus, eventPrefix);
-  const run = (label: string) =>
-    measure(label, probes, (q, subqueries) => searchChapters(bookId, q, subqueries));
+  const run = (label: string, queries = probes) =>
+    measure(label, queries, (q, subqueries) => searchChapters(bookId, q, subqueries));
   const memoryBook = crypto.randomUUID();
   setActivePinia(createPinia());
   useSettingsStore().settings.enableLocalEmbedding = true;
@@ -423,12 +444,17 @@ export async function evaluateRetrieval() {
     const linked = await measureEvents(eventBook);
     const linkedSweep = await measureFusion(bookId, eventBook);
     reports.push(await run('关联梗概 + Horizon'));
+    const linkedRelevance = await run('关联梗概相关性', relevanceProbes);
     reports.push(await memorySearch('记忆检索 + Horizon'));
     // 只清掉本轮插入的测试梗概，测量没有手工干预时重排本身的收益。
     await withMemoryWrite(async (store) => {
       for (const id of linkedIds) await store.delete(id);
     });
     reports.push(await run('自动摘录 + Horizon'));
+    const relevance = {
+      linked: linkedRelevance,
+      excerpt: await run('自动摘录相关性', relevanceProbes),
+    };
     const excerpt = await measureEvents(eventBook);
     const fusion = { linked: linkedSweep, excerpt: await measureFusion(bookId, eventBook) };
     const dragonPair = [];
@@ -439,7 +465,7 @@ export async function evaluateRetrieval() {
     }
     if (LocalReranker.state.status !== 'ready') throw Error('Horizon 已降级');
     const events = { excerpt, linked, dragonPair };
-    return { backend, reranker: LocalReranker.state.backend, reports, events, fusion };
+    return { backend, reranker: LocalReranker.state.backend, reports, events, fusion, relevance };
   } finally {
     LocalReranker.setEnabled(wasEnabled);
   }
