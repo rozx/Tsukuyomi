@@ -100,6 +100,33 @@ describe('useChatSending - 持久化与会话安全', () => {
     mock.restore();
   });
 
+  it('助手发送、完成、失败与停止时切换表情，旧会话结束不能改写新会话', async () => {
+    useChatSessionsStore().createSession({ bookId: null, chapterId: null, paragraphId: null });
+    const chat = buildSending({ messages: [], input: '你好' });
+    expect(chat.assistantPose.value).toBe('awake');
+    const request = chat.sendMessage();
+    expect(chat.assistantPose.value).toBe('running');
+    await request;
+    expect(chat.assistantPose.value).toBe('success');
+
+    spyOn(console, 'error').mockImplementation(() => {});
+    for (const [message, pose] of [
+      ['网络失败', 'failure'],
+      ['Task aborted', 'stopped'],
+    ] as const) {
+      chat.inputMessage.value = '继续';
+      assistantChatMock.mockRejectedValueOnce(new Error(message));
+      await chat.sendMessage();
+      expect(chat.assistantPose.value).toBe(pose);
+    }
+
+    chat.inputMessage.value = '旧会话';
+    const old = chat.sendMessage();
+    chat.resetActiveSendState();
+    await old;
+    expect(chat.assistantPose.value).toBe('awake');
+  });
+
   it('摘要后仍应持久化 kept API 消息历史，避免丢失最近一轮对话', async () => {
     const store = useChatSessionsStore();
     store.createSession({ bookId: 'book-1', chapterId: null, paragraphId: null });

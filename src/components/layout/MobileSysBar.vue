@@ -25,6 +25,7 @@ const {
   unreadCount,
   pendingCount,
   syncState,
+  syncIcon,
   toastHistoryRef,
   syncPanelRef,
   toggleHistory,
@@ -37,6 +38,23 @@ const openHelp = () => {
   if (ui.rightPanelOpen) ui.closeRightPanel();
   if (!route.path.startsWith('/help')) void router.push('/help');
 };
+const syncChip = computed(() => {
+  switch (syncState.value) {
+    case 'syncing':
+      return { class: 'pill sync-pending', label: i18nT('libraryUi.syncing') };
+    case 'changes':
+      return {
+        class: 'pill sync-changes',
+        label: i18nT('libraryUi.changes', { count: pendingCount.value }),
+      };
+    case 'ok':
+      return { class: 'pill sync-ok', label: i18nT('libraryUi.synced') };
+    case 'pending':
+      return { class: '', label: i18nT('libraryUi.unsynced') };
+    default:
+      return { class: '', label: i18nT('libraryUi.syncStatus') };
+  }
+});
 </script>
 
 <template>
@@ -53,41 +71,15 @@ const openHelp = () => {
       <!-- 任务中心（合并原「AI 思考」入口） -->
       <TaskCenterChip chip-class="tsm-sys-chip" pill-class="pill thinking" compact />
 
-      <!-- Sync -->
       <button
-        v-if="syncState === 'syncing'"
-        class="tsm-sys-chip pill sync-pending"
-        :aria-label="i18nT('libraryUi.syncing')"
-        @click="toggleSync"
-      >
-        <i class="pi pi-spin pi-spinner" aria-hidden="true" />
-        <span>{{ i18nT('libraryUi.syncing') }}</span>
-      </button>
-      <button
-        v-else-if="syncState === 'changes'"
-        class="tsm-sys-chip pill sync-changes"
-        :aria-label="i18nT('libraryUi.changes', { count: pendingCount })"
-        @click="toggleSync"
-      >
-        <i class="pi pi-cloud-upload" aria-hidden="true" />
-        <span>{{ i18nT('libraryUi.changes', { count: pendingCount }) }}</span>
-      </button>
-      <button
-        v-else-if="syncState === 'ok'"
-        class="tsm-sys-chip pill sync-ok"
-        :aria-label="i18nT('libraryUi.synced')"
-        @click="toggleSync"
-      >
-        <i class="pi pi-cloud-check" aria-hidden="true" />
-        <span>{{ i18nT('libraryUi.synced') }}</span>
-      </button>
-      <button
-        v-else
+        type="button"
         class="tsm-sys-chip"
-        :aria-label="i18nT('libraryUi.syncStatus')"
+        :class="syncChip.class"
+        :aria-label="syncChip.label"
         @click="toggleSync"
       >
-        <i class="pi pi-cloud" aria-hidden="true" />
+        <i :class="syncIcon" aria-hidden="true" />
+        <span v-if="syncChip.class">{{ syncChip.label }}</span>
       </button>
 
       <div class="tsm-sys-sep" />
@@ -155,10 +147,8 @@ const openHelp = () => {
 }
 
 .sys-brand img {
-  width: 16px;
-  height: 16px;
-  border-radius: 3px;
-  opacity: 0.9;
+  width: 20px;
+  height: 20px;
   flex-shrink: 0;
 }
 

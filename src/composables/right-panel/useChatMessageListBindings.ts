@@ -21,6 +21,7 @@ export type { ChatMessageListBindings };
 
 export interface ChatMessageListSource {
   messages: Ref<ChatSessionMessage[]>;
+  isSending: Ref<boolean>;
   messageDisplayItemsById: Ref<Record<string, MessageDisplayItem[]>>;
   displayedThinkingProcess: Ref<Record<string, string>>;
   displayedThinkingPreview: Ref<Record<string, string>>;
@@ -43,6 +44,7 @@ export interface ChatMessageListSource {
 export function useChatMessageListBindings(source: ChatMessageListSource) {
   return computed<ChatMessageListBindings>(() => ({
     messages: source.messages.value,
+    isSending: source.isSending.value,
     messageDisplayItemsById: source.messageDisplayItemsById.value,
     displayedThinkingProcess: source.displayedThinkingProcess.value,
     displayedThinkingPreview: source.displayedThinkingPreview.value,

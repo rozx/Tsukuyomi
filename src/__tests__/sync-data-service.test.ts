@@ -315,6 +315,7 @@ describe('数据同步服务 (SyncDataService)', () => {
           theme: 'dark',
           quickStartDismissed: false,
         }),
+        'sync',
       );
 
       // Verify Cover History：按远端身份整体替换，不走会重铸 id 的 addCover
@@ -384,6 +385,7 @@ describe('数据同步服务 (SyncDataService)', () => {
         expect.objectContaining({
           quickStartDismissed: true,
         }),
+        'sync',
       );
     });
 
@@ -409,6 +411,7 @@ describe('数据同步服务 (SyncDataService)', () => {
         expect.objectContaining({
           quickStartDismissed: true,
         }),
+        'sync',
       );
     });
 

@@ -10,9 +10,14 @@
  * 页面（RouterView）也只在这里渲染一次，经 Teleport 放进当前变体的 `#route-outlet-<variant>`。
  * 断点切换只移动页面 DOM，页面组件不会随外壳一起重新挂载，页面状态得以保留。
  */
-import { computed } from 'vue';
+import { computed, provide, shallowRef } from 'vue';
+import ReadingBackground from 'src/components/novel/ReadingBackground.vue';
+import { readingSkyHost } from 'src/composables/main-layout/reading-sky-host';
+import { useSettingsStore } from 'src/stores/settings';
 import { RouterView } from 'vue-router';
 import { useDeviceVariant } from 'src/composables/useDeviceVariant';
+import { usePortrait } from 'src/composables/usePortrait';
+import { useAssistantToggle } from 'src/composables/layout/useAssistantToggle';
 import { useMainLayoutShell } from 'src/composables/main-layout/useMainLayoutShell';
 import MainLayoutDesktop from './main-layout/MainLayoutDesktop.vue';
 import MainLayoutTablet from './main-layout/MainLayoutTablet.vue';
@@ -26,6 +31,17 @@ import TaskCenter from 'src/components/task-center/TaskCenter.vue';
 import { provideTaskCenter } from 'src/composables/task-center/useTaskCenter';
 
 const { variant } = useDeviceVariant();
+const settings = useSettingsStore();
+// 与系统栏的助手按钮共用可见状态，包含导入页的常驻对话。
+const portrait = usePortrait();
+const { active: panelOpen } = useAssistantToggle({
+  importDocked: () => variant.value === 'desktop' || !portrait.value,
+});
+const chapterSky = shallowRef<HTMLElement | null>(null);
+provide(readingSkyHost, chapterSky);
+const skyTarget = computed(() =>
+  variant.value === 'mobile' ? null : (chapterSky.value ?? `#route-outlet-${variant.value}`),
+);
 const { handleToastClose, quickStartGuideVisible, dismissQuickStartGuide } = useMainLayoutShell();
 // 任务中心共享状态：chip（各布局变体的系统条）、弹出层、固定面板与手机抽屉共用一份
 const taskCenter = provideTaskCenter();
@@ -49,6 +65,15 @@ const variantComponent = computed(() => {
   <component :is="variantComponent" />
   <Teleport :to="`#route-outlet-${variant}`" defer>
     <RouterView />
+  </Teleport>
+
+  <Teleport v-if="skyTarget" :key="variant" :to="skyTarget" defer>
+    <ReadingBackground
+      :preferences="settings.readingBackground"
+      :tablet="variant === 'tablet'"
+      :workspace="!chapterSky"
+      :panel-open="panelOpen"
+    />
   </Teleport>
 
   <!-- Global chrome — same across every variant, rendered once by the dispatcher -->

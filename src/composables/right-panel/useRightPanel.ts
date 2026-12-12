@@ -310,6 +310,7 @@ export function useRightPanel() {
   // 发送逻辑
   const {
     isSending,
+    assistantPose,
     sendMessage,
     resetActiveSendState: resetChatSendState,
   } = useChatSending(
@@ -603,6 +604,7 @@ export function useRightPanel() {
     messageDisplayItemsById,
     // sending
     isSending,
+    assistantPose,
     sendMessage,
     stopGeneration,
     handleKeydown,

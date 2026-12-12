@@ -64,7 +64,7 @@ const { assistantStatusText, inputPlaceholder, inputDisabled, sendButton, onSend
     <!-- 按设计稿：logo + 标题 + 副标题 + 动作按钮 + 关闭X 单行紧凑布局 -->
     <template #header="{ close }">
       <header class="mc-appbar">
-        <AssistantAvatar :size="28" class="mc-appbar-avatar" />
+        <AssistantAvatar :size="28" :pose="panel.assistantPose.value" class="mc-appbar-avatar" />
         <div class="mc-appbar-text">
           <div class="mc-appbar-title">{{ t('activityUi.chat.name') }}</div>
           <div class="mc-appbar-sub">

@@ -9,6 +9,33 @@ export const GENERAL_SETTINGS_TAB = 10;
 /** 设置页「嵌入」分区的保存索引（任务中心后台向量化区的「嵌入设置」直接打开这里） */
 export const EMBEDDING_SETTINGS_TAB = 7;
 
+export interface ReadingBackgroundSettings {
+  enabled: boolean;
+  style: 'moonlit' | 'orbit';
+  speed: number;
+  /** 透明度百分比，100 时完全不可见 */
+  transparency: number;
+}
+
+export function normalizeReadingBackground(
+  value?: Partial<ReadingBackgroundSettings>,
+): ReadingBackgroundSettings {
+  const speed = value?.speed;
+  const transparency = value?.transparency;
+  return {
+    enabled: typeof value?.enabled === 'boolean' ? value.enabled : true,
+    style: value?.style === 'orbit' ? 'orbit' : 'moonlit',
+    speed:
+      typeof speed === 'number' && Number.isFinite(speed)
+        ? Math.min(1.5, Math.max(0.25, speed))
+        : 0.75,
+    transparency:
+      typeof transparency === 'number' && Number.isFinite(transparency)
+        ? Math.min(100, Math.max(0, Math.round(transparency)))
+        : 72,
+  };
+}
+
 /** 月詠桌宠开关：缺省视为开启 */
 export function isDeskPetEnabled(settings: Pick<AppSettings, 'showDeskPet'> | undefined): boolean {
   return settings?.showDeskPet !== false;
@@ -214,6 +241,10 @@ export interface AppSettings {
    * 默认值：true（缺省视为开启）
    */
   showDeskPet?: boolean;
+  /** 桌面和平板章节阅读的页边背景偏好 */
+  readingBackground?: ReadingBackgroundSettings;
+  /** 只在修改阅读背景时推进，不随设置标签切换改变。 */
+  readingBackgroundUpdatedAt?: number;
   /**
    * 记忆注入相关设置
    */

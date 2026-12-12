@@ -57,6 +57,7 @@ const columnsHeader = computed(() => {
 
 <style scoped>
 .book-details-tablet {
+  --tablet-paragraph-actions: 3rem;
   position: relative;
   width: 100%;
   height: 100%;
@@ -235,7 +236,7 @@ const columnsHeader = computed(() => {
 
 .book-details-tablet :deep(.paragraph-card) {
   position: relative;
-  padding-right: 3rem;
+  padding-right: var(--tablet-paragraph-actions);
 }
 
 .book-details-tablet :deep(.recent-translation-icon-button),

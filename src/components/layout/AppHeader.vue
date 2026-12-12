@@ -21,6 +21,7 @@ const {
   unreadCount,
   pendingCount,
   syncState,
+  syncIcon,
   nextSyncTime,
   toastHistoryRef,
   syncPanelRef,
@@ -40,7 +41,6 @@ const syncChip = computed(() => {
     case 'syncing':
       return {
         class: 'system-bar-chip dsk-chip pill sync-pending',
-        icon: 'pi pi-spin pi-spinner',
         label: i18nT('libraryUi.syncing'),
         aria: i18nT('libraryUi.syncing'),
         showLabel: true,
@@ -50,7 +50,6 @@ const syncChip = computed(() => {
     case 'changes':
       return {
         class: 'system-bar-chip dsk-chip pill sync-changes',
-        icon: 'pi pi-cloud-upload',
         label: i18nT('libraryUi.changes', { count: pendingCount.value }),
         aria: i18nT('libraryUi.changes', { count: pendingCount.value }),
         showLabel: true,
@@ -60,7 +59,6 @@ const syncChip = computed(() => {
     case 'ok':
       return {
         class: 'system-bar-chip dsk-chip pill sync-ok',
-        icon: 'pi pi-cloud-check',
         label: i18nT('libraryUi.synced'),
         aria: i18nT('libraryUi.synced'),
         showLabel: true,
@@ -70,7 +68,6 @@ const syncChip = computed(() => {
     case 'pending':
       return {
         class: 'system-bar-chip dsk-chip',
-        icon: 'pi pi-cloud',
         label: i18nT('libraryUi.unsynced'),
         aria: i18nT('libraryUi.unsynced'),
         showLabel: !isPhone.value,
@@ -80,7 +77,6 @@ const syncChip = computed(() => {
     default:
       return {
         class: 'system-bar-chip dsk-chip',
-        icon: 'pi pi-cloud',
         label: i18nT('libraryUi.sync'),
         aria: i18nT('libraryUi.syncStatus'),
         showLabel: !isPhone.value,
@@ -163,7 +159,7 @@ const syncSecondaryLabel = computed<string | null>(() => {
         :aria-label="syncChip.aria"
         @click="toggleSync"
       >
-        <i :class="syncChip.icon" aria-hidden="true" />
+        <i :class="syncIcon" aria-hidden="true" />
         <span v-if="syncChip.showLabel" class="dsk-chip-text" :class="syncChip.labelClass">
           {{ syncChip.label }}
         </span>
@@ -252,10 +248,8 @@ const syncSecondaryLabel = computed<string | null>(() => {
 }
 
 .dsk-brand-logo {
-  width: 22px;
-  height: 22px;
-  border-radius: 5px;
-  opacity: 0.9;
+  width: 26px;
+  height: 26px;
   flex-shrink: 0;
 }
 

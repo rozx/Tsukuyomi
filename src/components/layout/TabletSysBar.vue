@@ -18,6 +18,7 @@ const {
   unreadCount,
   pendingCount,
   syncState,
+  syncIcon,
   toastHistoryRef,
   syncPanelRef,
   toggleHistory,
@@ -36,7 +37,6 @@ const syncChip = computed(() => {
     case 'syncing':
       return {
         class: 'system-bar-chip tst-chip pill sync-pending',
-        icon: 'pi pi-spin pi-spinner',
         label: i18nT('libraryUi.syncing'),
         labelClass: '',
         aria: i18nT('libraryUi.syncing'),
@@ -44,7 +44,6 @@ const syncChip = computed(() => {
     case 'changes':
       return {
         class: 'system-bar-chip tst-chip pill sync-changes',
-        icon: 'pi pi-cloud-upload',
         label: i18nT('libraryUi.changes', { count: pendingCount.value }),
         labelClass: '',
         aria: i18nT('libraryUi.changes', { count: pendingCount.value }),
@@ -52,15 +51,20 @@ const syncChip = computed(() => {
     case 'ok':
       return {
         class: 'system-bar-chip tst-chip pill sync-ok',
-        icon: 'pi pi-cloud-check',
         label: i18nT('libraryUi.synced'),
         labelClass: '',
         aria: i18nT('libraryUi.synced'),
       };
+    case 'pending':
+      return {
+        class: 'system-bar-chip tst-chip',
+        label: i18nT('libraryUi.unsynced'),
+        labelClass: 'tst-chip-label',
+        aria: i18nT('libraryUi.unsynced'),
+      };
     default:
       return {
         class: 'system-bar-chip tst-chip',
-        icon: 'pi pi-cloud',
         label: i18nT('libraryUi.sync'),
         labelClass: 'tst-chip-label',
         aria: i18nT('libraryUi.syncStatus'),
@@ -92,7 +96,7 @@ const syncChip = computed(() => {
         :aria-label="syncChip.aria"
         @click="toggleSync"
       >
-        <i :class="syncChip.icon" aria-hidden="true" />
+        <i :class="syncIcon" aria-hidden="true" />
         <span :class="syncChip.labelClass">{{ syncChip.label }}</span>
       </button>
 

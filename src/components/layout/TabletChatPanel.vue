@@ -52,7 +52,7 @@ const { assistantStatusText, inputPlaceholder, inputDisabled, sendButton, onSend
 <template>
   <aside ref="panelContainerRef" class="tcp-shell" :aria-label="t('activityUi.chat.assistantAria')">
     <header class="tcp-appbar">
-      <AssistantAvatar :size="28" class="tcp-appbar-avatar" />
+      <AssistantAvatar :size="28" :pose="panel.assistantPose.value" class="tcp-appbar-avatar" />
       <div class="tcp-appbar-text">
         <div class="tcp-appbar-title">{{ t('activityUi.chat.name') }}</div>
         <div class="tcp-appbar-sub">

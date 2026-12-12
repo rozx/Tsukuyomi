@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n';
 
-import { computed, ref, watch, type Component } from 'vue';
+import { computed, inject, ref, shallowRef, watch, type Component } from 'vue';
 import ChapterToolbar from 'src/components/novel/ChapterToolbar.vue';
 import ChapterToolbarTablet from 'src/components/novel/ChapterToolbarTablet.vue';
 import SearchToolbar from 'src/components/novel/SearchToolbar.vue';
@@ -10,6 +10,7 @@ import CharacterSettingPanel from 'src/components/novel/CharacterSettingPanel.vu
 import MemoryPanel from 'src/components/novel/MemoryPanel.vue';
 import BookTranslationSettingsPanel from 'src/components/novel/BookTranslationSettingsPanel.vue';
 import BookUpdatePanel from 'src/components/novel/BookUpdatePanel.vue';
+import { readingSkyHost } from 'src/composables/main-layout/reading-sky-host';
 import ChapterContentPanel from 'src/components/novel/ChapterContentPanel.vue';
 import { injectBookDetailsPage } from 'src/composables/book-details/useBookDetailsPage';
 import type { EditMode } from 'src/composables/book-details/useEditMode';
@@ -19,6 +20,7 @@ import BookSidebar from './BookSidebar.vue';
 const { t } = useI18n();
 
 const ctx = injectBookDetailsPage();
+const skyAnchor = inject(readingSkyHost, shallowRef<HTMLElement | null>(null));
 
 // 章节内容面板组件 ref：挂载后把其 scrollToParagraphIndex 注册到页面上下文，供键盘导航/搜索按索引滚动。
 // 用具体的 exposed 接口而非 InstanceType<typeof ChapterContentPanel>（后者在泛型 SFC 下会退化为 any，
@@ -219,6 +221,15 @@ const settingsPanelComponent = computed<Component | null>(() => {
 
     <div :ref="ctx.setScrollableContentRef" class="scrollable-content" :class="scrollableClass">
       <div class="page-container" :class="pageContainerClass">
+        <div
+          v-if="hasSelectedChapter && !hasSettingMenu"
+          ref="skyAnchor"
+          class="chapter-sky"
+          :class="{
+            'chapter-sky--wide': ctx.editMode.value !== 'translation' || ctx.isPhone.value,
+          }"
+          aria-hidden="true"
+        />
         <component
           :is="settingsPanelComponent"
           v-if="settingsPanelComponent"
@@ -410,7 +421,17 @@ const settingsPanelComponent = computed<Component | null>(() => {
   height: 0;
 }
 
+.chapter-sky {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
+}
+.chapter-sky--wide {
+  --reading-action-space: 0rem;
+}
 .page-container {
+  isolation: isolate;
   padding: 1rem 1.25rem;
   /* 作为自定义滚动条 Teleport 的定位锚点 */
   position: relative;

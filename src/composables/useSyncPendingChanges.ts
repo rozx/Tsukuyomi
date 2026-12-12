@@ -225,11 +225,15 @@ export interface SyncStatusColors {
   unsynced: string;
 }
 
-/**
- * 同步状态的非视觉计算（gistSync / isSyncing / 待同步项 / nextSyncTime）。
- *
- * 不需要 UI 调色时直接使用本函数；视觉层（icon/color/label）由 useSyncStatusDisplay 叠加。
- */
+const SYNC_ICONS = {
+  idle: 'pi pi-cloud',
+  pending: 'pi pi-clock',
+  syncing: 'pi pi-spin pi-sync',
+  changes: 'pi pi-cloud-upload',
+  ok: 'pi pi-check-circle',
+} as const;
+
+/** 三端系统栏和同步面板共用状态判定与图标。 */
 export function useSyncComputations() {
   const settingsStore = useSettingsStore();
   const gistSync = computed(() => settingsStore.gistSync);
@@ -247,7 +251,23 @@ export function useSyncComputations() {
     return gistSync.value.lastSyncTime + gistSync.value.syncInterval;
   });
 
-  return { gistSync, isSyncing, pendingCount, hasPendingChanges, pendingItems, nextSyncTime };
+  const syncState = computed<keyof typeof SYNC_ICONS>(() => {
+    if (!gistSync.value.enabled) return 'idle';
+    if (isSyncing.value) return 'syncing';
+    if (hasPendingChanges.value) return 'changes';
+    return (gistSync.value.lastSyncTime ?? 0) > 0 ? 'ok' : 'pending';
+  });
+  const syncIcon = computed(() => SYNC_ICONS[syncState.value]);
+  return {
+    gistSync,
+    isSyncing,
+    pendingCount,
+    hasPendingChanges,
+    pendingItems,
+    nextSyncTime,
+    syncState,
+    syncIcon,
+  };
 }
 
 /**
@@ -261,26 +281,24 @@ export function useSyncStatusDisplay(colors: SyncStatusColors) {
   const settingsStore = useSettingsStore();
   const t = (key: string, values?: Record<string, string | number>) =>
     translateText(settingsStore.uiLocale, `syncUi.pending.${key}` as MessageKey, values);
-  const { gistSync, isSyncing, pendingCount, hasPendingChanges } = core;
-
   const syncStatus = computed<SyncStatusDescriptor>(() => {
-    if (!gistSync.value.enabled) {
-      return { icon: 'pi pi-cloud', color: colors.disabled, label: t('disabled') };
+    const icon = core.syncIcon.value;
+    switch (core.syncState.value) {
+      case 'idle':
+        return { icon, color: colors.disabled, label: t('disabled') };
+      case 'pending':
+        return { icon, color: colors.unsynced, label: t('unsynced') };
+      case 'syncing':
+        return { icon, color: colors.syncing, label: t('syncing') };
+      case 'changes':
+        return {
+          icon,
+          color: colors.pending,
+          label: t('changes', { count: core.pendingCount.value }),
+        };
+      case 'ok':
+        return { icon, color: colors.synced, label: t('synced') };
     }
-    if (isSyncing.value) {
-      return { icon: 'pi pi-spin pi-spinner', color: colors.syncing, label: t('syncing') };
-    }
-    if (hasPendingChanges.value) {
-      return {
-        icon: 'pi pi-cloud-upload',
-        color: colors.pending,
-        label: t('changes', { count: pendingCount.value }),
-      };
-    }
-    if (gistSync.value.lastSyncTime && gistSync.value.lastSyncTime > 0) {
-      return { icon: 'pi pi-cloud-check', color: colors.synced, label: t('synced') };
-    }
-    return { icon: 'pi pi-cloud', color: colors.unsynced, label: t('unsynced') };
   });
 
   return { ...core, syncStatus };

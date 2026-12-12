@@ -81,7 +81,7 @@ const usageText = computed(() => {
 <template>
   <section class="cp-shell" :aria-label="t('activityUi.chat.assistantAria')">
     <header class="cp-appbar">
-      <AssistantAvatar :size="28" class="cp-appbar-avatar" />
+      <AssistantAvatar :size="28" :pose="panel.assistantPose.value" class="cp-appbar-avatar" />
       <div class="cp-appbar-text">
         <div class="cp-appbar-title">{{ t('activityUi.chat.name') }}</div>
         <div class="cp-appbar-sub">

@@ -1,3 +1,4 @@
+import { readBackgroundPreference } from './reading-background';
 import type { AppSettings, Settings } from 'src/models/settings';
 import { isAppLocale } from 'src/models/locale';
 import type { AppLocale } from 'src/models/locale';
@@ -203,15 +204,24 @@ export function pickScraperConcurrency(value: unknown): number {
   return DEFAULT_SCRAPER_CONCURRENCY;
 }
 
+function copyInterfacePreferences(target: AppSettings, source: AppSettings): void {
+  if (isAppLocale(source.uiLocale)) target.uiLocale = source.uiLocale;
+  if (source.lastOpenedSettingsTab !== undefined) {
+    target.lastOpenedSettingsTab = source.lastOpenedSettingsTab;
+  }
+  if (typeof source.quickStartDismissed === 'boolean') {
+    target.quickStartDismissed = source.quickStartDismissed;
+  }
+  Object.assign(target, readBackgroundPreference(source));
+  if (typeof source.showDeskPet === 'boolean') target.showDeskPet = source.showDeskPet;
+}
+
 /**
  * 把已知的 AppSettings 可选字段从 source 透传到 target（仅当已定义）。
  * 任何新增的顶层 AppSettings 字段都需要在这里追加，否则导出/导入会静默丢失该字段。
  */
 function copyOptionalAppSettingsFields(target: AppSettings, source: AppSettings): void {
-  if (isAppLocale(source.uiLocale)) target.uiLocale = source.uiLocale;
-  if (source.lastOpenedSettingsTab !== undefined) {
-    target.lastOpenedSettingsTab = source.lastOpenedSettingsTab;
-  }
+  copyInterfacePreferences(target, source);
   if (source.proxyEnabled !== undefined) target.proxyEnabled = source.proxyEnabled;
   if (source.proxyUrl !== undefined) target.proxyUrl = source.proxyUrl;
   if (source.proxyAutoSwitch !== undefined) target.proxyAutoSwitch = source.proxyAutoSwitch;
@@ -220,10 +230,6 @@ function copyOptionalAppSettingsFields(target: AppSettings, source: AppSettings)
   }
   if (source.proxySiteMapping !== undefined) target.proxySiteMapping = source.proxySiteMapping;
   if (source.proxyList !== undefined) target.proxyList = source.proxyList;
-  if (typeof source.quickStartDismissed === 'boolean') {
-    target.quickStartDismissed = source.quickStartDismissed;
-  }
-  if (typeof source.showDeskPet === 'boolean') target.showDeskPet = source.showDeskPet;
   if (typeof source.firecrawlFallbackEnabled === 'boolean') {
     target.firecrawlFallbackEnabled = source.firecrawlFallbackEnabled;
   }

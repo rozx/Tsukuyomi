@@ -61,7 +61,7 @@ const preview = computed(() => {
     :aria-label="t('importUi.chat.open')"
     @click="dispatch('chat')"
   >
-    <AssistantAvatar :size="26" class="iap-avatar" />
+    <AssistantAvatar :pose="store.isRunning ? 'running' : 'awake'" :size="26" class="iap-avatar" />
     <span class="iap-text">
       <span class="iap-status">
         <span class="iap-dot" aria-hidden="true" />

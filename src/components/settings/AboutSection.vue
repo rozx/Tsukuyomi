@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import AssistantAvatar from 'src/components/layout/AssistantAvatar.vue';
+import { getAssetUrl } from 'src/utils/assets';
 import DesktopUpdateSection from './DesktopUpdateSection.vue';
 import SettingsPanel from './form/SettingsPanel.vue';
 import SettingsSection from './form/SettingsSection.vue';
@@ -21,7 +21,13 @@ const author = 'Rozx';
   <SettingsPanel>
     <SettingsSection>
       <div class="about-section">
-        <AssistantAvatar :size="128" glowing class="about-avatar" />
+        <img
+          :src="getAssetUrl('icons/android-chrome-192x192.png')"
+          alt="月詠"
+          width="128"
+          height="128"
+          class="about-avatar"
+        />
         <h2 class="about-title">月詠 · Tsukuyomi</h2>
         <p class="about-tagline">{{ t('settingsUi.about.tagline') }}</p>
         <p class="about-version">v{{ version }}</p>
@@ -84,6 +90,7 @@ const author = 'Rozx';
 }
 
 .about-avatar {
+  filter: drop-shadow(0 0 6px rgba(180, 140, 255, 0.4));
   margin-bottom: 0.4rem;
 }
 

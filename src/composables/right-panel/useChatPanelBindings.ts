@@ -28,7 +28,6 @@ import type { ActionDetailsContext } from 'src/utils/action-info-utils';
  */
 interface ChatPanelBindingsSource extends ChatMessageListSource {
   assistantModel: Ref<AIModel | undefined>;
-  isSending: Ref<boolean>;
   inputMessage: Ref<string>;
   sendMessage: () => void;
   stopGeneration: () => void;
@@ -83,6 +82,7 @@ export function useChatPanelBindings(
 
   const messageListBindings: ComputedRef<ChatMessageListBindings> = useChatMessageListBindings({
     messages: panel.messages,
+    isSending: panel.isSending,
     messageDisplayItemsById: panel.messageDisplayItemsById,
     displayedThinkingProcess: panel.displayedThinkingProcess,
     displayedThinkingPreview: panel.displayedThinkingPreview,
