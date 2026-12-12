@@ -4,6 +4,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import type { AppSettings } from '../models/settings';
 import { ENTRY_KEYS } from '../models/manifest';
 import { useSettingsStore } from '../stores/settings';
+import { GlobalConfig } from '../services/global-config-cache';
 import { SyncDataService } from '../services/sync-data-service';
 import { buildLocalManifest } from '../services/sync-manifest-builder';
 import { deserializeEntry, filenamesForEntry } from '../services/gist-sync-incremental';
@@ -18,6 +19,38 @@ afterEach(() => {
 
 describe('阅读背景跨设备同步', () => {
   for (const path of ['增量', '完整']) {
+    it.each([1000, 2500, 4000])(
+      path + '同步排队时保留刚保存的背景（远端时间 %i）',
+      async (time) => {
+        vi.useFakeTimers({ toFake: ['Date'] });
+        vi.setSystemTime(2000);
+        setActivePinia(createPinia());
+        await GlobalConfig.ensureInitialized({ ensureSettings: true, ensureBooks: true });
+        const store = useSettingsStore();
+        await store.setReadingBackground({ enabled: true });
+        vi.setSystemTime(3000);
+        const saving = store.setReadingBackground(chosen);
+        const value = {
+          lastEdited: new Date(time),
+          ...(time === 2500
+            ? { readingBackground: { ...chosen, enabled: true }, readingBackgroundUpdatedAt: time }
+            : {}),
+        };
+        if (path === '增量') {
+          expect(
+            await SyncDataService.applyPartialRemoteData({
+              [ENTRY_KEYS.SETTINGS]: { kind: 'settings', value },
+            }),
+          ).toEqual([]);
+        } else await SyncDataService.applyDownloadedData({ appSettings: value });
+        await saving;
+        const restored = useSettingsStore(createPinia());
+        await restored.loadSettings();
+        expect(restored.readingBackground).toEqual(chosen);
+        expect(restored.settings.readingBackgroundUpdatedAt).toBe(3000);
+      },
+    );
+
     it(path + '同步保留四项偏好，另一端只改过无关设置时也能收到', async () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       vi.setSystemTime(2000);
@@ -56,6 +89,20 @@ describe('阅读背景跨设备同步', () => {
       expect(parseAppSettings(reopened.getAllSettings())?.readingBackgroundUpdatedAt).toBe(2000);
     });
   }
+  it('手动恢复允许用较早的背景偏好覆盖本地选择', async () => {
+    setActivePinia(createPinia());
+    const store = useSettingsStore();
+    await store.loadSettings();
+    await store.setReadingBackground({ enabled: true });
+    await SyncDataService.applyDownloadedData(
+      { appSettings: { readingBackground: chosen, readingBackgroundUpdatedAt: 1000 } },
+      undefined,
+      true,
+    );
+    expect(store.readingBackground).toEqual(chosen);
+    expect(store.settings.readingBackgroundUpdatedAt).toBe(1000);
+  });
+
   it('上传时按背景修改时间合并，旧设备没有背景时不重置，同刻两侧一致', async () => {
     const merge = async (a: Partial<AppSettings>, b: Partial<AppSettings>) =>
       (

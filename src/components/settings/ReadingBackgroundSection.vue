@@ -18,7 +18,7 @@
             :aria-pressed="preferences.style === style.id"
             @click="save({ style: style.id })"
           >
-            <span class="sample">
+            <span v-if="variant !== 'mobile'" class="sample">
               <ReadingBackground :preferences="{ ...preferences, style: style.id }" preview />
             </span>
             <span>{{ style.label }}</span>
@@ -57,6 +57,7 @@ import { computed, reactive } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { ReadingBackgroundSettings } from 'src/models/settings';
 import { useSettingsStore } from 'src/stores/settings';
+import { useDeviceVariant } from 'src/composables/useDeviceVariant';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import ReadingBackground from 'src/components/novel/ReadingBackground.vue';
 import SettingsField from './form/SettingsField.vue';
@@ -64,6 +65,7 @@ import SettingsSection from './form/SettingsSection.vue';
 import SettingsToggleRow from './form/SettingsToggleRow.vue';
 
 const { t } = useI18n();
+const { variant } = useDeviceVariant();
 const settings = useSettingsStore();
 const toast = useToastWithHistory();
 const draft = reactive<Partial<ReadingBackgroundSettings>>({});
@@ -141,6 +143,9 @@ async function commit(key: 'speed' | 'transparency', event: Event) {
   font-size: 0.82rem;
   color: var(--moon-50-opacity-85);
   cursor: pointer;
+}
+.styles button:not(:has(.sample)) {
+  padding: 0.6rem 1.75rem;
 }
 .styles button[aria-pressed='true'],
 .styles button:hover {

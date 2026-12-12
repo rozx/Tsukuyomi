@@ -1,6 +1,6 @@
 import './setup';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createApp, h, nextTick, type App } from 'vue';
+import { createApp, h, nextTick, ref, type App } from 'vue';
 import { createPinia, setActivePinia } from 'pinia';
 import PrimeVue from 'primevue/config';
 import ToastService from 'primevue/toastservice';
@@ -8,10 +8,19 @@ import { createAppI18n } from '../i18n/vue';
 import { useSettingsStore } from '../stores/settings';
 import GeneralSettingsTab from '../components/settings/GeneralSettingsTab.vue';
 
+const device = ref('desktop');
+vi.mock('src/composables/useDeviceVariant', () => ({
+  useDeviceVariant: () => ({ variant: device }),
+}));
+vi.mock('src/components/novel/ReadingBackground.vue', () => ({
+  default: { template: '<canvas />' },
+}));
+
 let app: App | undefined;
 afterEach(() => {
   app?.unmount();
   app = undefined;
+  device.value = 'desktop';
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
@@ -58,6 +67,18 @@ describe('设置 → 通用设置：月詠桌宠开关', () => {
 });
 
 describe('通用设置中的阅读背景', () => {
+  it('手机保留风格选择但不挂载动态背景', async () => {
+    device.value = 'mobile';
+    const { root, settings } = mount();
+    expect(root.querySelectorAll('[data-style] canvas')).toHaveLength(0);
+    const save = vi.spyOn(settings, 'setReadingBackground').mockResolvedValue();
+    root.querySelector<HTMLButtonElement>('[data-style="orbit"]')!.click();
+    expect(save).toHaveBeenCalledWith({ style: 'orbit' });
+    device.value = 'tablet';
+    await nextTick();
+    expect(root.querySelectorAll('[data-style] canvas')).toHaveLength(2);
+  });
+
   it('切换风格、调整速度和透明度、关闭时分别提交修改', async () => {
     const { root, settings } = mount();
     const save = vi.spyOn(settings, 'setReadingBackground').mockResolvedValue();

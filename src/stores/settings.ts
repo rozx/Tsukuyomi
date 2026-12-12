@@ -41,7 +41,10 @@ import { getDB } from 'src/utils/indexed-db';
 import { isAppLocale, resolveAppLocale } from 'src/models/locale';
 import type { AppLocale } from 'src/models/locale';
 import { LocalizedError } from 'src/utils/localized-error';
-import { readBackgroundPreference } from 'src/services/settings/reading-background';
+import {
+  mergeBackgroundPreference,
+  readBackgroundPreference,
+} from 'src/services/settings/reading-background';
 import { normalizeTaskModelSettings } from 'src/services/settings/task-default-models';
 import { pruneDeletionStateForImport } from 'src/services/settings/import-deletion-state';
 import { API_KEY_FIELDS, normalizeApiKeySettings } from 'src/services/settings/api-keys';
@@ -742,7 +745,10 @@ export const useSettingsStore = defineStore('settings', {
      * 保留导入的 lastEdited 时间戳（如果存在）
      * 注意：syncs 配置不在此处处理，由同步逻辑单独处理
      */
-    async importSettings(settings: Partial<AppSettings> & { syncs?: SyncConfig[] }): Promise<void> {
+    async importSettings(
+      settings: Partial<AppSettings> & { syncs?: SyncConfig[] },
+      mode: 'sync' | 'restore' = 'restore',
+    ): Promise<void> {
       return serializeSettingsWrite(this, async () => {
         const previousEnableSemantic = this.settings.memoryInjection?.enableSemantic;
 
@@ -776,7 +782,9 @@ export const useSettingsStore = defineStore('settings', {
         } = stripAgentMcpFromAppSettings(settings);
         const mergedSettings: Partial<AppSettings> = {
           ...settingsWithoutSpecial,
-          ...readBackgroundPreference(settings),
+          ...(mode === 'sync'
+            ? mergeBackgroundPreference(this.settings, settings)
+            : readBackgroundPreference(settings)),
         };
         const currentKeys = normalizeApiKeySettings(this.settings);
         const incomingKeys = normalizeApiKeySettings(settings);

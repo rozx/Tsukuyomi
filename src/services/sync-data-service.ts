@@ -36,7 +36,7 @@ import type { Memory } from 'src/models/memory';
 import type { DeletionRecord, SyncConfig } from 'src/models/sync';
 import type { AppSettings, ImportResult } from 'src/models/settings';
 import { importMemoriesPreservingIdentity } from './settings/memory-import';
-import { mergeBackgroundPreference } from './settings/reading-background';
+import { mergeBackgroundPreference, readBackgroundPreference } from './settings/reading-background';
 import { mergeTaskModelSettings } from './settings/task-default-models';
 import { mergeApiKeySettings } from './settings/api-keys';
 import { isEqual, omit } from 'lodash';
@@ -855,11 +855,18 @@ function dedupeCoverHistoryByUrl(
 }
 
 // 这些选项有独立的修改时间，整份设置的时间不能决定它们的归属。
-function mergeIndependentPreferences(local: Partial<AppSettings>, remote: Partial<AppSettings>) {
+function mergeIndependentPreferences(
+  local: Partial<AppSettings>,
+  remote: Partial<AppSettings>,
+  direction: 'upload' | 'download',
+) {
   return {
     ...mergeTaskModelSettings(local, remote),
     ...mergeApiKeySettings(local, remote),
-    ...mergeBackgroundPreference(local, remote),
+    // 下载时只传远端值，等写入队列中的本地修改完成后再比较背景时间。
+    ...(direction === 'upload'
+      ? mergeBackgroundPreference(local, remote)
+      : readBackgroundPreference(remote)),
   };
 }
 
@@ -2022,15 +2029,18 @@ export class SyncDataService {
     const uiLocale = shouldApplyRemoteSettings
       ? mergeUiLocalePreference(remoteAppSettings.uiLocale, localSettings.uiLocale)
       : mergeUiLocalePreference(localSettings.uiLocale, remoteAppSettings.uiLocale);
-    const independent = mergeIndependentPreferences(localSettings, remoteAppSettings);
+    const independent = mergeIndependentPreferences(localSettings, remoteAppSettings, 'download');
     if (shouldApplyRemoteSettings) {
       const currentGistSync = GlobalConfig.getGistSyncSnapshot();
-      await settingsStore.importSettings({
-        ...remoteAppSettings,
-        ...(!isManualRetrieval ? independent : {}),
-        ...(uiLocale ? { uiLocale } : {}),
-        quickStartDismissed: mergedQuickStartDismissed,
-      });
+      await settingsStore.importSettings(
+        {
+          ...remoteAppSettings,
+          ...(!isManualRetrieval ? independent : {}),
+          ...(uiLocale ? { uiLocale } : {}),
+          quickStartDismissed: mergedQuickStartDismissed,
+        },
+        isManualRetrieval ? 'restore' : 'sync',
+      );
       if (currentGistSync) {
         await settingsStore.updateGistSync(currentGistSync);
       }
@@ -2040,7 +2050,7 @@ export class SyncDataService {
         updates.quickStartDismissed = true;
       }
       if (uiLocale && uiLocale !== localSettings.uiLocale) updates.uiLocale = uiLocale;
-      if (Object.keys(updates).length) await settingsStore.importSettings(updates);
+      if (Object.keys(updates).length) await settingsStore.importSettings(updates, 'sync');
     }
   }
 
@@ -2599,7 +2609,7 @@ export class SyncDataService {
       remoteAppSettings,
       'upload',
     );
-    const independent = mergeIndependentPreferences(localAppSettings, remoteAppSettings);
+    const independent = mergeIndependentPreferences(localAppSettings, remoteAppSettings, 'upload');
 
     if (
       !SyncDataService.shouldUseRemoteForUpload(
@@ -2955,7 +2965,7 @@ export class SyncDataService {
     const remoteTime = remoteSettings.lastEdited
       ? new Date(remoteSettings.lastEdited as unknown as string).getTime()
       : 0;
-    const independent = mergeIndependentPreferences(localSettings, remoteSettings);
+    const independent = mergeIndependentPreferences(localSettings, remoteSettings, 'download');
     if (remoteTime > localTime) {
       // quickStartDismissed 按单调语义合并（任一端为 true 即 true），
       // 与 legacy 路径的 mergeQuickStartDismissedFlag 保持一致，
@@ -2965,13 +2975,16 @@ export class SyncDataService {
         remoteSettings,
         'download',
       );
-      await settingsStore.importSettings({
-        ...remoteSettings,
-        ...independent,
-        quickStartDismissed,
-      });
+      await settingsStore.importSettings(
+        {
+          ...remoteSettings,
+          ...independent,
+          quickStartDismissed,
+        },
+        'sync',
+      );
     } else if (Object.keys(independent).length) {
-      await settingsStore.importSettings(independent);
+      await settingsStore.importSettings(independent, 'sync');
     }
   }
 
