@@ -18,7 +18,7 @@
 [![Last commit](https://img.shields.io/github/last-commit/rozx/Tsukuyomi?style=flat-square&labelColor=36344f&color=546281)](https://github.com/rozx/Tsukuyomi/commits/main)
 
 [**開啟網頁版**](https://tsukuyomi.rozx.moe/) · [**下載桌面版**](https://github.com/rozx/Tsukuyomi/releases/latest) · [**快速開始**](#quick-start)<br />
-[使用文件](#docs) · [更新紀錄](https://github.com/rozx/Tsukuyomi/releases) · [回報問題](https://github.com/rozx/Tsukuyomi/issues)
+[介面預覽](#介面預覽) · [使用文件](#docs) · [更新紀錄](https://github.com/rozx/Tsukuyomi/releases) · [回報問題](https://github.com/rozx/Tsukuyomi/issues)
 
 [简体中文](README.md) · **繁體中文** · [English](README.en-US.md)
 
@@ -32,7 +32,7 @@
 
 <a name="quick-start"></a>
 
-## <img src="public/assistant/awake.svg" width="44" height="44" align="middle" alt="" /> 快速開始
+## 快速開始
 
 1. **開啟月詠。** 選擇[網頁版](https://tsukuyomi.rozx.moe/)或[桌面版](https://github.com/rozx/Tsukuyomi/releases/latest)，無須註冊月詠帳號。
 2. **選好模型。** 在「AI 列表」中填入 API Key，新增模型，為翻譯、校對與潤飾、助手選擇預設模型。
@@ -44,7 +44,7 @@
 
 更詳細的步驟見[快速開始](public/help/zh-TW/front-page.md)和 [AI 匯入工作台指南](public/help/zh-TW/import-guide.md)。
 
-## <img src="public/assistant/success.svg" width="44" height="44" align="middle" alt="" /> v0.22.0 更新亮點
+## v0.22.0 更新亮點
 
 - **搜尋情節**。依章名、原文摘錄和梗概搜尋，用[本機重新排序](public/help/zh-TW/local-embedding.md)對照候選章節。
 - **閱讀背景**。桌面和平板可在[設定](public/help/zh-TW/settings-guide.md)中選擇「月下讀書」或「銀藍星軌」。
@@ -52,7 +52,7 @@
 
 [閱讀 v0.22.0 發布說明（簡體中文）](public/releaseNotes/RELEASE_NOTES_v0.22.0.md) · [全部更新紀錄](https://github.com/rozx/Tsukuyomi/releases)
 
-## <img src="public/assistant/running.svg" width="44" height="44" align="middle" alt="" /> 特性
+## 特性
 
 支援網頁、Windows、macOS 和 Linux。桌面、平板與手機各有專屬版面，介面和說明文件均提供简体中文、繁體中文和 English。
 
@@ -60,14 +60,14 @@
 <tr>
 <td width="50%" valign="top">
 
-### [📥 AI 匯入工作台](public/help/zh-TW/import-guide.md)
+### [AI 匯入工作台](public/help/zh-TW/import-guide.md)
 
 給月詠一個小說網址，或交給她 TXT、Markdown、HTML、EPUB 檔案。她會擷取正文、整理卷章，等你確認後再匯入書庫。匯錯了也可以復原。
 
 </td>
 <td width="50%" valign="top">
 
-### [📖 雙語閱讀與多版本譯文](public/help/zh-TW/book-details-translation.md)
+### [雙語閱讀與多版本譯文](public/help/zh-TW/book-details-translation.md)
 
 同一句話，直譯好還是意譯好？保留多個模型的譯文，逐段對照、切換，也可以選一段或整章翻譯、潤飾和校對。
 
@@ -76,14 +76,14 @@
 <tr>
 <td valign="top">
 
-### [🧩 術語、角色與記憶](public/help/zh-TW/book-details-memory.md)
+### [術語、角色與記憶](public/help/zh-TW/book-details-memory.md)
 
 把譯名記進術語表，在角色設定裡記錄性別、別名和說話習慣。翻譯時，月詠會自動參考這些條目和相關記憶，呼應前文埋下的伏筆。
 
 </td>
 <td valign="top">
 
-### [📋 任務中心](public/help/zh-TW/book-details-translation.md)
+### [任務中心](public/help/zh-TW/book-details-translation.md)
 
 在目錄裡選好幾章，讓翻譯、潤飾和校對依序進行。你可以調整並行數，暫停或停止任務，也能展開記錄查看進度。
 
@@ -92,14 +92,14 @@
 <tr>
 <td valign="top">
 
-### [💬 月詠助手](public/help/zh-TW/chat-assistant-guide.md)
+### [月詠助手](public/help/zh-TW/chat-assistant-guide.md)
 
 「她第一次叫他哥哥，是在哪一章？」讓月詠回書裡找線索，幫你更新術語、角色、記憶和特殊指令。問起軟體用法，她還會翻閱內建說明。
 
 </td>
 <td valign="top">
 
-### [🔌 外部 Agent / MCP](public/help/zh-TW/agent-mcp-guide.md)
+### [外部 Agent / MCP](public/help/zh-TW/agent-mcp-guide.md)
 
 透過 MCP 讓 Claude Code 等本機 Agent 讀寫書庫、分段翻譯。也能用既有的 Agent 訂閱額度處理整本書。
 
@@ -108,25 +108,24 @@
 <tr>
 <td valign="top">
 
-### [🔑 自備金鑰（BYOK）](public/help/zh-TW/ai-models-guide.md)
+### [自備金鑰（BYOK）](public/help/zh-TW/ai-models-guide.md)
 
 串接 OpenAI 相容介面、Gemini 或 Anthropic。翻譯、校對與潤飾、術語翻譯和助手可以各選模型，還能為某一本書單獨指定。
 
 </td>
 <td valign="top">
 
-### [☁️ 本機優先，可選同步](public/help/zh-TW/settings-guide.md)
+### [本機優先，可選同步](public/help/zh-TW/settings-guide.md)
 
-書籍和譯文儲存在本機，離線也能閱讀和編輯。換裝置時，可用自己的 GitHub Gist 同步書庫與設定。啟用前請先看[隱私與資料](#-隱私與資料)。
+書籍和譯文儲存在本機，離線也能閱讀和編輯。換裝置時，可用自己的 GitHub Gist 同步書庫與設定。啟用前請先看[隱私與資料](#隱私與資料)。
 
 </td>
 </tr>
 </table>
 
-## <img src="public/assistant/idle.svg" width="44" height="44" align="middle" alt="" /> 介面預覽
+## 介面預覽
 
-<details>
-<summary><b>桌面版</b></summary>
+### 桌面
 
 <table>
 <tr>
@@ -147,17 +146,12 @@
 </tr>
 </table>
 
-</details>
-
-<details>
-<summary><b>平板與手機</b></summary>
-<br />
-
-平板採用原文、譯文並排的雙欄閱讀：
+### 平板
 
 <img src="public/screenshots/zh-TW/tablet-reader.webp" alt="平板閱讀器" width="100%" />
+<p align="center">原文與譯文並排顯示</p>
 
-手機使用底部分頁列和上滑面板：
+### 手機
 
 <table>
 <tr>
@@ -167,12 +161,11 @@
 <td width="25%"><img src="public/screenshots/zh-TW/mobile-chat.webp" alt="手機月詠助手" /></td>
 </tr>
 </table>
-
-</details>
+<p align="center">底部分頁列與上滑面板</p>
 
 <sub>截圖中的示範書庫取自<a href="https://www.aozora.gr.jp/">青空文庫</a>的公有領域作品，封面由截圖指令碼產生。</sub>
 
-## <img src="public/assistant/stopped.svg" width="44" height="44" align="middle" alt="" /> 隱私與資料
+## 隱私與資料
 
 - **本機儲存**：書籍、譯文、術語、記憶、設定和匯入任務儲存在目前瀏覽器或桌面版資料目錄的 IndexedDB 中。
 - **AI 請求**：翻譯、聊天和 AI 匯入會把所需文字傳送給你設定的模型服務。瀏覽器端的公網請求預設經過 CORS 代理，可以按模型關閉；桌面版直連。
@@ -182,7 +175,7 @@
 
 <a name="docs"></a>
 
-## <img src="public/assistant/idle.svg" width="44" height="44" align="middle" alt="" /> 文件
+## 文件
 
 應用程式內「說明」可以直接查閱全部文件，也可以在 [GitHub Wiki](https://github.com/rozx/Tsukuyomi/wiki) 閱讀。
 
@@ -195,7 +188,7 @@
 | 助手     | [月詠 · 聊天助手](public/help/zh-TW/chat-assistant-guide.md) · [外部 Agent / MCP 接入](public/help/zh-TW/agent-mcp-guide.md)                                                                                                   |
 | 更新紀錄 | [GitHub Releases](https://github.com/rozx/Tsukuyomi/releases) · [歷史發布說明（簡體中文）](public/releaseNotes)                                                                                                                |
 
-## <img src="public/assistant/running.svg" width="44" height="44" align="middle" alt="" /> 開發
+## 開發
 
 需要 [Bun](https://bun.sh) 和 Node.js 22.22 以上（版本見 `.nvmrc`）。
 
@@ -247,7 +240,7 @@ bun run dev
 
 開發者文件（簡體中文）：[建置問題排查](docs/BUILD_TROUBLESHOOTING.md) · [主題指南](docs/THEME_GUIDE.md) · [翻譯指南](docs/TRANSLATION_GUIDE.md) · [Wiki 同步](docs/WIKI_SYNC.md) · [代理協作指南](AGENTS.md)
 
-## <img src="public/assistant/success.svg" width="44" height="44" align="middle" alt="" /> 貢獻
+## 貢獻
 
 歡迎提交 Issue 和 Pull Request，也歡迎回饋翻譯效果和使用體驗。提交程式碼前請：
 
@@ -264,7 +257,7 @@ bun run dev
 
 </details>
 
-## <img src="public/assistant/awake.svg" width="44" height="44" align="middle" alt="" /> 授權條款
+## 授權條款
 
 [Apache License 2.0](LICENSE)
 

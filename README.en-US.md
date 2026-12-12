@@ -18,7 +18,7 @@ Translate from any language into Simplified Chinese, Traditional Chinese, or Eng
 [![Last commit](https://img.shields.io/github/last-commit/rozx/Tsukuyomi?style=flat-square&labelColor=36344f&color=546281)](https://github.com/rozx/Tsukuyomi/commits/main)
 
 [**Web app**](https://tsukuyomi.rozx.moe/) · [**Download**](https://github.com/rozx/Tsukuyomi/releases/latest) · [**Quick start**](#quick-start)<br />
-[Documentation](#docs) · [Changelog](https://github.com/rozx/Tsukuyomi/releases) · [Report an issue](https://github.com/rozx/Tsukuyomi/issues)
+[Screenshots](#screenshots) · [Documentation](#docs) · [Changelog](https://github.com/rozx/Tsukuyomi/releases) · [Report an issue](https://github.com/rozx/Tsukuyomi/issues)
 
 [简体中文](README.md) · [繁體中文](README.zh-TW.md) · **English**
 
@@ -32,7 +32,7 @@ Translate from any language into Simplified Chinese, Traditional Chinese, or Eng
 
 <a name="quick-start"></a>
 
-## <img src="public/assistant/awake.svg" width="44" height="44" align="middle" alt="" /> Quick start
+## Quick start
 
 1. **Open Tsukuyomi.** Use the [web app](https://tsukuyomi.rozx.moe/) or [download the desktop app](https://github.com/rozx/Tsukuyomi/releases/latest). No Tsukuyomi account needed.
 2. **Choose a model.** In **AI models**, add a model with your API key. Set defaults for translation, proofreading and polishing, and the assistant.
@@ -44,7 +44,7 @@ Translate from any language into Simplified Chinese, Traditional Chinese, or Eng
 
 For a fuller walkthrough, see [Quick start](public/help/en-US/front-page.md) and the [AI import workspace guide](public/help/en-US/import-guide.md).
 
-## <img src="public/assistant/success.svg" width="44" height="44" align="middle" alt="" /> What’s new in v0.22.0
+## What’s new in v0.22.0
 
 - **Find a scene.** Search titles, excerpts and summaries, then compare chapter rankings with [on-device reranking](public/help/en-US/local-embedding.md).
 - **Reading backgrounds.** Choose Moonlit reading or Silver orbits in [Settings](public/help/en-US/settings-guide.md) on desktop and tablet.
@@ -52,7 +52,7 @@ For a fuller walkthrough, see [Quick start](public/help/en-US/front-page.md) and
 
 [Read the v0.22.0 release notes (Chinese)](public/releaseNotes/RELEASE_NOTES_v0.22.0.md) · [Full changelog](https://github.com/rozx/Tsukuyomi/releases)
 
-## <img src="public/assistant/running.svg" width="44" height="44" align="middle" alt="" /> Features
+## Features
 
 Available on the web and on Windows, macOS, and Linux, with layouts for desktop, tablet, and phone. The interface and help are available in Simplified Chinese, Traditional Chinese, and English.
 
@@ -60,14 +60,14 @@ Available on the web and on Windows, macOS, and Linux, with layouts for desktop,
 <tr>
 <td width="50%" valign="top">
 
-### [📥 AI import workspace](public/help/en-US/import-guide.md)
+### [AI import workspace](public/help/en-US/import-guide.md)
 
 Give Tsukuyomi a link or a TXT, Markdown, HTML, or EPUB file. She extracts the text and sorts it into volumes and chapters. Review the draft before importing. You can undo an import, too.
 
 </td>
 <td width="50%" valign="top">
 
-### [📖 Compare translations](public/help/en-US/book-details-translation.md)
+### [Compare translations](public/help/en-US/book-details-translation.md)
 
 Literal or lyrical? Keep translations from several models and compare them with the original, paragraph by paragraph. Translate, polish, or proofread a passage or an entire chapter.
 
@@ -76,14 +76,14 @@ Literal or lyrical? Keep translations from several models and compare them with 
 <tr>
 <td valign="top">
 
-### [🧩 Glossary, characters, and memory](public/help/en-US/book-details-memory.md)
+### [Glossary, characters, and memory](public/help/en-US/book-details-memory.md)
 
 Keep names consistent, record a character’s gender, aliases, and voice, or save a clue for later. Tsukuyomi brings the relevant entries into each translation.
 
 </td>
 <td valign="top">
 
-### [📋 Task center](public/help/en-US/book-details-translation.md)
+### [Task center](public/help/en-US/book-details-translation.md)
 
 Queue chapters from the table of contents. Choose how many tasks to run at once, pause or stop them, and follow translation, polishing, and proofreading in the live logs.
 
@@ -92,14 +92,14 @@ Queue chapters from the table of contents. Choose how many tasks to run at once,
 <tr>
 <td valign="top">
 
-### [💬 Tsukuyomi assistant](public/help/en-US/chat-assistant-guide.md)
+### [Tsukuyomi assistant](public/help/en-US/chat-assistant-guide.md)
 
 “When did she first call him her brother?” Ask Tsukuyomi to find the passage, update your glossary, characters, memories, or instructions, or look up an app feature in the built-in help.
 
 </td>
 <td valign="top">
 
-### [🔌 External agents over MCP](public/help/en-US/agent-mcp-guide.md)
+### [External agents over MCP](public/help/en-US/agent-mcp-guide.md)
 
 Connect a local agent such as Claude Code over MCP. It can read and update your library and translate a novel in chunks using your existing agent subscription.
 
@@ -108,25 +108,24 @@ Connect a local agent such as Claude Code over MCP. It can read and update your 
 <tr>
 <td valign="top">
 
-### [🔑 Bring your own key](public/help/en-US/ai-models-guide.md)
+### [Bring your own key](public/help/en-US/ai-models-guide.md)
 
 Use OpenAI-compatible APIs, Gemini, or Anthropic. Choose different models for translation, proofreading and polishing, glossary terms, and chat. Override those defaults for any book.
 
 </td>
 <td valign="top">
 
-### [☁️ Local first, sync optional](public/help/en-US/settings-guide.md)
+### [Local first, sync optional](public/help/en-US/settings-guide.md)
 
-Read and edit saved books offline. To pick up on another device, sync your library and settings to your own GitHub Gist. Check [Privacy and data](#-privacy-and-data) before enabling sync.
+Read and edit saved books offline. To pick up on another device, sync your library and settings to your own GitHub Gist. Check [Privacy and data](#privacy-and-data) before enabling sync.
 
 </td>
 </tr>
 </table>
 
-## <img src="public/assistant/idle.svg" width="44" height="44" align="middle" alt="" /> Screenshots
+## Screenshots
 
-<details>
-<summary><b>Desktop</b></summary>
+### Desktop
 
 <table>
 <tr>
@@ -147,17 +146,12 @@ Read and edit saved books offline. To pick up on another device, sync your libra
 </tr>
 </table>
 
-</details>
-
-<details>
-<summary><b>Tablet and phone</b></summary>
-<br />
-
-On tablets, source and translation sit side by side:
+### Tablet
 
 <img src="public/screenshots/en-US/tablet-reader.webp" alt="Reader on a tablet" width="100%" />
+<p align="center">Source and translation side by side</p>
 
-On phones, a bottom tab bar and slide-up sheets take over:
+### Phone
 
 <table>
 <tr>
@@ -167,12 +161,11 @@ On phones, a bottom tab bar and slide-up sheets take over:
 <td width="25%"><img src="public/screenshots/en-US/mobile-chat.webp" alt="Assistant on a phone" /></td>
 </tr>
 </table>
-
-</details>
+<p align="center">Bottom tabs and slide-up sheets</p>
 
 <sub>The demo library in these screenshots uses public-domain works from <a href="https://www.aozora.gr.jp/">Aozora Bunko</a>; the covers are generated by the screenshot script.</sub>
 
-## <img src="public/assistant/stopped.svg" width="44" height="44" align="middle" alt="" /> Privacy and data
+## Privacy and data
 
 - **Local storage**: books, translations, terms, memories, settings, and import tasks are stored in IndexedDB, in the current browser or the desktop app’s data directory.
 - **AI requests**: translation, chat, and AI import send the text they need to the model service you configured. In the browser, requests to public endpoints go through a CORS proxy by default, which you can turn off per model; the desktop app connects directly.
@@ -182,7 +175,7 @@ On phones, a bottom tab bar and slide-up sheets take over:
 
 <a name="docs"></a>
 
-## <img src="public/assistant/idle.svg" width="44" height="44" align="middle" alt="" /> Documentation
+## Documentation
 
 All of the documentation is available under **Help** inside the app, and on the [GitHub Wiki](https://github.com/rozx/Tsukuyomi/wiki).
 
@@ -195,7 +188,7 @@ All of the documentation is available under **Help** inside the app, and on the 
 | Assistants      | [Tsukuyomi chat assistant](public/help/en-US/chat-assistant-guide.md) · [External agents and MCP](public/help/en-US/agent-mcp-guide.md)                                                                                                    |
 | Changelog       | [GitHub Releases](https://github.com/rozx/Tsukuyomi/releases) · [Past release notes (Chinese)](public/releaseNotes)                                                                                                                        |
 
-## <img src="public/assistant/running.svg" width="44" height="44" align="middle" alt="" /> Development
+## Development
 
 Requires [Bun](https://bun.sh) and Node.js 22.22 or later (see `.nvmrc`).
 
@@ -247,7 +240,7 @@ The dev server runs at `http://localhost:9000` by default; set the `PORT` enviro
 
 Developer docs (in Chinese): [Build troubleshooting](docs/BUILD_TROUBLESHOOTING.md) · [Theme guide](docs/THEME_GUIDE.md) · [Translation guide](docs/TRANSLATION_GUIDE.md) · [Wiki sync](docs/WIKI_SYNC.md) · [Agent guide](AGENTS.md)
 
-## <img src="public/assistant/success.svg" width="44" height="44" align="middle" alt="" /> Contributing
+## Contributing
 
 Issues and pull requests are welcome, and so is feedback on translation quality and day-to-day use. Before submitting code:
 
@@ -264,7 +257,7 @@ Before merging, check that the **latest commit** passed the full suite with cove
 
 </details>
 
-## <img src="public/assistant/awake.svg" width="44" height="44" align="middle" alt="" /> License
+## License
 
 [Apache License 2.0](LICENSE)
 
