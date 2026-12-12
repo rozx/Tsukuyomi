@@ -4,7 +4,7 @@
   <a href="https://tsukuyomi.rozx.moe/"><img src="docs/assets/tsukuyomi.svg" alt="Tsukuyomi · 月詠，AI 小說翻譯工作台" width="100%" /></a>
 </h1>
 
-**「今夜，想和妾身一起讀哪一本？」**
+<img src="public/assistant/awake.svg" width="72" height="72" align="middle" alt="" /> **「今夜，想和妾身一起讀哪一本？」**
 
 **Tsukuyomi（月詠）是一款 AI 小說翻譯工作台。** 逐段對照原文，試幾種譯法，留下最喜歡的那句。<br />
 原文不限語言，可譯為簡中、繁中或英文。特別支援日文網路小說與輕小說。
@@ -60,14 +60,14 @@
 <tr>
 <td width="50%" valign="top">
 
-### [AI 匯入工作台](public/help/zh-TW/import-guide.md)
+📥 **[AI 匯入工作台](public/help/zh-TW/import-guide.md)**
 
 給月詠一個小說網址，或交給她 TXT、Markdown、HTML、EPUB 檔案。她會擷取正文、整理卷章，等你確認後再匯入書庫。匯錯了也可以復原。
 
 </td>
 <td width="50%" valign="top">
 
-### [雙語閱讀與多版本譯文](public/help/zh-TW/book-details-translation.md)
+📖 **[雙語閱讀與多版本譯文](public/help/zh-TW/book-details-translation.md)**
 
 同一句話，直譯好還是意譯好？保留多個模型的譯文，逐段對照、切換，也可以選一段或整章翻譯、潤飾和校對。
 
@@ -76,14 +76,14 @@
 <tr>
 <td valign="top">
 
-### [術語、角色與記憶](public/help/zh-TW/book-details-memory.md)
+🧩 **[術語、角色與記憶](public/help/zh-TW/book-details-memory.md)**
 
 把譯名記進術語表，在角色設定裡記錄性別、別名和說話習慣。翻譯時，月詠會自動參考這些條目和相關記憶，呼應前文埋下的伏筆。
 
 </td>
 <td valign="top">
 
-### [任務中心](public/help/zh-TW/book-details-translation.md)
+📋 **[任務中心](public/help/zh-TW/book-details-translation.md)**
 
 在目錄裡選好幾章，讓翻譯、潤飾和校對依序進行。你可以調整並行數，暫停或停止任務，也能展開記錄查看進度。
 
@@ -92,14 +92,16 @@
 <tr>
 <td valign="top">
 
-### [月詠助手](public/help/zh-TW/chat-assistant-guide.md)
+<img src="public/assistant/running.svg" width="82" height="82" align="right" alt="" />
+
+💬 **[月詠助手](public/help/zh-TW/chat-assistant-guide.md)**
 
 「她第一次叫他哥哥，是在哪一章？」讓月詠回書裡找線索，幫你更新術語、角色、記憶和特殊指令。問起軟體用法，她還會翻閱內建說明。
 
 </td>
 <td valign="top">
 
-### [外部 Agent / MCP](public/help/zh-TW/agent-mcp-guide.md)
+🔌 **[外部 Agent / MCP](public/help/zh-TW/agent-mcp-guide.md)**
 
 透過 MCP 讓 Claude Code 等本機 Agent 讀寫書庫、分段翻譯。也能用既有的 Agent 訂閱額度處理整本書。
 
@@ -108,14 +110,14 @@
 <tr>
 <td valign="top">
 
-### [自備金鑰（BYOK）](public/help/zh-TW/ai-models-guide.md)
+🔑 **[自備金鑰（BYOK）](public/help/zh-TW/ai-models-guide.md)**
 
 串接 OpenAI 相容介面、Gemini 或 Anthropic。翻譯、校對與潤飾、術語翻譯和助手可以各選模型，還能為某一本書單獨指定。
 
 </td>
 <td valign="top">
 
-### [本機優先，可選同步](public/help/zh-TW/settings-guide.md)
+☁️ **[本機優先，可選同步](public/help/zh-TW/settings-guide.md)**
 
 書籍和譯文儲存在本機，離線也能閱讀和編輯。換裝置時，可用自己的 GitHub Gist 同步書庫與設定。啟用前請先看[隱私與資料](#隱私與資料)。
 
@@ -262,6 +264,6 @@ bun run dev
 [Apache License 2.0](LICENSE)
 
 <div align="center">
-<img src="public/icons/favicon-96x96.png" width="40" height="40" alt="Tsukuyomi · 月詠" /><br />
+<img src="public/assistant/idle.svg" width="96" height="96" alt="" /><br />
 <sub>「說好只讀一章的呀……還想再翻一頁嗎？」</sub>
 </div>
