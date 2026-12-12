@@ -881,13 +881,14 @@ export const bookTools: ToolDefinition[] = [
           });
         }
 
-        const matches = await queryRelevantChapters(bookId, query, language, {
+        const { matches, diagnostics } = await queryRelevantChapters(bookId, query, language, {
           limit: parsedArgs.limit,
         });
 
         return JSON.stringify({
           success: true,
           matches,
+          diagnostics,
         });
       } catch (error) {
         return caughtToolErrorJson(error, 'CHAPTER_QUERY_FAILED', 'aiBookFeedback.queryFailed');

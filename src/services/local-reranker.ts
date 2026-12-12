@@ -107,6 +107,9 @@ class RerankerClient {
       this.stop('failed');
     }
   }
+  get busy() {
+    return !!this.pending;
+  }
   async predict(query: string, passages: string[]): Promise<number[] | null> {
     if (!this.canRun || this.pending || this.state.status === 'failed') return null;
     // 冷启动在后台加载，首个查询和并发查询均可立即使用原检索结果。
@@ -132,28 +135,63 @@ if (typeof window !== 'undefined') {
   });
 }
 
+export interface RankDiagnostics {
+  rerankerExecuted: boolean;
+  rerankerApplied: boolean;
+  fallbackReason:
+    | 'empty'
+    | 'disabled'
+    | 'exact_title'
+    | 'identifier'
+    | 'insufficient_candidates'
+    | 'busy'
+    | 'not_ready'
+    | 'inference_failed'
+    | 'invalid_scores'
+    | 'weak_evidence'
+    | null;
+}
+
 /** 排序证据只用于调整候选相对次序，不把 logit 当作检索置信度或统一的准入门槛。 */
 export async function rerankPassages(
   query: string,
   items: readonly { score: number; text: string }[],
+  options?: { diagnostics: RankDiagnostics; excerptOnly: boolean },
 ): Promise<number[] | null> {
-  if (items.length < 2 || !query.trim()) return null;
+  const diagnostics = options?.diagnostics;
+  const fallback = (reason: RankDiagnostics['fallbackReason']) => {
+    if (diagnostics) diagnostics.fallbackReason = reason;
+    return null;
+  };
+  if (items.length < 2 || !query.trim()) return fallback('insufficient_candidates');
+  const busy = LocalReranker.busy;
   try {
     const scores = await LocalReranker.predict(
       query,
       items.map((x) => x.text),
     );
-    if (!scores || scores.length !== items.length || !scores.every(Number.isFinite)) return null;
+    if (!scores) {
+      if (busy) return fallback('busy');
+      return fallback(LocalReranker.state.status === 'failed' ? 'inference_failed' : 'not_ready');
+    }
+    if (diagnostics) diagnostics.rerankerExecuted = true;
+    if (scores.length !== items.length || !scores.every(Number.isFinite))
+      return fallback('invalid_scores');
     const best = Math.max(...scores);
     const worst = Math.min(...scores);
-    if (best - worst < 0.1 || best < -5) return null;
+    if (best - worst < 0.1 || best < -5) return fallback('weak_evidence');
+    if (diagnostics) diagnostics.rerankerApplied = true;
     // 相对排名用于区分高分饱和的候选。分差很小时限制调整幅度。
+    // 自动摘录可能省略关键人物。仅在弱证据组内部沿用初排，保留有力的次选调整。
+    const weak = (s: number) => options?.excerptOnly && s < 0 && best - s >= 1;
     return scores.map((score, i) => {
-      const ahead = scores.filter((x) => x > score).length;
+      const ahead = scores.filter((x, j) =>
+        weak(score) && weak(x) ? items[j]!.score > items[i]!.score : x > score,
+      ).length;
       const weight = 0.38 * Math.min(1, (best - worst) / 0.6);
       return (1 - weight) * items[i]!.score + weight * (1 - ahead / (scores.length - 1));
     });
   } catch {
-    return null;
+    return fallback('inference_failed');
   }
 }

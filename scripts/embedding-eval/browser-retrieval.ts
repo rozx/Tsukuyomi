@@ -84,10 +84,51 @@ const scenes: [string, string, string, string][] = [
     '皇帝が第三皇女に有罪の判決を下し、塔への幽閉を命じる。',
   ],
 ];
-const probes: [string, string[]][] = [
+// 以下均为合成场景。编号沿用实书探针以便对照，文本不来自用户书库。
+scenes.push(
+  [
+    '3',
+    '最後の手段',
+    '訓練の最中に光が走った。初めて自爆の技を悟った。まだ実戦では使っていない。',
+    '主人公が自爆の原理を初めて理解し、技を習得した。',
+  ],
+  ['45', '決戦', '自爆で敵を倒した。以前覚えた自爆を再び使った。', '主人公は自爆で戦闘を終える。'],
+  [
+    '46',
+    'セリカの信仰',
+    'セリカは礼拝堂で神に祈り、自らの信仰を語った。',
+    'セリカが信仰について語る。',
+  ],
+  ['65', '騎士の行方', '騎士がどこへ行ったのか誰も知らない。', '失踪した騎士の足取りを追う。'],
+  ['66', '競売の開始', '競売会場で入札が始まった。宝石を巡って値を競う。', '競売で競り合う。'],
+  ['68', '最後の一声', 'オークションで入札価格が上がり続けた。', '競売の最後の入札。'],
+  ['79', '鏡', '目の前にドッペルゲンガーが現れた。', '自分の分身と遭遇する。'],
+  [
+    '108',
+    '勅令',
+    '国家転覆の罪で第三皇女の皇籍を剥奪する、と皇帝が宣告した。',
+    '御前で第三皇女への判決が言い渡された。',
+  ],
+  ['18', '森の怪物', '一つ目の巨人が森から現れた。人々は無事に逃げた。', '単眼の巨人が現れる。'],
+);
+const translated = new Map([
+  ['37', '瑟莉卡的挣扎'],
+  ['46', '瑟莉卡的信仰'],
+  ['65', '骑士的去向'],
+]);
+// null 只观察，[] 明确无答案，多章目标按覆盖率衡量。
+type Probe = [string, string[] | null];
+const probes: Probe[] = [
   ['セリカの葛藤', ['37']],
-  ['第三皇女御前断罪', ['97', '98', '99']],
-  ['皇帝当庭审判第三皇女', ['97', '98', '99']],
+  ['骑士的去向', ['65']],
+  ['瑟莉卡的挣扎与信仰', ['37', '46']],
+  ['第三皇女御前断罪', ['97', '98', '99', '108']],
+  ['拍卖会竞价', ['66', '68']],
+  ['独眼巨人吞人', null],
+  ['ドッペルゲンガー', ['79']],
+  ['最心痛名场面', null],
+  ['自爆悟道', ['3']],
+  ['皇帝当庭审判第三皇女', ['97', '98', '99', '108']],
   ['父亲当众剥夺女儿身份并把她关进塔里', ['99']],
   ['老骑士在比剑时被阿莉亚打掉了武器', []],
   ['谁在图书馆找到了失传的航海图', []],
@@ -95,8 +136,8 @@ const probes: [string, string[]][] = [
 
 async function measure(
   label: string,
-  queries: [string, string[]][],
-  search: (q: string) => Promise<string[]>,
+  queries: Probe[],
+  search: (q: string) => Promise<{ ids: string[]; diagnostics?: unknown }>,
 ) {
   let mrr = 0,
     hit = 0,
@@ -107,17 +148,26 @@ async function measure(
   const results = [];
   for (const [q, gold] of queries) {
     const start = performance.now();
-    const ids = await search(q);
+    const { ids, diagnostics } = await search(q);
     const ms = Math.round(performance.now() - start);
-    if (gold.length) {
+    if (gold?.length) {
       positive++;
       const rank = ids.findIndex((id) => gold.includes(id));
       if (rank === 0) hit++;
       if (rank >= 0) mrr += 1 / (1 + rank);
       precision += ids.slice(0, 3).filter((id) => gold.includes(id)).length / 3;
       recall += ids.filter((id) => gold.includes(id)).length / gold.length;
-    } else if (ids.length) falsePositives++;
-    results.push({ q, gold, ids, ms });
+    } else if (gold && ids.length) falsePositives++;
+    results.push({
+      q,
+      gold,
+      ids,
+      ms,
+      diagnostics,
+      recall5: gold?.length
+        ? gold.filter((id) => ids.slice(0, 5).includes(id)).length / gold.length
+        : null,
+    });
     console.log(label, q, ids.slice(0, 3).join(','), ms);
   }
   return {
@@ -144,7 +194,12 @@ export async function evaluateRetrieval() {
   ];
   const rows = data.map(([id, title, text]) => ({
     id,
-    title,
+    title: translated.has(id)
+      ? {
+          original: title,
+          translation: { id: 'tr' + id, translation: translated.get(id)!, aiModelId: 'eval' },
+        }
+      : title,
     createdAt: now,
     lastEdited: now,
     content: text
@@ -163,9 +218,13 @@ export async function evaluateRetrieval() {
   if (!embedding.isReady()) throw Error('Bekko 未就绪');
   for (const row of rows) await chapters.embedChapter(row.id);
   const run = (label: string) =>
-    measure(label, probes, async (q) =>
-      (await chapters.queryChapters(bookId, q, 20)).map((x) => x.chapter_id),
-    );
+    measure(label, probes, async (q) => {
+      let diagnostics: unknown;
+      const hits = await chapters.queryChapters(bookId, q, 20, undefined, (d) => {
+        diagnostics = d;
+      });
+      return { ids: hits.map((x) => x.chapter_id), diagnostics };
+    });
   const memoryBook = crypto.randomUUID();
   setActivePinia(createPinia());
   useSettingsStore().settings.enableLocalEmbedding = true;
@@ -187,8 +246,11 @@ export async function evaluateRetrieval() {
     measure(
       label,
       EVAL_SEARCH_QUERIES.map(({ query, gold }) => [query, gold]),
-      async (q) =>
-        (await MemoryService.searchMemoriesWithScores(memoryBook, q, 20)).map((x) => x.memory.id),
+      async (q) => ({
+        ids: (await MemoryService.searchMemoriesWithScores(memoryBook, q, 20)).map(
+          (x) => x.memory.id,
+        ),
+      }),
     );
   const reports = [];
   const backend = embedding.getActiveBackend();

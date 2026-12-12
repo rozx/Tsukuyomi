@@ -3,7 +3,7 @@ import { TOOL_LIMITS } from '../tooling/tool-catalog';
 import type { AppLocale } from 'src/models/locale';
 import {
   ChapterEmbeddingService,
-  type ChapterQueryMatch,
+  createChapterDiagnostics,
 } from 'src/services/chapter-embedding-service';
 import { EmbeddingService } from 'src/services/embedding-service';
 import { isMobileDevice } from 'src/utils/platform';
@@ -67,11 +67,16 @@ export async function queryRelevantChapters(
   query: string,
   language: AppLocale,
   options: ChapterSearchLimitOptions & { limit?: unknown } = {},
-): Promise<ChapterQueryMatch[]> {
-  return ChapterEmbeddingService.queryChapters(
+) {
+  let diagnostics = createChapterDiagnostics();
+  const matches = await ChapterEmbeddingService.queryChapters(
     bookId,
     query,
     resolveChapterSearchLimit(options.limit, options),
     language,
+    (result) => {
+      diagnostics = result;
+    },
   );
+  return { matches, diagnostics };
 }

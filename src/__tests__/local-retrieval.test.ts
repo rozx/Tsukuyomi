@@ -271,7 +271,7 @@ it('在 27 个翻译片段中，显式短词覆盖人称和货币的 9 处必要
   expect(needed).toBe(9);
 });
 
-it('只有原文摘录且两轮同意首选时，避免相同人名挤掉第二、三名的事件证据', async () => {
+it('只有原文摘录且两轮同意首选时仍允许有效精排调整次选', async () => {
   const { LocalReranker } = await import('../services/local-reranker');
   const chapters = ['初见', '宣判', '日常'].map((title, i) => ({
     ...translationChapter('s' + i, 'p' + i),
@@ -285,7 +285,11 @@ it('只有原文摘录且两轮同意首选时，避免相同人名挤掉第二�
   );
   for (const ch of chapters) await ChapterEmbeddingService.embedChapter(ch.id);
   vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
-  vi.spyOn(LocalReranker, 'predict').mockResolvedValue([4, -4, 2]);
+  const rank = vi.spyOn(LocalReranker, 'predict').mockResolvedValue([4, -4, 2]);
   const hits = await ChapterEmbeddingService.queryChapters('fixture-book', '御前断罪', 3);
-  expect(hits.map((m) => m.chapter_id)).toEqual(['s0', 's1', 's2']);
+  expect(hits.map((m) => m.chapter_id)).toEqual(['s0', 's2', 's1']);
+  expect(rank.mock.calls[0]![1][0]?.match(/source p0/g)).toHaveLength(1);
+  rank.mockResolvedValue([0.5, -4.2, -1.3]);
+  const weak = await ChapterEmbeddingService.queryChapters('fixture-book', '御前断罪', 3);
+  expect(weak.map((m) => m.chapter_id)).toEqual(['s0', 's1', 's2']);
 });

@@ -27,7 +27,8 @@ import {
   type LinkedSummary,
 } from './chapter-overview';
 import { addMemoryChangeListener } from './memory-cache';
-import { LocalReranker, rerankPassages } from './local-reranker';
+import { chapterOrigin, chapterSubqueries, hasOriginEvidence } from './chapter-search-intents';
+import { LocalReranker, rerankPassages, type RankDiagnostics } from './local-reranker';
 import { getDB } from 'src/utils/indexed-db';
 import type { TsukuyomiDB } from 'src/utils/indexed-db';
 import type { IDBPDatabase, IDBPTransaction } from 'idb';
@@ -691,10 +692,156 @@ function collectChapterCandidates(
   return { candidates, originalTitles, queryIdentifiers };
 }
 
-interface ChapterRankItem {
-  candidate: { agg: ChapterAgg; title: string; keywordRaw: number; semanticRaw: number };
-  original: string;
-  score: number;
+export interface ChapterSearchDiagnostics extends RankDiagnostics {
+  candidateCount: number;
+  rerankerCandidates: number;
+  subqueryCount: number;
+  originMatches: number;
+}
+
+export function createChapterDiagnostics(): ChapterSearchDiagnostics {
+  return {
+    candidateCount: 0,
+    rerankerCandidates: 0,
+    rerankerExecuted: false,
+    rerankerApplied: false,
+    fallbackReason: 'empty',
+    subqueryCount: 0,
+    originMatches: 0,
+  };
+}
+
+function rankChapters(
+  query: string,
+  { candidates, originalTitles, queryIdentifiers }: ReturnType<typeof collectChapterCandidates>,
+  refined = new Map<string, number>(),
+) {
+  const semanticRawValues = candidates.map(
+    (candidate) => refined.get(candidate.agg.chapterId) ?? candidate.semanticRaw,
+  );
+  const semanticRanks = calculateNormalizedRrfScores(semanticRawValues);
+  const semanticConfidences = calculateSemanticConfidenceScores(
+    semanticRawValues,
+    CHAPTER_SEMANTIC_CALIBRATION,
+  );
+  const keywordRanks = calculateNormalizedRrfScores(
+    candidates.map((candidate) => (candidate.keywordRaw > 0 ? candidate.keywordRaw : null)),
+  );
+
+  return candidates
+    .map((candidate, index) => {
+      const semantic = (semanticRanks[index] ?? 0) * (semanticConfidences[index] ?? 0);
+      const keyword = candidate.keywordRaw * (keywordRanks[index] ?? 0);
+      const total = applyIdentifierPenalty(
+        CHAPTER_SEMANTIC_WEIGHT * semantic + CHAPTER_KEYWORD_WEIGHT * keyword,
+        queryIdentifiers,
+        candidate.title,
+        candidate.volumeTitle,
+      );
+      const original = originalTitles.get(candidate.agg.chapterId) ?? '';
+      const exact =
+        matchesChapterTitle(original, query) || matchesChapterTitle(candidate.title, query);
+      return { candidate, original, exact, score: exact ? 1 : total };
+    })
+    .sort((a, b) => Number(b.exact) - Number(a.exact) || b.score - a.score);
+}
+type ChapterRankItem = ReturnType<typeof rankChapters>[number];
+
+async function addSubqueryLeaders(
+  parts: string[],
+  snapshot: ChapterQuerySnapshot,
+  language: AppLocale,
+  boosts: Map<string, number>,
+) {
+  const vectors = await EmbeddingService.embedBatch(parts, 'query').catch(() => []);
+  for (const [i, part] of parts.entries()) {
+    const vector = vectors[i];
+    if (!vector) continue;
+    const best = rankChapters(part, collectChapterCandidates(snapshot, language, part, vector))[0];
+    if (!best || best.score < CHAPTER_QUERY_MIN_SCORE) continue;
+    const id = best.candidate.agg.chapterId;
+    // 保留整句，子查询的精确标题也不视为整句的满分命中。
+    boosts.set(id, Math.max(boosts.get(id) ?? 0, 0.9 * best.score));
+  }
+}
+
+/** 整句完全缺少证据时，不用无关的子句试探性扩召。子句直接命中标题仍可检索。 */
+function supportedSubqueries(query: string, pool: ChapterRankItem[]) {
+  const parts = chapterSubqueries(query);
+  if (!parts.length || (pool[0]?.score ?? 0) >= CHAPTER_QUERY_MIN_SCORE) return parts;
+  return parts.filter((part) =>
+    pool.some(
+      (item) =>
+        matchesChapterTitle(item.original, part) || matchesChapterTitle(item.candidate.title, part),
+    ),
+  );
+}
+
+async function supplementChapters(
+  query: string,
+  pool: ChapterRankItem[],
+  snapshot: ChapterQuerySnapshot,
+  language: AppLocale,
+  diagnostics: ChapterSearchDiagnostics,
+) {
+  const parts = supportedSubqueries(query, pool);
+  const intent = chapterOrigin(query);
+  if (!parts.length && !intent) return;
+  const boosts = new Map<string, number>();
+  diagnostics.subqueryCount = parts.length;
+  if (parts.length) await addSubqueryLeaders(parts, snapshot, language, boosts);
+  if (intent) {
+    const index = buildBookAliasIndex(snapshot.book, language);
+    const topic = intent.topic.toLowerCase();
+    const topics = [
+      topic,
+      ...index.aliasGroups
+        .filter((g) => g.includes(topic))
+        .flat()
+        .filter((t) => t.length >= 2),
+    ];
+    for (const item of pool) {
+      const { agg, title } = item.candidate;
+      const relevant = (s: string) => hasOriginEvidence(intent, topics, s);
+      if (
+        ![item.original, title, agg.summary].some(relevant) &&
+        !agg.contentSnippets.some((c) => relevant(c.sourceText) || relevant(c.snippet))
+      )
+        continue;
+      diagnostics.originMatches++;
+      boosts.set(
+        agg.chapterId,
+        Math.max(boosts.get(agg.chapterId) ?? 0, item.score + 0.7 * (1 - item.score)),
+      );
+    }
+  }
+  for (const item of pool)
+    item.score = Math.max(item.score, boosts.get(item.candidate.agg.chapterId) ?? 0);
+  pool.sort((a, b) => b.score - a.score);
+}
+
+/** 精确查询受保护。返回本轮是否等待额外推理，供调用方复核快照。 */
+async function applyChapterIntentsAndRerank(
+  query: string,
+  pool: ChapterRankItem[],
+  hasIdentifier: boolean,
+  snapshot: ChapterQuerySnapshot,
+  language: AppLocale,
+  diagnostics: ChapterSearchDiagnostics,
+) {
+  diagnostics.candidateCount = Math.min(24, pool.length);
+  if (pool[0]?.exact || hasIdentifier) {
+    diagnostics.fallbackReason = pool[0]?.exact ? 'exact_title' : 'identifier';
+    return false;
+  }
+  await supplementChapters(query, pool, snapshot, language, diagnostics);
+  if (!LocalReranker.enabled) {
+    diagnostics.fallbackReason = 'disabled';
+    return diagnostics.subqueryCount > 0;
+  }
+  diagnostics.fallbackReason = null;
+  await refineChapterPool(query, pool, snapshot.summaries, diagnostics);
+  return true;
 }
 
 /** 24 章中取综合排名和摘要排名的并集，最多 8 章进入交叉编码器。 */
@@ -702,11 +849,15 @@ async function refineChapterPool(
   query: string,
   pool: ChapterRankItem[],
   summaries: ReadonlyMap<string, LinkedSummary>,
+  diagnostics: ChapterSearchDiagnostics,
 ) {
   const candidates = pool
     .slice(0, 24)
     .filter((item) => item.score > 0 || item.candidate.semanticRaw > 0.18);
-  if (candidates.length < 2) return;
+  if (candidates.length < 2) {
+    diagnostics.fallbackReason = 'insufficient_candidates';
+    return;
+  }
   const summaryLeaders = candidates
     .filter((x) => x.candidate.agg.summarySemantic > 0.18)
     .sort((a, b) => b.candidate.agg.summarySemantic - a.candidate.agg.summarySemantic)
@@ -714,32 +865,27 @@ async function refineChapterPool(
   const selected = [
     ...new Set([...candidates.slice(0, 5), ...summaryLeaders, ...candidates]),
   ].slice(0, 8);
+  diagnostics.rerankerCandidates = selected.length;
   const scores = await rerankPassages(
     query,
     selected.map(({ candidate, original, score }) => {
       const { agg, title } = candidate;
       const snippet = [...agg.contentSnippets].sort((a, b) => b.score - a.score)[0];
       const heading = original && original !== title ? original + ' / ' + title : title;
-      const text = [
-        heading.slice(0, 64),
-        agg.summary.slice(0, 140),
-        (snippet?.sourceText || snippet?.snippet || '').slice(0, 160),
-      ]
+      const summary = agg.summary.slice(0, 140);
+      const body = (snippet?.sourceText || snippet?.snippet || '').slice(0, 160);
+      const duplicate = summary.replace(/\s/gu, '').includes(body.replace(/\s/gu, ''));
+      const text = [heading.slice(0, 64), summary, duplicate ? '' : body]
         .filter(Boolean)
         .join('\n');
       return { text, score };
     }),
+    {
+      diagnostics,
+      excerptOnly: !selected.some(({ candidate }) => summaries.has(candidate.agg.chapterId)),
+    },
   );
   if (!scores) return;
-  // 摘录和正文可能重复同一组人名。没有额外梗概且首选不变时，保留原本的次选和分数，
-  // 避免重复证据把省略人名的事件章节挤出前三。仍允许精排换首选或救回门槛下的候选。
-  if (
-    selected[0] === pool[0] &&
-    selected[0]!.score >= CHAPTER_QUERY_MIN_SCORE &&
-    scores[0] === Math.max(...scores) &&
-    !selected.some(({ candidate }) => summaries.has(candidate.agg.chapterId))
-  )
-    return;
   selected.forEach((item, i) => {
     item.score = scores[i]!;
   });
@@ -1655,6 +1801,7 @@ export class ChapterEmbeddingService {
     query: string,
     limit = 5,
     targetLanguage?: AppLocale,
+    report?: (diagnostics: ChapterSearchDiagnostics) => void,
   ): Promise<ChapterQueryMatch[]> {
     if (!bookId) throw new LocalizedError('BOOK_ID_REQUIRED', 'embeddingUi.bookRequired');
     if (!query || !query.trim())
@@ -1670,9 +1817,13 @@ export class ChapterEmbeddingService {
       throw new LocalizedError('QUERY_EMBEDDING_FAILED', 'embeddingUi.calculationFailed');
 
     const snapshot = await loadQuerySnapshot(bookId, language);
+    const diagnostics = createChapterDiagnostics();
     const { chunks, hasUnavailableInput } = snapshot;
     if (chunks.length === 0) {
-      if (!hasUnavailableInput) return [];
+      if (!hasUnavailableInput) {
+        report?.(diagnostics);
+        return [];
+      }
       throw new LocalizedError('CHAPTER_CACHE_REBUILDING', 'aiBookFeedback.cacheRebuilding');
     }
 
@@ -1697,47 +1848,24 @@ export class ChapterEmbeddingService {
       queryVec,
       CHAPTER_SEMANTIC_CALIBRATION,
     );
-    const semanticRawValues = candidates.map(
-      (candidate) => refined.get(candidate.agg.chapterId) ?? candidate.semanticRaw,
+    const pool = rankChapters(query, { candidates, originalTitles, queryIdentifiers }, refined);
+    const needsRecheck = await applyChapterIntentsAndRerank(
+      query,
+      pool,
+      queryIdentifiers.length > 0,
+      snapshot,
+      language,
+      diagnostics,
     );
-    const semanticRanks = calculateNormalizedRrfScores(semanticRawValues);
-    const semanticConfidences = calculateSemanticConfidenceScores(
-      semanticRawValues,
-      CHAPTER_SEMANTIC_CALIBRATION,
-    );
-    const keywordRanks = calculateNormalizedRrfScores(
-      candidates.map((candidate) => (candidate.keywordRaw > 0 ? candidate.keywordRaw : null)),
-    );
-
-    const pool = candidates
-      .map((candidate, index) => {
-        const semantic = (semanticRanks[index] ?? 0) * (semanticConfidences[index] ?? 0);
-        const keyword = candidate.keywordRaw * (keywordRanks[index] ?? 0);
-        const total = applyIdentifierPenalty(
-          CHAPTER_SEMANTIC_WEIGHT * semantic + CHAPTER_KEYWORD_WEIGHT * keyword,
-          queryIdentifiers,
-          candidate.title,
-          candidate.volumeTitle,
-        );
-        const original = originalTitles.get(candidate.agg.chapterId) ?? '';
-        const exact =
-          matchesChapterTitle(original, query) || matchesChapterTitle(candidate.title, query);
-        return { candidate, original, exact, score: exact ? 1 : total };
-      })
-      .sort((a, b) => Number(b.exact) - Number(a.exact) || b.score - a.score);
-
-    // 保留门槛下的候选到精排之后。精确标题/指定章号不让模型改写。
-    const attemptedRanking =
-      LocalReranker.enabled && !pool[0]?.exact && queryIdentifiers.length === 0 && pool.length > 1;
-    if (attemptedRanking) await refineChapterPool(query, pool, snapshot.summaries);
     // 即使段落推理失败，也不能把等待期间已经失效的旧语言或旧内容作为回退结果返回。
-    if (queriedParagraphs || attemptedRanking) {
+    if (queriedParagraphs || needsRecheck) {
       const current = await loadQuerySnapshot(bookId, language);
       if (snapshotChanged(snapshot, current)) {
         throw new LocalizedError('CHAPTER_CACHE_REBUILDING', 'aiBookFeedback.cacheRebuilding');
       }
     }
 
+    report?.(diagnostics);
     return pool
       .filter(
         ({ score, candidate }) =>
