@@ -187,13 +187,16 @@ describe('站内书籍工具 · 与外部 Agent 共用基底', () => {
         rerank: false,
       }),
     );
-    await tool('query_chapter').handler({ query: '月光石', limit: 0 }, context);
+    await tool('query_chapter').handler(
+      { query: '月光石', limit: 0, contrast: '反向事件' },
+      context,
+    );
     expect(query).toHaveBeenLastCalledWith(
       BOOK_ID,
       '月光石',
       1,
       'zh-CN',
-      expect.objectContaining({ report: expect.any(Function) }),
+      expect.objectContaining({ report: expect.any(Function), contrast: '反向事件' }),
     );
   });
 

@@ -231,6 +231,10 @@ it('初排缺少强证据且整批精排都极低时不返回相对第一名，�
     }),
   );
   expect(predict).toHaveBeenCalledTimes(1);
+  predict.mockResolvedValueOnce([-4.6, -8]);
+  expect((await search(query)).diagnostics.fallbackReason).toBe('low_relevance');
+  predict.mockResolvedValueOnce([-3.9, -7]);
+  expect((await search(query)).ids[0]).toBe('c0');
   predict.mockResolvedValueOnce([-5, -5]);
   expect((await search(query)).ids).toEqual(initial.ids);
   predict.mockResolvedValueOnce([-7, NaN]);
@@ -238,6 +242,91 @@ it('初排缺少强证据且整批精排都极低时不返回相对第一名，�
   expect((await search('雨夜', 1)).ids).toEqual(['c0']);
   expect((await search('雨声', 1)).ids).toEqual(['c0']);
   expect((await search(query, 5, ['海上航路'])).ids.length).toBeGreaterThan(0);
+});
+
+it('事件方向按同批原文对照并随最终名次返回，分差不足或两边都很弱时不推断', async () => {
+  await seed(Array.from({ length: 9 }, (_, i) => ['片段' + i, '情节', 0.97 - i * 0.02]));
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
+  const scores = [2, 4, 3, -5, 0.6, 0, 0, 0];
+  const predict = vi
+    .spyOn(LocalReranker, 'predict')
+    .mockResolvedValueOnce(scores)
+    .mockResolvedValueOnce([4, 1, 2.9, -8, 1.8, 0, 0, 0]);
+  const query = '甲把书交给乙';
+  const contrast = '乙把书交给甲';
+  let diagnostics = createChapterDiagnostics();
+  const hits = await ChapterEmbeddingService.queryChapters('fixture-book', query, 9, 'en-US', {
+    contrast,
+    report: (d) => {
+      diagnostics = d;
+    },
+  });
+  expect(predict).toHaveBeenCalledTimes(2);
+  expect(predict.mock.calls[1]).toEqual([contrast, predict.mock.calls[0]![1]]);
+  const directions = new Map(
+    hits.map((hit, i) => [hit.chapter_id, diagnostics.ranks[i]?.direction]),
+  );
+  expect(directions.get('c0')).toBe('reverse');
+  expect(directions.get('c1')).toBe('forward');
+  expect(directions.get('c2')).toBe('unclear');
+  expect(directions.get('c3')).toBe('unclear');
+  expect(directions.get('c4')).toBe('unclear');
+  expect(directions.get('c8')).toBeNull();
+  expect(JSON.stringify(diagnostics)).not.toMatch(/交给|片段|情节/);
+  predict.mockResolvedValue(scores);
+  expect((await search(query, 9)).results).toEqual(hits);
+});
+
+it('方向分差小时只用正文或摘要中的独有连续写法，双向共现保留不确定', async () => {
+  await seed([
+    ['清晨', '旅商人が騎士を助けた。', 0.95],
+    ['入夜', '騎士が旅商人を助けた。', 0.9],
+    ['往事', '旅商人が騎士を助けた。騎士が旅商人を助けた。', 0.8],
+  ]);
+  const query = '旅商人が騎士を助ける';
+  const contrast = '騎士が旅商人を助ける';
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
+  vi.spyOn(LocalReranker, 'predict').mockResolvedValue([3, 2, 1]);
+  let diag = createChapterDiagnostics();
+  const hits = await ChapterEmbeddingService.queryChapters('fixture-book', query, 3, 'en-US', {
+    contrast,
+    report: (d) => {
+      diag = d;
+    },
+  });
+  expect(
+    Object.fromEntries(hits.map((hit, i) => [hit.chapter_id, diag.ranks[i]?.direction])),
+  ).toEqual({ c0: 'forward', c1: 'reverse', c2: 'unclear' });
+});
+
+it('对照失败保留原排序，精确标题、禁用、改写和无效方向参数不加推理', async () => {
+  await seed([
+    ['雨天', '落雨', 0.95],
+    ['晴天', '日出', 0.9],
+  ]);
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
+  const predict = vi.spyOn(LocalReranker, 'predict').mockResolvedValue([0, 3]);
+  const run = async (contrast: unknown, q = '甲追乙', options = {}) => {
+    let diag = createChapterDiagnostics();
+    await ChapterEmbeddingService.queryChapters('fixture-book', q, 5, 'en-US', {
+      contrast,
+      ...options,
+      report: (d) => {
+        diag = d;
+      },
+    });
+    expect(diag.ranks[0]).not.toHaveProperty('direction');
+    return diag;
+  };
+  for (const invalid of [undefined, 42, '', ' 甲追乙 ', '乙'.repeat(129)]) await run(invalid);
+  await run('乙追甲', '雨天');
+  await run('乙追甲', '甲追乙', { rerank: false });
+  await run('乙追甲', '甲追乙', { subqueries: ['甲が乙を追う'] });
+  expect(predict).toHaveBeenCalledTimes(6);
+  predict.mockResolvedValueOnce([0, 3]).mockRejectedValueOnce(new Error('offline'));
+  expect((await run('乙追甲')).rerankerApplied).toBe(true);
+  predict.mockResolvedValueOnce([0, 3]).mockResolvedValueOnce([NaN, 0]);
+  expect((await run('乙追甲')).ranks[0]?.initialRank).toBe(2);
 });
 
 it('语义证据充分时即使精排全低也保留原排序', async () => {

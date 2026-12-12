@@ -69,6 +69,7 @@ export async function queryRelevantChapters(
   options: ChapterSearchLimitOptions & {
     limit?: unknown;
     subqueries?: unknown;
+    contrast?: unknown;
     rerank?: unknown;
   } = {},
 ) {
@@ -80,6 +81,7 @@ export async function queryRelevantChapters(
     language,
     {
       subqueries: options.subqueries,
+      contrast: options.contrast,
       ...(options.rerank === false ? { rerank: false } : {}),
       report: (result) => {
         diagnostics = result;

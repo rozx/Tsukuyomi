@@ -204,3 +204,12 @@ Memories SHALL be selected for injection by an absolute threshold, then relative
 
 - **WHEN** 用户在记忆面板连续输入、清空查询或切换书籍
 - **THEN** 过期请求 SHALL NOT 覆盖当前列表和当前查询的加载状态
+
+### Requirement: 并列箭头映射的翻译召回
+
+翻译时系统 SHALL 识别旧约定中并列成组的原词和译词，沿用现有的预算与匹配顺序。
+
+#### Scenario: 单向且完整的对应表
+
+- **WHEN** 同一行有多项明确的原词到译词映射且原文命中短原词
+- **THEN** 对应约定 SHALL 获得字面证据，单独的短词箭头、译文侧、已有显式触发词和章节摘要不触发此补充

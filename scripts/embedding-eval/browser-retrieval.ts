@@ -3,6 +3,7 @@ import {
   fusionProbes,
   weightCaps,
   compareEvent,
+  directionVerdict,
   eventProbes,
   eventScenes,
   measureDragonPair,
@@ -282,16 +283,38 @@ async function searchChapters(
   subqueries?: string[],
   limit = 20,
   rerank = true,
+  contrast?: string,
 ) {
   let diagnostics = createChapterDiagnostics();
   const hits = await chapters.queryChapters(bookId, q, limit, undefined, {
     rerank,
+    contrast,
     subqueries,
     report: (d) => {
       diagnostics = d;
     },
   });
   return { ids: hits.map((x) => x.chapter_id), diagnostics };
+}
+
+async function measureDirections(bookId: string) {
+  const pairs = [
+    ['honorific', '老骑士打飞了阿莉亚的木剑', '阿莉亚打飞了老骑士的木剑'],
+    ['honorific', '老騎士がアリアの木剣を弾き飛ばした', 'アリアが老騎士の木剣を弾き飛ばした'],
+    ['honorific', 'The old knight disarmed Aria', 'Aria disarmed the old knight'],
+    ['84', '醉汉殴打了商人', '商人殴打了醉汉'],
+    ['84', '酔った男が旅商人を殴った', '旅商人が酔った男を殴った'],
+    ['84', 'The drunk man hit the merchant', 'The merchant hit the drunk man'],
+  ] as const;
+  const rows = [];
+  for (const [target, forward, reverse] of pairs) {
+    for (const expected of ['forward', 'reverse'] as const) {
+      const [query, contrast] = expected === 'forward' ? [forward, reverse] : [reverse, forward];
+      const result = await searchChapters(bookId, query, undefined, 5, true, contrast);
+      rows.push({ query, target, expected, ...directionVerdict(result, target, expected) });
+    }
+  }
+  return rows;
 }
 
 const eventPrefix = 'event-';
@@ -445,6 +468,7 @@ export async function evaluateRetrieval() {
     const linkedSweep = await measureFusion(bookId, eventBook);
     reports.push(await run('关联梗概 + Horizon'));
     const linkedRelevance = await run('关联梗概相关性', relevanceProbes);
+    const linkedDirections = await measureDirections(bookId);
     reports.push(await memorySearch('记忆检索 + Horizon'));
     // 只清掉本轮插入的测试梗概，测量没有手工干预时重排本身的收益。
     await withMemoryWrite(async (store) => {
@@ -464,7 +488,8 @@ export async function evaluateRetrieval() {
       );
     }
     if (LocalReranker.state.status !== 'ready') throw Error('Horizon 已降级');
-    const events = { excerpt, linked, dragonPair };
+    const directions = { linked: linkedDirections, excerpt: await measureDirections(bookId) };
+    const events = { excerpt, linked, dragonPair, directions };
     return { backend, reranker: LocalReranker.state.backend, reports, events, fusion, relevance };
   } finally {
     LocalReranker.setEnabled(wasEnabled);

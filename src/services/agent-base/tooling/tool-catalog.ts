@@ -189,6 +189,7 @@ export const TOOL_CATALOG = {
     parameters: {
       query: text,
       subqueries: texts,
+      contrast: text,
       rerank: flag,
       limit: limited(TOOL_LIMITS.chapterSearch),
     },

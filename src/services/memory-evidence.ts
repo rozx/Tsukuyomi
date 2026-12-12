@@ -84,11 +84,26 @@ const PARALLEL_TRANSLATION = /^(.+?)分[别別][译譯][作成为為](.+)$/u;
 const SHORT_SOURCE =
   /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]{1,2}$/u;
 
+/** 旧词表可能带分类前缀。要求整组都是成对写法，避免把叙述里的单个箭头当约定。 */
+function shortMappingSources(rule: string): string[] {
+  const list = rule.slice(Math.max(rule.lastIndexOf('：'), rule.lastIndexOf(':')) + 1);
+  const entries = list.split(/[,，、]/u);
+  if (entries.length < 2) return [];
+  const sources: string[] = [];
+  for (const entry of entries) {
+    const source = /^([\p{L}\p{M}]+)\s*→\s*[\p{L}\p{M}]+$/u.exec(entry.trim())?.[1];
+    if (!source) return [];
+    if (SHORT_SOURCE.test(source)) sources.push(source);
+  }
+  return sources;
+}
+
 function legacyTranslationSources(content: string): string[] {
   if (/^\s*@(trigger|chapter)\b/mu.test(content)) return [];
   const sources: string[] = [];
   for (const sentence of content.split(/[。；;\n]/u)) {
     const rule = sentence.trim();
+    if (rule.includes('→')) sources.push(...shortMappingSources(rule));
     const quoted = QUOTED_TRANSLATION.exec(rule.replace(SPEAKER_PREFIX, ''))?.[1];
     if (quoted) {
       if (SHORT_SOURCE.test(quoted)) sources.push(quoted);

@@ -27,12 +27,13 @@ import {
   type LinkedSummary,
 } from './chapter-overview';
 import { addMemoryChangeListener } from './memory-cache';
-import { chapterSubqueries } from './chapter-search-intents';
+import { chapterSubqueries, distinctPhrases } from './chapter-search-intents';
 import {
   LocalReranker,
   rankPassageEvidence,
   blendPassageScore,
   type RankDiagnostics,
+  type EventDirection,
 } from './local-reranker';
 import { getDB } from 'src/utils/indexed-db';
 import type { TsukuyomiDB } from 'src/utils/indexed-db';
@@ -486,6 +487,7 @@ interface ChapterAgg {
   summarySemantic: number;
   contentSemantics: number[];
   contentSnippets: Array<{ score: number; snippet: string; sourceText: string }>;
+  rewrite?: { query: string; original: string; source: string };
   titleSnippet: string;
 }
 
@@ -628,11 +630,16 @@ function applyIdentifierPenalty(
   return allMatched ? total : total * IDENTIFIER_MISMATCH_PENALTY;
 }
 
+function bestContent(agg: ChapterAgg) {
+  return agg.contentSnippets.reduce<ChapterAgg['contentSnippets'][number] | undefined>(
+    (best, item) => (!best || item.score > best.score ? item : best),
+    undefined,
+  );
+}
+
 /** preview：最高得分的 content snippet；无 content chunk 时退回 title snippet */
 function pickChapterPreview(agg: ChapterAgg): string {
-  if (agg.contentSnippets.length === 0) return agg.titleSnippet;
-  const best = [...agg.contentSnippets].sort((a, b) => b.score - a.score)[0]!;
-  return best.snippet;
+  return bestContent(agg)?.snippet ?? agg.titleSnippet;
 }
 
 function collectChapterCandidates(
@@ -701,6 +708,7 @@ function collectChapterCandidates(
 
 interface ChapterQueryOptions {
   subqueries?: unknown;
+  contrast?: unknown;
   /** 只有显式 false 才会跳过本次交叉编码器，true 仍服从本机偏好。 */
   rerank?: boolean;
   report?: (diagnostics: ChapterSearchDiagnostics) => void;
@@ -713,7 +721,11 @@ export interface ChapterSearchDiagnostics extends RankDiagnostics {
   rerankerCandidates: number;
   subqueryCount: number;
   fusionWeight: number;
-  ranks: Array<{ initialRank: number; rerankRank: number | null }>;
+  ranks: Array<{
+    initialRank: number;
+    rerankRank: number | null;
+    direction?: EventDirection | null;
+  }>;
 }
 
 export function createChapterDiagnostics(): ChapterSearchDiagnostics {
@@ -777,6 +789,7 @@ function supportedSubqueries(parts: string[], pool: ChapterRankItem[]) {
 }
 
 async function supplementChapters(
+  query: string,
   parts: string[],
   pool: ChapterRankItem[],
   snapshot: ChapterQuerySnapshot,
@@ -793,10 +806,15 @@ async function supplementChapters(
     if (parts.length === 1) {
       rewrite = part;
       // 一次改写仍在问同一件事，按章节等权融合两次检索的证据。
-      const scores = new Map(ranked.map((x) => [x.candidate.agg.chapterId, x.score]));
+      const byId = new Map(ranked.map((x) => [x.candidate.agg.chapterId, x]));
       for (const item of pool) {
-        const score = scores.get(item.candidate.agg.chapterId);
-        if (score !== undefined) item.score = (item.score + score) / 2;
+        const match = byId.get(item.candidate.agg.chapterId);
+        if (!match) continue;
+        item.score = (item.score + match.score) / 2;
+        const source = bestContent(match.candidate.agg)?.sourceText;
+        if (source && match.score >= CHAPTER_QUERY_MIN_SCORE) {
+          item.candidate.agg.rewrite = { query: part, original: query, source };
+        }
       }
     } else {
       // 并列目标彼此独立，只补充各自首选，不让另一主题的低分抵消它。
@@ -835,7 +853,7 @@ async function applyChapterIntentsAndRerank(
   const parts = supportedSubqueries(chapterSubqueries(query, options.subqueries), pool);
   diagnostics.subqueryCount = parts.length;
   const rewrite = parts.length
-    ? await supplementChapters(parts, pool, snapshot, language)
+    ? await supplementChapters(query, parts, pool, snapshot, language)
     : undefined;
   if (options.rerank === false || !LocalReranker.enabled) {
     diagnostics.fallbackReason = options.rerank === false ? 'disabled_by_request' : 'disabled';
@@ -847,8 +865,51 @@ async function applyChapterIntentsAndRerank(
     pool,
     snapshot.summaries,
     diagnostics,
+    parts.length ? undefined : options.contrast,
   );
   return { needsRecheck: true, fusion };
+}
+
+/** 仅在入选章节里补找改写独有的连续原文线索，缺少字面锚点时沿用改写语义首选。 */
+function rewritePassage(agg: ChapterAgg, primary: string): string {
+  const rewrite = agg.rewrite;
+  if (!rewrite) return '';
+  const anchors = distinctPhrases(rewrite.query, primary);
+  if (!anchors.length) return rewrite.source;
+  // 两种表述共有的写法优先，其次保留改写向量命中的证据。
+  const sources = [rewrite.source, ...agg.contentSnippets.map((item) => item.sourceText)];
+  const shared = anchors.filter((anchor) => rewrite.original.includes(anchor));
+  for (const anchor of shared) {
+    const source = sources.find((text) => text.includes(anchor));
+    if (source) return aroundAnchor(source, anchor);
+  }
+  for (const source of sources) {
+    for (const anchor of anchors) if (source.includes(anchor)) return aroundAnchor(source, anchor);
+  }
+  return rewrite.source;
+}
+
+function aroundAnchor(source: string, anchor: string) {
+  const start = Math.max(0, Math.min(source.indexOf(anchor) - 48, source.length - 110));
+  return source.slice(start, start + 110);
+}
+
+/** 改写常命中学习或试验片段。复用已有分块，正文与梗概共用 300 字符预算。 */
+function chapterPassage({ candidate, original, score }: ChapterRankItem) {
+  const { agg, title } = candidate;
+  const heading = original && original !== title ? original + ' / ' + title : title;
+  const snippet = bestContent(agg);
+  const body = (snippet?.sourceText || snippet?.snippet || '').slice(0, 160);
+  const extra = rewritePassage(agg, snippet?.sourceText ?? '').slice(0, 160);
+  const normalized = (value: string) => value.replace(/\s/gu, '');
+  const summary = agg.summary.slice(0, 140);
+  const parts = [heading.slice(0, 64)];
+  if (extra && !normalized(summary + '\n' + body).includes(normalized(extra))) {
+    parts.push(summary.slice(0, 80), extra.slice(0, 110), body.slice(0, 110));
+  } else {
+    parts.push(summary, normalized(summary).includes(normalized(body)) ? '' : body);
+  }
+  return { text: parts.filter(Boolean).join('\n'), score };
 }
 
 /** 24 章中取综合排名和摘要排名的并集，最多 8 章进入交叉编码器。 */
@@ -857,6 +918,7 @@ async function refineChapterPool(
   pool: ChapterRankItem[],
   summaries: ReadonlyMap<string, LinkedSummary>,
   diagnostics: ChapterSearchDiagnostics,
+  contrast?: unknown,
 ) {
   const candidates = pool
     .slice(0, 24)
@@ -873,38 +935,27 @@ async function refineChapterPool(
     ...new Set([...candidates.slice(0, 5), ...summaryLeaders, ...candidates]),
   ].slice(0, 8);
   diagnostics.rerankerCandidates = selected.length;
-  const evidence = await rankPassageEvidence(
-    query,
-    selected.map(({ candidate, original, score }) => {
-      const { agg, title } = candidate;
-      const snippet = [...agg.contentSnippets].sort((a, b) => b.score - a.score)[0];
-      const heading = original && original !== title ? original + ' / ' + title : title;
-      const summary = agg.summary.slice(0, 140);
-      const body = (snippet?.sourceText || snippet?.snippet || '').slice(0, 160);
-      const duplicate = summary.replace(/\s/gu, '').includes(body.replace(/\s/gu, ''));
-      const text = [heading.slice(0, 64), summary, duplicate ? '' : body]
-        .filter(Boolean)
-        .join('\n');
-      return { text, score };
-    }),
-    {
-      diagnostics,
-      excerptOnly: !selected.some(({ candidate }) => summaries.has(candidate.agg.chapterId)),
-      // 模型只看到部分章节。全书任一强命中或子查询都保留原有弱证据回退。
-      rejectLowRelevance:
-        diagnostics.subqueryCount === 0 &&
-        pool.every(
-          ({ candidate, score }) =>
-            score < CHAPTER_SEMANTIC_WEIGHT &&
-            candidate.semanticRaw <
-              (CHAPTER_SEMANTIC_CALIBRATION?.full ?? SEMANTIC_CONFIDENCE_FULL) &&
-            candidate.keywordRaw < KEYWORD_FALLBACK_FLOOR,
-        ),
-    },
-  );
+  const evidence = await rankPassageEvidence(query, selected.map(chapterPassage), {
+    diagnostics,
+    contrast,
+    excerptOnly: !selected.some(({ candidate }) => summaries.has(candidate.agg.chapterId)),
+    // 模型只看到部分章节。全书任一强命中或子查询都保留原有弱证据回退。
+    rejectLowRelevance:
+      diagnostics.subqueryCount === 0 &&
+      pool.every(
+        ({ candidate, score }) =>
+          score < CHAPTER_SEMANTIC_WEIGHT &&
+          candidate.semanticRaw <
+            (CHAPTER_SEMANTIC_CALIBRATION?.full ?? SEMANTIC_CONFIDENCE_FULL) &&
+          candidate.keywordRaw < KEYWORD_FALLBACK_FLOOR,
+      ),
+  });
   if (!evidence) return null;
   return {
     scale: evidence.scale,
+    directions:
+      evidence.directions &&
+      new Map(selected.map((item, i) => [item.candidate, evidence.directions![i]!])),
     ranks: new Map(selected.map((item, i) => [item, evidence.ranks[i]!])),
   };
 }
@@ -1917,7 +1968,12 @@ export class ChapterEmbeddingService {
     const eligible = diagnostics.fallbackReason === 'low_relevance' ? [] : pool;
     const { weight, rows } = chapterPage(eligible, fusion, limit, CHAPTER_FUSION_CAP);
     diagnostics.fusionWeight = weight;
-    diagnostics.ranks = rows.map(({ initialRank, rerankRank }) => ({ initialRank, rerankRank }));
+    const directions = fusion?.directions;
+    diagnostics.ranks = rows.map(({ candidate, initialRank, rerankRank }) => ({
+      initialRank,
+      rerankRank,
+      ...(directions && { direction: directions.get(candidate) ?? null }),
+    }));
     options.report?.(diagnostics);
     options.evaluateFusion?.((cap) =>
       chapterPage(eligible, fusion, limit, cap).rows.map((row) => row.candidate.agg.chapterId),

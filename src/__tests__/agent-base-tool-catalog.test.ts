@@ -61,6 +61,17 @@ describe('基底 · 工具目录（站内工具与外部 Agent 工具的参数�
     }
   });
 
+  it('站内和外部通道都可用反向问句核对动作方向', () => {
+    for (const param of [
+      catalogParameter('query_chapter.contrast'),
+      catalogParameter('query_chapter.contrast', { audience: 'external' }),
+    ]) {
+      expect(param.type).toBe('string');
+      expect(param.description).toContain('direction');
+      expect(param.description).toContain('正文');
+    }
+  });
+
   it('由 Agent 选择书籍语言和事件改写，原查询仍是唯一必填项', () => {
     expect(catalogParameters('query_chapter').required).toEqual(['query']);
     for (const param of [
@@ -72,6 +83,8 @@ describe('基底 · 工具目录（站内工具与外部 Agent 工具的参数�
       expect(param.description).toContain('排除否定和后续使用');
       expect(param.description).toContain('想通');
       expect(param.description).toContain('首次领悟');
+      expect(param.description).toContain('首次尝试');
+      expect(param.description).toContain('习得');
     }
   });
 

@@ -87,6 +87,20 @@ interface EventResult {
   ms: number;
 }
 
+/** 正反问句可能都找到了同一场景，方向只在指定的目标章上判定。 */
+export function directionVerdict(
+  result: Pick<EventResult, 'ids' | 'diagnostics'>,
+  target: string,
+  expected: 'forward' | 'reverse',
+) {
+  const index = result.ids.indexOf(target);
+  if (index < 0) return { rank: null, verdict: 'missing' };
+  const actual = result.diagnostics.ranks[index]?.direction;
+  const rank = index + 1;
+  if (!actual || actual === 'unclear') return { rank, verdict: 'unclear' };
+  return { rank, verdict: actual === expected ? 'correct' : 'wrong' };
+}
+
 /** 只比较同一摘要来源的两次排序。未返回的章节没有名次，未知目标不判对错。 */
 export function compareEvent(probe: EventProbe, baseline: EventResult, reranked: EventResult) {
   function describe(result: EventResult) {

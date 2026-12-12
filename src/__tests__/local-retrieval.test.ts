@@ -247,6 +247,13 @@ it('旧约定仅给翻译补齐明确的短原文，不改变主动搜索、正�
   }
   expect(matched('僕だ')).toBe('僕');
   expect(matched('青銅の扉')).toBe('青銅');
+  const mapping = '2. 金属：白銅→白铜、青銅→青铜、鉄鉱石→铁矿石';
+  expect(matched('青銅の扉', mapping)).toBe('青銅');
+  expect(matched('青铜的门', mapping)).toBeUndefined();
+  expect(matched('青銅の扉', '青銅→青铜')).toBeUndefined();
+  expect(matched('青銅の扉', '青銅→青铜、白銅→')).toBeUndefined();
+  expect(matched('青銅の扉', mapping + '\n@trigger 白銅')).toBeUndefined();
+  expect(matched('青銅の扉', '@chapter c1\n' + mapping)).toBeUndefined();
   expect(matched('我拿着青铜')).toBeUndefined();
   expect(matched('僕だ', content, '僕')).toBeUndefined();
   expect(matched('僕だ', content + '\n@trigger 私')).toBeUndefined();
@@ -340,7 +347,7 @@ it('巨龙吞人精排收到标题、关联梗概和最高分原文，双语预�
   const { LocalReranker } = await import('../services/local-reranker');
   const prologue = translationChapter('prologue', 'opening');
   prologue.title = '序章';
-  prologue.content![0]!.text = '雨の中で橋を渡った。'.repeat(12);
+  prologue.content![0]!.text = '雨の中で橋を渡った。'.repeat(18) + '古い石碑を発見した。';
   const source = '巨大な竜が青年を丸ごと呑み込んだ。';
   const translation = 'The dragon swallowed him whole.';
   prologue.content!.push({
@@ -383,4 +390,31 @@ it('巨龙吞人精排收到标题、关联梗概和最高分原文，双语预�
   expect(passage).toContain(source);
   expect(passage).not.toContain(translation);
   expect(hits.find((h) => h.chapter_id === 'prologue')?.preview).toContain(translation);
+
+  await ChapterEmbeddingService.queryChapters('fixture-book', '巨龙吞人', 5, undefined, {
+    subqueries: ['初めて橋を渡った場面'],
+  });
+  const rewritten = predict.mock.calls[1]?.[1].find((text) => text.startsWith('序章'));
+  expect(rewritten).toContain('橋を渡った');
+  expect(rewritten).toContain(source);
+  expect(rewritten).not.toContain(translation);
+  await ChapterEmbeddingService.queryChapters('fixture-book', '巨龙吞人', 5, undefined, {
+    subqueries: ['竜が青年を呑み込む'],
+  });
+  expect(predict.mock.calls[2]?.[1].find((text) => text.startsWith('序章'))).toBe(passage);
+  // 改写向量仍偏向吞咽片段，另一段独有的连续原文能定位到更早的场景。
+  await ChapterEmbeddingService.queryChapters('fixture-book', '巨龙吞人', 5, undefined, {
+    subqueries: ['雨の中で初めて出会う'],
+  });
+  const anchored = predict.mock.calls[3]?.[1].find((text) => text.startsWith('序章'));
+  expect(anchored).toContain('雨の中で');
+  expect(anchored).toContain(source);
+  await ChapterEmbeddingService.queryChapters('fixture-book', '巨龙吞人', 5, undefined, {
+    subqueries: ['古い石碑の発見'],
+  });
+  expect(predict.mock.calls[4]?.[1].find((text) => text.startsWith('序章'))).toContain('古い石碑');
+  await ChapterEmbeddingService.queryChapters('fixture-book', '古い石碑在哪里', 5, undefined, {
+    subqueries: ['雨の中で古い石碑の発見'],
+  });
+  expect(predict.mock.calls[5]?.[1].find((text) => text.startsWith('序章'))).toContain('古い石碑');
 });

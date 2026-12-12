@@ -82,6 +82,27 @@ it('固定对照只改变上下文，逐对比较原始模型输出并保留平�
   await expect(measureDragonPair(() => Promise.resolve([1]))).rejects.toThrow();
 });
 
+it('同一目标章按正反两次查询各自的名次计分，区分缺席、无证据、误判和方向正确', async () => {
+  const { directionVerdict } = await import('../../scripts/embedding-eval/event-probes');
+  const sample = {
+    ids: ['other', 'goal'],
+    diagnostics: {
+      ...createChapterDiagnostics(),
+      ranks: [
+        { initialRank: 1, rerankRank: 1, direction: 'unclear' as const },
+        { initialRank: 2, rerankRank: 2, direction: 'reverse' as const },
+      ],
+    },
+  };
+  expect(directionVerdict(sample, 'goal', 'reverse')).toEqual({ rank: 2, verdict: 'correct' });
+  expect(directionVerdict(sample, 'goal', 'forward').verdict).toBe('wrong');
+  expect(directionVerdict(sample, 'other', 'reverse').verdict).toBe('unclear');
+  expect(directionVerdict(sample, 'missing', 'forward')).toEqual({
+    rank: null,
+    verdict: 'missing',
+  });
+});
+
 it('八针包含双语标题、宣判、竞价、放逐、保护、起源及水晶球，四档不改变题集', async () => {
   const { fusionProbes, weightCaps } = await import('../../scripts/embedding-eval/event-probes');
   expect(weightCaps).toEqual([0.38, 0.45, 0.5, 0.55]);
