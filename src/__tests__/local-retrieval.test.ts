@@ -293,3 +293,52 @@ it('只有原文摘录且两轮同意首选时仍允许有效精排调整次选'
   const weak = await ChapterEmbeddingService.queryChapters('fixture-book', '御前断罪', 3);
   expect(weak.map((m) => m.chapter_id)).toEqual(['s0', 's1', 's2']);
 });
+
+it('巨龙吞人精排收到标题、关联梗概和最高分原文，双语预览另行生成', async () => {
+  const { LocalReranker } = await import('../services/local-reranker');
+  const prologue = translationChapter('prologue', 'opening');
+  prologue.title = '序章';
+  prologue.content![0]!.text = '雨の中で橋を渡った。'.repeat(12);
+  const source = '巨大な竜が青年を丸ごと呑み込んだ。';
+  const translation = 'The dragon swallowed him whole.';
+  prologue.content!.push({
+    id: 'scene',
+    text: source,
+    selectedTranslationId: '',
+    translations: [{ id: 'en', language: 'en-US', translation, aiModelId: '' }],
+    selectedTranslations: {
+      'en-US': { value: 'en', revision: { counter: 1, actorId: 'a' }, updatedAt: 0 },
+    },
+  });
+  const otherChapter = translationChapter('57', 'ring');
+  otherChapter.title = '贈り物';
+  otherChapter.content![0]!.text = '少女の喉が蠕動した。指輪を僕の掌に載せた。';
+  await chapterTranslationFixture([prologue, otherChapter]);
+  vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
+  vi.spyOn(EmbeddingService, 'embed').mockResolvedValue(queryVector);
+  vi.spyOn(EmbeddingService, 'embedBatch').mockImplementation((texts) =>
+    Promise.resolve(texts.map((t) => (t.includes('橋') ? other : queryVector))),
+  );
+  for (const chapter of [prologue, otherChapter])
+    await ChapterEmbeddingService.embedChapter(chapter.id);
+  const summary = '谷底に落ちた青年と竜の遭遇。';
+  const db = await getDB();
+  await db.put('memories', {
+    id: 'linked',
+    bookId: 'fixture-book',
+    content: '@chapter prologue',
+    summary,
+    createdAt: 1,
+    lastAccessedAt: 1,
+    embeddingModel: MEMORY_EMBEDDING_VERSION,
+    embeddings: [[1, 0]],
+  });
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
+  const predict = vi.spyOn(LocalReranker, 'predict').mockResolvedValue([0, 0]);
+  const hits = await ChapterEmbeddingService.queryChapters('fixture-book', '巨龙吞人');
+  const passage = predict.mock.calls[0]?.[1].find((t) => t.startsWith('序章'));
+  expect(passage).toContain(summary);
+  expect(passage).toContain(source);
+  expect(passage).not.toContain(translation);
+  expect(hits.find((h) => h.chapter_id === 'prologue')?.preview).toContain(translation);
+});

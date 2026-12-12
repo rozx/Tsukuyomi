@@ -342,6 +342,7 @@ async function executeSearchChapters(args: Record<string, unknown>, ctx: AgentMc
     {
       limit: args.limit,
       subqueries: args.subqueries,
+      rerank: args.rerank,
     },
   );
   return { book_id: book.id, query, chapters, diagnostics };
@@ -514,6 +515,7 @@ export const agentMcpSearchTools: AgentMcpToolSpec[] = [
         book_id: BOOK_ID_PROPERTY,
         query: sharedParameter('query_chapter.query'),
         subqueries: sharedParameter('query_chapter.subqueries'),
+        rerank: sharedParameter('query_chapter.rerank'),
         limit: sharedParameter('query_chapter.limit'),
       },
       required: ['query'],

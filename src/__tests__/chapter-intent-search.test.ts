@@ -37,11 +37,12 @@ async function seed(rows: [string, string, number][]) {
   }
   return batch;
 }
-async function search(q: string, limit = 5, subqueries?: string[]) {
+async function search(q: string, limit = 5, subqueries?: string[], rerank?: boolean) {
   const report = vi.fn();
   const results = await ChapterEmbeddingService.queryChapters('fixture-book', q, limit, 'en-US', {
     report,
     subqueries,
+    ...(rerank === undefined ? {} : { rerank }),
   });
   expect(report).toHaveBeenCalledTimes(1);
   return { ids: results.map((x) => x.chapter_id), diagnostics: report.mock.calls[0]![0], results };
@@ -180,5 +181,48 @@ it('仅有一个合格候选时不运行模型', async () => {
   vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
   const predict = vi.spyOn(LocalReranker, 'predict');
   expect((await search('时间')).diagnostics.fallbackReason).toBe('insufficient_candidates');
+  expect(predict).not.toHaveBeenCalled();
+});
+
+it('单次关闭仅跳过交叉编码器，保留子查询和上限，不影响同题并发检索', async () => {
+  await seed([
+    ['序章', '谷底', 0.94],
+    ['首饰', '礼物', 0.85],
+  ]);
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(true);
+  const predict = vi.spyOn(LocalReranker, 'predict').mockResolvedValue([-3, 3]);
+  const preference = vi.spyOn(LocalReranker, 'setEnabled');
+  const [off, normal] = await Promise.all([
+    search('巨龙吞人', 1, undefined, false),
+    search('巨龙吞人', 1),
+  ]);
+  expect(off.ids).toEqual(['c0']);
+  expect(off.diagnostics).toMatchObject({
+    fallbackReason: 'disabled_by_request',
+    rerankerCandidates: 0,
+    rerankerExecuted: false,
+    rerankerApplied: false,
+  });
+  expect(normal.ids).toEqual(['c1']);
+  expect(normal.diagnostics.rerankerApplied).toBe(true);
+  expect((await search('找出事件', 1, ['序章', '首饰'], false)).diagnostics.subqueryCount).toBe(2);
+  expect((await search('序章', 1, undefined, false)).diagnostics.fallbackReason).toBe(
+    'exact_title',
+  );
+  expect((await search('第57章', 1, undefined, false)).diagnostics.fallbackReason).toBe(
+    'identifier',
+  );
+  expect(predict).toHaveBeenCalledTimes(1);
+  expect(preference).not.toHaveBeenCalled();
+});
+
+it('显式 true 也不能绕过本机关闭的重排设置', async () => {
+  await seed([
+    ['昼', '上午', 0.94],
+    ['夜', '晚上', 0.85],
+  ]);
+  vi.spyOn(LocalReranker, 'enabled', 'get').mockReturnValue(false);
+  const predict = vi.spyOn(LocalReranker, 'predict');
+  expect((await search('时间', 5, undefined, true)).diagnostics.fallbackReason).toBe('disabled');
   expect(predict).not.toHaveBeenCalled();
 });

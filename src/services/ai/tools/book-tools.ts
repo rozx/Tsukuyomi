@@ -834,6 +834,7 @@ export const bookTools: ToolDefinition[] = [
       const { bookId, onAction, language, parsedArgs } = bookToolInput<{
         query: string;
         subqueries?: string[];
+        rerank?: boolean;
         limit?: number;
       }>(args, context);
       if (!bookId) {
@@ -885,6 +886,7 @@ export const bookTools: ToolDefinition[] = [
         const { matches, diagnostics } = await queryRelevantChapters(bookId, query, language, {
           limit: parsedArgs.limit,
           subqueries: parsedArgs.subqueries,
+          rerank: parsedArgs.rerank,
         });
 
         return JSON.stringify({

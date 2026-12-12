@@ -39,6 +39,17 @@ describe('基底 · 工具目录（站内工具与外部 Agent 工具的参数�
     }
   });
 
+  it('章节重排开关在两个通道都可选，向 Agent 说明单次关闭和设备偏好', () => {
+    for (const param of [
+      catalogParameter('query_chapter.rerank'),
+      catalogParameter('query_chapter.rerank', { audience: 'external' }),
+    ]) {
+      expect(param.type).toBe('boolean');
+      expect(param.description).toContain('false');
+      expect(param.description).toContain('本机设置');
+    }
+  });
+
   it('由 Agent 选择书籍语言和事件改写，原查询仍是唯一必填项', () => {
     expect(catalogParameters('query_chapter').required).toEqual(['query']);
     for (const param of [

@@ -1,5 +1,9 @@
 /** 仅在独立、空白的浏览器配置中运行。模拟文本和人工梗概均为评测专用。 */
-import { ChapterEmbeddingService as chapters } from 'src/services/chapter-embedding-service';
+import { compareEvent, eventProbes, eventScenes, measureDragonPair } from './event-probes';
+import {
+  createChapterDiagnostics,
+  ChapterEmbeddingService as chapters,
+} from 'src/services/chapter-embedding-service';
 import { EmbeddingService as embedding } from 'src/services/embedding-service';
 import { LocalReranker } from 'src/services/local-reranker';
 import { getDB } from 'src/utils/indexed-db';
@@ -183,25 +187,25 @@ async function measure(
   };
 }
 
-export async function evaluateRetrieval() {
+// 章节 ID 在整库中唯一，新书使用独立前缀，避免改变原有九针的候选池。
+async function seedBook(stories: typeof scenes, prefix = '') {
   const db = await getDB();
-  if ((await db.count('books')) || (await db.count('memories')))
-    throw Error('仅限一次性空白浏览器环境');
   const bookId = crypto.randomUUID();
   const now = new Date();
   const data = [
-    ...scenes,
+    ...stories,
     ...EVAL_SCENES.map(({ id, text }) => [id, '旅の記録', text, ''] as const),
     ...EVAL_FILLERS.map((text, i) => ['f' + i, '旅の途中', text, ''] as const),
   ];
   const rows = data.map(([id, title, text]) => ({
-    id,
-    title: translated.has(id)
-      ? {
-          original: title,
-          translation: { id: 'tr' + id, translation: translated.get(id)!, aiModelId: 'eval' },
-        }
-      : title,
+    id: prefix + id,
+    title:
+      !prefix && translated.has(id)
+        ? {
+            original: title,
+            translation: { id: 'tr' + id, translation: translated.get(id)!, aiModelId: 'eval' },
+          }
+        : title,
     createdAt: now,
     lastEdited: now,
     content: text
@@ -216,20 +220,90 @@ export async function evaluateRetrieval() {
     targetLanguage: 'zh-CN',
     volumes: [{ id: 'v', title: '本文', chapters: rows }],
   });
+  for (const row of rows) await chapters.embedChapter(row.id);
+  return bookId;
+}
+
+async function linkSummaries(bookId: string, stories: typeof scenes, prefix = '') {
+  const linkedIds: string[] = [];
+  for (const [chapterId, , , summary] of stories) {
+    const [vector] = await embedding.embedBatch([summary], 'document');
+    if (!vector) throw Error('摘要编码失败');
+    const id = crypto.randomUUID();
+    linkedIds.push(id);
+    const embeddingVector = Array.from(vector);
+    await withMemoryWrite((store) =>
+      store.put({
+        id,
+        bookId,
+        summary,
+        content: '@chapter ' + prefix + chapterId,
+        embeddings: [embeddingVector],
+        embeddingModel: MEMORY_EMBEDDING_VERSION,
+        createdAt: 1,
+        lastAccessedAt: 1,
+      }),
+    );
+  }
+  return linkedIds;
+}
+
+async function searchChapters(
+  bookId: string,
+  q: string,
+  subqueries?: string[],
+  limit = 20,
+  rerank = true,
+) {
+  let diagnostics = createChapterDiagnostics();
+  const hits = await chapters.queryChapters(bookId, q, limit, undefined, {
+    rerank,
+    subqueries,
+    report: (d) => {
+      diagnostics = d;
+    },
+  });
+  return { ids: hits.map((x) => x.chapter_id), diagnostics };
+}
+
+const eventPrefix = 'event-';
+async function measureEvents(bookId: string) {
+  const results = [];
+  for (const probe of eventProbes) {
+    const run = async (rerank: boolean) => {
+      const start = performance.now();
+      const { ids, diagnostics } = await searchChapters(
+        bookId,
+        probe.query,
+        undefined,
+        probe.limit,
+        rerank,
+      );
+      return {
+        ids: ids.map((id) => id.slice(eventPrefix.length)),
+        diagnostics,
+        ms: Math.round(performance.now() - start),
+      };
+    };
+    // 串行执行，避免并发占用同一个 Worker 造成误回退。
+    results.push(compareEvent(probe, await run(false), await run(true)));
+  }
+  return results;
+}
+
+export async function evaluateRetrieval() {
+  const db = await getDB();
+  if ((await db.count('books')) || (await db.count('memories')))
+    throw Error('仅限一次性空白浏览器环境');
   await embedding.init();
   if (!embedding.isReady()) throw Error('Bekko 未就绪');
-  for (const row of rows) await chapters.embedChapter(row.id);
+  const bookId = await seedBook(scenes);
+  // 沿用旧题中的其他章节作干扰，使候选数超过 24。相同章号以事件书的版本为准。
+  const eventIds = new Set(eventScenes.map(([id]) => id));
+  const eventCorpus = [...eventScenes, ...scenes.filter(([id]) => !eventIds.has(id))];
+  const eventBook = await seedBook(eventCorpus, eventPrefix);
   const run = (label: string) =>
-    measure(label, probes, async (q, subqueries) => {
-      let diagnostics: unknown;
-      const hits = await chapters.queryChapters(bookId, q, 20, undefined, {
-        subqueries,
-        report: (d) => {
-          diagnostics = d;
-        },
-      });
-      return { ids: hits.map((x) => x.chapter_id), diagnostics };
-    });
+    measure(label, probes, (q, subqueries) => searchChapters(bookId, q, subqueries));
   const memoryBook = crypto.randomUUID();
   setActivePinia(createPinia());
   useSettingsStore().settings.enableLocalEmbedding = true;
@@ -264,32 +338,17 @@ export async function evaluateRetrieval() {
   LocalReranker.setEnabled(false);
   try {
     reports.push(await run('自动摘录'));
-    const linkedIds: string[] = [];
-    for (const [chapterId, , , summary] of scenes) {
-      const [vector] = await embedding.embedBatch([summary], 'document');
-      if (!vector) throw Error('摘要编码失败');
-      const id = crypto.randomUUID();
-      linkedIds.push(id);
-      const embeddingVector = Array.from(vector);
-      await withMemoryWrite((store) =>
-        store.put({
-          id,
-          bookId,
-          summary,
-          content: '@chapter ' + chapterId,
-          embeddings: [embeddingVector],
-          embeddingModel: MEMORY_EMBEDDING_VERSION,
-          createdAt: 1,
-          lastAccessedAt: 1,
-        }),
-      );
-    }
+    const linkedIds = [
+      ...(await linkSummaries(bookId, scenes)),
+      ...(await linkSummaries(eventBook, eventCorpus, eventPrefix)),
+    ];
     reports.push(await run('关联梗概'));
     reports.push(await memorySearch('记忆检索'));
     LocalReranker.setEnabled(true);
     for (let i = 0; i < 3000 && LocalReranker.state.status === 'loading'; i++)
       await new Promise((resolve) => setTimeout(resolve, 100));
     if (LocalReranker.state.status !== 'ready') throw Error('Horizon 未就绪');
+    const linked = await measureEvents(eventBook);
     reports.push(await run('关联梗概 + Horizon'));
     reports.push(await memorySearch('记忆检索 + Horizon'));
     // 只清掉本轮插入的测试梗概，测量没有手工干预时重排本身的收益。
@@ -297,8 +356,16 @@ export async function evaluateRetrieval() {
       for (const id of linkedIds) await store.delete(id);
     });
     reports.push(await run('自动摘录 + Horizon'));
+    const excerpt = await measureEvents(eventBook);
+    const dragonPair = [];
+    for (const probe of eventProbes.filter((p) => p.target === 'prologue')) {
+      dragonPair.push(
+        ...(await measureDragonPair((q, texts) => LocalReranker.predict(q, texts), probe.query)),
+      );
+    }
     if (LocalReranker.state.status !== 'ready') throw Error('Horizon 已降级');
-    return { backend, reranker: LocalReranker.state.backend, reports };
+    const events = { excerpt, linked, dragonPair };
+    return { backend, reranker: LocalReranker.state.backend, reports, events };
   } finally {
     LocalReranker.setEnabled(wasEnabled);
   }

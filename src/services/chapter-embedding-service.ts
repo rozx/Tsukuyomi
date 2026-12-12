@@ -692,6 +692,13 @@ function collectChapterCandidates(
   return { candidates, originalTitles, queryIdentifiers };
 }
 
+interface ChapterQueryOptions {
+  subqueries?: unknown;
+  /** 只有显式 false 才会跳过本次交叉编码器，true 仍服从本机偏好。 */
+  rerank?: boolean;
+  report?: (diagnostics: ChapterSearchDiagnostics) => void;
+}
+
 export interface ChapterSearchDiagnostics extends RankDiagnostics {
   candidateCount: number;
   rerankerCandidates: number;
@@ -790,7 +797,7 @@ async function applyChapterIntentsAndRerank(
   query: string,
   pool: ChapterRankItem[],
   hasIdentifier: boolean,
-  subqueries: unknown,
+  options: ChapterQueryOptions,
   snapshot: ChapterQuerySnapshot,
   language: AppLocale,
   diagnostics: ChapterSearchDiagnostics,
@@ -800,11 +807,11 @@ async function applyChapterIntentsAndRerank(
     diagnostics.fallbackReason = pool[0]?.exact ? 'exact_title' : 'identifier';
     return false;
   }
-  const parts = supportedSubqueries(chapterSubqueries(query, subqueries), pool);
+  const parts = supportedSubqueries(chapterSubqueries(query, options.subqueries), pool);
   diagnostics.subqueryCount = parts.length;
   if (parts.length) await supplementChapters(parts, pool, snapshot, language);
-  if (!LocalReranker.enabled) {
-    diagnostics.fallbackReason = 'disabled';
+  if (options.rerank === false || !LocalReranker.enabled) {
+    diagnostics.fallbackReason = options.rerank === false ? 'disabled_by_request' : 'disabled';
     return diagnostics.subqueryCount > 0;
   }
   diagnostics.fallbackReason = null;
@@ -1769,10 +1776,7 @@ export class ChapterEmbeddingService {
     query: string,
     limit = 5,
     targetLanguage?: AppLocale,
-    options: {
-      subqueries?: unknown;
-      report?: (diagnostics: ChapterSearchDiagnostics) => void;
-    } = {},
+    options: ChapterQueryOptions = {},
   ): Promise<ChapterQueryMatch[]> {
     if (!bookId) throw new LocalizedError('BOOK_ID_REQUIRED', 'embeddingUi.bookRequired');
     if (!query || !query.trim())
@@ -1824,7 +1828,7 @@ export class ChapterEmbeddingService {
       query,
       pool,
       queryIdentifiers.length > 0,
-      options.subqueries,
+      options,
       snapshot,
       language,
       diagnostics,

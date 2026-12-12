@@ -838,6 +838,18 @@ describe('AgentMcp 全书搜索与批量替换工具', () => {
       expect(res.data).toMatchObject({
         diagnostics: { rerankerApplied: true, rerankerCandidates: 6, fallbackReason: null },
       });
+      await kernel.callTool(
+        'search_chapters',
+        { book_id: BOOK_ID, query: '去高塔的那一章', rerank: false },
+        { channel: 'desktop-mcp' },
+      );
+      expect(querySpy).toHaveBeenLastCalledWith(
+        BOOK_ID,
+        '去高塔的那一章',
+        5,
+        'zh-CN',
+        expect.objectContaining({ rerank: false }),
+      );
       expect((res.data as { chapters: unknown[] }).chapters).toEqual([
         { chapter_id: 'ch-2', title: '第2話', score: 0.82, preview: '塔…' },
       ]);
