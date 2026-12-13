@@ -3,12 +3,12 @@ export default {
     addTerm: 'Add term',
     editTerm: 'Edit term',
     term: 'Term',
-    termName: 'Term name *',
+    termName: 'Term name',
     termPlaceholder: 'Enter a term name',
     addCharacter: 'Add character',
     editCharacter: 'Edit character',
     character: 'Character',
-    characterName: 'Character name *',
+    characterName: 'Character name',
     characterPlaceholder: 'Enter a character name',
     nameTranslationHint:
       'Use the translation icon to translate the name into the translation field',
@@ -26,8 +26,6 @@ export default {
     noAliases: 'No aliases. Use “Add alias” to add one',
     aliasName: 'Alias name',
     aliasPlaceholder: 'Enter an alias name',
-    aliasTranslationHint:
-      'Use the translation icon to translate the alias into its translation field',
     aliasTranslation: 'Alias translation',
     aliasTranslationPlaceholder: 'Enter an alias translation',
     aliasAiHint:

@@ -8,6 +8,7 @@ import SelectButton from 'primevue/selectbutton';
 import TranslatableInput from 'src/components/translation/TranslatableInput.vue';
 import AppMessage from 'src/components/common/AppMessage.vue';
 import AdaptiveDialog from 'src/components/layout/AdaptiveDialog.vue';
+import DialogFormField from './DialogFormField.vue';
 import type { EntityDialogProps, EntityDialogEmits, EntityNameForm } from './entity-dialog-types';
 import { getNameTranslation } from 'src/services/localization/selection';
 import { useLanguageEditGuard } from 'src/composables/translation/useLanguageEditGuard';
@@ -116,19 +117,25 @@ const removeAlias = (index: number) => {
   <AdaptiveDialog
     :visible="visible"
     :header="character ? t('entityUi.editCharacter') : t('entityUi.addCharacter')"
-    desktop-width="700px"
+    desktop-width="40rem"
     :eyebrow="t('entityUi.character')"
+    :closable="!loading"
+    :dismissable-mask="!loading"
+    :close-on-escape="!loading"
     @update:visible="(val) => emit('update:visible', val)"
   >
-    <div class="space-y-4">
+    <div class="ef-form">
       <AppMessage
         v-if="languageChanged"
         severity="warn"
         :message="languageChangedMessage"
         :closable="false"
       />
-      <div class="space-y-2">
-        <label class="text-sm text-moon-100/80">{{ t('entityUi.characterName') }}</label>
+      <DialogFormField
+        :label="t('entityUi.characterName')"
+        required
+        :hint="t('entityUi.nameTranslationHint')"
+      >
         <TranslatableInput
           v-model="formData.name"
           :placeholder="t('entityUi.characterPlaceholder')"
@@ -141,11 +148,9 @@ const removeAlias = (index: number) => {
             }
           "
         />
-        <p class="text-xs text-moon-100/60">{{ t('entityUi.nameTranslationHint') }}</p>
-      </div>
+      </DialogFormField>
 
-      <div class="space-y-2">
-        <label class="text-sm text-moon-100/80">{{ t('entityUi.sex') }}</label>
+      <DialogFormField :label="t('entityUi.sex')">
         <SelectButton
           v-model="formData.sex"
           :options="sexOptions"
@@ -154,46 +159,40 @@ const removeAlias = (index: number) => {
           class="w-full"
           :disabled="isFormDisabled"
         />
-      </div>
+      </DialogFormField>
 
-      <div class="space-y-2">
-        <label class="text-sm text-moon-100/80">{{ t('entityUi.translation') }}</label>
+      <DialogFormField :label="t('entityUi.translation')" :hint="t('entityUi.translationAiHint')">
         <InputText
           v-model="formData.translation"
           :placeholder="t('entityUi.translationPlaceholder')"
           class="w-full"
           :disabled="isFormDisabled"
         />
-        <AppMessage severity="info" :message="t('entityUi.translationAiHint')" :closable="false" />
-      </div>
+      </DialogFormField>
 
-      <div class="space-y-2">
-        <div class="flex justify-between items-center">
-          <label class="text-sm text-moon-100/80">{{ t('entityUi.aliases') }}</label>
+      <DialogFormField :label="t('entityUi.aliases')" :hint="t('entityUi.aliasAiHint')">
+        <template #action>
           <Button
             icon="pi pi-plus"
             :label="t('entityUi.addAlias')"
-            class="p-button-text p-button-sm"
+            class="p-button-text"
             size="small"
             @click="addAlias"
             :disabled="isFormDisabled"
           />
-        </div>
-        <div v-if="formData.aliases.length === 0" class="text-xs text-moon-100/50 italic py-2 mb-2">
+        </template>
+        <div v-if="formData.aliases.length === 0" class="char-alias-empty">
           {{ t('entityUi.noAliases') }}
         </div>
-        <div v-else class="space-y-2">
+        <div v-else class="space-y-2.5">
           <div
             v-for="(alias, index) in formData.aliases"
             :key="alias.id ?? index"
-            class="flex gap-2 items-center p-3 bg-white/5 rounded border border-white/10"
+            class="ef-surface char-alias-card"
           >
-            <div class="flex-1 space-y-2">
-              <p v-if="alias.id" class="text-xs text-moon-100/50 break-all">ID: {{ alias.id }}</p>
-              <div>
-                <label class="text-xs text-moon-100/60 block mb-1">{{
-                  t('entityUi.aliasName')
-                }}</label>
+            <div class="char-alias-fields">
+              <div class="char-alias-field">
+                <label class="char-alias-label">{{ t('entityUi.aliasName') }}</label>
                 <TranslatableInput
                   v-model="alias.name"
                   :placeholder="t('entityUi.aliasPlaceholder')"
@@ -206,14 +205,9 @@ const removeAlias = (index: number) => {
                     }
                   "
                 />
-                <p class="text-xs text-moon-100/50 mt-1">
-                  {{ t('entityUi.aliasTranslationHint') }}
-                </p>
               </div>
-              <div>
-                <label class="text-xs text-moon-100/60 block mb-1">{{
-                  t('entityUi.aliasTranslation')
-                }}</label>
+              <div class="char-alias-field">
+                <label class="char-alias-label">{{ t('entityUi.aliasTranslation') }}</label>
                 <InputText
                   v-model="alias.translation"
                   :placeholder="t('entityUi.aliasTranslationPlaceholder')"
@@ -224,18 +218,17 @@ const removeAlias = (index: number) => {
             </div>
             <Button
               icon="pi pi-trash"
-              class="p-button-text p-button-danger p-button-sm"
+              :aria-label="t('panelUi.delete')"
+              class="p-button-text p-button-danger flex-shrink-0"
               size="small"
               @click="removeAlias(index)"
               :disabled="isFormDisabled"
             />
           </div>
         </div>
-        <AppMessage severity="info" :message="t('entityUi.aliasAiHint')" :closable="false" />
-      </div>
+      </DialogFormField>
 
-      <div class="space-y-2">
-        <label class="text-sm text-moon-100/80">{{ t('entityUi.description') }}</label>
+      <DialogFormField :label="t('entityUi.description')" :hint="t('entityUi.descriptionAiHint')">
         <Textarea
           v-model="formData.description"
           :placeholder="t('entityUi.descriptionPlaceholder')"
@@ -243,11 +236,9 @@ const removeAlias = (index: number) => {
           class="w-full"
           :disabled="isFormDisabled"
         />
-        <AppMessage severity="info" :message="t('entityUi.descriptionAiHint')" :closable="false" />
-      </div>
+      </DialogFormField>
 
-      <div class="space-y-2">
-        <label class="text-sm text-moon-100/80">{{ t('entityUi.speakingStyle') }}</label>
+      <DialogFormField :label="t('entityUi.speakingStyle')" :hint="t('entityUi.speakingStyleHint')">
         <Textarea
           v-model="formData.speakingStyle"
           :placeholder="t('entityUi.speakingStylePlaceholder')"
@@ -255,15 +246,15 @@ const removeAlias = (index: number) => {
           class="w-full"
           :disabled="isFormDisabled"
         />
-        <AppMessage severity="info" :message="t('entityUi.speakingStyleHint')" :closable="false" />
-      </div>
+      </DialogFormField>
     </div>
 
     <template #footer>
-      <div class="flex justify-end gap-2 mt-6">
+      <div class="ef-footer">
         <Button
           :label="t('entityUi.cancel')"
           icon="pi pi-times"
+          size="small"
           class="p-button-text"
           @click="handleClose"
           :disabled="loading"
@@ -271,6 +262,7 @@ const removeAlias = (index: number) => {
         <Button
           :label="t('entityUi.save')"
           icon="pi pi-check"
+          size="small"
           class="p-button-primary"
           @click="handleSave"
           :loading="loading"
@@ -279,3 +271,49 @@ const removeAlias = (index: number) => {
     </template>
   </AdaptiveDialog>
 </template>
+
+<style scoped src="./entity-dialog.css"></style>
+
+<style scoped>
+.char-alias-empty {
+  padding: 0.7rem 0.9rem;
+  border: 1px dashed var(--white-opacity-10);
+  border-radius: 0.5rem;
+  font-size: 0.75rem;
+  color: var(--moon-50-opacity-45);
+  text-align: center;
+}
+
+.char-alias-card {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.5rem;
+  padding: 0.75rem;
+}
+
+.char-alias-fields {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+.char-alias-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  min-width: 0;
+}
+
+.char-alias-label {
+  font-size: 0.75rem;
+  color: var(--moon-50-opacity-60);
+}
+
+@media (max-width: 640px) {
+  .char-alias-fields {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+</style>

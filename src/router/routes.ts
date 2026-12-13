@@ -1,5 +1,6 @@
 import type { RouteRecordRaw } from 'vue-router';
 import { FEATURES } from 'src/constants/features';
+import { buildLegacyBookSettingRedirect } from 'src/composables/book-details/book-notes-route';
 
 const routes: RouteRecordRaw[] = [
   {
@@ -10,8 +11,14 @@ const routes: RouteRecordRaw[] = [
       { path: 'books', component: () => import('src/pages/BooksPage.vue') },
       // 静态段放在 books/:id 之前，避免 new 被当作书籍 ID
       { path: 'books/new/web', component: () => import('src/pages/BookSyncNewPage.vue') },
+      // 兼容旧路径：术语 / 角色 / 记忆统一合并到设定笔记页，用 ?tab= 区分
       {
-        path: 'books/:id/settings/:setting(terms|characters|memory|translation|update)',
+        path: 'books/:id/settings/:legacyTab(terms|characters|memory)',
+        redirect: (to) =>
+          buildLegacyBookSettingRedirect(to.params.id, to.params.legacyTab, to.query),
+      },
+      {
+        path: 'books/:id/settings/:setting(notes|translation|update)',
         component: () => import('src/pages/BookDetailsPage.vue'),
       },
       { path: 'books/:id', component: () => import('src/pages/BookDetailsPage.vue') },

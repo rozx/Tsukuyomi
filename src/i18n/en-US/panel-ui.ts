@@ -23,6 +23,7 @@ export default {
     addTerm: 'Add term',
     addCharacter: 'Add character',
     firstTerm: 'Add your first term',
+    firstCharacter: 'Add your first character',
     termAiHint:
       'If translation and description fields are blank, the AI fills them during translation. It can also create, update or delete terms as needed.',
     characterAiHint:

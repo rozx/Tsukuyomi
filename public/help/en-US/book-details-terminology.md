@@ -24,7 +24,7 @@ Simplified Chinese, Traditional Chinese, and English names are separate. Missing
 
 1. Open book details.
 2. Find Settings in the sidebar.
-3. Choose Terms.
+3. Choose Notes & lore, then open the Terms tab.
 4. The workspace displays the panel.
 
 It contains an add/batch/import/export/search toolbar, term cards, and an edit dialog opened by selecting a card.

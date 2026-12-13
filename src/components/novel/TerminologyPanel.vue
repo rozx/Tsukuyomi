@@ -39,6 +39,7 @@ import { v4 } from 'uuid';
 
 const props = defineProps<{
   book: Novel | null;
+  embedded?: boolean;
 }>();
 
 const { t, locale } = useI18n();
@@ -496,8 +497,8 @@ const handleFileSelect = createFileSelectHandler(
 
 <template>
   <div class="terminology-panel h-full flex flex-col">
-    <!-- 标题区域 -->
-    <div class="panel-header border-b border-white/10">
+    <!-- 标题区域（内嵌在设定笔记页签时由外层统一展示） -->
+    <div v-if="!embedded" class="panel-header border-b border-white/10">
       <h1 class="panel-title font-semibold text-moon-100">{{ t('panelUi.termTitle') }}</h1>
       <p class="panel-desc text-sm text-moon/70">{{ t('panelUi.termDescription') }}</p>
     </div>
@@ -534,24 +535,26 @@ const handleFileSelect = createFileSelectHandler(
             {{ selectedTermIds.size }} / {{ terminologies.length }}
           </span>
         </div>
-        <InputGroup v-else class="ui-search search-input-group min-w-0 flex-1">
-          <InputGroupAddon>
-            <i class="pi pi-search text-base" />
-          </InputGroupAddon>
-          <InputText
-            v-model="searchQuery"
-            :placeholder="t('panelUi.termSearch')"
-            class="search-input"
-          />
-          <InputGroupAddon v-if="searchQuery" class="input-action-addon">
-            <Button
-              icon="pi pi-times"
-              class="p-button-text p-button-sm input-action-button"
-              @click="searchQuery = ''"
-              :title="t('panelUi.clearSearch')"
+        <div v-else class="toolbar-search">
+          <InputGroup class="ui-search search-input-group">
+            <InputGroupAddon>
+              <i class="pi pi-search text-base" />
+            </InputGroupAddon>
+            <InputText
+              v-model="searchQuery"
+              :placeholder="t('panelUi.termSearch')"
+              class="search-input"
             />
-          </InputGroupAddon>
-        </InputGroup>
+            <InputGroupAddon v-if="searchQuery" class="input-action-addon">
+              <Button
+                icon="pi pi-times"
+                class="p-button-text p-button-sm input-action-button"
+                @click="searchQuery = ''"
+                :title="t('panelUi.clearSearch')"
+              />
+            </InputGroupAddon>
+          </InputGroup>
+        </div>
 
         <!-- 右侧：操作按钮 -->
         <div class="toolbar-actions">
@@ -618,25 +621,25 @@ const handleFileSelect = createFileSelectHandler(
       severity="warn"
       :message="t('books.nameConflict')"
       :closable="false"
-      class="m-4"
+      class="mx-6 mt-4"
     />
 
     <!-- 内容区域 -->
-    <div class="flex-1 p-6 min-h-0">
+    <div class="flex-1 flex flex-col p-6 min-h-0">
       <!-- 术语列表 -->
       <DataView
         :value="terminologies"
         data-key="id"
         layout="grid"
         :rows="96"
-        :paginator="terminologies.length > 0"
+        :paginator="terminologies.length > 96"
         :rows-per-page-options="[96, 144, 192, 288]"
         paginator-template="FirstPageLink PrevPageLink PageLinks NextPageLink LastPageLink RowsPerPageDropdown"
         class="flex-1 flex flex-col min-h-0"
       >
         <template #empty>
           <div class="text-center py-12">
-            <i class="pi pi-book text-4xl text-moon/50 mb-4" />
+            <i class="pi pi-bookmark text-4xl text-moon/50 mb-4" />
             <p class="text-moon/70">{{ emptyStateText }}</p>
             <Button
               v-if="!searchQuery"
@@ -649,10 +652,7 @@ const handleFileSelect = createFileSelectHandler(
         </template>
 
         <template #grid="slotProps">
-          <div
-            class="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-4 pb-4"
-            style="grid-template-columns: repeat(auto-fill, minmax(300px, min(1fr, 500px)))"
-          >
+          <div class="panel-grid">
             <SettingCard
               v-for="terminology in slotProps.items"
               :key="terminology.id"
@@ -727,18 +727,5 @@ const handleFileSelect = createFileSelectHandler(
   display: flex;
   flex-direction: column;
   height: 100%;
-}
-
-/* 移动端响应式（本面板独有部分） */
-@media (max-width: 640px) {
-  .toolbar-row .search-input-group {
-    flex: 1 1 100%;
-    min-width: 0;
-  }
-
-  /* 次要按钮（outlined）只显示图标 */
-  .toolbar-actions :deep(.p-button-outlined .p-button-label) {
-    display: none;
-  }
 }
 </style>

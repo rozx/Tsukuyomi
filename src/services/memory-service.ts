@@ -1235,6 +1235,12 @@ export class MemoryService {
     return (await getDB()).count('memories');
   }
 
+  /** 单本书籍的 Memory 总数，走 by-bookId 索引轻量计数（不读取正文或向量） */
+  static async countBookMemories(bookId: string): Promise<number> {
+    if (!bookId) return 0;
+    return (await getDB()).countFromIndex('memories', 'by-bookId', bookId);
+  }
+
   /**
    * 获取最近的 Memory（用于 AI 上下文）
    * @param bookId 书籍 ID

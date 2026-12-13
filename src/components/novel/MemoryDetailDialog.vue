@@ -10,6 +10,7 @@ import InputText from 'primevue/inputtext';
 import Textarea from 'primevue/textarea';
 import ScrollPanel from 'primevue/scrollpanel';
 import AdaptiveDialog from 'src/components/layout/AdaptiveDialog.vue';
+import DialogFormField from 'src/components/dialogs/DialogFormField.vue';
 import type { Memory } from 'src/models/memory';
 import { EmbeddingQueue } from 'src/services/embedding-queue';
 import { MemoryService } from 'src/services/memory-service';
@@ -60,6 +61,12 @@ const embeddingStatusLabel = computed(() => {
     default:
       return t('memoryUi.pending');
   }
+});
+
+const embeddingDotClass = computed(() => {
+  if (embeddingStatus.value === 'ready') return 'bg-emerald-400';
+  if (embeddingStatus.value === 'stale') return 'bg-rose-400';
+  return 'bg-amber-400';
 });
 
 // 嵌入未生效时入队也不会处理，按钮会一直转圈，不提供
@@ -273,20 +280,17 @@ onUnmounted(() => {
   <AdaptiveDialog
     :visible="visible"
     :header="dialogHeader"
-    desktop-width="800px"
+    desktop-width="40rem"
     :eyebrow="t('memoryUi.memoryCategory')"
     dialog-class="memory-detail-dialog"
     @update:visible="handleClose"
   >
-    <div v-if="memory" class="memory-detail-content space-y-6">
+    <div v-if="memory" class="ef-form memory-detail-content">
       <!-- 摘要 -->
-      <div class="min-w-0">
-        <h4 class="text-sm font-medium text-moon-100/70 mb-3 flex items-center gap-2">
-          <i class="pi pi-tag"></i>{{ t('memoryUi.summary') }}
-        </h4>
+      <DialogFormField :label="t('memoryUi.summary')" :required="isEditing">
         <!-- 只读模式 -->
-        <div v-if="!isEditing" class="bg-white/5 rounded-lg p-3 border border-white/10">
-          <p class="memory-detail-text text-moon-100/90 m-0 whitespace-pre-wrap">
+        <div v-if="!isEditing" class="ef-surface px-3.5 py-2.5">
+          <p class="memory-detail-text text-sm text-moon-100/95 m-0 whitespace-pre-wrap">
             {{ memory.summary }}
           </p>
         </div>
@@ -297,26 +301,28 @@ onUnmounted(() => {
           :placeholder="t('memoryUi.summaryPlaceholder')"
           class="w-full"
         />
-      </div>
+      </DialogFormField>
 
       <!-- 内容 -->
-      <div class="min-w-0">
-        <div class="flex items-center justify-between mb-3">
-          <h4 class="text-sm font-medium text-moon-100/70 flex items-center gap-2 m-0">
-            <i class="pi pi-file"></i>{{ t('memoryUi.content') }}
-          </h4>
+      <DialogFormField
+        :label="t('memoryUi.content')"
+        :required="isEditing"
+        :hint="isEditing ? t('memoryUi.retrievalHint') : ''"
+      >
+        <template #action>
           <Button
             icon="pi pi-copy"
-            class="p-button-text p-button-sm"
+            class="p-button-text"
+            size="small"
             :label="t('memoryUi.copy')"
             @click="copyContent"
           />
-        </div>
+        </template>
         <!-- 只读模式 -->
-        <ScrollPanel v-if="!isEditing" class="w-full" style="max-height: 300px">
-          <div class="bg-white/5 rounded-lg p-4 border border-white/10">
+        <ScrollPanel v-if="!isEditing" class="w-full" style="max-height: 280px">
+          <div class="ef-surface px-3.5 py-3">
             <pre
-              class="memory-detail-text text-moon-100/80 m-0 whitespace-pre-wrap font-sans text-sm leading-relaxed"
+              class="memory-detail-text text-moon-100/85 m-0 whitespace-pre-wrap font-sans text-sm leading-relaxed"
               >{{ memory.content }}</pre
             >
           </div>
@@ -325,108 +331,116 @@ onUnmounted(() => {
         <Textarea
           v-else
           v-model="editedContent"
-          rows="10"
+          rows="8"
           :placeholder="t('memoryUi.detailContentPlaceholder')"
           class="w-full"
         />
-        <p v-if="isEditing" class="mt-2 text-xs text-moon/60">{{ t('memoryUi.retrievalHint') }}</p>
-      </div>
+      </DialogFormField>
 
       <!-- 元信息 -->
-      <div class="min-w-0 pt-4 border-t border-white/5">
-        <h4 class="text-sm font-medium text-moon-100/70 mb-3 flex items-center gap-2">
-          <i class="pi pi-info-circle"></i>{{ t('memoryUi.metadata') }}
-        </h4>
-        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
-          <div class="flex min-w-0 items-center gap-2">
-            <span class="shrink-0 text-moon-100/50">{{ t('memoryUi.createdAt') }}</span>
-            <span class="min-w-0 text-moon-100/70">
-              {{ formatDateTime(memory.createdAt) }}
-            </span>
+      <DialogFormField :label="t('memoryUi.metadata')">
+        <div class="ef-surface p-3.5">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-x-4 gap-y-2.5 text-xs">
+            <div class="flex min-w-0 items-center gap-2">
+              <span class="shrink-0 text-moon-100/50">{{ t('memoryUi.createdAt') }}</span>
+              <span class="min-w-0 text-moon-100/80">
+                {{ formatDateTime(memory.createdAt) }}
+              </span>
+            </div>
+            <div class="flex min-w-0 items-center gap-2">
+              <span class="shrink-0 text-moon-100/50">{{ t('memoryUi.lastAccessed') }}</span>
+              <span class="min-w-0 text-moon-100/80">
+                {{ formatRelativeTime(memory.lastAccessedAt) }}
+              </span>
+            </div>
+            <div class="flex min-w-0 items-center gap-2">
+              <span class="shrink-0 text-moon-100/50">{{ t('bookUi.details.idLabel') }}</span>
+              <span class="memory-detail-identifier min-w-0 text-moon-100/50 font-mono">
+                {{ memory.id }}
+              </span>
+            </div>
+            <div class="flex min-w-0 items-center gap-2">
+              <span class="shrink-0 text-moon-100/50">{{ t('memoryUi.embeddingStatus') }}</span>
+              <span class="inline-flex min-w-0 items-center gap-1.5 text-moon-100/80">
+                <span class="w-1.5 h-1.5 rounded-full shrink-0" :class="embeddingDotClass" />
+                <span>{{ embeddingStatusLabel }}</span>
+              </span>
+            </div>
+            <div
+              v-if="embeddingMemory?.embeddingModel"
+              class="flex min-w-0 items-start gap-2 sm:col-span-2"
+            >
+              <span class="shrink-0 text-moon-100/50">{{ t('memoryUi.embeddingModel') }}</span>
+              <span class="memory-detail-identifier min-w-0 text-moon-100/55 font-mono">
+                {{ embeddingMemory.embeddingModel }}
+              </span>
+            </div>
           </div>
-          <div class="flex min-w-0 items-center gap-2">
-            <span class="shrink-0 text-moon-100/50">{{ t('memoryUi.lastAccessed') }}</span>
-            <span class="min-w-0 text-moon-100/70">
-              {{ formatRelativeTime(memory.lastAccessedAt) }}
-            </span>
-          </div>
-          <div class="flex min-w-0 items-center gap-2">
-            <span class="shrink-0 text-moon-100/50">{{ t('bookUi.details.idLabel') }}</span>
-            <span class="memory-detail-identifier min-w-0 text-moon-100/30 font-mono">
-              {{ memory.id }}
-            </span>
-          </div>
-          <div class="flex min-w-0 items-center gap-2">
-            <span class="shrink-0 text-moon-100/50">{{ t('memoryUi.embeddingStatus') }}</span>
-            <span class="min-w-0 text-moon-100/70">{{ embeddingStatusLabel }}</span>
-          </div>
-          <div
-            v-if="embeddingMemory?.embeddingModel"
-            class="flex min-w-0 items-start gap-2 md:col-span-2"
-          >
-            <span class="shrink-0 text-moon-100/50">{{ t('memoryUi.embeddingModel') }}</span>
-            <span class="memory-detail-identifier min-w-0 text-moon-100/50 font-mono text-xs">
-              {{ embeddingMemory.embeddingModel }}
-            </span>
+          <div v-if="canManualEmbed" class="mt-3 pt-3 border-t border-white/5">
+            <Button
+              icon="pi pi-refresh"
+              :label="t('memoryUi.embedMemory')"
+              class="p-button-outlined"
+              size="small"
+              :loading="isEmbedding"
+              @click="handleManualEmbed"
+            />
           </div>
         </div>
-        <div v-if="canManualEmbed" class="mt-3">
-          <Button
-            icon="pi pi-refresh"
-            :label="t('memoryUi.embedMemory')"
-            class="p-button-outlined p-button-sm"
-            :loading="isEmbedding"
-            @click="handleManualEmbed"
-          />
-        </div>
-      </div>
+      </DialogFormField>
     </div>
 
     <template #footer>
-      <div class="flex justify-end gap-2 mt-6">
-        <template v-if="!isEditing">
+      <div v-if="!isEditing" class="ef-footer ef-footer--split">
+        <Button
+          :label="t('memoryUi.delete')"
+          icon="pi pi-trash"
+          size="small"
+          class="p-button-danger p-button-text"
+          @click="handleDelete"
+        />
+        <div class="ef-footer-group">
           <Button
-            :label="t('memoryUi.delete')"
-            icon="pi pi-trash"
-            class="p-button-danger p-button-text"
-            @click="handleDelete"
+            :label="t('memoryUi.close')"
+            icon="pi pi-times"
+            size="small"
+            class="p-button-text"
+            @click="handleClose"
           />
           <Button
             :label="t('memoryUi.edit')"
             icon="pi pi-pencil"
-            class="p-button-text"
+            size="small"
+            class="p-button-primary"
             @click="startEditing"
           />
-          <Button
-            :label="t('memoryUi.close')"
-            icon="pi pi-times"
-            class="p-button-secondary"
-            @click="handleClose"
-          />
-        </template>
-        <template v-else>
-          <Button
-            :label="t('memoryUi.cancel')"
-            icon="pi pi-times"
-            class="p-button-text"
-            @click="handleCancel"
-          />
-          <Button
-            :label="t('memoryUi.save')"
-            icon="pi pi-check"
-            class="p-button-primary"
-            :disabled="!editedContent.trim()"
-            @click="handleSave"
-          />
-        </template>
+        </div>
+      </div>
+      <div v-else class="ef-footer">
+        <Button
+          :label="t('memoryUi.cancel')"
+          icon="pi pi-times"
+          size="small"
+          class="p-button-text"
+          @click="handleCancel"
+        />
+        <Button
+          :label="t('memoryUi.save')"
+          icon="pi pi-check"
+          size="small"
+          class="p-button-primary"
+          :disabled="!editedContent.trim()"
+          @click="handleSave"
+        />
       </div>
     </template>
   </AdaptiveDialog>
 </template>
 
+<style scoped src="../dialogs/entity-dialog.css"></style>
+
 <style scoped>
 .memory-detail-content {
-  min-width: 0;
   max-width: 100%;
   overflow-x: hidden;
 }
@@ -442,18 +456,9 @@ onUnmounted(() => {
   word-break: break-word;
 }
 
-.memory-detail-dialog :deep(.p-dialog-header) {
-  background: rgba(255, 255, 255, 0.02);
-}
-
 .memory-detail-dialog :deep(.p-dialog-content) {
-  background: transparent;
   min-width: 0;
   overflow-x: hidden;
-}
-
-.memory-detail-dialog :deep(.p-dialog-footer) {
-  background: rgba(255, 255, 255, 0.02);
 }
 
 .memory-detail-dialog :deep(.p-scrollpanel-wrapper) {

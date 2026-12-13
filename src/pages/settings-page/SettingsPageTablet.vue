@@ -52,6 +52,8 @@ const panelFor = (value: string) => getSettingsPanelComponent(ctx.isElectron.val
   </section>
 </template>
 
+<style scoped src="../../css/underline-tabs.css"></style>
+
 <style scoped>
 .settings-tablet {
   position: relative;
@@ -161,28 +163,7 @@ const panelFor = (value: string) => getSettingsPanelComponent(ctx.isElectron.val
 
 .st-tab {
   padding: 10px 0;
-  font-family: inherit;
   font-size: 13px;
-  font-weight: 500;
-  color: var(--moon-50-opacity-55);
-  background: transparent;
-  border: none;
-  border-bottom: 2px solid transparent;
-  cursor: pointer;
-  transition:
-    color 150ms cubic-bezier(0.4, 0, 0.2, 1),
-    border-color 150ms cubic-bezier(0.4, 0, 0.2, 1);
-  white-space: nowrap;
-}
-
-.st-tab:hover {
-  color: var(--moon-50-opacity-85);
-}
-
-.st-tab-active {
-  color: var(--primary-200); /* token: primary */
-  font-weight: 600;
-  border-bottom-color: var(--tsukuyomi-300); /* token: tsukuyomi-300 */
 }
 
 .st-body {

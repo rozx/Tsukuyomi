@@ -21,8 +21,8 @@ Interface and book target are independent. Choose Simplified Chinese, Traditiona
 | Cover/stats  | or book settings panel          |
 | Settings     |                                 |
 | Translation  |                                 |
-| Terms/Chars  |                                 |
-| Memory/Update|                                 |
+| Notes & lore |                                 |
+| Update       |                                 |
 | Contents     |                                 |
 | Volumes      |                                 |
 | Chapters     |                                 |
@@ -39,13 +39,11 @@ Cover, title, and volume/chapter/word counts. Click to edit title, author, descr
 
 #### 2) Collapsible Settings {#book-details-overview-section-5}
 
-- **Expanded**: Settings heading and five labeled entries:
+- **Expanded**: Settings heading and three labeled entries:
   - ⚙️ Translation settings: target, book instructions, display, chunking, model overrides
-  - 🔖 Terms
-  - 👥 Characters
-  - 🗄 Memories
+  - 🔖 Notes & lore: tabbed view for Terms, Characters, and Memory
   - ⬇ Check updates: replay source recipe and confirm chapter writes
-- **Collapsed**, the default: five icon buttons and an expansion chevron.
+- **Collapsed**, the default: three icon buttons and an expansion chevron.
 
 `ui.bookSettingsMenuExpanded` persists this preference.
 
@@ -65,12 +63,10 @@ Cover, title, and volume/chapter/word counts. Click to edit title, author, descr
 | :------------------- | :---------------------------------------------- |
 | Chapter              | `ChapterContentPanel` in the selected edit mode |
 | Translation settings | `BookTranslationSettingsPanel`                  |
-| Terms                | `TerminologyPanel`                              |
-| Characters           | `CharacterSettingPanel`                         |
-| Memories             | `MemoryPanel`                                   |
+| Notes & lore         | `BookNotesPanel` (Terms / Characters / Memory)  |
 | Check updates        | `BookUpdatePanel`                               |
 
-Settings views show a context label with icon, name, and Translation/Terms/Characters/Memory/Update heading.
+Settings views show a context label with icon, name, and Translation/Notes/Update heading.
 
 ---
 
@@ -97,7 +93,7 @@ Two full-screen views:
 - Entering the book opens catalog; selecting a chapter opens reader.
 - Contents in the reader toolbar returns to catalog.
 
-> Terms, characters, and memories use `/books/:id/settings/(terms|characters|memory)` instead of sidebar views.
+> On mobile, overview segmented tabs switch between Chapters, Terms, Characters, and Memory, syncing with `/books/:id/settings/notes?tab=(terms|characters|memory)` (legacy URLs redirect automatically).
 >
 > Translation settings are in the reader gear sheet's Book settings tab. Check updates opens `/books/:id/settings/update` full-screen from the book overview.
 >

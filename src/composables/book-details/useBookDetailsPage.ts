@@ -119,6 +119,13 @@ import { isPortrait } from 'src/utils/device-orientation';
 import { createChapterBatch } from 'src/composables/book-details/useChapterBatch';
 import { listBookChapters } from 'src/utils/book-chapters';
 import { createCoalescedTask } from 'src/utils/coalesced-task';
+import {
+  buildBookNotesRoute,
+  DEFAULT_BOOK_NOTES_TAB,
+  isBookNotesTab,
+  parseBookNotesTab,
+  type BookNotesTab,
+} from './book-notes-route';
 
 /**
  * BookDetailsPage 业务逻辑 composable + provide/inject 辅助。
@@ -133,7 +140,7 @@ import { createCoalescedTask } from 'src/utils/coalesced-task';
  * 本 composable 负责把它们编排起来，并补上路由/导航/对话框/手机派生数据等黏合层。
  */
 export type MobileActiveTab = 'chapters' | 'terms' | 'characters' | 'memory';
-export type SettingMenu = 'terms' | 'characters' | 'memory' | 'translation' | 'update';
+export type SettingMenu = 'notes' | 'translation' | 'update';
 
 export type BookDetailsPageContext = ReturnType<typeof createBookDetailsPageContext>;
 
@@ -247,8 +254,9 @@ function createBookDetailsPageContext() {
   // 书籍编辑对话框状态
   const showBookDialog = ref(false);
 
-  // 设置菜单状态
+  // 设置菜单状态与设定笔记当前页签
   const selectedSettingMenu = ref<SettingMenu | null>(null);
+  const activeNotesTab = ref<BookNotesTab>(DEFAULT_BOOK_NOTES_TAB);
 
   // 平板端侧边栏可折叠——竖屏 17rem 宽度下，读者想要更多阅读空间时折叠目录。
   // 桌面 / 手机不走这个状态（桌面始终有侧栏，手机用 workspace mode 切换）。
@@ -292,21 +300,18 @@ function createBookDetailsPageContext() {
     }
   };
 
-  // 从路由参数获取书籍 ID
+  // 从路由参数获取书籍 ID 与设置区
   const bookId = computed(() => route.params.id as string);
   const settingMenuFromRoute = computed<SettingMenu | null>(() => {
     const setting = route.params.setting;
-    if (
-      setting === 'terms' ||
-      setting === 'characters' ||
-      setting === 'memory' ||
-      setting === 'translation' ||
-      setting === 'update'
-    ) {
+    if (setting === 'notes' || setting === 'translation' || setting === 'update') {
       return setting;
     }
     return null;
   });
+  const notesTabFromRoute = computed<BookNotesTab | null>(() =>
+    settingMenuFromRoute.value === 'notes' ? parseBookNotesTab(route.query.tab) : null,
+  );
 
   // 切换卷的展开/折叠状态
   const toggleVolumeById = (volumeId: string) => {
@@ -425,11 +430,14 @@ function createBookDetailsPageContext() {
       });
   };
 
-  // 监听书籍ID变化，切换书籍时清空历史记录
+  // 监听书籍ID变化，切换书籍时清空历史记录并重置未显式指定的设定笔记页签
   watch(
     bookId,
     () => {
       clearHistory();
+      if (settingMenuFromRoute.value !== 'notes') {
+        activeNotesTab.value = DEFAULT_BOOK_NOTES_TAB;
+      }
     },
     { immediate: false },
   );
@@ -599,10 +607,7 @@ function createBookDetailsPageContext() {
       }
       selectedSettingMenu.value = null;
     } else if (mode === 'settings' && !selectedSettingMenu.value) {
-      selectedSettingMenu.value = 'terms';
-      if (bookId.value) {
-        void router.replace(`/books/${bookId.value}/settings/terms`);
-      }
+      navigateToNotesSetting();
     }
   };
 
@@ -754,11 +759,13 @@ function createBookDetailsPageContext() {
     }
   };
 
-  const navigateToTermsSetting = () => {
+  const navigateToNotesSetting = (tab?: BookNotesTab) => {
+    const targetTab = isBookNotesTab(tab) ? tab : activeNotesTab.value;
+    activeNotesTab.value = targetTab;
     if (bookId.value) {
-      void router.replace(`/books/${bookId.value}/settings/terms`);
+      void router.replace(buildBookNotesRoute(bookId.value, targetTab));
     }
-    selectedSettingMenu.value = 'terms';
+    selectedSettingMenu.value = 'notes';
     if (isSmallScreen.value) {
       workspaceMode.value = 'settings';
     }
@@ -772,40 +779,8 @@ function createBookDetailsPageContext() {
     }
   };
 
-  const navigateToCharactersSetting = () => {
-    if (bookId.value) {
-      void router.replace(`/books/${bookId.value}/settings/characters`);
-    }
-    selectedSettingMenu.value = 'characters';
-    if (isSmallScreen.value) {
-      workspaceMode.value = 'settings';
-    }
-    if (bookId.value) {
-      contextStore.setContext({
-        currentBookId: bookId.value,
-        currentChapterId: null,
-        hoveredParagraphId: null,
-        selectedParagraphId: null,
-      });
-    }
-  };
-
-  const navigateToMemorySetting = () => {
-    if (bookId.value) {
-      void router.replace(`/books/${bookId.value}/settings/memory`);
-    }
-    selectedSettingMenu.value = 'memory';
-    if (isSmallScreen.value) {
-      workspaceMode.value = 'settings';
-    }
-    if (bookId.value) {
-      contextStore.setContext({
-        currentBookId: bookId.value,
-        currentChapterId: null,
-        hoveredParagraphId: null,
-        selectedParagraphId: null,
-      });
-    }
+  const selectNotesTab = (tab: BookNotesTab) => {
+    navigateToNotesSetting(tab);
   };
 
   const navigateToTranslationSetting = () => {
@@ -948,9 +923,7 @@ function createBookDetailsPageContext() {
   };
 
   const mobileActiveTab = computed<MobileActiveTab>(() => {
-    if (selectedSettingMenu.value === 'terms') return 'terms';
-    if (selectedSettingMenu.value === 'characters') return 'characters';
-    if (selectedSettingMenu.value === 'memory') return 'memory';
+    if (selectedSettingMenu.value === 'notes') return activeNotesTab.value;
     return 'chapters';
   });
 
@@ -963,18 +936,7 @@ function createBookDetailsPageContext() {
       onNavigateToChapterList();
       return;
     }
-    if (tab === 'terms') {
-      navigateToTermsSetting();
-      return;
-    }
-    if (tab === 'characters') {
-      navigateToCharactersSetting();
-      return;
-    }
-    if (tab === 'memory') {
-      navigateToMemorySetting();
-      return;
-    }
+    navigateToNotesSetting(tab);
   };
 
   const mobileBookProgress = computed<number>(() => {
@@ -1306,14 +1268,17 @@ function createBookDetailsPageContext() {
   );
 
   watch(
-    [bookId, settingMenuFromRoute],
-    ([currentBookId, menu]) => {
+    [bookId, settingMenuFromRoute, notesTabFromRoute],
+    ([currentBookId, menu, notesTab]) => {
       if (!currentBookId) {
         selectedSettingMenu.value = null;
         return;
       }
       if (menu) {
         selectedSettingMenu.value = menu;
+        if (menu === 'notes' && notesTab) {
+          activeNotesTab.value = notesTab;
+        }
         if (isSmallScreen.value) {
           workspaceMode.value = 'settings';
         }
@@ -2236,6 +2201,7 @@ function createBookDetailsPageContext() {
     // workspace mode + settings menu + page loading
     workspaceMode,
     selectedSettingMenu,
+    activeNotesTab,
     isTabletSidebarOpen,
     toggleTabletSidebar,
     isPageLoading,
@@ -2311,9 +2277,8 @@ function createBookDetailsPageContext() {
     handleBookSave,
     getCoverUrl,
     // settings navigation
-    navigateToTermsSetting,
-    navigateToCharactersSetting,
-    navigateToMemorySetting,
+    navigateToNotesSetting,
+    selectNotesTab,
     navigateToTranslationSetting,
     navigateToUpdateSetting,
     // workspace switcher

@@ -188,8 +188,6 @@ const submit = async () => {
     :header="header"
     :eyebrow="t('taskQueueUi.title')"
     desktop-width="46rem"
-    tablet-width="min(46rem, 94vw)"
-    tablet-height="auto"
     sheet-min-height="auto"
     @update:visible="(value: boolean) => (batch!.dialog.visible = value)"
   >

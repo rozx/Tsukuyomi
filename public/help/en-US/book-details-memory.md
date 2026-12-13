@@ -28,7 +28,7 @@ Metadata:
 
 ## 🚪 Open the panel {#book-details-memory-section-4}
 
-Open book details → Settings → Memories.
+Open book details → Settings → Notes & lore → Memory.
 
 The panel contains:
 

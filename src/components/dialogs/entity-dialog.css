@@ -1,0 +1,31 @@
+/* 设定笔记（术语 / 角色 / 记忆）弹窗共享容器与操作栏样式 */
+.ef-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+}
+
+.ef-surface {
+  background: var(--white-opacity-3);
+  border: 1px solid var(--white-opacity-8);
+  border-radius: 0.5rem;
+}
+
+.ef-footer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  width: 100%;
+}
+
+.ef-footer--split {
+  justify-content: space-between;
+}
+
+.ef-footer-group {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}

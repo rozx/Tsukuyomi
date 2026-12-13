@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n';
 import { localizedErrorMessage } from 'src/utils/localized-error';
 import { resolveAppLocale } from 'src/models/locale';
 import Button from 'primevue/button';
+import DataView from 'primevue/dataview';
 import EntityDeleteConfirmDialog from 'src/components/dialogs/EntityDeleteConfirmDialog.vue';
 import ConfirmDialog from 'primevue/confirmdialog';
 import { useConfirm } from 'primevue/useconfirm';
@@ -32,6 +33,7 @@ import { v4 } from 'uuid';
 
 const props = defineProps<{
   book: Novel | null;
+  embedded?: boolean;
 }>();
 
 const { t, locale } = useI18n();
@@ -324,8 +326,8 @@ const handleFileSelect = createFileSelectHandler(
 
 <template>
   <div class="character-setting-panel h-full flex flex-col">
-    <!-- 标题区域 -->
-    <div class="panel-header border-b border-white/10">
+    <!-- 标题区域（内嵌在设定笔记页签时由外层统一展示） -->
+    <div v-if="!embedded" class="panel-header border-b border-white/10">
       <h1 class="panel-title font-semibold text-moon-100">{{ t('panelUi.characterTitle') }}</h1>
       <p class="panel-desc text-sm text-moon-100/70">{{ t('panelUi.characterDescription') }}</p>
     </div>
@@ -352,7 +354,7 @@ const handleFileSelect = createFileSelectHandler(
       <div class="toolbar-row toolbar-expandable">
         <!-- 左侧：搜索栏 -->
         <div class="toolbar-search">
-          <InputGroup class="ui-search search-input-group min-w-0 flex-shrink">
+          <InputGroup class="ui-search search-input-group">
             <InputGroupAddon>
               <i class="pi pi-search text-base" />
             </InputGroupAddon>
@@ -378,7 +380,7 @@ const handleFileSelect = createFileSelectHandler(
             :label="t('panelUi.export')"
             icon="pi pi-upload"
             size="small"
-            class="p-button-outlined"
+            class="p-button-outlined flex-shrink-0"
             :disabled="!canExportCharacters"
             @click="handleExport"
           />
@@ -386,14 +388,14 @@ const handleFileSelect = createFileSelectHandler(
             :label="t('panelUi.import')"
             icon="pi pi-download"
             size="small"
-            class="p-button-outlined"
+            class="p-button-outlined flex-shrink-0"
             @click="handleImport"
           />
           <Button
             :label="t('panelUi.addCharacter')"
             icon="pi pi-plus"
             size="small"
-            class="p-button-primary"
+            class="p-button-primary flex-shrink-0"
             @click="openAddDialog"
           />
         </div>
@@ -411,7 +413,7 @@ const handleFileSelect = createFileSelectHandler(
       severity="warn"
       :message="t('books.nameConflict')"
       :closable="false"
-      class="m-4"
+      class="mx-6 mt-4"
     />
 
     <AppMessage
@@ -419,36 +421,53 @@ const handleFileSelect = createFileSelectHandler(
       severity="warn"
       :message="t('books.aliasConflict')"
       :closable="false"
+      class="mx-6 mt-4"
     />
 
     <!-- 内容区域 -->
-    <div class="flex-1 p-6 overflow-y-auto">
-      <!-- 角色列表 (卡片视图) -->
-      <div
-        class="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-4 pb-4"
-        style="grid-template-columns: repeat(auto-fill, minmax(300px, min(1fr, 500px)))"
+    <div class="flex-1 flex flex-col p-6 min-h-0">
+      <!-- 角色列表 -->
+      <DataView
+        :value="characterSettings"
+        data-key="id"
+        layout="grid"
+        :rows="96"
+        :paginator="characterSettings.length > 96"
+        :rows-per-page-options="[96, 144, 192, 288]"
+        paginator-template="FirstPageLink PrevPageLink PageLinks NextPageLink LastPageLink RowsPerPageDropdown"
+        class="flex-1 flex flex-col min-h-0"
       >
-        <SettingCard
-          v-for="char in characterSettings"
-          :key="char.id"
-          :title="char.name"
-          :sex="char.sex"
-          :description="char.description"
-          :speaking-style="char.speakingStyle"
-          :translations="char.translations"
-          :aliases="char.aliases"
-          @edit="openEditDialog(char)"
-          @delete="handleDelete(char)"
-        />
+        <template #empty>
+          <div class="text-center py-12">
+            <i class="pi pi-users text-4xl text-moon/50 mb-4" />
+            <p class="text-moon/70">{{ emptyStateText }}</p>
+            <Button
+              v-if="!searchQuery"
+              :label="t('panelUi.firstCharacter')"
+              icon="pi pi-plus"
+              class="p-button-primary mt-4"
+              @click="openAddDialog"
+            />
+          </div>
+        </template>
 
-        <!-- 空状态 -->
-        <div
-          v-if="characterSettings.length === 0"
-          class="col-span-full py-12 text-center text-moon-100/50 border border-dashed border-white/10 rounded-lg"
-        >
-          {{ emptyStateText }}
-        </div>
-      </div>
+        <template #grid="slotProps">
+          <div class="panel-grid">
+            <SettingCard
+              v-for="char in slotProps.items"
+              :key="char.id"
+              :title="char.name"
+              :sex="char.sex"
+              :description="char.description"
+              :speaking-style="char.speakingStyle"
+              :translations="char.translations"
+              :aliases="char.aliases"
+              @edit="openEditDialog(char)"
+              @delete="handleDelete(char)"
+            />
+          </div>
+        </template>
+      </DataView>
     </div>
 
     <!-- 角色编辑对话框 -->
@@ -489,37 +508,12 @@ const handleFileSelect = createFileSelectHandler(
 <style scoped src="./panel-header.css"></style>
 <!-- 工具栏外壳通用样式（三个设置面板共享），详见 setting-panel.css -->
 <style scoped src="./setting-panel.css"></style>
+<style scoped src="./panel-dataview.css"></style>
 
 <style scoped>
 .character-setting-panel {
   display: flex;
   flex-direction: column;
   height: 100%;
-}
-
-/* 本面板独有：搜索区容器 */
-.toolbar-search {
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  min-width: 0;
-}
-
-/* 移动端响应式（本面板独有部分） */
-@media (max-width: 640px) {
-  .toolbar-search {
-    flex: 1 1 100%;
-  }
-
-  .toolbar-search .search-input-group {
-    flex: 1 1 100%;
-    min-width: 0;
-  }
-
-  /* 次要按钮只显示图标 */
-  .toolbar-actions :deep(.p-button-outlined .p-button-label) {
-    display: none;
-  }
 }
 </style>

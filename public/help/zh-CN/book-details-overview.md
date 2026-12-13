@@ -23,12 +23,10 @@
 |   cover      |   - ChapterToolbar              |
 |   + stats    |   - SearchToolbar               |
 |              |   - ChapterContentPanel         |
-|  SETTINGS    |     or TerminologyPanel /       |
-|   - Translation |     CharacterSettingPanel /  |
-|   - Terms    |        MemoryPanel /            |
-|   - Chars    |        BookUpdatePanel          |
-|   - Memory   |                                 |
-|   - Update   |                                 |
+|  SETTINGS    |     or BookNotesPanel (Terms /  |
+|   - Translation |     Characters / Memory) /     |
+|   - Notes    |        BookTranslationSettings /|
+|   - Update   |        BookUpdatePanel          |
 |              |                                 |
 |  Catalog     |                                 |
 |   volumes    |                                 |
@@ -49,13 +47,11 @@
 
 展开 / 折叠按钮控制是否显示文字标签：
 
-- **展开态**：显示 `SETTINGS` eyebrow + 收起按钮，5 个项以图标 + 文字呈现：
+- **展开态**：显示 `SETTINGS` eyebrow + 收起按钮，3 个项以图标 + 文字呈现：
   - ⚙️ 翻译设置 → 进入书籍级翻译设置面板，管理书籍级特殊指令（翻译/润色/校对）、显示规则、任务分块与本书模型覆盖
-  - 🔖 术语设置 → 进入 `TerminologyPanel`
-  - 👥 角色设置 → 进入 `CharacterSettingPanel`
-  - 🗄 记忆管理 → 进入 `MemoryPanel`
+  - 🔖 设定笔记 → 进入 `BookNotesPanel`，通过「术语 / 角色 / 记忆」三个页签统一管理术语库、角色设定与记忆
   - ⬇ 检查更新 → 进入 `BookUpdatePanel`，按来源配方回放目录，确认后再写入新章节与更新
-- **折叠态**（默认）：5 个图标按钮 + 1 个 chevron 展开按钮。
+- **折叠态**（默认）：3 个图标按钮 + 1 个 chevron 展开按钮。
 
 折叠状态由 `ui.bookSettingsMenuExpanded` 持久化，跨会话保留偏好。
 
@@ -77,12 +73,10 @@
 | :----------- | :------------------------------------------------------------------------------- |
 | 一个章节     | `ChapterContentPanel`（按编辑模式渲染）                                          |
 | 「翻译设置」 | `BookTranslationSettingsPanel`（书籍级特殊指令、书籍级设置、分块大小与模型覆盖） |
-| 「术语设置」 | `TerminologyPanel`                                                               |
-| 「角色设置」 | `CharacterSettingPanel`                                                          |
-| 「记忆管理」 | `MemoryPanel`                                                                    |
+| 「设定笔记」 | `BookNotesPanel`（以页签切换术语、角色设定与记忆管理）                           |
 | 「检查更新」 | `BookUpdatePanel`（同步工作区）                                                  |
 
-进入设置面板时，工作区顶部会显示「Translation / Terms / Characters / Memory / Update」eyebrow + 名称 + 图标的上下文标签。
+进入设置面板时，工作区顶部会显示「Translation / Notes / Update」eyebrow + 名称 + 图标的上下文标签。
 
 ---
 
@@ -111,7 +105,7 @@
 - 主路由进入时默认 `'catalog'`，点击章节进入 `'reader'`。
 - 阅读时点击工具栏左侧的「目录」按钮回到 `'catalog'`。
 
-> 移动端 SETTINGS 不在侧栏渲染（节省空间）— 术语 / 角色 / 记忆通过子路由 `/books/:id/settings/(terms|characters|memory)` 进入对应专用页面。
+> 移动端 SETTINGS 不在侧栏渲染（节省空间）— 概览页提供「章节 / 术语 / 角色 / 记忆」四段式切换，并与路由 `/books/:id/settings/notes?tab=(terms|characters|memory)` 同步（旧路径自动重定向）。
 
 > 移动端不新增「翻译设置」侧栏路由态：书籍级翻译设置位于阅读器齿轮底部抽屉的「全局设置」页签；「检查更新」从书籍概览进入 `/books/:id/settings/update`，以全屏页面显示同步工作区。桌面 / 平板则使用侧栏路由面板。
 

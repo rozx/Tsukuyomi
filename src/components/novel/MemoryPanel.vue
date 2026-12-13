@@ -16,6 +16,8 @@ import MemoryCard from './MemoryCard.vue';
 import MemoryDetailDialog from './MemoryDetailDialog.vue';
 import MemoryQueueProgressBanner from './MemoryQueueProgressBanner.vue';
 import MemoryListEmptyState from './MemoryListEmptyState.vue';
+import DialogFormActions from 'src/components/dialogs/DialogFormActions.vue';
+import DialogFormField from 'src/components/dialogs/DialogFormField.vue';
 import AppMessage from 'src/components/common/AppMessage.vue';
 import type { Novel } from 'src/models/novel';
 import type { Memory } from 'src/models/memory';
@@ -40,6 +42,7 @@ const { t, locale } = useI18n();
 
 const props = defineProps<{
   book: Novel | null;
+  embedded?: boolean;
 }>();
 
 const toast = useToastWithHistory();
@@ -151,7 +154,7 @@ const deletePreviewText = computed(() => {
   if (!m) return '';
   return m.summary || m.content.slice(0, 50);
 });
-const hasFilteredMemories = computed(() => filteredMemories.value.length > 0);
+const hasMultipleMemoryPages = computed(() => filteredMemories.value.length > 96);
 const exportDisabled = computed(() => memories.value.length === 0);
 const bookId = computed(() => props.book?.id ?? '');
 const addDisabled = computed(() => !props.book);
@@ -575,8 +578,8 @@ const handleFileSelect = createFileSelectHandler(async (file) => {
 
 <template>
   <div class="memory-panel h-full flex flex-col">
-    <!-- 标题区域 -->
-    <div class="panel-header border-b border-white/10">
+    <!-- 标题区域（内嵌在设定笔记页签时由外层统一展示） -->
+    <div v-if="!embedded" class="panel-header border-b border-white/10">
       <h1 class="panel-title font-semibold text-moon-100">{{ t('memoryUi.title') }}</h1>
       <p class="panel-desc text-sm text-moon/70">{{ t('memoryUi.description') }}</p>
     </div>
@@ -602,9 +605,9 @@ const handleFileSelect = createFileSelectHandler(async (file) => {
       <!-- 可折叠内容（搜索 + 操作） -->
       <div class="toolbar-row toolbar-expandable">
         <!-- 左侧：搜索和筛选 -->
-        <div class="toolbar-filters">
+        <div class="toolbar-search">
           <!-- 搜索栏 -->
-          <InputGroup class="ui-search search-input-group" style="width: 240px">
+          <InputGroup class="ui-search search-input-group">
             <InputGroupAddon>
               <i class="pi pi-search text-base" />
             </InputGroupAddon>
@@ -633,7 +636,8 @@ const handleFileSelect = createFileSelectHandler(async (file) => {
           <Button
             v-if="hasActiveFilters"
             icon="pi pi-filter-slash"
-            class="p-button-text p-button-sm"
+            size="small"
+            class="p-button-text flex-shrink-0"
             @click="clearFilters"
             :title="t('memoryUi.clearFilters')"
           />
@@ -642,29 +646,34 @@ const handleFileSelect = createFileSelectHandler(async (file) => {
         <!-- 右侧：操作按钮 -->
         <div class="toolbar-actions">
           <Button
+            :label="t('memoryUi.reembed')"
             icon="pi pi-sync"
-            class="p-button-outlined p-button-sm"
+            size="small"
+            class="p-button-outlined flex-shrink-0"
             :disabled="reEmbedDisabled"
             @click="handleReEmbed"
             :title="t('memoryUi.reembedBook')"
           />
           <Button
+            :label="t('memoryUi.export')"
             icon="pi pi-upload"
-            class="p-button-outlined p-button-sm"
+            size="small"
+            class="p-button-outlined flex-shrink-0"
             :disabled="exportDisabled"
             @click="handleExport"
-            :title="t('memoryUi.export')"
           />
           <Button
+            :label="t('memoryUi.import')"
             icon="pi pi-download"
-            class="p-button-outlined p-button-sm"
+            size="small"
+            class="p-button-outlined flex-shrink-0"
             @click="handleImport"
-            :title="t('memoryUi.import')"
           />
           <Button
-            :label="t('memoryUi.add')"
+            :label="t('memoryUi.addMemory')"
             icon="pi pi-plus"
-            class="p-button-primary p-button-sm"
+            size="small"
+            class="p-button-primary flex-shrink-0"
             :disabled="addDisabled"
             @click="openAddDialog"
           />
@@ -688,14 +697,14 @@ const handleFileSelect = createFileSelectHandler(async (file) => {
     />
 
     <!-- 内容区域 -->
-    <div class="flex-1 p-6 min-h-0">
+    <div class="flex-1 flex flex-col p-6 min-h-0">
       <!-- Memory 列表 -->
       <DataView
         :value="filteredMemories"
         data-key="id"
         layout="grid"
         :rows="96"
-        :paginator="hasFilteredMemories"
+        :paginator="hasMultipleMemoryPages"
         :rows-per-page-options="[96, 144, 192, 288]"
         paginator-template="FirstPageLink PrevPageLink PageLinks NextPageLink LastPageLink RowsPerPageDropdown"
         class="flex-1 flex flex-col min-h-0"
@@ -712,10 +721,7 @@ const handleFileSelect = createFileSelectHandler(async (file) => {
         </template>
 
         <template #grid="slotProps">
-          <div
-            class="grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-4 pb-4"
-            style="grid-template-columns: repeat(auto-fill, minmax(300px, min(1fr, 500px)))"
-          >
+          <div class="panel-grid">
             <MemoryCard
               v-for="memory in slotProps.items"
               :key="memory.id"
@@ -733,84 +739,85 @@ const handleFileSelect = createFileSelectHandler(async (file) => {
     <AdaptiveDialog
       v-model:visible="showAddDialog"
       :header="t('memoryUi.addMemory')"
-      desktop-width="600px"
+      desktop-width="40rem"
       :eyebrow="t('memoryUi.memoryCategory')"
       :closable="!isSaving"
       :dismissable-mask="!isSaving"
       :close-on-escape="!isSaving"
       :sheet-dismiss-on-mask-click="!isSaving"
     >
-      <div class="space-y-4">
-        <div>
-          <label class="block text-sm font-medium text-moon/90 mb-2"
-            >{{ t('memoryUi.summary') }}<span class="text-red-500">*</span>
-          </label>
+      <div class="ef-form">
+        <DialogFormField :label="t('memoryUi.summary')" required>
           <InputText
             v-model="formData.summary"
             :placeholder="t('memoryUi.shortDescription')"
             class="w-full"
+            :disabled="isSaving"
           />
-        </div>
+        </DialogFormField>
 
-        <div>
-          <label class="block text-sm font-medium text-moon/90 mb-2"
-            >{{ t('memoryUi.content') }}<span class="text-red-500">*</span>
-          </label>
+        <DialogFormField
+          :label="t('memoryUi.content')"
+          required
+          :hint="t('memoryUi.retrievalHint')"
+        >
           <Textarea
             v-model="formData.content"
-            rows="8"
+            :rows="7"
             :placeholder="t('memoryUi.contentPlaceholder')"
             class="w-full"
+            :disabled="isSaving"
           />
-          <p class="mt-2 text-xs text-moon/60">{{ t('memoryUi.retrievalHint') }}</p>
-        </div>
+        </DialogFormField>
       </div>
 
       <template #footer>
-        <Button
-          :label="t('memoryUi.cancel')"
-          icon="pi pi-times"
-          text
-          @click="showAddDialog = false"
-          :disabled="isSaving"
-        />
-        <Button
-          :label="t('memoryUi.save')"
-          icon="pi pi-check"
-          :loading="isSaving"
-          @click="handleSave"
-        />
+        <div class="ef-footer">
+          <Button
+            :label="t('memoryUi.cancel')"
+            icon="pi pi-times"
+            size="small"
+            class="p-button-text"
+            @click="showAddDialog = false"
+            :disabled="isSaving"
+          />
+          <Button
+            :label="t('memoryUi.save')"
+            icon="pi pi-check"
+            size="small"
+            class="p-button-primary"
+            :loading="isSaving"
+            @click="handleSave"
+          />
+        </div>
       </template>
     </AdaptiveDialog>
 
-    <!-- 确认删除对话框 -->
+    <!-- 确认删除对话框（与 EntityDeleteConfirmDialog 保持一致风格） -->
     <AdaptiveDialog
       v-model:visible="showDeleteConfirm"
       :header="t('memoryUi.confirmDelete')"
       desktop-width="25rem"
-      eyebrow="DELETE"
+      :eyebrow="t('structureUi.delete')"
+      :closable="!isDeleting"
+      :dismissable-mask="!isDeleting"
+      :close-on-escape="!isDeleting"
       sheet-min-height="auto"
     >
-      <div class="space-y-4">
-        <p class="text-moon/90">{{ t('memoryUi.deleteQuestion') }}</p>
-        <p v-if="deletingMemory" class="text-sm text-moon/70 truncate">
+      <div class="space-y-3">
+        <p class="text-moon/90 m-0">{{ t('memoryUi.deleteQuestion') }}</p>
+        <p v-if="deletingMemory" class="ef-surface px-3 py-2 text-sm text-moon/80 truncate m-0">
           {{ deletePreviewText }}
         </p>
-        <p class="text-sm text-moon/70">{{ t('memoryUi.cannotUndo') }}</p>
+        <p class="text-sm text-moon/70 m-0">{{ t('memoryUi.cannotUndo') }}</p>
       </div>
       <template #footer>
-        <Button
-          :label="t('memoryUi.cancel')"
-          class="p-button-text"
-          :disabled="isDeleting"
-          @click="showDeleteConfirm = false"
-        />
-        <Button
-          :label="t('memoryUi.delete')"
-          class="p-button-danger"
+        <DialogFormActions
+          :submit-label="t('memoryUi.delete')"
           :loading="isDeleting"
-          :disabled="isDeleting"
-          @click="confirmDeleteMemory"
+          danger
+          @cancel="showDeleteConfirm = false"
+          @submit="confirmDeleteMemory"
         />
       </template>
     </AdaptiveDialog>
@@ -840,7 +847,7 @@ const handleFileSelect = createFileSelectHandler(async (file) => {
 <style scoped src="./panel-header.css"></style>
 <!-- 工具栏外壳通用样式（三个设置面板共享），详见 setting-panel.css -->
 <style scoped src="./setting-panel.css"></style>
-
+<style scoped src="../dialogs/entity-dialog.css"></style>
 <style scoped src="./panel-dataview.css"></style>
 
 <style scoped>
@@ -848,28 +855,5 @@ const handleFileSelect = createFileSelectHandler(async (file) => {
   display: flex;
   flex-direction: column;
   height: 100%;
-}
-
-/* 本面板独有：过滤器区容器 */
-.toolbar-filters {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  flex: 1;
-  min-width: 0;
-}
-
-/* 移动端响应式（本面板独有部分） */
-@media (max-width: 640px) {
-  .toolbar-filters {
-    flex: 1 1 100%;
-    flex-wrap: wrap;
-  }
-
-  .toolbar-filters .search-input-group {
-    flex: 1 1 100%;
-    width: auto !important;
-    min-width: 0;
-  }
 }
 </style>

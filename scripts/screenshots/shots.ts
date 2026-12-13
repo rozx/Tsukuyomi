@@ -91,7 +91,7 @@ export const SHOTS: Shot[] = [
   {
     name: 'characters',
     devices: ['desktop'],
-    path: (context) => book(context, '/settings/characters'),
+    path: (context) => book(context, '/settings/notes?tab=characters'),
   },
   { name: 'ai-models', devices: ['desktop'], path: () => '/ai' },
   {
