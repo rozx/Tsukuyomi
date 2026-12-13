@@ -155,7 +155,10 @@ describe('浏览器嵌入 Worker 接口', () => {
     FakeWorker.autoEmbed = false;
     const pending = EmbeddingService.embedBatch(['后台内容'], 'document');
     const worker = FakeWorker.instances[0]!;
-    worker.onerror?.(new ErrorEvent('error', { message: 'worker crashed' }));
+    worker.onerror?.({
+      message: 'worker crashed',
+      preventDefault: () => {},
+    } as unknown as ErrorEvent);
     expect(await pending).toEqual([null]);
     expect(EmbeddingService.getStatus()).toBe('failed');
     expect(EmbeddingService.getLastError()?.message).toContain('worker crashed');

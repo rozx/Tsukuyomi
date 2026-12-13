@@ -129,7 +129,7 @@ describe('useSiteMappingSettings — Firecrawl 选项与平台规则', () => {
   const CORS = 'https://cors.rozx.moe/?{url}';
 
   afterEach(() => {
-    delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+    vi.unstubAllGlobals();
   });
 
   it('Web：选项含 Firecrawl 与全部代理，Firecrawl 存储令牌并显示为 Firecrawl', async () => {
@@ -149,7 +149,7 @@ describe('useSiteMappingSettings — Firecrawl 选项与平台规则', () => {
   });
 
   it('Electron：仍提供全部代理选项（便于维护同步到网页端的映射），CORS 条目标为不生效', () => {
-    (window as unknown as { electronAPI?: unknown }).electronAPI = { isElectron: true };
+    vi.stubGlobal('window', { electronAPI: { isElectron: true } });
     store.proxyList = [{ id: 'rozx.moe', name: 'CORS Tsukuyomi', url: CORS }];
     const ctx = createSiteMappingSettingsContext();
     expect(ctx.mappingOptions.value.map((o) => o.name)).toEqual(['Firecrawl', 'CORS Tsukuyomi']);
@@ -160,7 +160,7 @@ describe('useSiteMappingSettings — Firecrawl 选项与平台规则', () => {
   });
 
   it('选项说明与提示跟随界面语言', () => {
-    (window as unknown as { electronAPI?: unknown }).electronAPI = { isElectron: true };
+    vi.stubGlobal('window', { electronAPI: { isElectron: true } });
     store.uiLocale = 'en-US';
     store.proxyList = [{ id: 'rozx.moe', name: 'CORS Tsukuyomi', url: CORS }];
     const ctx = createSiteMappingSettingsContext();

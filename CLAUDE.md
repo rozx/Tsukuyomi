@@ -185,7 +185,13 @@ bunx vitest run -t "测试描述"              # 按测试名过滤
 
 ### 测试基础设施
 
-使用 **Vitest (jsdom)** 运行测试。测试文件放在 `src/__tests__/`，沿用 `bun:test` 风格的 import（通过 `src/__tests__/bun-test-shim.ts` 别名映射到 vitest），新测试也可直接 `from 'vitest'`。全局 Pinia 与 PrimeVue `useToast` 在 `src/__tests__/vitest-setup.ts` 里预先 mock 好，无需每个文件重复。
+使用 **Vitest** 运行测试，按文件名后缀在 `vitest.config.ts` 中分为三个 project（扁平放在 `src/__tests__/`，文件头不写 `@vitest-environment` 注解）：
+
+- `*.test.ts`（`unit` project，默认 `node` 环境）：纯单元测试，`bun run test:unit`
+- `*.ui.test.ts`（`ui` project，`jsdom` 环境）：需要 DOM / Vue / PrimeVue / Router 的 UI 与 composable 测试，`bun run test:ui`
+- `*.integration.test.ts`（`integration` project，`node` 环境）：多服务联调、真实 IndexedDB 迁移/检索、本机 HTTP 服务或大载荷测试，`bun run test:integration`
+
+全局 Pinia、localStorage、fake-indexeddb（惰性 + 单事务清理，未开库时零开销）与 PrimeVue `useToast` 在 `src/__tests__/vitest-setup.ts` 里预先配置好。UI / Composable 单元测试优先用 `src/__tests__/store-seed.ts`（`seedUiLocale` / `seedBooks`）和 `vi.spyOn` 隔离服务，等待定时器使用 `vi.useFakeTimers()`；不需要挂载 Vue 页面的夹具使用 `src/__tests__/book-fixture.ts`。旧测试沿用 `bun:test` 风格 import（经 `src/__tests__/bun-test-shim.ts` 映射），新测试建议直接 `from 'vitest'`。
 
 ```typescript
 import { describe, expect, it, mock, beforeEach, afterEach, spyOn } from 'bun:test';

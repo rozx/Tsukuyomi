@@ -1,6 +1,6 @@
 import './setup';
 import { afterEach, expect, it, vi } from 'vitest';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import {
   ChapterEmbeddingService,
   createChapterDiagnostics,
@@ -21,7 +21,7 @@ async function seed(rows: [string, string, number][]) {
     ]),
   ];
   const chapters = data.map(([title], i) => ({ ...translationChapter('c' + i, 'p' + i), title }));
-  await chapterTranslationFixture(chapters);
+  await bookFixture(chapters);
   vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
   vi.spyOn(EmbeddingService, 'embed').mockResolvedValue(new Float32Array([1, 0]));
   const batch = vi

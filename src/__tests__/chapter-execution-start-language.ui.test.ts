@@ -1,3 +1,4 @@
+import { seedUiLocale } from './store-seed';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import './setup';
 import { TranslationService, PolishService, ProofreadingService } from '../services/ai';

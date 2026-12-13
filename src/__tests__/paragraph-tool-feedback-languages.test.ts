@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { agentText } from '../i18n/translate';
 import './setup';
 import { paragraphTools } from '../services/ai/tools/paragraph-tools';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
 
 async function fixture() {
@@ -14,7 +14,7 @@ async function fixture() {
   chapter.content![0]!.selectedTranslations = {
     'en-US': { value: 'en', revision: { counter: 1, actorId: 'a' }, updatedAt: 0 },
   };
-  return chapterTranslationFixture([chapter]);
+  return bookFixture([chapter]);
 }
 async function invoke(
   name: string,

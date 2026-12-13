@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import './setup';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { FullTextIndexService } from '../services/full-text-index-service';
 import { getDB } from '../utils/indexed-db';
 import { setNameTranslation } from '../services/localization/selection';
@@ -29,7 +29,7 @@ async function fixture() {
   paragraph.selectedTranslations = {
     'en-US': { value: 'en', revision: { counter: 2, actorId: 'a' }, updatedAt: 0 },
   };
-  return chapterTranslationFixture([chapter]);
+  return bookFixture([chapter]);
 }
 describe('全文索引语言归属与过时提交', () => {
   it('旧持久索引加载晚返回不会覆盖新内存索引', async () => {

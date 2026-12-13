@@ -4,7 +4,7 @@ import { extractQueryUnits } from '../services/memory-scoring';
 import { MemoryService } from '../services/memory-service';
 import { paragraphTools } from '../services/ai/tools/paragraph-tools';
 import { EmbeddingService } from '../services/embedding-service';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 
 afterEach(() => vi.restoreAllMocks());
 describe('任意语言关键词进入实际记忆检索', () => {
@@ -13,7 +13,7 @@ describe('任意语言关键词进入实际记忆检索', () => {
       const expected = 'a'.repeat(19) + suffix;
       const chapter = translationChapter('c', '11111111');
       chapter.content![0]!.text = expected + ' rest';
-      await chapterTranslationFixture([chapter]);
+      await bookFixture([chapter]);
       const search = vi.spyOn(MemoryService, 'searchMemories').mockResolvedValue([]);
       const tool = paragraphTools.find(
         (entry) => entry.definition.function.name === 'get_translation_history',
@@ -38,7 +38,7 @@ describe('任意语言关键词进入实际记忆检索', () => {
   ]) {
     it(`${text} 保留完整语义单元并命中记忆`, async () => {
       expect(extractQueryUnits(text)).toEqual([text.toLowerCase()]);
-      await chapterTranslationFixture([translationChapter('c', '11111111')]);
+      await bookFixture([translationChapter('c', '11111111')]);
       vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(false);
       const expected = await MemoryService.createMemory('fixture-book', text, text);
       const results = await MemoryService.searchMemories('fixture-book', text);

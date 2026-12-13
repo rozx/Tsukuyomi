@@ -387,12 +387,17 @@ describe.each(providers)('$provider 契约', (fixture) => {
       ['https://fixture.test/custom///', 'https://fixture.test/custom/chat/completions'],
       ['/api/ai/fixture', 'http://localhost/api/ai/fixture/chat/completions'],
     ])('baseUrl %s → %s', async (baseUrl, expected) => {
-      transport.responses.push(openAIStream([{ content: '回答' }]));
-      const result = await service.generateText({ ...config, baseUrl }, { prompt: '问题' });
-      expect(transport.requests[0]?.url).toBe(expected);
-      expect(transport.requests[0]?.body.messages).toEqual([{ role: 'user', content: '问题' }]);
-      expect(transport.proxy).toHaveBeenCalledWith(expected, false);
-      expect(result.model).toBe('served-model');
+      vi.stubGlobal('window', { location: { origin: 'http://localhost' } });
+      try {
+        transport.responses.push(openAIStream([{ content: '回答' }]));
+        const result = await service.generateText({ ...config, baseUrl }, { prompt: '问题' });
+        expect(transport.requests[0]?.url).toBe(expected);
+        expect(transport.requests[0]?.body.messages).toEqual([{ role: 'user', content: '问题' }]);
+        expect(transport.proxy).toHaveBeenCalledWith(expected, false);
+        expect(result.model).toBe('served-model');
+      } finally {
+        vi.unstubAllGlobals();
+      }
     });
   }
 });

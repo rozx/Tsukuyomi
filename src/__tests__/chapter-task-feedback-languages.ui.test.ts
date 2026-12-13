@@ -1,8 +1,8 @@
+import { seedUiLocale } from './store-seed';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import './setup';
 import { PolishService, TranslationService } from '../services/ai';
 import { BookExecutionGuard } from '../services/book-execution-guard';
-import { useSettingsStore } from '../stores/settings';
 import { useToastHistoryStore } from '../stores/toast-history';
 import { deferred, webLocksFixture } from './web-locks-fixture';
 import {
@@ -34,7 +34,7 @@ async function setup(locale: AppLocale, translated = false) {
   }
   const fixture = await chapterTranslationFixture([chapter]);
   dispose = fixture.dispose;
-  await useSettingsStore().setUiLocale(locale);
+  seedUiLocale(locale);
   return fixture.mount(chapter).service;
 }
 

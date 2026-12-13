@@ -3,7 +3,7 @@ import './setup';
 import { createTranslationTools } from '../services/ai/tools/translation-tools';
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
 import { createAIProcessingStoreAdapter } from '../services/ai/tasks/utils/task-types';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { useAIProcessingStore } from '../stores/ai-processing';
 import type { AppLocale } from '../models/locale';
 const tool = createTranslationTools().find(
@@ -20,7 +20,7 @@ async function submit(original: string, translation: string, target: AppLocale, 
       [target]: { value: 'prior', revision: { counter: 1, actorId: 'a' }, updatedAt: 1 },
     };
   }
-  await chapterTranslationFixture([chapter]);
+  await bookFixture([chapter]);
   const store = useAIProcessingStore();
   const taskId = await store.addTask({
     type: 'translation',

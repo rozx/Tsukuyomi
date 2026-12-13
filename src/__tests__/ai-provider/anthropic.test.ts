@@ -10,6 +10,7 @@ const claude = { ...config, model: 'claude-opus-5-5' };
 let transport: ReturnType<typeof stubTransport>;
 
 beforeEach(() => {
+  vi.stubGlobal('window', {});
   transport = stubTransport();
 });
 afterEach(() => {

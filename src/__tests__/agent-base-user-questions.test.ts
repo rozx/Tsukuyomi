@@ -18,15 +18,17 @@ import { useBooksStore } from 'src/stores/books';
 type Bridges = { __lunaAskUser?: unknown; __lunaAskUserBatch?: unknown };
 
 describe('基底 · 向用户提问并等待回答', () => {
-  const bridges = window as unknown as Bridges;
+  const bridges: Bridges = {};
 
   beforeEach(() => {
+    vi.stubGlobal('window', bridges);
     setActivePinia(createPinia());
   });
 
   afterEach(() => {
     delete bridges.__lunaAskUser;
     delete bridges.__lunaAskUserBatch;
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 

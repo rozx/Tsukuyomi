@@ -1,6 +1,6 @@
 import './setup';
 import { describe, it, expect, vi, afterEach } from 'vitest';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { ChapterEmbeddingService } from '../services/chapter-embedding-service';
 import { EmbeddingService, MODEL_VERSION } from '../services/embedding-service';
 import { findSourcePhraseMatch } from '../services/memory-evidence';
@@ -19,7 +19,7 @@ async function fixture() {
     id: 'p2',
     text: '友人と家族の間で迷う。'.repeat(10),
   });
-  await chapterTranslationFixture([chapter]);
+  await bookFixture([chapter]);
   vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
   vi.spyOn(EmbeddingService, 'embed').mockResolvedValue(queryVector);
   return vi
@@ -152,7 +152,7 @@ it('只从前 24 章选至多 8 章重排，给摘要命中留位置，最后再
     ...translationChapter('pool' + i, 'p' + i),
     title: '候选' + i,
   }));
-  await chapterTranslationFixture(chapters);
+  await bookFixture(chapters);
   vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
   vi.spyOn(EmbeddingService, 'embed').mockResolvedValue(queryVector);
   const vector = (cosine: number) => [cosine, Math.sqrt(1 - cosine ** 2)];
@@ -183,7 +183,7 @@ it('模糊章节在最终门槛前精排，保护精确标题、保留限额，�
     ...translationChapter('c' + i, 'para' + i),
     title,
   }));
-  await chapterTranslationFixture(chapters);
+  await bookFixture(chapters);
   vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
   vi.spyOn(EmbeddingService, 'embed').mockResolvedValue(queryVector);
   vi.spyOn(EmbeddingService, 'embedBatch').mockImplementation((texts) =>
@@ -326,7 +326,7 @@ it('只有原文摘录且两轮同意首选时仍允许有效精排调整次选'
     ...translationChapter('s' + i, 'p' + i),
     title,
   }));
-  await chapterTranslationFixture(chapters);
+  await bookFixture(chapters);
   vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
   vi.spyOn(EmbeddingService, 'embed').mockResolvedValue(queryVector);
   vi.spyOn(EmbeddingService, 'embedBatch').mockImplementation((texts) =>
@@ -362,7 +362,7 @@ it('巨龙吞人精排收到标题、关联梗概和最高分原文，双语预�
   const otherChapter = translationChapter('57', 'ring');
   otherChapter.title = '贈り物';
   otherChapter.content![0]!.text = '少女の喉が蠕動した。指輪を僕の掌に載せた。';
-  await chapterTranslationFixture([prologue, otherChapter]);
+  await bookFixture([prologue, otherChapter]);
   vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
   vi.spyOn(EmbeddingService, 'embed').mockResolvedValue(queryVector);
   vi.spyOn(EmbeddingService, 'embedBatch').mockImplementation((texts) =>

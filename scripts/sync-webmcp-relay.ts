@@ -4,7 +4,7 @@
  *
  * embed.js 开头会加一行质量检查的忽略注释：它由页面在运行时以 <script> 注入，
  * 没有任何模块 import 它，不加的话会被当成没有用到的文件。除这一行外内容与包里的完全一致，
- * 由 src/__tests__/agent-mcp-webmcp-relay.test.ts 校验。
+ * 由 src/__tests__/agent-mcp-webmcp-relay.ui.test.ts 校验。
  */
 import { copyFileSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';

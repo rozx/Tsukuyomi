@@ -1,3 +1,4 @@
+import { seedUiLocale } from './store-seed';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import './setup';
 import { createApp, defineComponent, h, nextTick, ref } from 'vue';
@@ -10,7 +11,6 @@ import type { Novel } from 'src/models/novel';
 import { BookSyncService } from 'src/services/book-sync/book-sync-service';
 import { CheckedSessions } from 'src/services/book-sync/checked-sessions';
 import { CodedLocalizedError } from 'src/utils/coded-localized-error';
-import { useSettingsStore } from 'src/stores/settings';
 import { useBooksStore } from 'src/stores/books';
 import {
   useBookUpdateCheck,
@@ -97,11 +97,11 @@ function later(ms: number) {
   vi.setSystemTime(Date.now() + ms);
 }
 
-beforeEach(async () => {
+beforeEach(() => {
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-10-14T12:00:00Z'));
   toastAdd.mockClear();
-  await useSettingsStore().setUiLocale('zh-CN');
+  seedUiLocale('zh-CN');
 });
 
 afterEach(() => {

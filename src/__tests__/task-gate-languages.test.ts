@@ -6,7 +6,7 @@ import { ToolRegistry } from '../services/ai/tools/tool-registry';
 import { executeToolCallLoop } from '../services/ai/tasks/utils/task-runner';
 import { createAIProcessingStoreAdapter } from '../services/ai/tasks/utils/task-types';
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { useAIProcessingStore } from '../stores/ai-processing';
 import { TodoListService } from '../services/todo-list-service';
 import { BookService } from '../services/book-service';
@@ -34,7 +34,7 @@ async function setup(englishBody: boolean, englishTitle: boolean) {
       'en-US': { value: 'en', revision: { counter: 1, actorId: 'a' }, updatedAt: 1 },
     };
   }
-  const { books } = await chapterTranslationFixture([chapter]);
+  const { books } = await bookFixture([chapter]);
   if (englishTitle)
     await books.editTitle('fixture-book', 'en-US', {
       kind: 'chapter',
@@ -90,7 +90,7 @@ describe('任务门禁语言', () => {
         translations: [],
         selectedTranslationId: '',
       }));
-      await chapterTranslationFixture([chapter]);
+      await bookFixture([chapter]);
       const store = useAIProcessingStore();
       const taskId = await store.addTask({
         type: 'translation',

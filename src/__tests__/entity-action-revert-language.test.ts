@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import './setup';
 import { ref } from 'vue';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { CharacterSettingService } from '../services/character-setting-service';
 import { restoreEntityAction } from '../services/ai/tools/entity-action-restore';
 import { TerminologyService } from '../services/terminology-service';
@@ -15,7 +15,7 @@ import type { ActionInfo } from '../services/ai/tools/types';
 afterEach(() => vi.restoreAllMocks());
 describe('译名操作撤销', () => {
   it('撤销单语言更新保留原身份、后来简中编辑与新目标，书籍切换不改变撤销范围', async () => {
-    const { books } = await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    const { books } = await bookFixture([translationChapter('c', '11111111')]);
     const term = await TerminologyService.addTerminology(
       'fixture-book',
       { name: 'Doctor', translation: '简中旧值' },
@@ -82,7 +82,7 @@ describe('译名操作撤销', () => {
     expect((await BookService.getBookById('other'))!.terminologies![0]!.id).toBe(term.id);
   });
   it('别名更新撤销保留后来其他语言和新别名，明确撤销删除分配稳定的新身份', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const character = await CharacterSettingService.addCharacterSetting(
       'fixture-book',
       {
@@ -156,7 +156,7 @@ describe('译名操作撤销', () => {
     expect(saved.aliases.map((alias) => alias.id)).toEqual(ids);
   });
   it('更新操作的撤销不能复活之后已删除的实体', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const term = await TerminologyService.addTerminology(
       'fixture-book',
       { name: 'Term', translation: 'English' },

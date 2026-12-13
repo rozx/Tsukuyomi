@@ -3,7 +3,7 @@ import { translateText } from '../i18n/translate';
 import './setup';
 import { terminologyTools } from '../services/ai/tools/terminology-tools';
 import { characterTools } from '../services/ai/tools/character-tools';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
 import { buildErrorToolResult } from '../services/ai/tools/tool-call-invoker';
 import { memoryTools } from '../services/ai/tools/memory-tools';
@@ -19,7 +19,7 @@ const cases = [
 ] as const;
 describe('术语和角色工具自然语言反馈', () => {
   it('未匹配查询的失败身份不依赖本地化说明', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     for (const [name, tools, code] of [
       ['get_term', terminologyTools, 'TERM_NOT_FOUND'],
       ['get_character', characterTools, 'CHARACTER_NOT_FOUND'],
@@ -115,7 +115,7 @@ describe('术语和角色工具自然语言反馈', () => {
     }
   });
   it('记忆工具的校验与保存说明为简中单源，记忆内容保持用户原文', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const handler = memoryTools.find(
       (tool) => tool.definition.function.name === 'create_memory',
     )!.handler;
@@ -132,7 +132,7 @@ describe('术语和角色工具自然语言反馈', () => {
     expect(saved.summary).toBe('原始摘要');
   });
   it('实体服务的不存在错误说明为简中单源，ID 不被改写', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const handler = terminologyTools.find(
       (tool) => tool.definition.function.name === 'update_term',
     )!.handler;
@@ -160,7 +160,7 @@ describe('术语和角色工具自然语言反馈', () => {
   for (const [name, tools, english, traditional] of cases) {
     for (const locale of ['en-US', 'zh-TW'] as const) {
       it(`${name} ${locale} 创建说明不改写用户字段`, async () => {
-        await chapterTranslationFixture([translationChapter('c', '11111111')]);
+        await bookFixture([translationChapter('c', '11111111')]);
         const handler = tools.find((tool) => tool.definition.function.name === name)!.handler;
         const result = JSON.parse(
           await handler(

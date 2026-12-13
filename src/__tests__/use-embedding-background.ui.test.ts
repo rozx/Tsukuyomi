@@ -56,7 +56,7 @@ const emitProgress = async (patch: Partial<EmbeddingQueueProgress>) => {
 };
 
 const settle = async () => {
-  await new Promise((resolve) => setTimeout(resolve, 150));
+  await vi.advanceTimersByTimeAsync(150);
   await nextTick();
 };
 
@@ -65,6 +65,7 @@ let chapterStatsSpy: ReturnType<typeof vi.spyOn>;
 let memories: ReturnType<typeof vi.spyOn>;
 
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
   queueListeners = {};
   vi.spyOn(EmbeddingQueue, 'addEventListener').mockImplementation((type, listener) => {
     queueListeners[type] = listener;
@@ -80,6 +81,7 @@ beforeEach(() => {
 afterEach(() => {
   app?.unmount();
   app = undefined;
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -90,29 +92,33 @@ async function mount(path: string, options: { initial?: Partial<EmbeddingQueuePr
   setActivePinia(pinia);
   useSettingsStore().settings.enableLocalEmbedding = true;
   const books = useBooksStore();
-  for (const [id, title] of [
-    ['b1', '当前书'],
-    ['b2', '另一本书'],
-  ] as const) {
-    await books.addBook({
-      id,
-      title,
-      createdAt: new Date(0),
-      lastEdited: new Date(0),
-      volumes: [
-        {
-          id: `${id}-v`,
-          title: '卷一',
-          chapters: ['c1', 'c2', 'c3'].map((chapter) => ({
-            id: `${id}-${chapter}`,
-            title: chapter,
-            createdAt: new Date(0),
-            lastEdited: new Date(0),
-          })),
-        },
-      ],
-    } as never);
-  }
+  books.books = (
+    [
+      ['b1', '当前书'],
+      ['b2', '另一本书'],
+    ] as const
+  ).map(
+    ([id, title]) =>
+      ({
+        id,
+        title,
+        createdAt: new Date(0),
+        lastEdited: new Date(0),
+        volumes: [
+          {
+            id: `${id}-v`,
+            title: '卷一',
+            chapters: ['c1', 'c2', 'c3'].map((chapter) => ({
+              id: `${id}-${chapter}`,
+              title: chapter,
+              createdAt: new Date(0),
+              lastEdited: new Date(0),
+            })),
+          },
+        ],
+      }) as never,
+  );
+  books.isLoaded = true;
   const router: Router = createRouter({
     history: createMemoryHistory(),
     routes: [

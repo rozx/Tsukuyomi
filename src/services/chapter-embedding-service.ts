@@ -1478,8 +1478,8 @@ let cacheChannel: BroadcastChannel | undefined;
 function chapterCacheChannel(): BroadcastChannel | undefined {
   if (cacheChannel) return cacheChannel;
   try {
-    if (typeof window === 'undefined' || !window.BroadcastChannel) return undefined;
-    cacheChannel = new window.BroadcastChannel('tsukuyomi:chapter-embedding-cache');
+    if (typeof BroadcastChannel === 'undefined') return undefined;
+    cacheChannel = new BroadcastChannel('tsukuyomi:chapter-embedding-cache');
     cacheChannel.onmessage = (event: MessageEvent<unknown>) => {
       const notice = event.data as { bookId?: unknown } | null;
       if (activeQueryDatabase && typeof notice?.bookId === 'string') {

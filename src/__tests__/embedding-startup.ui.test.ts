@@ -33,8 +33,9 @@ describe('模型升级后的本地预热', () => {
       },
     });
     app.use(pinia).mount(document.createElement('div'));
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await vi.waitFor(() => {
+      expect(settings.settings.memoryInjection?.embeddingModelCached).toBe(false);
+    });
     expect(warmup).not.toHaveBeenCalled();
-    expect(settings.settings.memoryInjection?.embeddingModelCached).toBe(false);
   });
 });

@@ -9,13 +9,15 @@ import ToastService from 'primevue/toastservice';
 import ConfirmationService from 'primevue/confirmationservice';
 import Tooltip from 'primevue/tooltip';
 import { createAppI18n } from '../i18n/vue';
-import { useSettingsStore } from '../stores/settings';
 import { useBooksStore } from '../stores/books';
 import { useUiStore } from '../stores/ui';
 import { MemoryService } from '../services/memory-service';
+import { dispatchMemoryChanged } from '../services/memory-cache';
 import { EmbeddingService } from '../services/embedding-service';
+import type { Memory } from '../models/memory';
 import type { Novel } from '../models/novel';
 import routes from '../router/routes';
+import { seedBooks, seedUiLocale } from './store-seed';
 import {
   buildBookNotesRoute,
   buildLegacyBookSettingRedirect,
@@ -203,6 +205,18 @@ describe('Vue Router 真实路由表：设定笔记路径与旧路径重定向',
   });
 });
 
+function makeMemory(id: string, content: string, summary: string): Memory {
+  return {
+    id,
+    bookId: 'b1',
+    content,
+    summary,
+    createdAt: 1,
+    updatedAt: 1,
+    lastAccessedAt: 1,
+  };
+}
+
 describe('BookNotesPanel 合并面板组件', () => {
   async function mountNotesPanel(
     initialTab: BookNotesTab = 'terms',
@@ -210,12 +224,26 @@ describe('BookNotesPanel 合并面板组件', () => {
   ) {
     const pinia = createPinia();
     setActivePinia(pinia);
-    await useSettingsStore().setUiLocale(locale);
+    seedUiLocale(locale);
     const book = makeBook();
-    await useBooksStore().addBook(book);
-    await MemoryService.createMemory('b1', '魔力炉在北塔', '魔力炉');
-    await MemoryService.createMemory('b1', '莱昂使用敬语', '莱昂语气');
-    await MemoryService.createMemory('b1', '星塔位于首都', '星塔');
+    seedBooks([book]);
+    const memories: Memory[] = [
+      makeMemory('m1', '魔力炉在北塔', '魔力炉'),
+      makeMemory('m2', '莱昂使用敬语', '莱昂语气'),
+      makeMemory('m3', '星塔位于首都', '星塔'),
+    ];
+    vi.spyOn(MemoryService, 'getAllBookMemories').mockImplementation(() =>
+      Promise.resolve([...memories]),
+    );
+    vi.spyOn(MemoryService, 'countBookMemories').mockImplementation(() =>
+      Promise.resolve(memories.length),
+    );
+    vi.spyOn(MemoryService, 'createMemory').mockImplementation((_bookId, content, summary) => {
+      const created = makeMemory(`m${memories.length + 1}`, content, summary);
+      memories.push(created);
+      dispatchMemoryChanged({ bookId: 'b1', memoryId: created.id, action: 'created' });
+      return Promise.resolve(created);
+    });
 
     const activeTab = ref<BookNotesTab>(initialTab);
     const onTabChange = vi.fn((tab: BookNotesTab) => {
@@ -330,11 +358,14 @@ describe('BookDetailsPage 三端设定笔记整合', () => {
     initialVariant.value = device;
     const pinia = createPinia();
     setActivePinia(pinia);
-    await useSettingsStore().setUiLocale(locale);
+    seedUiLocale(locale);
     const ui = useUiStore();
     ui.setDeviceType(device === 'mobile' ? 'phone' : device);
-    await useBooksStore().addBook(makeBook());
-    await MemoryService.createMemory('b1', '记忆正文', '记忆摘要');
+    seedBooks([makeBook()]);
+    vi.spyOn(MemoryService, 'getAllBookMemories').mockResolvedValue([
+      makeMemory('m1', '记忆正文', '记忆摘要'),
+    ]);
+    vi.spyOn(MemoryService, 'countBookMemories').mockResolvedValue(1);
 
     // 使用与真实 routes.ts 一致的书籍设置路由与重定向
     const bookRoutes: RouteRecordRaw[] = routes[0]!

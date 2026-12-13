@@ -1,5 +1,5 @@
 import { afterEach, describe, it, mock, spyOn } from 'bun:test';
-import { expect } from 'vitest';
+import { expect, vi } from 'vitest';
 import './setup';
 import axios from 'axios';
 import { readFileSync } from 'node:fs';
@@ -9,7 +9,10 @@ import { Novel18SyosetuScraper } from '../services/scraper/scrapers/novel18-syos
 import { ProxyService } from '../services/proxy-service';
 import { useSettingsStore } from '../stores/settings';
 
-afterEach(() => mock.restore());
+afterEach(() => {
+  mock.restore();
+  vi.unstubAllGlobals();
+});
 
 describe('导入的单页面抓取与解析入口', () => {
   it('请求指定目录页一次，快照解析返回下一页而不自行读取章节', async () => {
@@ -45,6 +48,7 @@ describe('导入的单页面抓取与解析入口', () => {
   });
 
   it('已有代理和 novel18 头保持可用，JSON 包装拆出正文', async () => {
+    vi.stubGlobal('window', {});
     const html = '<html><body>原始 HTML</body></html>';
     spyOn(ProxyService, 'executeWithAutoSwitch').mockImplementation(async (_url, request) =>
       request('https://proxy.example/?url=target'),

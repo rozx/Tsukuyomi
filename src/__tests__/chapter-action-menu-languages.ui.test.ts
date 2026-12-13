@@ -1,3 +1,4 @@
+import { seedUiLocale } from './store-seed';
 import { afterEach, describe, expect, it } from 'vitest';
 import './setup';
 import { nextTick } from 'vue';

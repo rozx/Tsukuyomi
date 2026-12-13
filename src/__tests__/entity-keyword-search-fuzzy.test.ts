@@ -2,7 +2,7 @@ import './setup';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { terminologyTools } from '../services/ai/tools/terminology-tools';
 import { characterTools } from '../services/ai/tools/character-tools';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
 import { TerminologyService } from '../services/terminology-service';
 import { CharacterSettingService } from '../services/character-setting-service';
@@ -28,7 +28,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('站内术语 / 角色关键词搜索的模糊选项', () => {
   it('search_terms_by_keywords：默认精确，fuzzy 开启后写错一个字也能找到', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     await TerminologyService.addTerminology(
       'fixture-book',
       { name: 'エロ聖女', translation: '色情圣女' },
@@ -65,7 +65,7 @@ describe('站内术语 / 角色关键词搜索的模糊选项', () => {
   });
 
   it('search_characters_by_keywords：fuzzy 同样作用于名称、译名与别名', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     await CharacterSettingService.addCharacterSetting(
       'fixture-book',
       {

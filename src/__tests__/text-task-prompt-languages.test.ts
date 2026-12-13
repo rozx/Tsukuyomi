@@ -13,10 +13,10 @@ import { APP_LOCALES } from '../models/locale';
 import { agentText } from '../i18n/translate';
 import { aiLanguageName } from 'src/services/agent-base/guide/language';
 import type { AIServiceConfig, TextGenerationRequest } from '../services/ai/types/ai-service';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 
 beforeEach(async () => {
-  await chapterTranslationFixture([translationChapter('c', '11111111')]);
+  await bookFixture([translationChapter('c', '11111111')]);
 });
 afterEach(() => vi.restoreAllMocks());
 const taskMethods = [

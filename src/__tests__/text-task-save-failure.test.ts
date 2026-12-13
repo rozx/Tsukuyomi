@@ -7,7 +7,7 @@ import { AIServiceFactory } from '../services/ai/ai-service-factory';
 import { TodoListService } from '../services/todo-list-service';
 import { createAIProcessingStoreAdapter } from '../services/ai/tasks/utils/task-types';
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 const call = (name: string, args: unknown, turn: number) =>
   Promise.resolve({
     text: '',
@@ -35,7 +35,7 @@ describe('正文结果保存失败', () => {
       chapter.content![0]!.selectedTranslations = {
         'en-US': { value: 'en', revision: { counter: 1, actorId: 'a' }, updatedAt: 1 },
       };
-      await chapterTranslationFixture([chapter]);
+      await bookFixture([chapter]);
       const store = useAIProcessingStore();
       let requests = 0;
       vi.spyOn(AIServiceFactory, 'getService').mockReturnValue({

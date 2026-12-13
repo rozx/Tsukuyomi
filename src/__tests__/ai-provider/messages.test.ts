@@ -1,5 +1,5 @@
 import '../setup';
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, vi } from 'vitest';
 import { reactive } from 'vue';
 import { toModelMessages, normalizeBaseUrl } from '../../services/ai/providers/ai-sdk/messages';
 
@@ -119,6 +119,11 @@ describe('AI SDK 边界转换', () => {
     ['https://fixture.test/custom///', 'https://fixture.test/custom'],
     ['/api/ai/fixture/', 'http://localhost/api/ai/fixture'],
   ])('规范化地址 %s', (input, expected) => {
-    expect(normalizeBaseUrl(input)).toBe(expected);
+    vi.stubGlobal('window', { location: { origin: 'http://localhost' } });
+    try {
+      expect(normalizeBaseUrl(input)).toBe(expected);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

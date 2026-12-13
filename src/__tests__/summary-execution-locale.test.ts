@@ -2,14 +2,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import './setup';
 import { summarizeInto } from '../services/ai/context/summarize';
 import { AIServiceFactory } from '../services/ai/ai-service-factory';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { useAIModelsStore } from '../stores/ai-models';
 import { useSettingsStore } from '../stores/settings';
 import type { AIServiceConfig, TextGenerationRequest } from '../services/ai/types/ai-service';
 afterEach(() => vi.restoreAllMocks());
 describe('摘要执行语言', () => {
   it('分段摘要为简中指令，执行期间切换 UI 后仍要求以原英文撰写，用户数据及工具标识原样保留', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const requests: TextGenerationRequest[] = [];
     vi.spyOn(AIServiceFactory, 'getService').mockReturnValue({
       generateText: async (_config: AIServiceConfig, request: TextGenerationRequest) => {

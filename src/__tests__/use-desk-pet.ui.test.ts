@@ -17,10 +17,12 @@ let app: App | undefined;
 beforeEach(() => {
   localStorage.clear();
   setActivePinia(createPinia());
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 });
 afterEach(() => {
   app?.unmount();
   app = undefined;
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -55,27 +57,31 @@ function task(patch: Partial<AIProcessingTask>): AIProcessingTask {
 }
 
 const settle = async () => {
-  await new Promise((resolve) => setTimeout(resolve, 250));
+  await vi.advanceTimersByTimeAsync(250);
   await nextTick();
 };
 
 async function mount(path = '/') {
-  await useBooksStore().addBook({
-    id: 'b',
-    title: '演示书',
-    createdAt: new Date(0),
-    lastEdited: new Date(0),
-    volumes: [
-      {
-        id: 'v',
-        title: '卷一',
-        chapters: [
-          { id: 'c1', title: '第6话 归途', createdAt: new Date(0), lastEdited: new Date(0) },
-          { id: 'c2', title: '第7话 灯塔', createdAt: new Date(0), lastEdited: new Date(0) },
-        ],
-      },
-    ],
-  } as never);
+  const books = useBooksStore();
+  books.books = [
+    {
+      id: 'b',
+      title: '演示书',
+      createdAt: new Date(0),
+      lastEdited: new Date(0),
+      volumes: [
+        {
+          id: 'v',
+          title: '卷一',
+          chapters: [
+            { id: 'c1', title: '第6话 归途', createdAt: new Date(0), lastEdited: new Date(0) },
+            { id: 'c2', title: '第7话 灯塔', createdAt: new Date(0), lastEdited: new Date(0) },
+          ],
+        },
+      ],
+    } as never,
+  ];
+  books.isLoaded = true;
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [

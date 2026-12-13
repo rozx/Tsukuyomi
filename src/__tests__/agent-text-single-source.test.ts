@@ -10,7 +10,7 @@ import { ImportRepository } from '../services/import/import-repository';
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
 import type { AITool } from '../services/ai/types/ai-service';
 import { agentText } from '../i18n/translate';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 
 const CJK = /[一-鿿]/;
 const context = { currentBookId: null, currentChapterId: null, selectedParagraphId: null };
@@ -26,7 +26,7 @@ function descriptions(value: unknown): string[] {
 
 describe('模型可见文字保持简中单源', () => {
   it('工具声明与界面语言无关，说明全部为简中', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const tools: AITool[] = ToolRegistry.getAllTools('fixture-book', undefined, {});
     expect(tools.length).toBeGreaterThan(40);
     const texts = descriptions(tools);

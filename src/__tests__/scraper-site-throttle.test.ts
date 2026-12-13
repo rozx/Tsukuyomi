@@ -13,16 +13,18 @@ function axiosStatusError(status: number) {
   });
 }
 
-beforeEach(async () => {
-  await useSettingsStore().updateSettings({
-    proxyEnabled: true,
-    proxyUrl: 'https://cors.rozx.moe/?{url}',
-    proxySiteMapping: {},
-    firecrawlFallbackEnabled: false,
-  });
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  const settings = useSettingsStore();
+  settings.settings.proxyEnabled = true;
+  settings.settings.proxyUrl = 'https://cors.rozx.moe/?{url}';
+  settings.settings.proxySiteMapping = {};
+  settings.settings.firecrawlFallbackEnabled = false;
+  settings.isLoaded = true;
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -39,33 +41,41 @@ describe('网页抓取经站点请求队列', () => {
     );
     const first = fetchScraperPage(page(1));
     const second = fetchScraperPage(page(2));
-    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(1));
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(get).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(50);
     expect(get).toHaveBeenCalledTimes(1);
 
     pending.shift()!();
     await first;
-    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(2), { timeout: 3_000 });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(get).toHaveBeenCalledTimes(2);
     pending.shift()!();
     await second;
-  }, 10_000);
+  });
 
   it('连续 3 次 403：第 3 次即报站点限流，第 4 次不发请求', async () => {
     const get = vi.spyOn(axios, 'get').mockRejectedValue(axiosStatusError(403));
     for (let i = 0; i < 2; i++) {
-      await expect(fetchScraperPage(page(i))).rejects.toMatchObject({ code: 'FETCH_SITE_REFUSED' });
+      const attempt = expect(fetchScraperPage(page(i))).rejects.toMatchObject({
+        code: 'FETCH_SITE_REFUSED',
+      });
+      await vi.advanceTimersByTimeAsync(2_000);
+      await attempt;
     }
-    await expect(fetchScraperPage(page(2))).rejects.toMatchObject({
+    const third = expect(fetchScraperPage(page(2))).rejects.toMatchObject({
       code: 'FETCH_SITE_RATE_LIMITED',
       values: { host: 'kakuyomu.jp' },
     });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await third;
     expect(get).toHaveBeenCalledTimes(3);
 
     await expect(fetchScraperPage(page(9))).rejects.toMatchObject({
       code: 'FETCH_SITE_RATE_LIMITED',
     });
     expect(get).toHaveBeenCalledTimes(3);
-  }, 10_000);
+  });
 
   it('一章 429 重试两次只计一次拒绝', async () => {
     const get = vi
@@ -73,8 +83,16 @@ describe('网页抓取经站点请求队列', () => {
       .mockRejectedValueOnce(axiosStatusError(429))
       .mockRejectedValueOnce(axiosStatusError(429))
       .mockRejectedValue(axiosStatusError(403));
-    await expect(fetchScraperPage(page(1))).rejects.toMatchObject({ code: 'FETCH_SITE_REFUSED' });
+    const first = expect(fetchScraperPage(page(1))).rejects.toMatchObject({
+      code: 'FETCH_SITE_REFUSED',
+    });
+    await vi.advanceTimersByTimeAsync(5_000);
+    await first;
     expect(get).toHaveBeenCalledTimes(2);
-    await expect(fetchScraperPage(page(2))).rejects.toMatchObject({ code: 'FETCH_SITE_REFUSED' });
-  }, 15_000);
+    const second = expect(fetchScraperPage(page(2))).rejects.toMatchObject({
+      code: 'FETCH_SITE_REFUSED',
+    });
+    await vi.advanceTimersByTimeAsync(2_000);
+    await second;
+  });
 });

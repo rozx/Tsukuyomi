@@ -52,6 +52,5 @@ class MockFileReader {
   }
 }
 
-console.log('Setting up global.FileReader');
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 (globalThis as any).FileReader = MockFileReader;

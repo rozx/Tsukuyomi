@@ -16,7 +16,7 @@ import { useAIModelsStore } from '../stores/ai-models';
 import { useAIProcessingStore } from '../stores/ai-processing';
 import { useSettingsStore } from '../stores/settings';
 import type { AIServiceConfig, TextGenerationRequest } from '../services/ai/types/ai-service';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 
 const CJK = /[぀-ヿ一-鿿]/;
 
@@ -66,7 +66,7 @@ describe('AI 执行反馈语言', () => {
     chapter.content![0]!.selectedTranslations = {
       'en-US': { value: 'en', revision: { counter: 1, actorId: 'a' }, updatedAt: 1 },
     };
-    const { books } = await chapterTranslationFixture([chapter]);
+    const { books } = await bookFixture([chapter]);
     const { store, messages } = recordingStore();
     const requests: TextGenerationRequest[] = [];
     let turn = 0;
@@ -125,7 +125,7 @@ describe('AI 执行反馈语言', () => {
   });
 
   it('本地化的输入校验不再依赖中文文案', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     await expect(
       PolishService.polish([], useAIModelsStore().models[0]!, {
         languages: captureExecutionLanguages('en-US'),
@@ -141,7 +141,7 @@ describe('AI 执行反馈语言', () => {
     chapter.content![0]!.selectedTranslations = {
       'en-US': { value: 'en', revision: { counter: 1, actorId: 'a' }, updatedAt: 1 },
     };
-    await chapterTranslationFixture([chapter]);
+    await bookFixture([chapter]);
     const { store, messages } = recordingStore();
     vi.spyOn(AIServiceFactory, 'getService').mockReturnValue({
       generateText: () => Promise.resolve({ text: 'DONE' }),
@@ -163,7 +163,7 @@ describe('AI 执行反馈语言', () => {
   });
 
   it('术语翻译以英文取消时标记为已取消，JSON 重试反馈也用英文', async () => {
-    await chapterTranslationFixture([]);
+    await bookFixture([]);
     const { store, messages } = recordingStore();
     const controller = new AbortController();
     let turn = 0;
@@ -189,7 +189,7 @@ describe('AI 执行反馈语言', () => {
 
   for (const entry of ['term', 'assistant'] as const) {
     it(`${entry} 收到空响应时以执行语言记录错误`, async () => {
-      await chapterTranslationFixture([]);
+      await bookFixture([]);
       const { store, messages } = recordingStore();
       vi.spyOn(AIServiceFactory, 'getService').mockReturnValue({
         generateText: () => Promise.reject(new AIEmptyResponseError()),

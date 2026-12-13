@@ -249,22 +249,23 @@ bunx vitest run -t "测试描述"        # 按测试名过滤
 
 ### 测试基础设施
 
-测试用 **Vitest (jsdom)**，文件位于 `src/__tests__/`，沿用 `bun:test` 风格 import（通过 `bun-test-shim.ts` 别名映射）：
+测试用 **Vitest**，按文件名后缀在 `vitest.config.ts` 中分为三个 project（扁平存放于 `src/__tests__/`，文件头无需写 `@vitest-environment` 注解）：
+
+- `*.test.ts`（`unit` project，默认 `node` 环境）：纯单元测试，`bun run test:unit`
+- `*.ui.test.ts`（`ui` project，`jsdom` 环境）：依赖 DOM / Vue / PrimeVue / Router 的界面与 composable 测试，`bun run test:ui`
+- `*.integration.test.ts`（`integration` project，`node` 环境）：多服务联调、真实 IndexedDB 迁移/检索、本机 HTTP 服务或大载荷测试，`bun run test:integration`
+- `bun run test` 运行全量三个 project；新测试推荐直接 `from 'vitest'`（旧测试通过 `bun-test-shim.ts` 兼容 `bun:test`）。
 
 ```typescript
-import { describe, expect, it, mock, beforeEach, afterEach, spyOn } from 'bun:test';
-import './setup'; // 必须导入，提供 IndexedDB/localStorage/FileReader polyfill
+import { describe, expect, it, afterEach, vi } from 'vitest';
 import { BookService } from '../services/book-service';
-import type { Novel } from '../models/novel';
 
 describe('MyService', () => {
-  beforeEach(() => {
-    spyOn(SomeService, 'method').mockImplementation(fn);
-  });
   afterEach(() => {
-    mock.restore();
+    vi.restoreAllMocks();
   });
   it('should work', async () => {
+    vi.spyOn(BookService, 'getBookById').mockResolvedValue(undefined);
     const result = await MyService.doSomething();
     expect(result).toBe(expected);
   });
@@ -273,10 +274,11 @@ describe('MyService', () => {
 
 **关键规则**:
 
-- 必须导入 `./setup` (提供 fake-indexeddb、localStorage、FileReader polyfill，每个 test 前自动 `resetDbForTests()`)
-- 使用 `spyOn` 局部 mock，避免全局 `mock.module` 影响其他测试
-- 模块级 mock 用 `vi.mock(path, factory)` + `vi.hoisted(...)`，**不要** `await mock.module(...)`（vite 不提升）
-- 测试导入 service 使用相对路径 `../services/xxx`
+- `vitest-setup.ts` 会自动注入 Pinia、localStorage、fake-indexeddb（惰性重置：未打开过 DB 时零开销；打开过时单事务清空并同步清理内存缓存与防抖定时器）
+- UI / Composable 单元测试优先用 `src/__tests__/store-seed.ts`（`seedUiLocale` / `seedBooks`）和 `vi.spyOn` 隔离 Store 与下层 Service，避免穿透写 IndexedDB 或触发 `maintainLibraryChanges` / `EmbeddingQueue`；不需要挂载 Vue 页面的测试使用 `src/__tests__/book-fixture.ts` 而非 `chapter-translation-fixture.ts`
+- 等待防抖/动画/限流定时器必须用 `vi.useFakeTimers()` + `vi.advanceTimersByTimeAsync()`，禁止真实墙钟 `setTimeout` 空等
+- 使用 `spyOn` 局部 mock，避免全局 `mock.module` 影响其他测试；模块级 mock 用 `vi.mock(path, factory)` + `vi.hoisted(...)`（**不要** `await mock.module(...)`）
+- 测试导入 service 使用相对路径 `../services/xxx` 或 `src/services/xxx`
 
 ---
 

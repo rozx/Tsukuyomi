@@ -82,7 +82,7 @@ describe('站点请求 lane', () => {
   });
 
   it('桌面版熔断文案不建议「改用桌面版」', async () => {
-    (window as unknown as { electronAPI?: unknown }).electronAPI = { isElectron: true };
+    vi.stubGlobal('window', { electronAPI: { isElectron: true } });
     try {
       const queue = siteQueue();
       for (let i = 0; i < 2; i++) await fail(queue, new HttpStatusError(403));
@@ -92,7 +92,7 @@ describe('站点请求 lane', () => {
       expect(tripped).toMatchObject({ messageKey: 'bookUi.fetch.siteRateLimitedDesktop' });
       expect((tripped as Error).message).not.toContain('桌面版');
     } finally {
-      delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+      vi.unstubAllGlobals();
     }
   });
 

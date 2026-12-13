@@ -9,33 +9,27 @@ export default defineConfig({
   plugins: [tsconfigPaths(), vue() as unknown as Plugin],
   resolve: {
     alias: [
-      { find: 'bun:test', replacement: path.resolve(__dirname, 'src/__tests__/bun-test-shim.ts') },
+      {
+        find: 'bun:test',
+        replacement: path.resolve(import.meta.dirname, 'src/__tests__/bun-test-shim.ts'),
+      },
       // 只替换 `#q-app` 本身；`#q-app/electron/main` 等子路径不走这个桩
       {
         find: /^#q-app$/,
-        replacement: path.resolve(__dirname, 'src/__tests__/quasar-wrappers-stub.ts'),
+        replacement: path.resolve(import.meta.dirname, 'src/__tests__/quasar-wrappers-stub.ts'),
       },
       // 主进程用的路径辅助函数：tsconfig 里只映射到类型声明，这里指向真正的实现，
       // 覆盖率收集转换 src-electron/electron-main.ts 时才解析得到
       {
         find: /^#q-app\/electron\/main$/,
         replacement: path.resolve(
-          __dirname,
+          import.meta.dirname,
           'node_modules/@quasar/app-vite/exports/electron/main-runtime.js',
         ),
       },
     ],
   },
   test: {
-    environment: 'jsdom',
-    environmentOptions: {
-      jsdom: {
-        url: 'http://localhost/',
-      },
-    },
-    setupFiles: ['src/__tests__/vitest-setup.ts'],
-    include: ['src/**/*.test.ts'],
-    exclude: ['node_modules/**'],
     globals: false,
     coverage: {
       provider: 'istanbul',
@@ -45,5 +39,42 @@ export default defineConfig({
       include: ['src/**/*.ts', 'src-electron/**/*.ts'],
       exclude: ['src/**/*.test.ts', 'src/__tests__/**', 'src/auto-*.d.ts', 'src/**/*.d.ts'],
     },
+    projects: [
+      {
+        extends: true,
+        test: {
+          name: 'unit',
+          environment: 'node',
+          setupFiles: ['src/__tests__/vitest-setup.ts'],
+          include: ['src/**/*.test.ts'],
+          exclude: ['node_modules/**', 'src/**/*.ui.test.ts', 'src/**/*.integration.test.ts'],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'ui',
+          environment: 'jsdom',
+          environmentOptions: {
+            jsdom: {
+              url: 'http://localhost/',
+            },
+          },
+          setupFiles: ['src/__tests__/vitest-setup.ts'],
+          include: ['src/**/*.ui.test.ts'],
+          exclude: ['node_modules/**'],
+        },
+      },
+      {
+        extends: true,
+        test: {
+          name: 'integration',
+          environment: 'node',
+          setupFiles: ['src/__tests__/vitest-setup.ts'],
+          include: ['src/**/*.integration.test.ts'],
+          exclude: ['node_modules/**'],
+        },
+      },
+    ],
   },
 });

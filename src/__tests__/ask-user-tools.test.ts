@@ -7,7 +7,7 @@ import type { ToolContext } from 'src/services/ai/tools/types';
 type Bridges = { __lunaAskUser?: unknown; __lunaAskUserBatch?: unknown };
 
 describe('站内的 ask_user / ask_user_batch（问题的整理与结果的写法在基底）', () => {
-  const bridges = window as unknown as Bridges;
+  const bridges: Bridges = {};
   const tool = (name: string) => askUserTools.find((t) => t.definition.function.name === name)!;
   const run = async (name: string, args: Record<string, unknown>, onAction = vi.fn()) => ({
     result: JSON.parse(
@@ -17,12 +17,14 @@ describe('站内的 ask_user / ask_user_batch（问题的整理与结果的写�
   });
 
   beforeEach(() => {
+    vi.stubGlobal('window', bridges);
     setActivePinia(createPinia());
   });
 
   afterEach(() => {
     delete bridges.__lunaAskUser;
     delete bridges.__lunaAskUserBatch;
+    vi.unstubAllGlobals();
   });
 
   it('ask_user：把问题交给界面，回答写成结果并上报操作', async () => {

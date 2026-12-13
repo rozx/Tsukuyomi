@@ -21,19 +21,19 @@ function context(locale: AppLocale) {
   });
 }
 
-// 各语言上下文互不共享可变 locale；服务端和 AI 工具不依赖 Vue 或 Pinia。
-const contexts = {
-  'zh-CN': context('zh-CN'),
-  'zh-TW': context('zh-TW'),
-  'en-US': context('en-US'),
-};
+// 各语言上下文按需懒初始化、互不共享可变 locale；服务端和 AI 工具不依赖 Vue 或 Pinia。
+const contexts: Partial<Record<AppLocale, ReturnType<typeof context>>> = {};
+
+function getContext(locale: AppLocale): ReturnType<typeof context> {
+  return (contexts[locale] ??= context(locale));
+}
 
 export function translateText(
   locale: AppLocale,
   key: MessageKey,
   values: Record<string, string | number> = {},
 ): string {
-  return String(translate(contexts[locale], key, values));
+  return String(translate(getContext(locale), key, values));
 }
 
 /** 模型可见文字的唯一语言：提示词、工具说明与工具返回保持简中单源。 */
@@ -47,7 +47,7 @@ export function agentText(
   key: AgentMessageKey,
   values: Record<string, string | number> = {},
 ): string {
-  return String(translate(contexts[AGENT_LOCALE], key, values));
+  return String(translate(getContext(AGENT_LOCALE), key, values));
 }
 
 const LANGUAGE_KEYS = {

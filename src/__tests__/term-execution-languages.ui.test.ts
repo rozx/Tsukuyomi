@@ -1,3 +1,4 @@
+import { seedUiLocale } from './store-seed';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import './setup';
 import { createApp } from 'vue';
@@ -9,10 +10,9 @@ import { useTermTranslation } from '../composables/translation/useTermTranslatio
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
 import { AIServiceFactory } from '../services/ai/ai-service-factory';
 import { TerminologyService } from '../services/terminology-service';
-import { useSettingsStore } from '../stores/settings';
 import { useContextStore } from '../stores/context';
 import { useAIModelsStore } from '../stores/ai-models';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import type { AIServiceConfig, TextGenerationRequest } from '../services/ai/types/ai-service';
 let app: App | undefined;
 afterEach(() => {
@@ -23,7 +23,7 @@ afterEach(() => {
 
 describe('术语执行语言', () => {
   it('有书籍的术语请求使用简中宿主标签、繁中目标并保留用户原文', async () => {
-    const { books } = await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    const { books } = await bookFixture([translationChapter('c', '11111111')]);
     await books.updateBook('fixture-book', { translationInstructions: '用户保留的翻译要求' });
     let system = '';
     vi.spyOn(AIServiceFactory, 'getService').mockReturnValue({
@@ -44,7 +44,7 @@ describe('术语执行语言', () => {
     expect(system).toContain('繁体中文');
   });
   it('重试仍使用启动英文提示与目标译名，运行中改目标不注入简中译名', async () => {
-    const { books } = await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    const { books } = await bookFixture([translationChapter('c', '11111111')]);
     const term = await TerminologyService.addTerminology(
       'fixture-book',
       { name: 'Guild', translation: 'CN_ONLY' },
@@ -60,7 +60,7 @@ describe('术语执行语言', () => {
     vi.spyOn(AIServiceFactory, 'getService').mockReturnValue({
       generateText: async (_config: AIServiceConfig, request: TextGenerationRequest) => {
         requests.push(structuredClone(request));
-        await useSettingsStore().setUiLocale('zh-TW');
+        seedUiLocale('zh-TW');
         await books.updateBook('fixture-book', { targetLanguage: 'zh-TW' });
         return { text: requests.length === 1 ? 'invalid JSON' : '{"t":"English result"}' };
       },
@@ -82,8 +82,8 @@ describe('术语执行语言', () => {
     expect(requests[1]?.messages?.at(-1)?.content).toContain('JSON');
   });
   it('可翻译控件无书籍时将启动 UI 语言传给服务', async () => {
-    const fixture = await chapterTranslationFixture([translationChapter('c', '11111111')]);
-    await useSettingsStore().setUiLocale('en-US');
+    const fixture = await bookFixture([translationChapter('c', '11111111')]);
+    seedUiLocale('en-US');
     useContextStore().setCurrentBook(null);
     let run!: ReturnType<typeof useTermTranslation>;
     app = createApp({

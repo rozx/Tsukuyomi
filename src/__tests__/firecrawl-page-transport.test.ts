@@ -23,7 +23,10 @@ type ElectronFetch = (
 ) => Promise<{ status: number; statusText: string; headers: Record<string, string>; data: string }>;
 
 function installElectron(fetch: ElectronFetch) {
-  (window as unknown as { electronAPI?: unknown }).electronAPI = { isElectron: true, fetch };
+  vi.stubGlobal('window', {
+    location: { origin: 'http://localhost' },
+    electronAPI: { isElectron: true, fetch },
+  });
 }
 
 function axiosStatusError(status: number) {
@@ -34,6 +37,7 @@ function axiosStatusError(status: number) {
 }
 
 beforeEach(async () => {
+  vi.stubGlobal('window', { location: { origin: 'http://localhost' } });
   await useSettingsStore().updateSettings({
     proxyEnabled: true,
     proxyUrl: CORS,
@@ -44,8 +48,8 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
-  delete (window as unknown as { electronAPI?: unknown }).electronAPI;
 });
 
 describe('Firecrawl rawHtml 真实抓取样本可被各站点解析器解析', () => {
@@ -235,7 +239,9 @@ describe('novel18 经 Firecrawl 返回年龄确认页时失败关闭', () => {
         '<html lang="ja"><head><title>年齢確認</title></head><body><h1>年齢確認</h1><a id="yes18">Enter</a></body></html>',
       statusCode: 200,
     });
-    const result = await new Novel18SyosetuScraper().fetchNovel('https://novel18.syosetu.com/n7686kd/');
+    const result = await new Novel18SyosetuScraper().fetchNovel(
+      'https://novel18.syosetu.com/n7686kd/',
+    );
     expect(result.success).toBe(false);
     expect(result.error).toBe('目标网站返回了年龄确认页，未能获取小说内容');
   });

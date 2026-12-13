@@ -1,6 +1,6 @@
 import './setup';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { importEntities, writeEntity } from 'src/services/agent-base/worldbuilding/entities';
 import {
   restoreDeletedEntity,
@@ -21,7 +21,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('基底 · 撤销对术语 / 角色的操作', () => {
   it('撤销单语言更新：只把这次改过的译名改回去，之后别的语言的编辑保留', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const term = await TerminologyService.addTerminology(
       BOOK_ID,
       { name: 'Doctor', translation: '简中旧值' },
@@ -61,7 +61,7 @@ describe('基底 · 撤销对术语 / 角色的操作', () => {
   });
 
   it('撤销角色更新：被这次操作删掉的别名以新身份恢复，同一操作重试不会再多出一条', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const character = await CharacterSettingService.addCharacterSetting(
       BOOK_ID,
       {
@@ -107,7 +107,7 @@ describe('基底 · 撤销对术语 / 角色的操作', () => {
   });
 
   it('书不存在或条目已被删除时给出原因，不写入', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const term = await TerminologyService.addTerminology(
       BOOK_ID,
       { name: 'Doctor', translation: '旧' },
@@ -132,7 +132,7 @@ describe('基底 · 撤销对术语 / 角色的操作', () => {
   });
 
   it('撤销删除：把整条恢复回书里', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const term = await TerminologyService.addTerminology(
       BOOK_ID,
       { name: 'Doctor', translation: '旧' },
@@ -149,7 +149,7 @@ describe('基底 · 撤销对术语 / 角色的操作', () => {
   });
 
   it('撤销更新之后书库随之刷新', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const term = await TerminologyService.addTerminology(
       BOOK_ID,
       { name: 'Doctor', translation: '旧' },
@@ -170,7 +170,7 @@ describe('基底 · 撤销对术语 / 角色的操作', () => {
   });
 
   it('整条恢复成快照：改过的条目整条改回去，删掉的条目恢复回来，一次写入', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const edited = await TerminologyService.addTerminology(
       BOOK_ID,
       { name: 'Doctor', translation: '博士', description: '旧说明' },
@@ -211,7 +211,7 @@ describe('基底 · 撤销对术语 / 角色的操作', () => {
   });
 
   it('撤销导入：删掉导入时新增、现在还在的条目，被覆盖的条目整条恢复成导入之前的样子', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const existing = await writeEntity(
       'term',
       BOOK_ID,

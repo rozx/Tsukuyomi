@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import './setup';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { setNameTranslation } from '../services/localization/selection';
 import { MemoryService } from '../services/memory-service';
 import { EmbeddingService } from '../services/embedding-service';
@@ -14,7 +14,7 @@ describe('记忆检索别名沿用执行目标', () => {
     it(`${toolName} 不借用当前书籍目标的其他译名扩展查询`, async () => {
       const chapter = translationChapter('c', '11111111');
       chapter.content![0]!.text = '固有詞';
-      const { books } = await chapterTranslationFixture([chapter]);
+      const { books } = await bookFixture([chapter]);
       await books.updateBook('fixture-book', { targetLanguage: 'zh-CN' });
       const owner = setNameTranslation(
         { original: '固有詞', translation: { id: 'cn', translation: '赤霄', aiModelId: '' } },

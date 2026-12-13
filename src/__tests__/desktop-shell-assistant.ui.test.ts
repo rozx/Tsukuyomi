@@ -33,6 +33,7 @@ afterEach(() => {
   app?.unmount();
   app = undefined;
   document.body.innerHTML = '';
+  vi.useRealTimers();
 });
 
 async function mount(path = '/books') {
@@ -75,6 +76,7 @@ describe('桌面外壳：右侧助手面板', () => {
   });
 
   it('收起面板后保留同一个面板实例，只在收起动画结束后隐藏；再打开不重新挂载', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     panelLife.mounts = 0;
     panelLife.unmounts = 0;
     const { ui, host } = await mount();
@@ -83,7 +85,7 @@ describe('桌面外壳：右侧助手面板', () => {
     expect(panelLife.mounts).toBe(1);
     ui.rightPanelOpen = false;
     await nextTick();
-    await new Promise((resolve) => setTimeout(resolve, 260));
+    await vi.advanceTimersByTimeAsync(260);
     await nextTick();
     expect(aside(host).style.width).toBe('0px');
     const panel = host.querySelector<HTMLElement>('.stub-right-panel');

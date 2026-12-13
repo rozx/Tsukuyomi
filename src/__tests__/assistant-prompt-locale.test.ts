@@ -5,13 +5,13 @@ import { AssistantService } from '../services/ai/tasks/assistant-service';
 import { AIServiceFactory } from '../services/ai/ai-service-factory';
 import { useContextStore } from '../stores/context';
 import { useAIModelsStore } from '../stores/ai-models';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
 import type { AIServiceConfig, TextGenerationRequest } from '../services/ai/types/ai-service';
 afterEach(() => vi.restoreAllMocks());
 describe('助手交互语言与译文目标', () => {
   it('英文执行的空回复使用英文兜底', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     vi.spyOn(AIServiceFactory, 'getService').mockReturnValue({
       generateText: () => Promise.resolve({ text: '' }),
     } as never);
@@ -21,7 +21,7 @@ describe('助手交互语言与译文目标', () => {
     expect(result.text).toBe('No valid response was received. Please try again.');
   });
   it('英文执行的越权工具错误保持固定错误码，返回给模型的说明为简中单源', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     let calls = 0;
     let toolResult: Record<string, unknown> = {};
     vi.spyOn(AIServiceFactory, 'getService').mockReturnValue({
@@ -52,7 +52,7 @@ describe('助手交互语言与译文目标', () => {
     );
   });
   it('英文执行使用简中指令，要求以中性英文回复，繁中书籍目标独立于对话语言', async () => {
-    const { books } = await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    const { books } = await bookFixture([translationChapter('c', '11111111')]);
     await books.updateBook('fixture-book', { targetLanguage: 'zh-TW' });
     useContextStore().setCurrentBook('fixture-book');
     let system = '';

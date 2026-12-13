@@ -10,9 +10,12 @@ import ConfirmationService from 'primevue/confirmationservice';
 import Tooltip from 'primevue/tooltip';
 import { createAppI18n } from '../i18n/vue';
 import { useSettingsStore } from '../stores/settings';
-import { useBooksStore } from '../stores/books';
 import { useBookDetailsStore } from '../stores/book-details';
 import { ChapterContentService } from '../services/chapter-content-service';
+import { MemoryService } from '../services/memory-service';
+import { EmbeddingService } from '../services/embedding-service';
+import type { Paragraph } from '../models/novel';
+import { seedBooks, seedUiLocale } from './store-seed';
 
 const variant = vi.hoisted(() => ({ value: 'desktop' as 'desktop' | 'tablet' | 'mobile' }));
 vi.mock('src/composables/useDeviceVariant', async () => {
@@ -71,41 +74,54 @@ async function renderPage(
   }));
   const pinia = createPinia();
   setActivePinia(pinia);
-  await useSettingsStore().setUiLocale(locale);
-  await useBooksStore().addBook({
-    id: 'b',
-    title: 'User Book',
-    targetLanguage: 'zh-TW',
-    createdAt: new Date(),
-    lastEdited: new Date(),
-    volumes: [
-      {
-        id: 'v',
-        title: 'Volume One',
-        chapters: [
-          { id: 'c', title: 'Chapter One', createdAt: new Date(), lastEdited: new Date() },
-        ],
+  seedUiLocale(locale);
+  vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(false);
+  vi.spyOn(MemoryService, 'getAllBookMemories').mockResolvedValue([]);
+
+  // 用户内容用拉丁字母，避免与界面文字混淆
+  const chapterContent: Paragraph[] = [
+    {
+      id: '11111111',
+      text: 'Source line',
+      translations: [{ id: 't', translation: 'Target line', language: 'zh-TW', aiModelId: '' }],
+      selectedTranslationId: '',
+      selectedTranslations: {
+        'zh-TW': { value: 't', revision: { counter: 1, actorId: 'a' }, updatedAt: 1 },
       },
-    ],
-  });
-  if (withChapter) {
-    // 用户内容用拉丁字母，避免与界面文字混淆
-    await ChapterContentService.saveChapterContent(
-      'c',
-      [
+    },
+  ];
+  vi.spyOn(ChapterContentService, 'loadChapterContent').mockResolvedValue(
+    withChapter ? chapterContent : undefined,
+  );
+  vi.spyOn(ChapterContentService, 'loadChapterContentsBatch').mockResolvedValue(
+    new Map(withChapter ? [['c', chapterContent]] : []),
+  );
+
+  seedBooks([
+    {
+      id: 'b',
+      title: 'User Book',
+      targetLanguage: 'zh-TW',
+      createdAt: new Date(0),
+      lastEdited: new Date(0),
+      volumes: [
         {
-          id: '11111111',
-          text: 'Source line',
-          translations: [{ id: 't', translation: 'Target line', language: 'zh-TW', aiModelId: '' }],
-          selectedTranslationId: '',
-          selectedTranslations: {
-            'zh-TW': { value: 't', revision: { counter: 1, actorId: 'a' }, updatedAt: 1 },
-          },
+          id: 'v',
+          title: 'Volume One',
+          chapters: [
+            {
+              id: 'c',
+              title: 'Chapter One',
+              ...(withChapter ? { content: chapterContent, contentLoaded: true } : {}),
+              createdAt: new Date(0),
+              lastEdited: new Date(0),
+            },
+          ],
         },
       ],
-      { bookId: 'b' },
-    );
-  }
+    },
+  ]);
+
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [

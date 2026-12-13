@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import './setup';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { MemoryService } from '../services/memory-service';
 import { EmbeddingService } from '../services/embedding-service';
 import { setNameTranslation } from '../services/localization/selection';
@@ -26,7 +26,7 @@ afterEach(() => {
 });
 describe('记忆预览和注入目标一致', () => {
   it('等待记忆读取期间实体译名变化不改变已开始的评分输入', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(false);
     const term: Terminology = {
       id: 'term',
@@ -68,7 +68,7 @@ describe('记忆预览和注入目标一致', () => {
 
   for (const kind of ['term', 'character', 'alias'] as const) {
     it(`${kind} 译名按目标参与评分，缺失不会借其他语言`, async () => {
-      await chapterTranslationFixture([translationChapter('c', '11111111')]);
+      await bookFixture([translationChapter('c', '11111111')]);
       vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(false);
       const term: Terminology = {
         id: 'term',
