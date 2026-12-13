@@ -1357,7 +1357,7 @@ describe('EmbeddingQueue - 守恒计数、inFlight 去重、分类型 ETA 与协
       if (originalLocks) {
         Object.defineProperty(navigator, 'locks', originalLocks);
       } else {
-        delete (navigator as Navigator & { locks?: unknown }).locks;
+        Reflect.deleteProperty(navigator, 'locks');
       }
       vi.unstubAllGlobals();
     }
