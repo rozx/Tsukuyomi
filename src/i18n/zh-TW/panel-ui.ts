@@ -21,6 +21,7 @@ export default {
     addTerm: '新增術語',
     addCharacter: '新增角色',
     firstTerm: '新增第一個術語',
+    firstCharacter: '新增第一個角色',
     termAiHint:
       '翻譯和描述欄位留空時，AI 會在翻譯時自動填寫，也會視需要新增、更新或刪除術語以改善翻譯品質。',
     characterAiHint:

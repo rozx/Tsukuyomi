@@ -8,10 +8,10 @@ export default {
     clearSearch: 'Clear search',
     clearFilters: 'Clear filters',
     onlyUnembedded: 'Show only memories without embeddings',
+    reembed: 'Re-embed',
     reembedBook: 'Rebuild this book’s embeddings',
     export: 'Export',
     import: 'Import',
-    add: 'Add',
     aiHint:
       'The AI creates and updates memories during translation. Manual edits may be overwritten; edit only when needed.',
     count: '{count} memory | {count} memories',

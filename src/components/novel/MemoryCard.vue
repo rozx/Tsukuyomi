@@ -89,9 +89,9 @@ function handleCheck(checked: boolean) {
     :class="{ 'ring-2 ring-primary/50': showCheckbox && checked }"
     @click="handleCardClick"
   >
-    <!-- 向量状态徽章 -->
+    <!-- 向量状态徽章（悬停展示操作按钮时淡出，避免与按钮重叠） -->
     <div
-      class="absolute top-2 right-2 w-2 h-2 rounded-full z-20"
+      class="absolute top-3 right-3 w-2 h-2 rounded-full z-20 group-hover:opacity-0 transition-opacity"
       :class="embeddingBadgeClass"
       :title="embeddingBadgeTitle"
     />
@@ -107,21 +107,20 @@ function handleCheck(checked: boolean) {
           @update:model-value="handleCheck"
           @click.stop
         />
-        <div class="flex-1 min-w-0">
+        <div class="flex-1 min-w-0 pr-10">
           <h3
-            class="text-base font-medium text-moon-100 line-clamp-2 break-words pr-4"
+            class="text-lg font-medium text-moon-100 line-clamp-2 break-words"
             :title="memory.summary"
           >
-            <i class="pi pi-bookmark text-primary-400 mr-2"></i>
             {{ memory.summary }}
           </h3>
         </div>
       </div>
 
-      <!-- 操作按钮 -->
+      <!-- 操作按钮（与 SettingCard 保持同一位置与视觉样式） -->
       <div
         v-if="!showCheckbox"
-        class="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity absolute right-5 top-2 bg-black/50 rounded backdrop-blur-sm p-1 z-10"
+        class="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity absolute right-2 top-2 bg-black/50 rounded backdrop-blur-sm p-1 z-10"
       >
         <Button
           icon="pi pi-pencil"
@@ -141,7 +140,7 @@ function handleCheck(checked: boolean) {
     <!-- 内容预览 -->
     <div class="mb-4 flex-1">
       <p
-        class="text-sm text-moon-100/60 break-words overflow-hidden line-clamp-3"
+        class="text-sm text-moon-100/70 break-words overflow-hidden line-clamp-3"
         :title="memory.content"
       >
         {{ contentPreview }}

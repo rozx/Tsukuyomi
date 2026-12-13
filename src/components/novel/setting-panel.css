@@ -30,11 +30,27 @@
   flex-wrap: nowrap;
 }
 
+.toolbar-search {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
 .toolbar-actions {
   display: flex;
   align-items: center;
   gap: 0.5rem;
   flex-shrink: 0;
+}
+
+/* 卡片列表网格（术语 / 角色 / 记忆共用） */
+.panel-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: 1rem;
+  padding-bottom: 1rem;
 }
 
 /* 移动端紧凑操作栏（桌面端隐藏） */
@@ -85,9 +101,25 @@
     flex-wrap: wrap;
   }
 
+  .toolbar-search {
+    flex: 1 1 100%;
+    flex-wrap: wrap;
+  }
+
+  .toolbar-search .search-input-group {
+    flex: 1 1 100%;
+    max-width: none;
+    min-width: 0;
+  }
+
   .toolbar-actions {
     flex: 1 1 100%;
     justify-content: flex-end;
     gap: 0.25rem;
+  }
+
+  /* 次要按钮（outlined）在窄屏仅显示图标 */
+  .toolbar-actions :deep(.p-button-outlined .p-button-label) {
+    display: none;
   }
 }

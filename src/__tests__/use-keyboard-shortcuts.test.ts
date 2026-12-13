@@ -66,7 +66,7 @@ describe('useKeyboardShortcuts', () => {
 
   // 组件状态
   const selectedChapter = ref<Chapter | null>(null);
-  const selectedSettingMenu = ref<'terms' | 'characters' | null>(null);
+  const selectedSettingMenu = ref<'notes' | 'translation' | 'update' | null>(null);
   const editMode = ref<'original' | 'translation' | 'preview'>('translation');
 
   // 段落导航相关
@@ -431,7 +431,7 @@ describe('useKeyboardShortcuts', () => {
     });
 
     selectedChapter.value = { id: 'chapter-1' } as unknown as Chapter;
-    selectedSettingMenu.value = 'terms';
+    selectedSettingMenu.value = 'notes';
     editMode.value = 'original';
 
     const event = createMockKeyboardEvent('ArrowDown');

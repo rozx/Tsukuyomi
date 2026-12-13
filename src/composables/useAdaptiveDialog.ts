@@ -1,4 +1,4 @@
-import { computed } from 'vue';
+import { computed, toValue, type MaybeRefOrGetter } from 'vue';
 import { useUiStore } from 'src/stores/ui';
 
 interface UseAdaptiveDialogOptions {
@@ -8,16 +8,15 @@ interface UseAdaptiveDialogOptions {
   tabletHeight?: string;
 }
 
-export function useAdaptiveDialog(options: UseAdaptiveDialogOptions) {
+export function useAdaptiveDialog(options: MaybeRefOrGetter<UseAdaptiveDialogOptions>) {
   const uiStore = useUiStore();
-
-  const tabletWidth = options.tabletWidth ?? '92vw';
-  const tabletHeight = options.tabletHeight ?? '92vh';
 
   const isPhone = computed(() => uiStore.deviceType === 'phone');
   const isTablet = computed(() => uiStore.deviceType === 'tablet');
 
   const dialogStyle = computed(() => {
+    const resolved = toValue(options);
+
     if (isPhone.value) {
       return {
         width: '100vw',
@@ -26,17 +25,22 @@ export function useAdaptiveDialog(options: UseAdaptiveDialogOptions) {
         maxHeight: '100dvh',
       };
     }
+
     if (isTablet.value) {
+      const width = resolved.tabletWidth ?? resolved.desktopWidth;
+      const height = resolved.tabletHeight ?? resolved.desktopHeight;
       return {
-        width: tabletWidth,
-        maxWidth: '96vw',
-        height: tabletHeight,
-        maxHeight: '96vh',
+        width,
+        maxWidth: resolved.tabletWidth ? '96vw' : '92vw',
+        ...(height ? { height } : {}),
+        maxHeight: resolved.tabletHeight ? '96vh' : '92vh',
       };
     }
+
     return {
-      width: options.desktopWidth,
-      ...(options.desktopHeight ? { height: options.desktopHeight } : {}),
+      width: resolved.desktopWidth,
+      maxWidth: '96vw',
+      ...(resolved.desktopHeight ? { height: resolved.desktopHeight } : {}),
     };
   });
 
@@ -51,4 +55,3 @@ export function useAdaptiveDialog(options: UseAdaptiveDialogOptions) {
     isTablet,
   };
 }
-

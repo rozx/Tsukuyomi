@@ -41,9 +41,9 @@ const props = withDefaults(
     desktopWidth?: string;
     /** 桌面可选高度 */
     desktopHeight?: string;
-    /** 平板宽度；默认 92vw */
+    /** 平板宽度；默认继承 desktopWidth（上限 92vw） */
     tabletWidth?: string;
-    /** 平板高度；默认 92vh */
+    /** 平板高度；默认继承 desktopHeight（未设置时自适应内容，上限 92vh） */
     tabletHeight?: string;
     /** sheet 的最大高度，仅手机生效 */
     sheetMaxHeight?: string;
@@ -86,12 +86,16 @@ const emit = defineEmits<{
   'update:visible': [value: boolean];
 }>();
 
-const { dialogStyle, dialogClass: adaptiveClass, isPhone } = useAdaptiveDialog({
+const {
+  dialogStyle,
+  dialogClass: adaptiveClass,
+  isPhone,
+} = useAdaptiveDialog(() => ({
   desktopWidth: props.desktopWidth,
   ...(props.desktopHeight ? { desktopHeight: props.desktopHeight } : {}),
   ...(props.tabletWidth ? { tabletWidth: props.tabletWidth } : {}),
   ...(props.tabletHeight ? { tabletHeight: props.tabletHeight } : {}),
-});
+}));
 
 const mergedDialogClass = computed(() =>
   [adaptiveClass.value, props.dialogClass].filter(Boolean).join(' '),
@@ -99,7 +103,9 @@ const mergedDialogClass = computed(() =>
 
 // 未显式设置 sheetDismissOnMaskClick 时，沿用桌面侧 dismissableMask 的意图
 const effectiveSheetDismiss = computed(() =>
-  props.sheetDismissOnMaskClick !== undefined ? props.sheetDismissOnMaskClick : props.dismissableMask,
+  props.sheetDismissOnMaskClick !== undefined
+    ? props.sheetDismissOnMaskClick
+    : props.dismissableMask,
 );
 
 const handleVisibleChange = (next: boolean) => emit('update:visible', next);

@@ -344,8 +344,6 @@ async function handleMemoryDelete(memory: Memory): Promise<void> {
     :header="t('embeddingUi.testQuery')"
     :eyebrow="t('embeddingUi.title')"
     desktop-width="42rem"
-    tablet-width="min(42rem, 92vw)"
-    tablet-height="auto"
     sheet-min-height="auto"
     dialog-class="vector-query-dialog"
     @update:visible="emit('update:visible', $event)"

@@ -74,27 +74,11 @@ const isSelected = (menu: SettingMenu) => ctx.selectedSettingMenu.value === menu
             </button>
             <button
               class="settings-menu-item"
-              :class="{ 'settings-menu-item-selected': isSelected('terms') }"
-              @click="ctx.navigateToTermsSetting"
+              :class="{ 'settings-menu-item-selected': isSelected('notes') }"
+              @click="() => ctx.navigateToNotesSetting()"
             >
               <i class="pi pi-bookmark settings-menu-icon" />
-              <span class="settings-menu-label">{{ t('readerUi.termsSetting') }}</span>
-            </button>
-            <button
-              class="settings-menu-item"
-              :class="{ 'settings-menu-item-selected': isSelected('characters') }"
-              @click="ctx.navigateToCharactersSetting"
-            >
-              <i class="pi pi-users settings-menu-icon" />
-              <span class="settings-menu-label">{{ t('readerUi.charactersSetting') }}</span>
-            </button>
-            <button
-              class="settings-menu-item"
-              :class="{ 'settings-menu-item-selected': isSelected('memory') }"
-              @click="ctx.navigateToMemorySetting"
-            >
-              <i class="pi pi-database settings-menu-icon" />
-              <span class="settings-menu-label">{{ t('readerUi.memorySetting') }}</span>
+              <span class="settings-menu-label">{{ t('readerUi.notesSetting') }}</span>
             </button>
             <button
               class="settings-menu-item"
@@ -120,32 +104,12 @@ const isSelected = (menu: SettingMenu) => ctx.selectedSettingMenu.value === menu
           <button
             type="button"
             class="settings-menu-item"
-            :class="{ 'settings-menu-item-selected': isSelected('terms') }"
-            :title="t('readerUi.termsSetting')"
-            :aria-label="t('readerUi.termsSetting')"
-            @click="ctx.navigateToTermsSetting"
+            :class="{ 'settings-menu-item-selected': isSelected('notes') }"
+            :title="t('readerUi.notesSetting')"
+            :aria-label="t('readerUi.notesSetting')"
+            @click="() => ctx.navigateToNotesSetting()"
           >
             <i class="pi pi-bookmark settings-menu-icon" />
-          </button>
-          <button
-            type="button"
-            class="settings-menu-item"
-            :class="{ 'settings-menu-item-selected': isSelected('characters') }"
-            :title="t('readerUi.charactersSetting')"
-            :aria-label="t('readerUi.charactersSetting')"
-            @click="ctx.navigateToCharactersSetting"
-          >
-            <i class="pi pi-users settings-menu-icon" />
-          </button>
-          <button
-            type="button"
-            class="settings-menu-item"
-            :class="{ 'settings-menu-item-selected': isSelected('memory') }"
-            :title="t('readerUi.memorySetting')"
-            :aria-label="t('readerUi.memorySetting')"
-            @click="ctx.navigateToMemorySetting"
-          >
-            <i class="pi pi-database settings-menu-icon" />
           </button>
           <button
             type="button"

@@ -5,9 +5,7 @@ import { computed, inject, ref, shallowRef, watch, type Component } from 'vue';
 import ChapterToolbar from 'src/components/novel/ChapterToolbar.vue';
 import ChapterToolbarTablet from 'src/components/novel/ChapterToolbarTablet.vue';
 import SearchToolbar from 'src/components/novel/SearchToolbar.vue';
-import TerminologyPanel from 'src/components/novel/TerminologyPanel.vue';
-import CharacterSettingPanel from 'src/components/novel/CharacterSettingPanel.vue';
-import MemoryPanel from 'src/components/novel/MemoryPanel.vue';
+import BookNotesPanel from 'src/components/novel/BookNotesPanel.vue';
 import BookTranslationSettingsPanel from 'src/components/novel/BookTranslationSettingsPanel.vue';
 import BookUpdatePanel from 'src/components/novel/BookUpdatePanel.vue';
 import { readingSkyHost } from 'src/composables/main-layout/reading-sky-host';
@@ -34,23 +32,11 @@ watch(chapterPanelRef, (comp) => {
 
 const settingContextMeta = computed(() => {
   switch (ctx.selectedSettingMenu.value) {
-    case 'terms':
+    case 'notes':
       return {
-        eyebrow: t('readerUi.terms'),
-        label: t('readerUi.termsSetting'),
+        eyebrow: t('readerUi.notes'),
+        label: t('readerUi.notesSetting'),
         icon: 'pi pi-bookmark',
-      };
-    case 'characters':
-      return {
-        eyebrow: t('readerUi.characters'),
-        label: t('readerUi.charactersSetting'),
-        icon: 'pi pi-users',
-      };
-    case 'memory':
-      return {
-        eyebrow: t('readerUi.memory'),
-        label: t('readerUi.memorySetting'),
-        icon: 'pi pi-database',
       };
     case 'translation':
       return {
@@ -108,14 +94,9 @@ const redoDescriptionOrNull = computed(() => ctx.redoDescription.value || null);
 const contextIcon = computed(() => settingContextMeta.value?.icon);
 const contextEyebrow = computed(() => settingContextMeta.value?.eyebrow);
 const contextLabel = computed(() => settingContextMeta.value?.label);
+const isNotesSetting = computed(() => ctx.selectedSettingMenu.value === 'notes');
 const settingsPanelComponent = computed<Component | null>(() => {
   switch (ctx.selectedSettingMenu.value) {
-    case 'terms':
-      return TerminologyPanel;
-    case 'characters':
-      return CharacterSettingPanel;
-    case 'memory':
-      return MemoryPanel;
     case 'translation':
       return BookTranslationSettingsPanel;
     case 'update':
@@ -230,9 +211,16 @@ const settingsPanelComponent = computed<Component | null>(() => {
           }"
           aria-hidden="true"
         />
+        <BookNotesPanel
+          v-if="isNotesSetting"
+          :book="bookOrNull"
+          :active-tab="ctx.activeNotesTab.value"
+          class="flex-1 min-h-0"
+          @update:active-tab="ctx.selectNotesTab"
+        />
         <component
           :is="settingsPanelComponent"
-          v-if="settingsPanelComponent"
+          v-else-if="settingsPanelComponent"
           :book="bookOrNull"
           class="flex-1 min-h-0"
         />

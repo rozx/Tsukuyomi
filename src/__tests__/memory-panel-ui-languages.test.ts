@@ -58,7 +58,9 @@ describe('记忆面板和详情界面语言', () => {
       .use(ConfirmationService)
       .mount(document.body.appendChild(document.createElement('div')));
     await nextTick();
-    [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === 'Add')!.click();
+    [...document.querySelectorAll('button')]
+      .find((b) => b.textContent?.trim() === 'Add memory')!
+      .click();
     await nextTick();
     const dialog = document.querySelector('.p-dialog')!;
     const content = dialog.querySelector<HTMLTextAreaElement>('textarea')!;

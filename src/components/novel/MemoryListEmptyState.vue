@@ -35,7 +35,7 @@ defineEmits<{ clear: []; add: [] }>();
         v-else-if="!hasQuery && hasBook"
         :label="t('memoryUi.manualAdd')"
         icon="pi pi-plus"
-        class="p-button-outlined mt-4"
+        class="p-button-primary mt-4"
         @click="$emit('add')"
       />
     </template>

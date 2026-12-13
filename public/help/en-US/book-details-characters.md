@@ -22,7 +22,7 @@ Character/alias names are stored separately in Simplified Chinese, Traditional C
 
 1. Open book details.
 2. Find Settings in the sidebar.
-3. Choose Characters.
+3. Choose Notes & lore, then open the Characters tab.
 4. The workspace shows the panel.
 
 The toolbar provides Add, import/export, and search. Select a character card to view/edit details.

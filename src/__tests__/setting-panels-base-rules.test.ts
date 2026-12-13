@@ -314,7 +314,7 @@ describe('设置面板经由基底写入（与 Agent 工具同一套规则）', 
 
   describe('记忆面板', () => {
     const openAddDialog = async (content: string, summary: string) => {
-      await clickButton('Add');
+      await clickButton('Add memory');
       await type('.p-dialog textarea', content);
       await type('.p-dialog input', summary);
     };
