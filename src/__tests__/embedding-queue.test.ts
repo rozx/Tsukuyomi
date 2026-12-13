@@ -1336,7 +1336,7 @@ describe('EmbeddingQueue - 守恒计数、inFlight 去重、分类型 ETA 与协
       }
       close() {}
     });
-    const originalLocks = navigator.locks;
+    const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks');
     Object.defineProperty(navigator, 'locks', {
       configurable: true,
       value: {
@@ -1354,7 +1354,12 @@ describe('EmbeddingQueue - 守恒计数、inFlight 去重、分类型 ETA 与协
       expect(lockNames).toEqual(['tsukuyomi:embedding-queue-runner']);
       expect(posted.some((m) => (m as { bookId?: string })?.bookId === 'book-lock')).toBe(true);
     } finally {
-      Object.defineProperty(navigator, 'locks', { configurable: true, value: originalLocks });
+      if (originalLocks) {
+        Object.defineProperty(navigator, 'locks', originalLocks);
+      } else {
+        delete (navigator as Navigator & { locks?: unknown }).locks;
+      }
+      vi.unstubAllGlobals();
     }
   });
 });
