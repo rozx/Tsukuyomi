@@ -15,7 +15,7 @@ export default {
     background: {
       title: 'Animated background',
       show: 'Show animated background',
-      hint: 'Applies to every desktop and tablet page. Stays still when reduced motion is enabled.',
+      hint: 'Applies to every desktop, tablet, and phone page. Stays still when reduced motion is enabled.',
       style: 'Background style',
       moonlit: 'Moonlit reading',
       orbit: 'Silver orbits',

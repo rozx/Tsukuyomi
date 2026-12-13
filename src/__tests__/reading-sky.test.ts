@@ -397,3 +397,177 @@ it('星空和两层云雾按阅读进度停留，忽略侧栏滚动，处理跳�
   media.dispatchEvent(new Event('change'));
   expect(progress()).toBe(0.14);
 });
+
+it('平板工作台页将左侧星空传送至导航栏锚点，右侧仅绘制静谧星点薄雾', async () => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  vi.spyOn(HTMLCanvasElement.prototype, 'clientWidth', 'get').mockReturnValue(179);
+  vi.spyOn(HTMLCanvasElement.prototype, 'clientHeight', 'get').mockReturnValue(771);
+  const { ctx, fill, stroke, ellipse } = mockSkyContext();
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+    this: HTMLCanvasElement,
+  ) {
+    return this.closest('.sky-right') ? ctx : null;
+  });
+  const rail = document.body.appendChild(document.createElement('div'));
+  rail.id = 'reading-sky-rail';
+  const host = document.body.appendChild(document.createElement('main'));
+  try {
+    const props = reactive({
+      tablet: true,
+      workspace: true,
+      preferences: normalizeReadingBackground({ style: 'moonlit' }),
+    });
+    app = createApp({ render: () => h(ReadingSky, props) });
+    app.mount(host);
+    await nextTick();
+    expect(rail.querySelector('.sky-left.sky-rail')).not.toBeNull();
+    expect(host.querySelector('.sky-left')).toBeNull();
+    expect(host.querySelector('.moonlit-figure')).toBeNull();
+    expect(host.querySelector('.sky-right')?.classList.contains('sky-quiet')).toBe(true);
+    expect(fill).toHaveBeenCalled();
+    expect(stroke).not.toHaveBeenCalled();
+
+    stroke.mockClear();
+    ellipse.mockClear();
+    props.preferences.style = 'orbit';
+    await nextTick();
+    expect(host.querySelector('.moonlit-figure')).toBeNull();
+    expect(host.querySelector('.sky-right')?.classList.contains('sky-quiet')).toBe(true);
+    expect(stroke).not.toHaveBeenCalled();
+    expect(ellipse).not.toHaveBeenCalled();
+  } finally {
+    app?.unmount();
+    app = undefined;
+    rail.remove();
+    host.remove();
+  }
+});
+
+it('阅读页右侧留白过窄时收起月詠立绘、新月与环轨，放宽后恢复', async () => {
+  vi.stubGlobal('matchMedia', () => Object.assign(new EventTarget(), { matches: true }));
+  let onResize!: () => void;
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      constructor(fn: () => void) {
+        onResize = fn;
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
+  let raf: FrameRequestCallback | undefined;
+  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => {
+    raf = fn;
+    return 1;
+  });
+  vi.stubGlobal('cancelAnimationFrame', vi.fn());
+  let canvasWidth = 68;
+  vi.spyOn(HTMLCanvasElement.prototype, 'clientWidth', 'get').mockImplementation(() => canvasWidth);
+  vi.spyOn(HTMLCanvasElement.prototype, 'clientHeight', 'get').mockReturnValue(700);
+  const { ctx, fill, stroke, ellipse } = mockSkyContext();
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation(function (
+    this: HTMLCanvasElement,
+  ) {
+    return this.closest('.sky-right') ? ctx : null;
+  });
+  const host = document.createElement('main');
+  const props = reactive({
+    tablet: true,
+    workspace: false,
+    preferences: normalizeReadingBackground({ style: 'moonlit' }),
+  });
+  app = createApp({ render: () => h(ReadingSky, props) });
+  app.mount(host);
+  await nextTick();
+  expect(host.querySelector('.moonlit-figure')).toBeNull();
+  expect(host.querySelector('.sky-right')?.classList.contains('sky-quiet')).toBe(true);
+  expect(fill).toHaveBeenCalled();
+  expect(stroke).not.toHaveBeenCalled();
+
+  props.preferences.style = 'orbit';
+  await nextTick();
+  expect(stroke).not.toHaveBeenCalled();
+  expect(ellipse).not.toHaveBeenCalled();
+
+  canvasWidth = 158;
+  onResize();
+  raf?.(performance.now());
+  await nextTick();
+  expect(stroke).toHaveBeenCalled();
+  expect(ellipse).toHaveBeenCalled();
+
+  props.preferences.style = 'moonlit';
+  await nextTick();
+  expect(host.querySelector('.moonlit-figure')).not.toBeNull();
+  expect(host.querySelector('.sky-right')?.classList.contains('sky-reading')).toBe(true);
+  expect(host.querySelector('.sky-right')?.classList.contains('sky-quiet')).toBe(false);
+});
+
+it('手机模式渲染单画布全宽静谧背景并响应 window 滚动视差', async () => {
+  const media = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal('matchMedia', () => media);
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  let tick!: FrameRequestCallback;
+  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => {
+    tick = fn;
+    return 1;
+  });
+  vi.stubGlobal('cancelAnimationFrame', vi.fn());
+  vi.spyOn(HTMLCanvasElement.prototype, 'clientWidth', 'get').mockReturnValue(390);
+  vi.spyOn(HTMLCanvasElement.prototype, 'clientHeight', 'get').mockReturnValue(730);
+  const { ctx, fill, stroke, ellipse } = mockSkyContext();
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx);
+  const host = document.body.appendChild(document.createElement('main'));
+  try {
+    const props = reactive({
+      mobile: true,
+      workspace: true,
+      preferences: normalizeReadingBackground({ style: 'moonlit' }),
+    });
+    app = createApp({ render: () => h(ReadingSky, props) });
+    app.mount(host);
+    await nextTick();
+    const right = host.querySelector<HTMLElement>('.sky-right')!;
+    expect(host.querySelector('.sky-left')).toBeNull();
+    expect(host.querySelector('.moonlit-figure')).toBeNull();
+    expect(right.classList.contains('sky-mobile')).toBe(true);
+    expect(right.classList.contains('sky-quiet')).toBe(true);
+    expect(fill).toHaveBeenCalled();
+    expect(stroke).not.toHaveBeenCalled();
+    expect(ellipse).not.toHaveBeenCalled();
+
+    Object.defineProperty(document.documentElement, 'scrollHeight', {
+      value: 1800,
+      configurable: true,
+    });
+    Object.defineProperty(window, 'innerHeight', { value: 800, configurable: true });
+    Object.defineProperty(window, 'scrollY', { value: 500, configurable: true });
+    window.dispatchEvent(new Event('scroll'));
+    let now = performance.now();
+    tick((now += 60));
+    tick((now += 60));
+    expect(parseFloat(right.style.getPropertyValue('--sky-progress'))).toBeCloseTo(0.5);
+
+    media.matches = true;
+    media.dispatchEvent(new Event('change'));
+    expect(parseFloat(right.style.getPropertyValue('--sky-progress'))).toBe(0);
+  } finally {
+    app?.unmount();
+    app = undefined;
+    host.remove();
+  }
+});

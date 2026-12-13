@@ -131,6 +131,8 @@ useOverlayCloseStack({
 }
 
 main {
+  position: relative;
+  isolation: isolate;
   flex: 1;
   min-width: 0;
   overflow: visible;

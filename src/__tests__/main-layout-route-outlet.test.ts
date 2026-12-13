@@ -44,8 +44,14 @@ vi.mock('src/components/dialogs/QuickStartGuideDialog.vue', () => ({
 vi.mock('src/components/novel/ReadingSky.vue', () => ({
   __esModule: true,
   default: defineComponent({
-    props: { panelOpen: Boolean },
-    setup: (props) => () => h('div', { class: 'test-sky', 'data-panel': props.panelOpen }),
+    props: { panelOpen: Boolean, tablet: Boolean, mobile: Boolean },
+    setup: (props) => () =>
+      h('div', {
+        class: 'test-sky',
+        'data-panel': props.panelOpen,
+        'data-tablet': props.tablet,
+        'data-mobile': props.mobile,
+      }),
   }),
 }));
 
@@ -55,6 +61,7 @@ let app: App | undefined;
 afterEach(() => {
   app?.unmount();
   app = undefined;
+  variant.current.value = 'desktop';
   document.body.innerHTML = '';
 });
 
@@ -101,7 +108,7 @@ describe('主布局的页面出口', () => {
     variant.current.value = 'desktop';
   });
 
-  it('桌面、平板的首页和书库共用一层星空，关闭、完全透明和手机布局不显示', async () => {
+  it('桌面、平板与手机共用一层星空，关闭与完全透明时不显示', async () => {
     variant.current.value = 'desktop';
     const router = createRouter({
       history: createMemoryHistory(),
@@ -121,6 +128,7 @@ describe('主布局的页面出口', () => {
     variant.current.value = 'tablet';
     await flush();
     expect(host.querySelectorAll('.test-sky')).toHaveLength(1);
+    expect(host.querySelector<HTMLElement>('.test-sky')?.dataset.tablet).toBe('true');
     const settings = useSettingsStore(pinia);
     settings.settings.readingBackground = { ...settings.readingBackground, enabled: false };
     await flush();
@@ -136,6 +144,11 @@ describe('主布局的页面出口', () => {
     await flush();
     expect(host.querySelector('.test-sky')).not.toBeNull();
     variant.current.value = 'mobile';
+    await flush();
+    const mobileSky = host.querySelector<HTMLElement>('.test-sky');
+    expect(mobileSky).not.toBeNull();
+    expect(mobileSky?.dataset.mobile).toBe('true');
+    settings.settings.readingBackground = { ...settings.readingBackground, enabled: false };
     await flush();
     expect(host.querySelector('.test-sky')).toBeNull();
     variant.current.value = 'desktop';
