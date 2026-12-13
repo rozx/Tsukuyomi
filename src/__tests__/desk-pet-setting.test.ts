@@ -67,10 +67,10 @@ describe('设置 → 通用设置：月詠桌宠开关', () => {
 });
 
 describe('通用设置中的阅读背景', () => {
-  it('手机保留风格选择但不挂载动态背景', async () => {
+  it('手机同样展示风格预览并可切换动态背景风格', async () => {
     device.value = 'mobile';
     const { root, settings } = mount();
-    expect(root.querySelectorAll('[data-style] canvas')).toHaveLength(0);
+    expect(root.querySelectorAll('[data-style] canvas')).toHaveLength(2);
     const save = vi.spyOn(settings, 'setReadingBackground').mockResolvedValue();
     root.querySelector<HTMLButtonElement>('[data-style="orbit"]')!.click();
     expect(save).toHaveBeenCalledWith({ style: 'orbit' });

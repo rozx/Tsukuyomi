@@ -57,7 +57,10 @@ useOverlayCloseStack({
     <TabletSysBar />
 
     <div class="flex flex-1 overflow-hidden min-h-0 relative max-w-full">
-      <TabletNavRail />
+      <div class="tablet-shell-rail">
+        <div id="reading-sky-rail" aria-hidden="true" />
+        <TabletNavRail />
+      </div>
 
       <main class="flex-1 overflow-y-auto overflow-x-hidden min-h-0 bg-night-900/60 relative">
         <div v-if="isChatOpen" class="layout-overlay-mask z-40" @click="closeRightPanel" />
@@ -99,6 +102,21 @@ useOverlayCloseStack({
 <style scoped>
 .route-outlet {
   display: contents;
+}
+
+.tablet-shell-rail {
+  position: relative;
+  isolation: isolate;
+  flex-shrink: 0;
+  height: 100%;
+  display: flex;
+}
+
+#reading-sky-rail {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: -1;
 }
 
 .tablet-import-chat {

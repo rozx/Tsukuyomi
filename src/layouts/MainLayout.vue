@@ -40,7 +40,9 @@ const { active: panelOpen } = useAssistantToggle({
 const chapterSky = shallowRef<HTMLElement | null>(null);
 provide(readingSkyHost, chapterSky);
 const skyTarget = computed(() =>
-  variant.value === 'mobile' ? null : (chapterSky.value ?? `#route-outlet-${variant.value}`),
+  variant.value === 'mobile'
+    ? '#route-outlet-mobile'
+    : (chapterSky.value ?? `#route-outlet-${variant.value}`),
 );
 const { handleToastClose, quickStartGuideVisible, dismissQuickStartGuide } = useMainLayoutShell();
 // 任务中心共享状态：chip（各布局变体的系统条）、弹出层、固定面板与手机抽屉共用一份
@@ -71,7 +73,8 @@ const variantComponent = computed(() => {
     <ReadingBackground
       :preferences="settings.readingBackground"
       :tablet="variant === 'tablet'"
-      :workspace="!chapterSky"
+      :mobile="variant === 'mobile'"
+      :workspace="variant === 'mobile' || !chapterSky"
       :panel-open="panelOpen"
     />
   </Teleport>

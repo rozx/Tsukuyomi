@@ -4,6 +4,7 @@
     :preferences="preferences"
     :preview="preview"
     :tablet="tablet"
+    :mobile="mobile"
     :workspace="workspace"
     :panel-open="panelOpen"
   />
@@ -17,6 +18,7 @@ defineProps<{
   preferences: ReadingBackgroundSettings;
   preview?: boolean;
   tablet?: boolean;
+  mobile?: boolean;
   workspace?: boolean;
   panelOpen?: boolean;
 }>();

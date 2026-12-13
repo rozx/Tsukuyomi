@@ -8,6 +8,8 @@ const TURN = Math.PI * 2;
 const SILVER = '#d0e2ff';
 // 仅缩放页面上的月詠和配套环轨，设置卡片及银蓝星轨保留原构图。
 export const MOONLIT_SCALE = 0.82;
+// 阅读页右侧留白窄于此宽度时收起立绘、新月与环轨，避免在紧贴正文的窄栏里显得拥挤或遮挡。
+export const READING_FEATURE_MIN_WIDTH = 104;
 
 // 两款背景的月亮、立绘、光晕与投影星轨共用纵向中心，切换风格时不跳位。
 export function moonlitCenterY(progress: number) {
