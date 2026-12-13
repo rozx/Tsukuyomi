@@ -9,7 +9,7 @@ import type { ActionInfo } from '../services/ai/tools/types';
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
 import { ChapterService } from '../services/chapter-service';
 import { useBooksStore } from '../stores/books';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 
 const BOOK = 'fixture-book';
 
@@ -18,7 +18,7 @@ afterEach(() => vi.restoreAllMocks());
 async function setup() {
   const chapter = translationChapter('c', '11111111');
   chapter.translationInstructions = '章节：保留敬语';
-  await chapterTranslationFixture([chapter]);
+  await bookFixture([chapter]);
   await useBooksStore().updateBook(BOOK, { translationInstructions: '书籍：保留「」' });
 }
 

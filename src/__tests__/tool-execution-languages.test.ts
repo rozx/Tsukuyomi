@@ -6,7 +6,7 @@ import { TodoListService } from '../services/todo-list-service';
 import { APP_LOCALES } from '../models/locale';
 import type { AppLocale } from '../models/locale';
 import type { AITool, AIToolCall } from '../services/ai/types/ai-service';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 
 const BOOK = 'fixture-book';
 
@@ -37,7 +37,7 @@ async function invoke(locale: AppLocale, toolCall: AIToolCall) {
 
 describe('工具执行的语言上下文', () => {
   it('各场景的工具集合（权限）在三种执行语言下完全相同', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const sets = (locale: AppLocale) => [
       names(ToolRegistry.getAssistantToolsExcludingTranslationManagement(BOOK)),
       names(ToolRegistry.getTranslationTools(BOOK, { excludeAskUser: true })),
@@ -50,7 +50,7 @@ describe('工具执行的语言上下文', () => {
   });
 
   it('同一调用的成功标志、错误码与结果字段三语言一致，反馈使用执行语言', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const calls = [
       call('get_term', { name: 'missing-term' }),
       call('get_character', { name: 'missing-character' }),

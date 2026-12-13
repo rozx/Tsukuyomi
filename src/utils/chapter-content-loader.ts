@@ -12,7 +12,7 @@ import { normalizeChapterLanguages } from 'src/services/localization/normalize';
  * 的 `setCacheEntry` / `deleteCacheEntry` / `clearCache` 保持缓存一致。
  */
 
-import { getDB } from 'src/utils/indexed-db';
+import { getDB, registerDbResetHook } from 'src/utils/indexed-db';
 import type { Paragraph } from 'src/models/novel';
 
 /**
@@ -256,3 +256,5 @@ export function deleteCacheEntry(chapterId: string): void {
 export function clearCache(): void {
   contentCache.clear();
 }
+
+registerDbResetHook(clearCache);

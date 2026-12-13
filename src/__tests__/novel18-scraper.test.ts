@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterEach, mock, spyOn } from 'bun:test';
+import { vi } from 'vitest';
 import axios from 'axios';
 import { Novel18SyosetuScraper } from '../services/scraper/scrapers/novel18-syosetu-scraper';
 import { join } from 'path';
@@ -91,6 +92,7 @@ describe('Novel18SyosetuScraper', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     mock.restore();
   });
 
@@ -119,6 +121,7 @@ describe('Novel18SyosetuScraper', () => {
   });
 
   it('forwards the age verification cookie through the Web CORS proxy', async () => {
+    vi.stubGlobal('window', { location: { origin: 'http://localhost' } });
     const axiosGetSpy = spyOn(axios, 'get').mockResolvedValue({
       status: 200,
       statusText: 'OK',
@@ -140,14 +143,9 @@ describe('Novel18SyosetuScraper', () => {
   });
 
   it('skips external CORS proxy only in Electron', () => {
-    const win = window as unknown as { electronAPI?: { isElectron?: boolean } };
     expect(scraper.exposeShouldSkipExternalProxy()).toBe(false);
-    win.electronAPI = { isElectron: true };
-    try {
-      expect(scraper.exposeShouldSkipExternalProxy()).toBe(true);
-    } finally {
-      delete win.electronAPI;
-    }
+    vi.stubGlobal('window', { electronAPI: { isElectron: true } });
+    expect(scraper.exposeShouldSkipExternalProxy()).toBe(true);
   });
 
   it('fetches chapters across pages from real HTML', async () => {

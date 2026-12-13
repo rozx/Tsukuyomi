@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { translateText } from '../i18n/translate';
 import './setup';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { bookTools } from '../services/ai/tools/book-tools';
 import { paragraphTools } from '../services/ai/tools/paragraph-tools';
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
@@ -41,7 +41,7 @@ async function fixture() {
   const adjacent = structuredClone(chapter);
   adjacent.id = 'c2';
   adjacent.content![0]!.id = '22222222';
-  const result = await chapterTranslationFixture([chapter, adjacent]);
+  const result = await bookFixture([chapter, adjacent]);
   await result.books.updateBook('fixture-book', { targetLanguage: 'zh-CN' });
   return result;
 }
@@ -66,7 +66,7 @@ describe('书籍和段落查询只自动提供目标成果', () => {
           'en-US': { value: `en-${index}`, revision: { counter: 1, actorId: 'a' }, updatedAt: 1 },
         },
       }));
-      await chapterTranslationFixture([chapter]);
+      await bookFixture([chapter]);
       if (fallback)
         vi.spyOn(FullTextIndexService, 'search').mockRejectedValue(
           new Error('fixture index unavailable'),

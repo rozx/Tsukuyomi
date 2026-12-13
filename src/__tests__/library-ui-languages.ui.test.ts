@@ -82,9 +82,9 @@ describe('书库操作反馈语言', () => {
   it('收藏反馈使用当前UI，用户书名和保存动作保留', async () => {
     const { books } = await mount();
     const book = { id: 'b', title: '用户书名', createdAt: new Date(), lastEdited: new Date() };
-    // 收藏经由基底写入：书要在书库里（先等首页的初次加载结束，避免它覆盖刚加的书）
+    // 收藏经由基底写入：先等首页的初次加载结束，再在内存书库中放入测试书籍，避免触发真实 BookService / IndexedDB 写入
     await vi.waitFor(() => expect(books.booksStore.isLoaded).toBe(true));
-    await books.booksStore.addBook(book);
+    books.booksStore.books = [book];
     const update = vi.spyOn(books.booksStore, 'updateBook').mockResolvedValue(undefined);
     await books.toggleStar(book);
     expect(feedback.add).toHaveBeenCalledWith(

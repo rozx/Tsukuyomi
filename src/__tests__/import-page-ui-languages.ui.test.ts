@@ -1,3 +1,4 @@
+import { seedUiLocale } from './store-seed';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import './setup';
 import { createApp, defineComponent, h, nextTick } from 'vue';
@@ -15,7 +16,6 @@ import ImportChatSheet from '../components/import/ImportChatSheet.vue';
 import { provideImportPage } from '../composables/import-page/useImportPage';
 import type { ImportPageContext } from '../composables/import-page/useImportPage';
 import { useImportWorkspaceStore } from '../stores/import-workspace';
-import { useSettingsStore } from '../stores/settings';
 import { ImportRepository } from '../services/import/import-repository';
 import { ImportDraftService } from '../services/import/import-draft-service';
 import { webLocksFixture } from './web-locks-fixture';
@@ -90,7 +90,7 @@ async function settle() {
 async function mountVariant(variant: Component, locale: AppLocale, taskId: string | null) {
   const pinia = createPinia();
   setActivePinia(pinia);
-  await useSettingsStore().setUiLocale(locale);
+  seedUiLocale(locale);
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [{ path: '/import/:taskId?', component: { render: () => null } }],

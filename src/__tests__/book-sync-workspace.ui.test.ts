@@ -1,3 +1,4 @@
+import { seedUiLocale } from './store-seed';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import './setup';
 import { createApp, defineComponent, h, nextTick, ref } from 'vue';
@@ -6,7 +7,6 @@ import { createMemoryHistory, createRouter } from 'vue-router';
 import PrimeVue from 'primevue/config';
 import { createI18n } from 'vue-i18n';
 import messages from '../i18n';
-import { useSettingsStore } from 'src/stores/settings';
 import type { BookSyncChangeset, SyncUpdatedChapter } from 'src/models/book-sync';
 import type { ImportParagraphChange } from 'src/models/import';
 import { BookSyncService } from 'src/services/book-sync/book-sync-service';
@@ -140,10 +140,10 @@ function zhI18n() {
   return createI18n({ legacy: false, locale: 'zh-CN', messages });
 }
 
-beforeEach(async () => {
+beforeEach(() => {
   toastAdd.mockClear();
   variant.value = 'desktop';
-  await useSettingsStore().setUiLocale('zh-CN');
+  seedUiLocale('zh-CN');
 });
 
 afterEach(() => {

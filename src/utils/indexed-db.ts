@@ -1,4 +1,3 @@
-import { LibraryPersistence } from 'src/services/library-persistence';
 import { openDB, type DBSchema, type IDBPDatabase } from 'idb';
 import type { AppLocale } from 'src/models/locale';
 import type { Novel } from 'src/models/novel';
@@ -223,7 +222,16 @@ const DB_NAME = 'tsukuyomi';
 const DB_VERSION = 17;
 
 let dbPromise: Promise<IDBPDatabase<TsukuyomiDB>> | null = null;
+let dbDirty = false;
 let dbBlocked = false;
+const dbResetHooks = new Set<() => void>();
+
+/**
+ * 注册测试重置回调（如进程内缓存清理），避免测试 setup 静态导入重型模块。
+ */
+export function registerDbResetHook(hook: () => void): void {
+  dbResetHooks.add(hook);
+}
 
 /**
  * 检查数据库是否被阻塞升级
@@ -233,8 +241,17 @@ export function isDbBlocked(): boolean {
 }
 
 export async function resetDbForTests(): Promise<void> {
+  for (const hook of dbResetHooks) {
+    try {
+      hook();
+    } catch {
+      // 忽略测试环境清理错误
+    }
+  }
+  if (!dbPromise && !dbDirty) return;
   try {
     await clearAllData();
+    dbDirty = false;
   } catch {
     // 忽略测试环境清理错误
   }
@@ -439,6 +456,7 @@ export async function __resetDbPromiseForTesting(): Promise<void> {
  * 初始化并获取 IndexedDB 数据库实例
  */
 export async function getDB(): Promise<IDBPDatabase<TsukuyomiDB>> {
+  dbDirty = true;
   if (!dbPromise) {
     dbBlocked = false;
     console.info(`[indexed-db] 正在打开数据库 ${DB_NAME} v${DB_VERSION}...`);
@@ -485,6 +503,7 @@ async function migrateBooks(db: IDBPDatabase<TsukuyomiDB>): Promise<void> {
     localStorage.getItem('luna-ai-books') || localStorage.getItem('tsukuyomi-books');
   if (!booksData) return;
   const books = JSON.parse(booksData) as Novel[];
+  const { LibraryPersistence } = await import('src/services/library-persistence');
   await LibraryPersistence.saveBooks(
     db,
     books.map((book) => ({
@@ -672,9 +691,12 @@ async function clearAllData(): Promise<void> {
     'task-queue',
   ] as const;
 
-  for (const storeName of storeNames) {
-    const tx = db.transaction(storeName, 'readwrite');
-    await tx.objectStore(storeName).clear();
-    await tx.done;
-  }
+  const existingStores = storeNames.filter((storeName) => db.objectStoreNames.contains(storeName));
+  if (existingStores.length === 0) return;
+
+  const tx = db.transaction(existingStores, 'readwrite');
+  await Promise.all([
+    ...existingStores.map((storeName) => tx.objectStore(storeName).clear()),
+    tx.done,
+  ]);
 }

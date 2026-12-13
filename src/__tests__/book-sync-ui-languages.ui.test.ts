@@ -1,3 +1,4 @@
+import { seedUiLocale } from './store-seed';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import './setup';
 import { createApp, defineComponent, h, nextTick, ref } from 'vue';
@@ -18,7 +19,6 @@ import { BookSyncService } from 'src/services/book-sync/book-sync-service';
 import { BookSyncError } from 'src/services/book-sync/errors';
 import { serializeImportError } from 'src/services/import/import-error';
 import { LocalizedError } from 'src/utils/localized-error';
-import { useSettingsStore } from 'src/stores/settings';
 import BookSyncWorkspace from 'src/components/book-sync/BookSyncWorkspace.vue';
 import {
   provideBookSyncNew,
@@ -82,7 +82,7 @@ async function flush() {
 }
 
 async function mount(locale: AppLocale, target: BookSyncTarget = { bookId: 'b1' }) {
-  await useSettingsStore().setUiLocale(locale);
+  seedUiLocale(locale);
   const i18n = createI18n({ legacy: false, locale, messages });
   const router = createRouter({
     history: createMemoryHistory(),
@@ -166,7 +166,7 @@ describe('同步工作区英文界面', () => {
   );
 
   it('新建页网址校验说明随界面语言渲染', async () => {
-    await useSettingsStore().setUiLocale('en-US');
+    seedUiLocale('en-US');
     const router = createRouter({
       history: createMemoryHistory(),
       routes: [{ path: '/:p(.*)*', component: { render: () => null } }],
@@ -188,7 +188,7 @@ describe('同步工作区英文界面', () => {
     expect(page.error.value).toBe(
       'Enter a novel contents URL that starts with http:// or https://',
     );
-    await useSettingsStore().setUiLocale('zh-CN');
+    seedUiLocale('zh-CN');
     expect(page.error.value).toBe('请输入以 http:// 或 https:// 开头的小说目录网址');
   });
 
@@ -206,7 +206,7 @@ describe('同步工作区英文界面', () => {
     const i18n = await mount('en-US');
     expect(host.querySelector('.fl')!.textContent).toContain('Could not find the chapter body');
     i18n.global.locale.value = 'zh-TW';
-    await useSettingsStore().setUiLocale('zh-TW');
+    seedUiLocale('zh-TW');
     await flush();
     expect(host.querySelector('.fl')!.textContent).toContain('找不到章節正文內容');
   });
@@ -221,7 +221,7 @@ describe('同步工作区英文界面', () => {
     await mount('en-US');
     expect(ctx.phase.value).toBe('error');
     expect(ctx.message.value).toBe('Network connection failed; check your network settings');
-    await useSettingsStore().setUiLocale('zh-CN');
+    seedUiLocale('zh-CN');
     expect(ctx.message.value).toBe('网络连接失败，请检查网络设置');
   });
 

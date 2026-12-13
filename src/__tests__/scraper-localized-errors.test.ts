@@ -203,10 +203,13 @@ describe('抓取链路自有错误带错误码', () => {
       proxySiteMapping: {},
       firecrawlFallbackEnabled: false,
     });
-    (window as unknown as { electronAPI?: unknown }).electronAPI = {
-      isElectron: true,
-      fetch: () => Promise.resolve({ status: 403, statusText: '', headers: {}, data: '' }),
-    };
+    vi.stubGlobal('window', {
+      location: { origin: 'http://localhost' },
+      electronAPI: {
+        isElectron: true,
+        fetch: () => Promise.resolve({ status: 403, statusText: '', headers: {}, data: '' }),
+      },
+    });
     try {
       const error = await fetchScraperPage('https://example.com/page').catch((e: unknown) => e);
       expectLocalized(
@@ -215,7 +218,7 @@ describe('抓取链路自有错误带错误码', () => {
         '目标网站拒绝了请求（403），可能触发了访问频率限制。请稍后重试，或在网站映射中为该站点启用 Firecrawl',
       );
     } finally {
-      delete (window as unknown as { electronAPI?: unknown }).electronAPI;
+      vi.unstubAllGlobals();
     }
   });
 

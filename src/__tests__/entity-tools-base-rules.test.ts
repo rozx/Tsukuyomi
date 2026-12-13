@@ -1,6 +1,6 @@
 import './setup';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
 import { characterTools } from '../services/ai/tools/character-tools';
 import { memoryTools } from '../services/ai/tools/memory-tools';
@@ -25,7 +25,7 @@ afterEach(() => vi.restoreAllMocks());
 /** 站内工具经由基底（agent-base）得到的、与外部 Agent 工具一致的规则 */
 describe('站内术语 / 角色 / 记忆工具走基底的统一规则', () => {
   it('create_character / update_character：性别不在 male / female / other 之内时拒绝，不写入', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     await expect(
       invoke('create_character', { name: 'レオン', translation: '莱昂', sex: 'robot' }),
     ).rejects.toMatchObject({ code: 'CHARACTER_SEX_INVALID' });
@@ -45,7 +45,7 @@ describe('站内术语 / 角色 / 记忆工具走基底的统一规则', () => {
   });
 
   it('说明与口吻去掉首尾空白，只有空白时清除', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const term = await invoke('create_term', {
       name: '魔力炉',
       translation: '魔力炉',
@@ -72,7 +72,7 @@ describe('站内术语 / 角色 / 记忆工具走基底的统一规则', () => {
   });
 
   it('更新与删除照常带上改之前的数据，供撤销使用', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const actions: ActionInfo[] = [];
     const tracked: ToolContext = { ...context, onAction: (action) => actions.push(action) };
     const term = await invoke(
@@ -125,7 +125,7 @@ describe('站内术语 / 角色 / 记忆工具走基底的统一规则', () => {
   });
 
   it('关键词搜索与 get_* 的近似结果也匹配说明', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     await invoke('create_term', {
       name: '魔力炉',
       translation: '魔力炉',
@@ -169,7 +169,7 @@ describe('站内术语 / 角色 / 记忆工具走基底的统一规则', () => {
   });
 
   it('get_term：同名的术语不止一个时拒绝，不随数组顺序选择', async () => {
-    const { books } = await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    const { books } = await bookFixture([translationChapter('c', '11111111')]);
     await books.updateBook(BOOK_ID, {
       terminologies: ['one', 'two'].map((id) => ({
         id,
@@ -202,7 +202,7 @@ describe('站内术语 / 角色 / 记忆工具走基底的统一规则', () => {
   });
 
   it('create_memory / update_memory / delete_memory：校验、查找与写入走基底，错误码不变', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const actions: ActionInfo[] = [];
     const tracked: ToolContext = { ...context, onAction: (action) => actions.push(action) };
     const created = await invoke(

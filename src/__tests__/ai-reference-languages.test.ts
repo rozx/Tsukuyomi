@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import './setup';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import {
   buildSingleParagraphDefaultContext,
   buildIndependentChunkPrompt,
@@ -13,7 +13,7 @@ import type { CharacterSetting, Terminology } from '../models/novel';
 async function references(english: boolean) {
   const chapter = translationChapter('c', '11111111');
   chapter.content![0]!.text = 'Hero uses Magic. Nick is nearby.';
-  const { books } = await chapterTranslationFixture([chapter]);
+  const { books } = await bookFixture([chapter]);
   // 模拟简中历史资料的写入，英文执行仍使用独立捕获的目标。
   await books.updateBook('fixture-book', { targetLanguage: 'zh-CN' });
   let term: Terminology = {

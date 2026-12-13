@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import './setup';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { setNameTranslation } from '../services/localization/selection';
 import { terminologyTools } from '../services/ai/tools/terminology-tools';
 import { characterTools } from '../services/ai/tools/character-tools';
@@ -15,7 +15,7 @@ function owner(original: string, cn: string, en: string) {
   );
 }
 async function fixture() {
-  const { books } = await chapterTranslationFixture([translationChapter('c', '11111111')]);
+  const { books } = await bookFixture([translationChapter('c', '11111111')]);
   await books.updateBook('fixture-book', { targetLanguage: 'zh-CN' });
   await books.updateBook('fixture-book', {
     terminologies: [

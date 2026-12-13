@@ -10,6 +10,9 @@ import type { AIModelFormData } from '../components/dialogs/ai-model-form-types'
 
 let app: App | undefined;
 beforeEach(() => {
+  vi.useFakeTimers({
+    toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'],
+  });
   vi.stubGlobal(
     'matchMedia',
     vi.fn(() => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() })),
@@ -19,6 +22,7 @@ afterEach(() => {
   app?.unmount();
   app = undefined;
   document.body.innerHTML = '';
+  vi.useRealTimers();
   vi.unstubAllGlobals();
 });
 
@@ -64,8 +68,9 @@ describe('模型标识输入焦点', () => {
       input.value = 'gpt-6-';
       input.dispatchEvent(new Event('input', { bubbles: true }));
       // 等待真实 Select 的浮层过渡及延迟聚焦执行，不 mock 它的行为。
-      await vi.waitFor(() => expect(document.querySelector('[role="listbox"]')).not.toBeNull());
-      await new Promise((resolve) => setTimeout(resolve, 150));
+      await vi.advanceTimersByTimeAsync(150);
+      await nextTick();
+      expect(document.querySelector('[role="listbox"]')).not.toBeNull();
       expect(document.activeElement).toBe(input);
       for (const character of 'luna') {
         const active = document.activeElement as HTMLInputElement;
@@ -117,7 +122,9 @@ describe('模型标识输入焦点', () => {
     input.focus();
     input.value = 'gpt-6-';
     input.dispatchEvent(new Event('input', { bubbles: true }));
-    await vi.waitFor(() => expect(document.querySelector('[role="searchbox"]')).not.toBeNull());
+    await vi.advanceTimersByTimeAsync(150);
+    await nextTick();
+    expect(document.querySelector('[role="searchbox"]')).not.toBeNull();
     const filter = document.querySelector<HTMLInputElement>('[role="searchbox"]')!;
     filter.focus();
     filter.value = 'sol';

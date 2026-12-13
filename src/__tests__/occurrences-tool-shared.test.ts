@@ -1,7 +1,7 @@
 import './setup';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { terminologyTools } from '../services/ai/tools/terminology-tools';
-import { chapterTranslationFixture } from './chapter-translation-fixture';
+import { bookFixture } from './book-fixture';
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
 import type { Chapter } from '../models/novel';
 import type { ToolContext } from '../services/ai/tools/types';
@@ -44,7 +44,7 @@ afterEach(() => vi.restoreAllMocks());
 
 describe('站内 get_occurrences_by_keywords（与外部工具共用统计）', () => {
   it('统计各关键词在各章节的出现次数；带原始抓取文本的章节不会算两遍', async () => {
-    await chapterTranslationFixture([
+    await bookFixture([
       chapter('c1', ['月光石を拾った。', '月光石は光る。月光石だ。']),
       // 同步导入的章节同时保留了原始抓取文本
       chapter('c2', ['塔にも月光石があった。'], { originalContent: '塔にも月光石があった。' }),
@@ -69,7 +69,7 @@ describe('站内 get_occurrences_by_keywords（与外部工具共用统计）', 
   });
 
   it('精确统计区分大小写（既有行为）；无效关键词被忽略', async () => {
-    await chapterTranslationFixture([chapter('c1', ['Moon stone and moon light.'])]);
+    await bookFixture([chapter('c1', ['Moon stone and moon light.'])]);
     const result = await invoke({ keywords: ['Moon', '', '  '] });
     expect(result.occurrences).toEqual([
       { keyword: 'Moon', total_count: 1, occurrences: [{ chapterId: 'c1', count: 1 }] },
@@ -77,7 +77,7 @@ describe('站内 get_occurrences_by_keywords（与外部工具共用统计）', 
   });
 
   it('fuzzy 选项：写法略有出入的也计入，每个命中段落计一次', async () => {
-    await chapterTranslationFixture([chapter('c1', ['アリスは月光石を拾った。', '風が吹いた。'])]);
+    await bookFixture([chapter('c1', ['アリスは月光石を拾った。', '風が吹いた。'])]);
     expect(Object.keys(tool.definition.function.parameters?.properties ?? {})).toContain('fuzzy');
 
     const exact = await invoke({ keywords: ['月光岩を拾った'] });

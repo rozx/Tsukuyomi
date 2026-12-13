@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import './setup';
 import { paragraphTools } from '../services/ai/tools/paragraph-tools';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
 import { ChapterContentService } from '../services/chapter-content-service';
 import { BookService } from '../services/book-service';
@@ -31,7 +31,7 @@ async function setup() {
     'zh-CN': { value: 'cn', revision: { counter: 1, actorId: 'a' }, updatedAt: 1 },
     'en-US': { value: 'en', revision: { counter: 1, actorId: 'a' }, updatedAt: 1 },
   };
-  return chapterTranslationFixture([chapter]);
+  return bookFixture([chapter]);
 }
 const load = async () => (await ChapterContentService.loadChapterContent('c'))![0]!;
 afterEach(() => vi.restoreAllMocks());

@@ -11,7 +11,7 @@ import { parameterSource } from 'src/services/agent-base/tooling/tool-catalog';
 import messages from 'src/i18n';
 import { getImportTools, importTools } from '../services/import/import-tool-definitions';
 import { agentText } from '../i18n/translate';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 type Schema = {
   description: string;
   properties?: Record<string, Schema>;
@@ -42,7 +42,7 @@ describe('工具声明为简中单源且协议不可变', () => {
     expect(bookInfo.function.description).not.toBe(agentText('aiTools.get_book_info'));
   });
   it('返回冻结定义，调用方无法修改共享说明', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const tools = ToolRegistry.getTerminologyTools('fixture-book');
     expect(tools[0]!.function.description).toContain('创建术语');
     expect(schema(tools[0]!).properties!.name!.description.length).toBeGreaterThan(0);
@@ -57,7 +57,7 @@ describe('工具声明为简中单源且协议不可变', () => {
     );
   });
   it('原文前缀开关切换说明，嵌套 required 列表保持', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     for (const enabled of [false, true]) {
       const tools = ToolRegistry.getTranslationTools('fixture-book', {
         enableOriginalTextValidation: enabled,

@@ -11,6 +11,8 @@ import { createPinia, setActivePinia } from 'pinia';
 import { installLocalStoragePolyfill } from './local-storage-polyfill';
 import { clearRemoteChapterCache } from 'src/services/book-sync/remote-chapter-cache';
 import { networkQueue } from 'src/services/network/request-queue';
+import { clearAllDirtyChapters } from 'src/utils/chapter-embedding-debouncer';
+import { bookMemoryCache, memoryCache } from 'src/services/memory-cache';
 
 // localStorage polyfill 必须在 setup（IndexedDB 初始化）之前装好，否则
 // stores / services 在模块加载阶段读 localStorage 就已经炸了
@@ -20,9 +22,13 @@ await import('./setup');
 
 beforeEach(() => {
   localStorage.clear();
+  sessionStorage.clear();
   setActivePinia(createPinia());
   clearRemoteChapterCache();
   networkQueue.reset();
+  clearAllDirtyChapters();
+  memoryCache.clear();
+  bookMemoryCache.clear();
 });
 
 vi.mock('primevue/usetoast', () => ({
@@ -36,7 +42,5 @@ vi.mock('primevue/usetoast', () => ({
 
 if (typeof globalThis.dispatchEvent !== 'function') {
   (globalThis as unknown as { dispatchEvent: typeof window.dispatchEvent }).dispatchEvent =
-    typeof window !== 'undefined'
-      ? window.dispatchEvent.bind(window)
-      : () => true;
+    typeof window !== 'undefined' ? window.dispatchEvent.bind(window) : () => true;
 }

@@ -10,7 +10,7 @@ import { APP_LOCALES } from '../models/locale';
 import type { AppLocale } from '../models/locale';
 import type { AIToolCall } from '../services/ai/types/ai-service';
 import { getDB } from '../utils/indexed-db';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { useBooksStore } from '../stores/books';
 
 const BOOK = 'fixture-book';
@@ -56,7 +56,7 @@ async function invoke(locale: AppLocale, toolCall: AIToolCall, taskId: string) {
 
 describe('注册工具全集的反馈与界面语言无关', () => {
   it('每个工具的参数校验反馈在三种执行语言下逐字相同', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const taskId = await useAIProcessingStore().addTask({
       type: 'translation',
       modelName: 'Fixture',
@@ -129,7 +129,7 @@ async function scenario(locale: AppLocale): Promise<{ name: string; content: str
   first.title = 'Chapter one';
   const second = translationChapter('c2', '22222222');
   second.title = 'Chapter two';
-  await chapterTranslationFixture([first, second]);
+  await bookFixture([first, second]);
   const taskId = await useAIProcessingStore().addTask({
     type: 'translation',
     modelName: 'Fixture',
@@ -247,16 +247,19 @@ async function scenario(locale: AppLocale): Promise<{ name: string; content: str
   await run('delete_todo', { id: todoId });
 
   await run('ask_user_batch', { questions: [] });
-  const bridge = window as unknown as Record<string, unknown>;
-  bridge.__lunaAskUser = () => Promise.resolve({ answer: 'Yes', selected_index: 0 });
-  bridge.__lunaAskUserBatch = () =>
-    Promise.resolve({ answers: [{ question_index: 0, answer: 'Yes' }] });
-  await run('ask_user', { question: 'Keep the name?', suggested_answers: ['Yes', 'No'] });
-  await run('ask_user_batch', { questions: [{ question: 'Keep the name?' }] });
-  bridge.__lunaAskUser = () => Promise.reject(new Error('bridge failed'));
-  await run('ask_user', { question: 'Keep the name?' });
-  delete bridge.__lunaAskUser;
-  delete bridge.__lunaAskUserBatch;
+  const bridge: Record<string, unknown> = {};
+  vi.stubGlobal('window', bridge);
+  try {
+    bridge.__lunaAskUser = () => Promise.resolve({ answer: 'Yes', selected_index: 0 });
+    bridge.__lunaAskUserBatch = () =>
+      Promise.resolve({ answers: [{ question_index: 0, answer: 'Yes' }] });
+    await run('ask_user', { question: 'Keep the name?', suggested_answers: ['Yes', 'No'] });
+    await run('ask_user_batch', { questions: [{ question: 'Keep the name?' }] });
+    bridge.__lunaAskUser = () => Promise.reject(new Error('bridge failed'));
+    await run('ask_user', { question: 'Keep the name?' });
+  } finally {
+    vi.unstubAllGlobals();
+  }
   await run('navigate_to_chapter', { chapter_id: 'c' });
   await run('navigate_to_paragraph', { paragraph_id: '11111111' });
   await run('add_translation_batch', {

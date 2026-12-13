@@ -194,8 +194,7 @@ describe('助手共享上下文管理', () => {
   });
   it('没有局部通知回调的宿主也通过全局通知告知压缩失败', async () => {
     const globalToast = vi.fn();
-    const previous = (window as unknown as { __lunaToast?: unknown }).__lunaToast;
-    (window as unknown as { __lunaToast?: unknown }).__lunaToast = globalToast;
+    vi.stubGlobal('window', { __lunaToast: globalToast });
     const spy = vi.spyOn(AIServiceFactory.getService('openai'), 'generateText');
     const original = spy.getMockImplementation()!;
     spy.mockImplementation(async (c, r, cb) => {
@@ -208,7 +207,7 @@ describe('助手共享上下文管理', () => {
       });
       expect(globalToast).toHaveBeenCalledWith(expect.objectContaining({ severity: 'warn' }));
     } finally {
-      (window as unknown as { __lunaToast?: unknown }).__lunaToast = previous;
+      vi.unstubAllGlobals();
     }
   });
 });

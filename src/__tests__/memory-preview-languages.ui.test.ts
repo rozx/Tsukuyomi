@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import './setup';
 import { createApp, nextTick, ref } from 'vue';
 import type { App } from 'vue';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { getDB } from '../utils/indexed-db';
 import { MemoryService } from '../services/memory-service';
 import { dispatchMemoryChanged } from '../services/memory-cache';
@@ -34,7 +34,7 @@ async function fixture() {
     { counter: 3, actorId: 'a' },
     0,
   );
-  const { books, pinia } = await chapterTranslationFixture([chapter]);
+  const { books, pinia } = await bookFixture([chapter]);
   vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(false);
   const en = await MemoryService.createMemory('fixture-book', 'English heading', 'English heading');
   const cn = await MemoryService.createMemory('fixture-book', '简中标题秘密', '简中标题秘密');

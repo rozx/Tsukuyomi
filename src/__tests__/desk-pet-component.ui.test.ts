@@ -17,11 +17,13 @@ let app: App | undefined;
 beforeEach(() => {
   localStorage.clear();
   setActivePinia(createPinia());
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] });
 });
 afterEach(() => {
   app?.unmount();
   app = undefined;
   document.body.innerHTML = '';
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -42,7 +44,7 @@ async function mount() {
     }),
   );
   app.use(router).use(createAppI18n('zh-CN')).mount(host);
-  await new Promise((resolve) => setTimeout(resolve, 250));
+  await vi.advanceTimersByTimeAsync(250);
   await nextTick();
   return { host, center, ui: useUiStore() };
 }

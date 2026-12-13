@@ -1,6 +1,6 @@
 import { defineStore, acceptHMRUpdate } from 'pinia';
 import { toRaw } from 'vue';
-import { getDB } from 'src/utils/indexed-db';
+import { getDB, registerDbResetHook } from 'src/utils/indexed-db';
 import { type AIWorkflowStatus } from 'src/constants/ai';
 import { TodoListService } from 'src/services/todo-list-service';
 import { useSettingsStore } from 'src/stores/settings';
@@ -277,7 +277,7 @@ async function deleteThinkingProcessesFromDB(ids: string[]): Promise<void> {
  */
 const taskThrottleMap = new Map<
   string,
-  { timer: number | null; pendingText: string; lastUpdate: number }
+  { timer: ReturnType<typeof setTimeout> | null; pendingText: string; lastUpdate: number }
 >();
 
 /**
@@ -327,7 +327,7 @@ function throttledUpdateThinkingMessage(
     // 距离上次更新不足 300ms，延迟更新
     if (throttleInfo.timer === null) {
       const delay = Math.max(0, 300 - (now - throttleInfo.lastUpdate));
-      throttleInfo.timer = window.setTimeout(() => {
+      throttleInfo.timer = setTimeout(() => {
         // 检查节流信息是否仍然存在（任务可能已被删除）
         const currentThrottleInfo = taskThrottleMap.get(task.id);
         if (currentThrottleInfo && currentThrottleInfo.pendingText) {
@@ -377,14 +377,14 @@ function clearTaskThrottle(taskId: string, task?: AIProcessingTask): void {
  * `getLatestTask()` 读取最新状态，保证写入的永远是调用瞬间的最新数据。
  */
 const PERSIST_THROTTLE_MS = 1000;
-const taskPersistMap = new Map<string, number>();
+const taskPersistMap = new Map<string, ReturnType<typeof setTimeout>>();
 
 function schedulePersistTask(
   taskId: string,
   getLatestTask: () => AIProcessingTask | undefined,
 ): void {
   if (taskPersistMap.has(taskId)) return;
-  const timer = window.setTimeout(() => {
+  const timer = setTimeout(() => {
     taskPersistMap.delete(taskId);
     const latest = getLatestTask();
     if (latest) {
@@ -401,6 +401,18 @@ function clearTaskPersistTimer(taskId: string): void {
     taskPersistMap.delete(taskId);
   }
 }
+
+registerDbResetHook(() => {
+  for (const info of taskThrottleMap.values()) {
+    if (info.timer !== null) clearTimeout(info.timer);
+  }
+  taskThrottleMap.clear();
+  taskStreamModeMap.clear();
+  for (const timer of taskPersistMap.values()) {
+    clearTimeout(timer);
+  }
+  taskPersistMap.clear();
+});
 
 /**
  * 检查任务数量是否超过 MAX_AI_PROCESS_HISTORY，若超限则按开始时间删除最旧的非运行态任务。
@@ -497,7 +509,6 @@ export const useAIProcessingStore = defineStore('aiProcessing', {
           (t.status === 'thinking' || t.status === 'processing'),
       ).length;
     },
-
   },
 
   actions: {
@@ -525,10 +536,7 @@ export const useAIProcessingStore = defineStore('aiProcessing', {
             // 这通常发生在应用刷新、关闭或崩溃后重新加载时。
             // 队列任务（带 queueItemId）除外：它可能正由另一个标签页运行，
             // 由持有执行者锁的标签页统一对账，这里不改状态、不删待办。
-            if (
-              (task.status === 'thinking' || task.status === 'processing') &&
-              !task.queueItemId
-            ) {
+            if ((task.status === 'thinking' || task.status === 'processing') && !task.queueItemId) {
               const interruptedTask = {
                 ...task,
                 status: 'error' as const,

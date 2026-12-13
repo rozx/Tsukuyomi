@@ -387,7 +387,12 @@ describe('站点 lane 跨标签页协调', () => {
 });
 
 describe('createCrossTabLanes 环境检测', () => {
-  it('不支持 Web Locks（如 jsdom）时返回 undefined，退回单页行为', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('不支持 Web Locks 时返回 undefined，退回单页行为', () => {
+    vi.stubGlobal('navigator', {});
     expect('locks' in navigator).toBe(false);
     expect(createCrossTabLanes()).toBeUndefined();
   });
@@ -397,6 +402,7 @@ describe('createCrossTabLanes 环境检测', () => {
   });
 
   it('默认站点策略在不支持的环境下照常工作', async () => {
+    vi.stubGlobal('navigator', {});
     const queue = new RequestQueue({ concurrency: 4 });
     queue.define('site:', createSiteLanePolicy({ minIntervalMs: 0 }));
     await expect(queue.run(LANE, () => Promise.resolve('ok'))).resolves.toBe('ok');

@@ -208,27 +208,37 @@ describe('基底 · 应用上下文快照', () => {
   });
 
   it('页面上划选的文字：去掉首尾空白，超过上限时截断并加省略号', async () => {
-    vi.spyOn(window, 'getSelection').mockReturnValue({
-      toString: () => '  划选的一句话  ',
-    } as Selection);
-    const full = await readAppContext({ path: '/books/b1', maxSelectedTextLength: 2000 });
-    expect(full.selectedText).toBe('划选的一句话');
+    try {
+      vi.stubGlobal('window', {
+        getSelection: () => ({ toString: () => '  划选的一句话  ' }) as Selection,
+      });
+      const full = await readAppContext({ path: '/books/b1', maxSelectedTextLength: 2000 });
+      expect(full.selectedText).toBe('划选的一句话');
 
-    const cut = await readAppContext({ path: '/books/b1', maxSelectedTextLength: 3 });
-    expect(cut.selectedText).toBe('划选的…');
+      const cut = await readAppContext({ path: '/books/b1', maxSelectedTextLength: 3 });
+      expect(cut.selectedText).toBe('划选的…');
 
-    vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => '   ' } as Selection);
-    const none = await readAppContext({ path: '/books/b1', maxSelectedTextLength: 2000 });
-    expect(none.selectedText).toBeNull();
+      vi.stubGlobal('window', {
+        getSelection: () => ({ toString: () => '   ' }) as Selection,
+      });
+      const none = await readAppContext({ path: '/books/b1', maxSelectedTextLength: 2000 });
+      expect(none.selectedText).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('可能展示密钥的页面与认不出的页面不带划选的文字', async () => {
-    vi.spyOn(window, 'getSelection').mockReturnValue({
-      toString: () => 'sk-secret-api-key-123456',
-    } as Selection);
-    for (const path of ['/mcp', '/MCP/extra', '/settings', '/AI', '/unknown-route', null]) {
-      const snapshot = await readAppContext({ path, maxSelectedTextLength: 2000 });
-      expect(snapshot.selectedText).toBeNull();
+    try {
+      vi.stubGlobal('window', {
+        getSelection: () => ({ toString: () => 'sk-secret-api-key-123456' }) as Selection,
+      });
+      for (const path of ['/mcp', '/MCP/extra', '/settings', '/AI', '/unknown-route', null]) {
+        const snapshot = await readAppContext({ path, maxSelectedTextLength: 2000 });
+        expect(snapshot.selectedText).toBeNull();
+      }
+    } finally {
+      vi.unstubAllGlobals();
     }
   });
 });

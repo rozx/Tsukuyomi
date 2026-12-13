@@ -8,7 +8,7 @@ import { useSettingsStore } from '../stores/settings';
 import { useContextStore } from '../stores/context';
 import { useBooksStore } from '../stores/books';
 import { useAIModelsStore } from '../stores/ai-models';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { deferred } from './web-locks-fixture';
 import type {
   AITool,
@@ -36,7 +36,7 @@ afterEach(() => {
 
 async function fixture() {
   setActivePinia(createPinia());
-  await chapterTranslationFixture([translationChapter('c', '11111111')]);
+  await bookFixture([translationChapter('c', '11111111')]);
   vi.spyOn(ToolRegistry, 'getAssistantToolsExcludingTranslationManagement').mockReturnValue([tool]);
   const invoke = vi.spyOn(ToolRegistry, 'handleToolCall').mockResolvedValue({
     role: 'tool',

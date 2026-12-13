@@ -1,8 +1,6 @@
-// 共享 localStorage polyfill。vitest 的 jsdom env 会装一个没有方法的空对象，
-// bun test 完全没有 localStorage，所以一律用可配置 descriptor 覆盖成内存 shim。
-export function installLocalStoragePolyfill(): void {
+function createMemoryStorage(): Storage {
   const storage = new Map<string, string>();
-  const shim: Storage = {
+  return {
     get length() {
       return storage.size;
     },
@@ -18,8 +16,17 @@ export function installLocalStoragePolyfill(): void {
       storage.set(key, value);
     },
   };
+}
+
+// 共享 localStorage / sessionStorage polyfill。vitest 的 jsdom env 会装没有方法的空对象，
+// node / bun test 完全没有浏览器 storage，所以一律用可配置 descriptor 覆盖成内存 shim。
+export function installLocalStoragePolyfill(): void {
   Object.defineProperty(globalThis, 'localStorage', {
     configurable: true,
-    value: shim,
+    value: createMemoryStorage(),
+  });
+  Object.defineProperty(globalThis, 'sessionStorage', {
+    configurable: true,
+    value: createMemoryStorage(),
   });
 }

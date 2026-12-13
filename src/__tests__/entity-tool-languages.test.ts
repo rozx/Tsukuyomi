@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import './setup';
 import { terminologyTools } from '../services/ai/tools/terminology-tools';
 import { characterTools } from '../services/ai/tools/character-tools';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
 import { TerminologyService } from '../services/terminology-service';
 import { CharacterSettingService } from '../services/character-setting-service';
@@ -29,7 +29,7 @@ afterEach(() => vi.restoreAllMocks());
 describe('译名工具执行语言', () => {
   for (const language of ['zh-CN', 'zh-TW'] as const) {
     it(`${language} 工具保持既有中文引号及标点规范化`, async () => {
-      await chapterTranslationFixture([translationChapter('c', '11111111')]);
+      await bookFixture([translationChapter('c', '11111111')]);
       const result = await invoke(
         'create_term',
         { name: 'Doctor', translation: 'Dr. "Smith"' },
@@ -48,7 +48,7 @@ describe('译名工具执行语言', () => {
   }
 
   it('晚到术语更新保留当前新目标与简中槽，并原样保存英文标点', async () => {
-    const { books } = await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    const { books } = await bookFixture([translationChapter('c', '11111111')]);
     const term = await TerminologyService.addTerminology(
       'fixture-book',
       { name: 'Doctor', translation: 'CNONLY' },
@@ -70,7 +70,7 @@ describe('译名工具执行语言', () => {
     expect(result.term.translation).toBe('Dr. Smith says "Hello".');
   });
   it('角色及稳定别名更新使用执行语言，显式空译名只清空英文', async () => {
-    const { books } = await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    const { books } = await bookFixture([translationChapter('c', '11111111')]);
     const character = await CharacterSettingService.addCharacterSetting(
       'fixture-book',
       {
@@ -101,7 +101,7 @@ describe('译名工具执行语言', () => {
     expect(getNameTranslation(saved.aliases![0]!, 'zh-CN')?.translation).toBe('CNALIAS');
   });
   it('创建工具的目标只由宿主快照确定，返回目标译名且重载后标点不变', async () => {
-    const { books } = await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    const { books } = await bookFixture([translationChapter('c', '11111111')]);
     await books.updateBook('fixture-book', { targetLanguage: 'zh-TW' });
     const term = await invoke('create_term', {
       name: 'Term',
@@ -123,7 +123,7 @@ describe('译名工具执行语言', () => {
     expect(saved.targetLanguage).toBe('zh-TW');
   });
   it('查询、列表和关键词搜索只暴露目标译名，缺失保持空白', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const term = await TerminologyService.addTerminology(
       'fixture-book',
       { name: 'Guild', translation: 'CNTERM' },

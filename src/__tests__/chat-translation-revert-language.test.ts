@@ -3,7 +3,7 @@ import './setup';
 import { ref } from 'vue';
 import { useChatActionHandler } from '../composables/chat/useChatActionHandler';
 import { useContextStore } from '../stores/context';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { BookService } from '../services/book-service';
 import { ChapterContentService } from '../services/chapter-content-service';
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
@@ -22,7 +22,7 @@ async function setup() {
     'en-US': { value: 'en', revision: { counter: 1, actorId: 'a' }, updatedAt: 1 },
     'zh-CN': { value: 'cn', revision: { counter: 1, actorId: 'a' }, updatedAt: 1 },
   };
-  const fixture = await chapterTranslationFixture([chapter]);
+  const fixture = await bookFixture([chapter]);
   const other = translationChapter('b', '11111111');
   other.content![0]!.translations = [
     { id: 'en', translation: 'Other book', language: 'en-US', aiModelId: '' },

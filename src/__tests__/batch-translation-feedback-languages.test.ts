@@ -3,14 +3,14 @@ import './setup';
 import { BookService } from '../services/book-service';
 import { LocalizedError } from '../utils/localized-error';
 import { createTranslationTools } from '../services/ai/tools/translation-tools';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { useAIProcessingStore } from '../stores/ai-processing';
 import { createAIProcessingStoreAdapter } from '../services/ai/tasks/utils/task-types';
 import { ChapterContentService } from '../services/chapter-content-service';
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
 
 async function fixture(locale: 'zh-CN' | 'zh-TW' | 'en-US') {
-  await chapterTranslationFixture([translationChapter('c', '11111111')]);
+  await bookFixture([translationChapter('c', '11111111')]);
   const store = useAIProcessingStore();
   const taskId = await store.addTask({
     type: 'translation',

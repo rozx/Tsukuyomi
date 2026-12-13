@@ -20,6 +20,7 @@ describe('AgentMcp context & library tools', () => {
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
 
@@ -1433,9 +1434,9 @@ describe('AgentMcp context & library tools', () => {
       tools: agentMcpContextTools,
       getCurrentPath: () => currentPath,
     });
-    vi.spyOn(window, 'getSelection').mockReturnValue({
-      toString: () => '  划选的一句话  ',
-    } as Selection);
+    vi.stubGlobal('window', {
+      getSelection: () => ({ toString: () => '  划选的一句话  ' }) as Selection,
+    });
 
     const data = (await kernel.callTool('get_app_context', {}, { channel: 'desktop-mcp' }))
       .data as Record<string, unknown>;
@@ -1449,7 +1450,9 @@ describe('AgentMcp context & library tools', () => {
     expect(unknownPage.selected_text).toBeNull();
 
     currentPath = '/books/book-1';
-    vi.spyOn(window, 'getSelection').mockReturnValue({ toString: () => '' } as Selection);
+    vi.stubGlobal('window', {
+      getSelection: () => ({ toString: () => '' }) as Selection,
+    });
     const none = (await kernel.callTool('get_app_context', {}, { channel: 'desktop-mcp' }))
       .data as Record<string, unknown>;
     expect(none.selected_text).toBeNull();
@@ -1461,9 +1464,9 @@ describe('AgentMcp context & library tools', () => {
       tools: agentMcpContextTools,
       getCurrentPath: () => currentPath,
     });
-    vi.spyOn(window, 'getSelection').mockReturnValue({
-      toString: () => 'sk-secret-api-key-123456',
-    } as Selection);
+    vi.stubGlobal('window', {
+      getSelection: () => ({ toString: () => 'sk-secret-api-key-123456' }) as Selection,
+    });
 
     for (const sensitivePath of [
       '/mcp',

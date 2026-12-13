@@ -4,7 +4,7 @@ import { agentText, translateText } from '../i18n/translate';
 import './setup';
 import { taskStatusTools } from '../services/ai/tools/task-status-tools';
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { createAIProcessingStoreAdapter } from '../services/ai/tasks/utils/task-types';
 import { useAIProcessingStore } from '../stores/ai-processing';
 const handler = taskStatusTools[0]!.handler;
@@ -20,7 +20,7 @@ describe('任务状态反馈语言', () => {
     }
   });
   it('状态迁移说明为简中单源，界面操作名称使用执行语言，工作流枚举保留', async () => {
-    await chapterTranslationFixture([translationChapter('c', '11111111')]);
+    await bookFixture([translationChapter('c', '11111111')]);
     const store = useAIProcessingStore();
     const taskId = await store.addTask({
       type: 'translation',

@@ -1,3 +1,4 @@
+import { seedUiLocale } from './store-seed';
 import { describe, expect, it, mock, beforeEach, spyOn, afterEach } from 'bun:test';
 import { ref } from 'vue';
 import { useChapterDragDrop } from '../composables/book-details/useChapterDragDrop';
@@ -5,7 +6,6 @@ import type { Novel, Chapter, Volume } from '../models/novel';
 import { generateShortId } from '../utils/id-generator';
 import * as BooksStore from '../stores/books';
 import * as useToastHistory from '../composables/useToastHistory';
-import { useSettingsStore } from '../stores/settings';
 
 // Mock HTMLElement for Node.js/Bun environment
 class MockHTMLElement {
@@ -104,9 +104,9 @@ function createTestNovel(volumes: Volume[]): Novel {
 }
 
 describe('useChapterDragDrop', () => {
-  beforeEach(async () => {
+  beforeEach(() => {
     // 断言简中撤销标签；英文见本文件「英文界面」用例
-    await useSettingsStore().setUiLocale('zh-CN');
+    seedUiLocale('zh-CN');
     mockToastAdd.mockClear();
     mockBooksStoreUpdateBook.mockClear();
     libraryBook = undefined;
@@ -259,7 +259,7 @@ describe('useChapterDragDrop', () => {
   });
 
   it('英文界面：撤销标签与同卷排序提示为英文', async () => {
-    await useSettingsStore().setUiLocale('en-US');
+    seedUiLocale('en-US');
     const chapter = createTestChapter('chapter-1', 'Chapter 1');
     const volume1: Volume = {
       id: 'volume-1',

@@ -1,6 +1,6 @@
 import './setup';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { ChapterEmbeddingService } from '../services/chapter-embedding-service';
 import { EmbeddingService } from '../services/embedding-service';
 import * as contentHash from '../utils/content-hash';
@@ -20,7 +20,7 @@ async function fixture(paragraphCount = 1) {
     translations: [],
     selectedTranslationId: '',
   }));
-  const result = await chapterTranslationFixture([chapter]);
+  const result = await bookFixture([chapter]);
   vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
   vi.spyOn(EmbeddingService, 'embed').mockResolvedValue(new Float32Array([1, 0]));
   const embed = vi

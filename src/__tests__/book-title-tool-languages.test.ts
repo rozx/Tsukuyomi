@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import './setup';
 import { bookTools } from '../services/ai/tools/book-tools';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { captureExecutionLanguages } from '../services/ai/tasks/utils/execution-languages';
 import { getNameTranslation } from '../services/localization/selection';
 import { BookService } from '../services/book-service';
@@ -19,7 +19,7 @@ async function setup() {
     original: 'Original',
     translation: { id: 'cn', translation: 'CN title', aiModelId: '' },
   };
-  return chapterTranslationFixture([chapter]);
+  return bookFixture([chapter]);
 }
 describe('标题工具语言归属', () => {
   it('晚到英文标题保留简中、最新目标和最新正文，响应显示英文', async () => {

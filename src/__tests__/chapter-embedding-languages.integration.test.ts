@@ -6,7 +6,7 @@ import {
   ChapterEmbeddingService,
 } from '../services/chapter-embedding-service';
 import { EmbeddingService } from '../services/embedding-service';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { FullTextIndexService } from '../services/full-text-index-service';
 import { MEMORY_EMBEDDING_VERSION } from '../utils/memory-embedding-lookup';
 import { MemoryService } from '../services/memory-service';
@@ -43,7 +43,7 @@ describe('章节向量输入语言隔离', () => {
     const chapter = translationChapter('c', paragraph.id);
     chapter.title = names('Original title', 'CN_TITLE_SECRET', 'Old English title');
     chapter.content = [structuredClone(paragraph)];
-    const { books } = await chapterTranslationFixture([chapter]);
+    const { books } = await bookFixture([chapter]);
     vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
     vi.spyOn(EmbeddingService, 'embedBatch').mockImplementation((texts) =>
       Promise.resolve(texts.map(() => new Float32Array([1, 0]))),
@@ -79,7 +79,7 @@ describe('章节向量输入语言隔离', () => {
   it('切目标后具备 semanticSignature 的缓存原地刷新语言与片段，旧语言查询仍报重建；真正空章返回空匹配', async () => {
     const chapter = translationChapter('c', paragraph.id);
     chapter.content = [structuredClone(paragraph)];
-    const { books } = await chapterTranslationFixture([chapter]);
+    const { books } = await bookFixture([chapter]);
     vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
     const embedBatch = vi
       .spyOn(EmbeddingService, 'embedBatch')
@@ -121,7 +121,7 @@ describe('章节向量输入语言隔离', () => {
   it('无 semanticSignature 的历史缓存切目标后删旧并走队列重建；新鲜历史缓存不触发重算', async () => {
     const chapter = translationChapter('c', paragraph.id);
     chapter.content = [structuredClone(paragraph)];
-    const { books } = await chapterTranslationFixture([chapter]);
+    const { books } = await bookFixture([chapter]);
     vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
     const embedBatch = vi
       .spyOn(EmbeddingService, 'embedBatch')
@@ -153,11 +153,13 @@ describe('章节向量输入语言隔离', () => {
     const chapter = translationChapter('c', paragraph.id);
     chapter.title = names('Original title', 'CN_TITLE_SECRET', 'Old English title');
     chapter.content = [structuredClone(paragraph)];
-    const { books } = await chapterTranslationFixture([chapter]);
+    const { books } = await bookFixture([chapter]);
     vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
     const embedBatch = vi
       .spyOn(EmbeddingService, 'embedBatch')
-      .mockImplementation((texts) => Promise.resolve(texts.map(() => new Float32Array([0.6, 0.8]))));
+      .mockImplementation((texts) =>
+        Promise.resolve(texts.map(() => new Float32Array([0.6, 0.8]))),
+      );
     await ChapterEmbeddingService.embedChapter('c');
     expect(embedBatch).toHaveBeenCalledTimes(1);
 
@@ -194,7 +196,7 @@ describe('章节向量输入语言隔离', () => {
   it('embedChapter 默认幂等跳过新鲜缓存，force: true 时强制重算', async () => {
     const chapter = translationChapter('c', paragraph.id);
     chapter.content = [structuredClone(paragraph)];
-    await chapterTranslationFixture([chapter]);
+    await bookFixture([chapter]);
     vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
     let version = 0;
     const embedBatch = vi.spyOn(EmbeddingService, 'embedBatch').mockImplementation((texts) => {
@@ -218,7 +220,7 @@ describe('章节向量输入语言隔离', () => {
     it(`后台扫描检测 ${change} 输入失效`, async () => {
       const chapter = translationChapter('c', paragraph.id);
       chapter.content = [structuredClone(paragraph)];
-      await chapterTranslationFixture([chapter]);
+      await bookFixture([chapter]);
       vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
       vi.spyOn(EmbeddingService, 'embedBatch').mockImplementation((texts) =>
         Promise.resolve(texts.map(() => new Float32Array([1, 0]))),
@@ -252,7 +254,7 @@ describe('章节向量输入语言隔离', () => {
   it('后台扫描遇到仅译文变化的章节时原地刷新元数据，无需入队重算', async () => {
     const chapter = translationChapter('c', paragraph.id);
     chapter.content = [structuredClone(paragraph)];
-    await chapterTranslationFixture([chapter]);
+    await bookFixture([chapter]);
     vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
     const embedBatch = vi
       .spyOn(EmbeddingService, 'embedBatch')
@@ -277,7 +279,7 @@ describe('章节向量输入语言隔离', () => {
   it('目标设置保存使全文索引失效并原地刷新可复用章节缓存，保留共享记忆', async () => {
     const chapter = translationChapter('c', paragraph.id);
     chapter.content = [structuredClone(paragraph)];
-    const { books } = await chapterTranslationFixture([chapter]);
+    const { books } = await bookFixture([chapter]);
     vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
     vi.spyOn(EmbeddingService, 'embedBatch').mockImplementation((texts) =>
       Promise.resolve(texts.map(() => new Float32Array([1, 0]))),
@@ -310,7 +312,7 @@ describe('章节向量输入语言隔离', () => {
     it(`异步嵌入期间 ${change} 变化后旧计算不覆盖新状态`, async () => {
       const chapter = translationChapter('c', paragraph.id);
       chapter.content = [structuredClone(paragraph)];
-      const { books } = await chapterTranslationFixture([chapter]);
+      const { books } = await bookFixture([chapter]);
       vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
       const entered = Promise.withResolvers<void>();
       const release = Promise.withResolvers<void>();
@@ -354,7 +356,7 @@ describe('章节向量输入语言隔离', () => {
   it('旧目标查询不借用当前其他语言缓存，返回稳定重建错误', async () => {
     const chapter = translationChapter('c', paragraph.id);
     chapter.content = [structuredClone(paragraph)];
-    const { books } = await chapterTranslationFixture([chapter]);
+    const { books } = await bookFixture([chapter]);
     vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
     vi.spyOn(EmbeddingService, 'embedBatch').mockImplementation((texts) =>
       Promise.resolve(texts.map(() => new Float32Array([1, 0]))),
@@ -420,7 +422,7 @@ describe('章节向量输入语言隔离', () => {
     const chapter = translationChapter('c', paragraph.id);
     chapter.content = [structuredClone(paragraph)];
     chapter.title = names('Original title', 'CN_TITLE_SECRET', 'English title');
-    await chapterTranslationFixture([chapter]);
+    await bookFixture([chapter]);
     vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
     const embed = vi
       .spyOn(EmbeddingService, 'embedBatch')

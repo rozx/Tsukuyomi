@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import './setup';
-import { chapterTranslationFixture, translationChapter } from './chapter-translation-fixture';
+import { bookFixture, translationChapter } from './book-fixture';
 import { BookService } from '../services/book-service';
 import { ChapterContentService } from '../services/chapter-content-service';
 import { getDB } from '../utils/indexed-db';
@@ -27,10 +27,7 @@ const b = {
   ],
 };
 async function setup() {
-  return chapterTranslationFixture([
-    translationChapter('a', '11111111'),
-    translationChapter('b', '22222222'),
-  ]);
+  return bookFixture([translationChapter('a', '11111111'), translationChapter('b', '22222222')]);
 }
 describe('跨章节语言编辑事务', () => {
   it('空输入保留书籍与修订，一次保存多个章节保留最新目标和范围外 metadata', async () => {

@@ -50,3 +50,12 @@ export function cancelChapterDirty(chapterId: string): void {
   }
 }
 
+/**
+ * 取消全部待触发的章节防抖定时器（用于测试环境重置，避免跨用例泄露 60s 定时器）。
+ */
+export function clearAllDirtyChapters(): void {
+  for (const handle of timers.values()) {
+    clearTimeout(handle);
+  }
+  timers.clear();
+}

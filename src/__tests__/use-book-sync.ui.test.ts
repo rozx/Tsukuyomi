@@ -1,3 +1,4 @@
+import { seedUiLocale } from './store-seed';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { translateText } from '../i18n/translate';
 import './setup';
@@ -139,11 +140,11 @@ async function flush() {
   }
 }
 
-beforeEach(async () => {
+beforeEach(() => {
   toastAdd.mockClear();
   seen.length = 0;
   // 这些用例断言简中提示；英文见 book-sync-ui-languages.test.ts
-  await useSettingsStore().setUiLocale('zh-CN');
+  seedUiLocale('zh-CN');
 });
 
 afterEach(() => {
