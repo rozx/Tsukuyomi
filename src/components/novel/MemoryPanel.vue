@@ -37,6 +37,10 @@ import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { useFilePicker } from 'src/composables/dialogs/useFilePicker';
 import { isMemoryEmbeddingStale } from 'src/services/memory-service';
 import { useToolbarExpand } from 'src/composables/useToolbarExpand';
+import {
+  NOTE_PANEL_GRID_PAGINATION_CONFIG,
+  useAdaptiveGridPagination,
+} from 'src/composables/shared/useAdaptiveGridPagination';
 import { useLocalEmbeddingEnabled } from 'src/composables/useLocalEmbeddingEnabled';
 const { t, locale } = useI18n();
 
@@ -154,7 +158,18 @@ const deletePreviewText = computed(() => {
   if (!m) return '';
   return m.summary || m.content.slice(0, 50);
 });
-const hasMultipleMemoryPages = computed(() => filteredMemories.value.length > 96);
+const {
+  gridRef: panelGridRef,
+  pageSize,
+  rowsPerPageOptions,
+  hasMultiplePages: hasMultipleMemoryPages,
+  first: pageFirst,
+  onUpdateRows,
+} = useAdaptiveGridPagination({
+  preset: NOTE_PANEL_GRID_PAGINATION_CONFIG,
+  totalItems: () => filteredMemories.value.length,
+  resetSources: () => [props.book?.id, searchQuery.value, filterUnembeddedOnly.value],
+});
 const exportDisabled = computed(() => memories.value.length === 0);
 const bookId = computed(() => props.book?.id ?? '');
 const addDisabled = computed(() => !props.book);
@@ -700,14 +715,16 @@ const handleFileSelect = createFileSelectHandler(async (file) => {
     <div class="flex-1 flex flex-col p-6 min-h-0">
       <!-- Memory 列表 -->
       <DataView
+        v-model:first="pageFirst"
         :value="filteredMemories"
         data-key="id"
         layout="grid"
-        :rows="96"
+        :rows="pageSize"
         :paginator="hasMultipleMemoryPages"
-        :rows-per-page-options="[96, 144, 192, 288]"
+        :rows-per-page-options="rowsPerPageOptions"
         paginator-template="FirstPageLink PrevPageLink PageLinks NextPageLink LastPageLink RowsPerPageDropdown"
         class="flex-1 flex flex-col min-h-0"
+        @update:rows="onUpdateRows"
       >
         <template #empty>
           <MemoryListEmptyState
@@ -721,7 +738,7 @@ const handleFileSelect = createFileSelectHandler(async (file) => {
         </template>
 
         <template #grid="slotProps">
-          <div class="panel-grid">
+          <div ref="panelGridRef" class="panel-grid">
             <MemoryCard
               v-for="memory in slotProps.items"
               :key="memory.id"

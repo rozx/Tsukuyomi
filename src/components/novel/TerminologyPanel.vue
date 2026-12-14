@@ -20,6 +20,10 @@ import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { useFilePicker } from 'src/composables/dialogs/useFilePicker';
 import { useToolbarExpand } from 'src/composables/useToolbarExpand';
 import {
+  NOTE_PANEL_GRID_PAGINATION_CONFIG,
+  useAdaptiveGridPagination,
+} from 'src/composables/shared/useAdaptiveGridPagination';
+import {
   MANUAL_ENTITY_WRITE,
   entityIssueMessageKey,
   undoEntityCreate,
@@ -83,6 +87,18 @@ const selectedTerminology = ref<Terminology | null>(null);
 
 // 工具栏展开图标/标题、空状态文案、导出可用性：把模板内联三元与 || 收敛为 computed
 const { toolbarExpandIcon, toolbarExpandTitle } = useToolbarExpand(isToolbarExpanded);
+const {
+  gridRef: panelGridRef,
+  pageSize,
+  rowsPerPageOptions,
+  hasMultiplePages,
+  first: pageFirst,
+  onUpdateRows,
+} = useAdaptiveGridPagination({
+  preset: NOTE_PANEL_GRID_PAGINATION_CONFIG,
+  totalItems: () => terminologies.value.length,
+  resetSources: () => [props.book?.id, searchQuery.value],
+});
 const emptyStateText = computed(() =>
   searchQuery.value ? t('panelUi.noTermMatches') : t('panelUi.noTerms'),
 );
@@ -628,14 +644,16 @@ const handleFileSelect = createFileSelectHandler(
     <div class="flex-1 flex flex-col p-6 min-h-0">
       <!-- 术语列表 -->
       <DataView
+        v-model:first="pageFirst"
         :value="terminologies"
         data-key="id"
         layout="grid"
-        :rows="96"
-        :paginator="terminologies.length > 96"
-        :rows-per-page-options="[96, 144, 192, 288]"
+        :rows="pageSize"
+        :paginator="hasMultiplePages"
+        :rows-per-page-options="rowsPerPageOptions"
         paginator-template="FirstPageLink PrevPageLink PageLinks NextPageLink LastPageLink RowsPerPageDropdown"
         class="flex-1 flex flex-col min-h-0"
+        @update:rows="onUpdateRows"
       >
         <template #empty>
           <div class="text-center py-12">
@@ -652,7 +670,7 @@ const handleFileSelect = createFileSelectHandler(
         </template>
 
         <template #grid="slotProps">
-          <div class="panel-grid">
+          <div ref="panelGridRef" class="panel-grid">
             <SettingCard
               v-for="terminology in slotProps.items"
               :key="terminology.id"

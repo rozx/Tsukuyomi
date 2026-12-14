@@ -15,9 +15,23 @@ import Skeleton from 'primevue/skeleton';
 import PageHeader from 'src/components/layout/PageHeader.vue';
 import DesktopWorkbenchSurface from 'src/components/desktop/DesktopWorkbenchSurface.vue';
 import { injectBooksPage } from 'src/composables/books-page/useBooksPage';
+import {
+  LIBRARY_GRID_PAGINATION_CONFIG,
+  useAdaptiveGridPagination,
+} from 'src/composables/shared/useAdaptiveGridPagination';
 import type { Novel } from 'src/models/novel';
 
 const ctx = injectBooksPage();
+
+const {
+  gridRef: libraryGridRef,
+  pageSize,
+  first: pageFirst,
+} = useAdaptiveGridPagination({
+  preset: LIBRARY_GRID_PAGINATION_CONFIG,
+  totalItems: () => ctx.filteredBooks.value.length,
+  resetSources: () => [ctx.searchQuery.value, ctx.selectedSort.value],
+});
 
 const totalBooks = computed(() => ctx.booksStore.books.length);
 const starredBooks = computed(() => ctx.booksStore.books.filter((book) => book.starred).length);
@@ -139,11 +153,11 @@ const onCoverError = (e: Event, book: Novel) => {
       </div>
       <DataView
         v-else-if="ctx.booksStore.isLoaded"
+        v-model:first="pageFirst"
         :value="ctx.filteredBooks.value"
         data-key="id"
-        :rows="20"
+        :rows="pageSize"
         :paginator="ctx.filteredBooks.value.length > 0"
-        :rows-per-page-options="[10, 20, 50, 100]"
         paginator-template="FirstPageLink PrevPageLink PageLinks NextPageLink LastPageLink"
         current-page-report-template="{currentPage} / {totalPages}"
         layout="grid"
@@ -166,7 +180,7 @@ const onCoverError = (e: Event, book: Novel) => {
         </template>
 
         <template #grid="slotProps">
-          <div class="library-grid">
+          <div ref="libraryGridRef" class="library-grid">
             <div v-for="book in slotProps.items" :key="book.id" class="library-book-card group">
               <div class="library-book-cover-shell" @click="ctx.navigateToBookDetails(book)">
                 <img
