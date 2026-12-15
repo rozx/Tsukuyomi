@@ -280,4 +280,76 @@ describe('页面记忆预览目标与请求归属', () => {
     expect(preview.usedMemoryReferences.value.map((row) => row.memoryId)).toContain(cn.id);
     expect(preview.usedMemoryReferences.value.map((row) => row.memoryId)).not.toContain(en.id);
   });
+
+  it('翻译中且弹窗未打开时延迟响应记忆变更事件，保留原计数并在解除延迟后合并刷新一次', async () => {
+    const chapter = translationChapter('c-defer', '11111111');
+    chapter.title = 'Shared source';
+    chapter.content![0]!.text = 'Shared source';
+    const { books, pinia } = await bookFixture([chapter]);
+    vi.spyOn(EmbeddingService, 'isReady').mockReturnValue(false);
+    const mem = await MemoryService.createMemory('fixture-book', 'Shared source', 'Shared source');
+    const book = ref<Novel | undefined>(books.getBookById('fixture-book'));
+    const selected = ref(chapter);
+    const terms = ref<Terminology[]>([]);
+    const characters = ref<CharacterSetting[]>([]);
+    const deferRefresh = ref(false);
+    let preview!: ReturnType<typeof useMemoryReferences>;
+    app = createApp({
+      setup() {
+        preview = useMemoryReferences(book, selected, terms, characters, { deferRefresh });
+        return () => null;
+      },
+    });
+    app.use(pinia).mount(document.createElement('div'));
+    await preview.refreshReferencedMemories();
+    expect(preview.usedMemoryReferences.value.map((row) => row.memoryId)).toContain(mem.id);
+
+    const read = vi.spyOn(MemoryService, 'getAllBookMemories').mockResolvedValue([mem]);
+    vi.useFakeTimers();
+    try {
+      deferRefresh.value = true;
+      await nextTick();
+      dispatchMemoryChanged({ action: 'created', bookId: 'fixture-book', memoryId: 'm-new' });
+      dispatchMemoryChanged({
+        action: 'embedding-updated',
+        bookId: 'fixture-book',
+        memoryId: mem.id,
+      });
+      await vi.advanceTimersByTimeAsync(3000);
+      // 延迟期间不触发全章重算，且原有预览计数不闪烁归零
+      expect(read).not.toHaveBeenCalled();
+      expect(preview.usedMemoryReferences.value.map((row) => row.memoryId)).toContain(mem.id);
+
+      // 解除延迟（如打开弹窗或翻译结束）后合并刷新一次
+      deferRefresh.value = false;
+      await nextTick();
+      await vi.advanceTimersByTimeAsync(600);
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('后台向量队列运行期收到 embedding-updated 时不提前清零计数并延长合并防抖', async () => {
+    const { preview, en } = await fixture();
+    await preview.refreshReferencedMemories();
+    expect(preview.usedMemoryReferences.value.map((row) => row.memoryId)).toContain(en.id);
+
+    const { EmbeddingQueue } = await import('../services/embedding-queue');
+    vi.spyOn(EmbeddingQueue, 'isRunning').mockReturnValue(true);
+    const read = vi.spyOn(MemoryService, 'getAllBookMemories').mockResolvedValue([]);
+    vi.useFakeTimers();
+    try {
+      dispatchMemoryChanged({ action: 'embedding-updated', bookId: en.bookId, memoryId: en.id });
+      // 不提前清零计数，600ms 内不会触发高频重算
+      expect(preview.usedMemoryReferences.value.map((row) => row.memoryId)).toContain(en.id);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(read).not.toHaveBeenCalled();
+      // 超过长合并窗口后仅触发一次
+      await vi.advanceTimersByTimeAsync(1600);
+      expect(read).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

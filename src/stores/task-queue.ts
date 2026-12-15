@@ -337,7 +337,11 @@ export const useTaskQueueStore = defineStore('taskQueue', () => {
   function onBroadcast(message: TaskQueueBroadcast): void {
     if (message.type === 'chapterWrite') {
       void useBooksStore()
-        .refreshBookFromStorage(message.bookId, message.chapterId)
+        .refreshBookFromStorage(message.bookId, message.chapterId, {
+          invalidateChapters: [message.chapterId],
+          reason: 'translation-only',
+          editedChapterId: message.chapterId,
+        })
         .catch(() => undefined)
         .then(() => {
           lastChapterWrite.value = {

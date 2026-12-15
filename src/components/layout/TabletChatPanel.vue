@@ -129,8 +129,6 @@ const { assistantStatusText, inputPlaceholder, inputDisabled, sendButton, onSend
   flex-direction: column;
   background: rgba(14, 16, 20, 0.96);
   border-left: 1px solid rgba(255, 255, 255, 0.08);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
   overflow: hidden;
 }
 

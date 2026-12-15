@@ -70,8 +70,6 @@ const pet = useDeskPet();
   background: rgba(20, 23, 29, 0.96);
   border: 1px solid var(--white-opacity-10);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
   color: var(--moon-opacity-90);
   font-size: 12px;
   line-height: 1.55;

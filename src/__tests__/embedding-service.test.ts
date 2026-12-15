@@ -7,11 +7,12 @@ import { describe, test, expect, beforeEach, afterEach, mock } from 'bun:test';
 // 必须在 import EmbeddingService 之前 mock,确保动态 import 命中 mock 版本
 let mockPipelineImpl: ((input: unknown, options?: unknown) => Promise<unknown>) | null = null;
 let mockPipelineFactory:
-  | ((task: string, model: string, options: unknown) => Promise<unknown>)
-  | null = null;
+  ((task: string, model: string, options: unknown) => Promise<unknown>) | null = null;
+
+const mockWebGpuEnv: { powerPreference?: string } = { powerPreference: 'high-performance' };
 
 mock.module('@huggingface/transformers', () => ({
-  env: { backends: { onnx: { wasm: {} } } },
+  env: { backends: { onnx: { wasm: {}, webgpu: mockWebGpuEnv } } },
   pipeline: (task: string, model: string, options: unknown) => {
     if (mockPipelineFactory) return mockPipelineFactory(task, model, options);
     return Promise.resolve((input: unknown, opts?: unknown) => {
@@ -913,6 +914,90 @@ describe('EmbeddingService - cleanupLegacyModelCache', () => {
       expect(deleted).toBe(0);
     } finally {
       if (original !== undefined) (globalThis as { caches: unknown }).caches = original;
+    }
+  });
+});
+
+describe('EmbeddingRuntime - WebGPU 低功耗与缓存/冷却优化', () => {
+  beforeEach(() => {
+    EmbeddingService.__resetForTesting();
+    mockPipelineImpl = null;
+    mockPipelineFactory = null;
+    mockWebGpuEnv.powerPreference = 'high-performance';
+  });
+
+  afterEach(() => {
+    EmbeddingService.__resetForTesting();
+  });
+
+  test('初始化 WebGPU 时优先请求 low-power 适配器并覆盖 ONNX webgpu powerPreference', async () => {
+    const originalGpu = Object.getOwnPropertyDescriptor(navigator, 'gpu');
+    const adapterOptions: unknown[] = [];
+    let powerPrefAtPipelineCreate: string | undefined;
+    Object.defineProperty(navigator, 'gpu', {
+      configurable: true,
+      value: {
+        requestAdapter: (opts?: unknown) => {
+          adapterOptions.push(opts);
+          return Promise.resolve({ requestDevice: () => Promise.resolve({ destroy() {} }) });
+        },
+      },
+    });
+    mockPipelineFactory = async () => {
+      powerPrefAtPipelineCreate = mockWebGpuEnv.powerPreference;
+      return async () => fakePooledOutput(1, 0.5);
+    };
+    try {
+      await EmbeddingService.init();
+      expect(adapterOptions[0]).toEqual({ powerPreference: 'low-power' });
+      expect(powerPrefAtPipelineCreate).toBe('low-power');
+      expect(mockWebGpuEnv.powerPreference).toBe('low-power');
+    } finally {
+      if (originalGpu) Object.defineProperty(navigator, 'gpu', originalGpu);
+      else delete (navigator as Navigator & { gpu?: unknown }).gpu;
+    }
+  });
+
+  test('查询向量缓存可容纳 512 条不提前淘汰早期查询', async () => {
+    let calls = 0;
+    mockPipelineImpl = async (input) => {
+      calls += 1;
+      return fakePooledOutput(Array.isArray(input) ? input.length : 1, 0.5);
+    };
+    await EmbeddingService.init();
+    for (let i = 0; i < 512; i++) {
+      await EmbeddingService.embed(`唯一查询-${i}`, 'query');
+    }
+    expect(calls).toBe(512);
+    // 第 0 条仍应命中缓存，不重新推理
+    await EmbeddingService.embed('唯一查询-0', 'query');
+    expect(calls).toBe(512);
+  });
+
+  test('长耗时后台批次的冷却时间大于旧版 250ms 上限以降低持续占空比', async () => {
+    const calls: string[] = [];
+    mockPipelineImpl = async (input) => {
+      calls.push(String(input));
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      return fakePooledOutput(1, 0.5);
+    };
+    await EmbeddingService.init();
+    vi.useFakeTimers();
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => Date.now());
+    try {
+      const first = EmbeddingService.embed('长后台一', 'document');
+      await vi.advanceTimersByTimeAsync(200);
+      await first;
+      const second = EmbeddingService.embed('长后台二', 'document');
+      // 260ms 时仍处于冷却中（旧上限 250ms 此时已经启动）
+      await vi.advanceTimersByTimeAsync(260);
+      expect(calls).toEqual(['长后台一']);
+      await vi.advanceTimersByTimeAsync(300);
+      await second;
+      expect(calls).toEqual(['长后台一', '长后台二']);
+    } finally {
+      clock.mockRestore();
+      vi.useRealTimers();
     }
   });
 });

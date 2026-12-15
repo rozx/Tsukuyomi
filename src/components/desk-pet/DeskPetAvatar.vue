@@ -129,7 +129,17 @@ const label = computed(() => t('deskPetUi.openAssistant'));
   width: 100%;
   height: auto;
 }
-.dpa--running .dpa-face {
+.dpa::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 0;
+  box-shadow: 0 0 14px 2px #9faef680;
+  will-change: opacity;
+}
+.dpa--running::after {
   animation: writing-glow 4s ease-in-out infinite;
 }
 .dpa--success .dpa-face {
@@ -173,8 +183,12 @@ const label = computed(() => t('deskPetUi.openAssistant'));
 }
 
 @keyframes writing-glow {
+  0%,
+  100% {
+    opacity: 0;
+  }
   45% {
-    filter: drop-shadow(0 1px 5px #9faef668);
+    opacity: 0.85;
   }
 }
 @keyframes cheer {
@@ -202,6 +216,7 @@ const label = computed(() => t('deskPetUi.openAssistant'));
 
 @media (prefers-reduced-motion: reduce) {
   .dpa::before,
+  .dpa::after,
   .dpa-face,
   .dpa-badge {
     animation: none;

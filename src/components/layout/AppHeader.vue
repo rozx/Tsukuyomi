@@ -2,7 +2,7 @@
 import { useI18n } from 'vue-i18n';
 const { t: i18nT } = useI18n();
 
-import { ref, computed, onMounted, onUnmounted } from 'vue';
+import { computed } from 'vue';
 import Button from 'primevue/button';
 import { useUiStore } from 'src/stores/ui';
 import { useSystemBar } from 'src/composables/layout/useSystemBar';
@@ -11,6 +11,7 @@ import SyncStatusPanel from 'src/components/sync/SyncStatusPanel.vue';
 import TaskCenterChip from 'src/components/task-center/TaskCenterChip.vue';
 import NotificationBadge from 'src/components/layout/NotificationBadge.vue';
 import { useAssistantToggle } from 'src/composables/layout/useAssistantToggle';
+import { useNowClock } from 'src/composables/translation-progress/useNowClock';
 import { getAssetUrl } from 'src/utils';
 import { APP_NAME } from 'src/constants/app';
 
@@ -95,22 +96,8 @@ const handleToggleSideMenu = () => {
   ui.toggleSideMenu();
 };
 
-// 桌面端独有：下次同步的紧凑次级信息（仅在已同步态下展示）
-const nowTick = ref(Date.now());
-let tickInterval: ReturnType<typeof setInterval> | null = null;
-
-onMounted(() => {
-  tickInterval = setInterval(() => {
-    nowTick.value = Date.now();
-  }, 1000);
-});
-
-onUnmounted(() => {
-  if (tickInterval) {
-    clearInterval(tickInterval);
-    tickInterval = null;
-  }
-});
+// 桌面端独有：下次同步的紧凑次级信息（仅在已同步且存在下次同步时间时按需计时）
+const { now: nowTick } = useNowClock(() => syncState.value === 'ok' && Boolean(nextSyncTime.value));
 
 const syncSecondaryLabel = computed<string | null>(() => {
   if (syncState.value !== 'ok') return null;
@@ -211,9 +198,7 @@ const syncSecondaryLabel = computed<string | null>(() => {
   gap: 8px;
   /* 左侧 14px：36px 宽的侧栏开关中心落在 32px，与下方 4rem 侧栏的图标对齐 */
   padding: 8px 20px 8px 14px;
-  background: rgba(8, 10, 13, 0.72);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: rgba(8, 10, 13, 0.86);
   border-bottom: 1px solid var(--white-opacity-4);
   flex-shrink: 0;
   position: relative;

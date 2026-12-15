@@ -119,7 +119,9 @@ const translationBtnDisabled = computed(
     !props.selectedChapterParagraphs.length,
 );
 const editModeBtnClass = (value: EditMode) =>
-  value === props.editMode ? '!bg-tsukuyomi-500/20 !text-tsukuyomi-300' : 'text-moon/70 hover:text-moon';
+  value === props.editMode
+    ? '!bg-tsukuyomi-500/20 !text-tsukuyomi-300'
+    : 'text-moon/70 hover:text-moon';
 </script>
 
 <template>
@@ -295,7 +297,6 @@ const editModeBtnClass = (value: EditMode) =>
 .chapter-toolbar {
   border-bottom: 1px solid var(--white-opacity-10);
   background: var(--white-opacity-5);
-  backdrop-filter: blur(12px);
   padding: 0.5rem 1.5rem;
 }
 

@@ -91,6 +91,8 @@ export interface EmbeddingQueueProgress {
   userPaused: boolean;
   /** 同步 / 恢复闸门正在挂起队列，此时手动恢复无效 */
   syncGated: boolean;
+  /** 前台翻译 / 润色 / 校对任务运行期间暂缓后台批量嵌入，结束后自动恢复 */
+  taskGated: boolean;
   breakdown: {
     memory: EmbeddingQueueBreakdown;
     chapter: EmbeddingQueueBreakdown;
@@ -162,10 +164,12 @@ export class EmbeddingQueue {
   private static runScheduled = false;
   private static currentTask: EmbeddingQueueCurrentTask | null = null;
   private static serviceRevision = 0;
-  /** 用户（或设置开关）主动暂停；与同步闸门分开记录,闸门释放时不会被一起清除 */
+  /** 用户（或设置开关）主动暂停；与同步/任务闸门分开记录,闸门释放时不会被一起清除 */
   private static userPaused = false;
   /** 同步/恢复闸门是否生效；只由 applySyncGate 置位和清除,生效期间任何 resume 都不能放行 */
   private static syncGateActive = false;
+  /** 前台翻译任务闸门是否生效；运行翻译/润色/校对任务时暂缓后台批量嵌入，避免与翻译争抢 GPU/CPU */
+  private static taskGateActive = false;
 
   // 分 kind 的会话统计（恒满足 total === completed + failed + inFlight + pending）
   private static totalEnqueued = createZeroKindCounters();
@@ -447,10 +451,10 @@ export class EmbeddingQueue {
     this.updatePaused();
   }
 
-  /** 暂停状态 = 用户暂停 ∨ 闸门生效；由暂停转为运行时调度 run */
+  /** 暂停状态 = 用户暂停 ∨ 同步闸门 ∨ 前台翻译任务闸门；由暂停转为运行时调度 run */
   private static updatePaused(): void {
     const wasPaused = this.paused;
-    this.paused = this.userPaused || this.syncGateActive;
+    this.paused = this.userPaused || this.syncGateActive || this.taskGateActive;
     this.emitProgress();
     if (wasPaused && !this.paused) this.scheduleRun();
   }
@@ -471,6 +475,17 @@ export class EmbeddingQueue {
   static applySyncGate(shouldPause: boolean): void {
     if (this.syncGateActive === shouldPause) return;
     this.syncGateActive = shouldPause;
+    this.updatePaused();
+  }
+
+  /**
+   * 前台翻译 / 润色 / 校对任务运行期间的外部 gate：
+   * - shouldPause=true 时暂缓后台批量嵌入，避免与翻译任务竞争 WebGPU / CPU 与 IDB 带宽
+   * - shouldPause=false 时解除闸门；若用户主动 pause 过或同步闸门仍在生效则保持暂停
+   */
+  static applyTaskGate(shouldPause: boolean): void {
+    if (this.taskGateActive === shouldPause) return;
+    this.taskGateActive = shouldPause;
     this.updatePaused();
   }
 
@@ -527,6 +542,7 @@ export class EmbeddingQueue {
       paused: this.paused,
       userPaused: this.userPaused,
       syncGated: this.syncGateActive,
+      taskGated: this.taskGateActive,
       breakdown: { memory, chapter },
       currentTask: this.currentTask,
     };
@@ -940,6 +956,7 @@ export class EmbeddingQueue {
     this.paused = false;
     this.userPaused = false;
     this.syncGateActive = false;
+    this.taskGateActive = false;
     this.runScheduled = false;
     this.currentTask = null;
     this.serviceRevision = 0;

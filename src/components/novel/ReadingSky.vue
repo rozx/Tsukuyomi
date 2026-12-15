@@ -2,7 +2,11 @@
   <Teleport v-if="!preview && !mobile" defer to="#reading-sky-rail" :disabled="!inRail">
     <div
       class="reading-sky sky-left sky-mist"
-      :class="{ 'sky-rail': inRail, 'sky-wide-left': !inRail && tablet && workspace }"
+      :class="{
+        'sky-rail': inRail,
+        'sky-wide-left': !inRail && tablet && workspace,
+        'sky-paused': paused,
+      }"
       :style="layerStyle"
       aria-hidden="true"
     >
@@ -18,6 +22,7 @@
       'sky-workspace': workspace && !mobile,
       'sky-quiet': scene === 'stars',
       'sky-reading': !workspace && !preview && !mobile && scene !== 'stars',
+      'sky-paused': paused,
     }"
     :style="layerStyle"
     aria-hidden="true"
@@ -39,6 +44,9 @@ import {
   READING_FEATURE_MIN_WIDTH,
 } from './reading-sky';
 
+const NORMAL_FRAME_INTERVAL_MS = 48;
+const THROTTLED_FRAME_INTERVAL_MS = 120;
+
 const props = defineProps<{
   preferences: ReadingBackgroundSettings;
   preview?: boolean;
@@ -46,11 +54,14 @@ const props = defineProps<{
   mobile?: boolean;
   workspace?: boolean;
   panelOpen?: boolean;
+  throttled?: boolean;
 }>();
 const hasRailAnchor =
   typeof document !== 'undefined' && Boolean(document.querySelector('#reading-sky-rail'));
 const inRail = computed(() => !props.preview && !props.mobile && hasRailAnchor);
 const narrowReading = ref(false);
+const windowFocused = ref(true);
+const paused = computed(() => !props.preview && !windowFocused.value);
 // 手机全站、平板工作台页、窄阅读留白，以及右侧对话占用留白时只保留星点与薄雾，设置预览仍展示完整风格。
 const scene = computed(() => {
   if (props.preview) return props.preferences.style;
@@ -153,7 +164,8 @@ onMounted(() => {
   }
   function tick(now: number) {
     frame = requestAnimationFrame(tick);
-    if (!needsResize && !scrollPending && now - last < 48) return;
+    const minInterval = props.throttled ? THROTTLED_FRAME_INTERVAL_MS : NORMAL_FRAME_INTERVAL_MS;
+    if (!needsResize && !scrollPending && now - last < minInterval) return;
     time += (Math.min(now - last, 150) * props.preferences.speed) / 1000;
     last = now;
     paint();
@@ -161,16 +173,24 @@ onMounted(() => {
   function sync() {
     cancelAnimationFrame(frame);
     frame = 0;
-    if (document.hidden) return;
+    if (document.hidden || paused.value) return;
     paint();
     if (reduced.matches) return;
     last = performance.now();
     frame = requestAnimationFrame(tick);
   }
+  function onWindowBlur() {
+    windowFocused.value = false;
+    sync();
+  }
+  function onWindowFocus() {
+    windowFocused.value = true;
+    sync();
+  }
   // 合并尺寸变化，在下一帧才写入画布；静态模式只请求一次重绘。
   const observer = new ResizeObserver(() => {
     needsResize = true;
-    if (!frame && !document.hidden) {
+    if (!frame && !document.hidden && !paused.value) {
       frame = requestAnimationFrame(() => {
         frame = 0;
         paint();
@@ -183,6 +203,10 @@ onMounted(() => {
   main?.addEventListener('scroll', scroll, { capture: true, passive: true });
   if (props.mobile && !props.preview) {
     window.addEventListener('scroll', onWindowScroll, { passive: true });
+  }
+  if (!props.preview) {
+    window.addEventListener('blur', onWindowBlur);
+    window.addEventListener('focus', onWindowFocus);
   }
   reduced.addEventListener('change', sync);
   document.addEventListener('visibilitychange', sync);
@@ -200,6 +224,8 @@ onMounted(() => {
     cancelAnimationFrame(frame);
     main?.removeEventListener('scroll', scroll, true);
     window.removeEventListener('scroll', onWindowScroll);
+    window.removeEventListener('blur', onWindowBlur);
+    window.removeEventListener('focus', onWindowFocus);
     observer.disconnect();
     reduced.removeEventListener('change', sync);
     document.removeEventListener('visibilitychange', sync);
@@ -216,6 +242,7 @@ onBeforeUnmount(() => cleanup?.());
   pointer-events: none;
   user-select: none;
   z-index: -1;
+  contain: layout style paint;
   mask-image: linear-gradient(transparent, black 15%, black 80%, transparent 99%);
 }
 /* 近处的云丝和远处的薄雾分速漂移。扩大裁剪范围，避免露出纹理边界。 */
@@ -230,6 +257,7 @@ onBeforeUnmount(() => cleanup?.());
   background: linear-gradient(156deg, #87c9ff, #b1bafd 60%, #9d93f2);
   translate: 0 calc(var(--sky-progress, 0) * -18%);
   transform: translateY(var(--mist-y, 0%));
+  will-change: transform;
   opacity: 0.78;
 }
 .sky-mist::after {
@@ -240,6 +268,13 @@ onBeforeUnmount(() => cleanup?.());
   filter: blur(5px);
   opacity: 0.49;
   z-index: -1;
+}
+.sky-paused::before,
+.sky-paused::after,
+.sky-paused > .sky-mist::before,
+.sky-paused > .sky-mist::after,
+.sky-paused :deep(*) {
+  animation-play-state: paused !important;
 }
 @media (prefers-reduced-motion: no-preference) {
   .sky-mist::before,

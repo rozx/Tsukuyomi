@@ -1291,12 +1291,13 @@ describe('EmbeddingQueue - 守恒计数、inFlight 去重、分类型 ETA 与协
     const scanBlock = new Promise<void>((r) => {
       releaseScan = r;
     });
-    const findSpy = spyOn(ChapterEmbeddingService, 'findChaptersNeedingEmbedding').mockImplementation(
-      async () => {
-        await scanBlock;
-        return ['ch-1', 'ch-2'];
-      },
-    );
+    const findSpy = spyOn(
+      ChapterEmbeddingService,
+      'findChaptersNeedingEmbedding',
+    ).mockImplementation(async () => {
+      await scanBlock;
+      return ['ch-1', 'ch-2'];
+    });
     EmbeddingQueue.pause();
 
     const p1 = EmbeddingQueue.enqueueChapterBacklog('book-coalesce');
@@ -1330,12 +1331,15 @@ describe('EmbeddingQueue - 守恒计数、inFlight 去重、分类型 ETA 与协
   test('Web Lock 存在时按轮次获取排他锁，批次完成后通过 BroadcastChannel 通知其他标签页', async () => {
     const lockNames: string[] = [];
     const posted: unknown[] = [];
-    vi.stubGlobal('BroadcastChannel', class {
-      postMessage(msg: unknown) {
-        posted.push(msg);
-      }
-      close() {}
-    });
+    vi.stubGlobal(
+      'BroadcastChannel',
+      class {
+        postMessage(msg: unknown) {
+          posted.push(msg);
+        }
+        close() {}
+      },
+    );
     const originalLocks = Object.getOwnPropertyDescriptor(navigator, 'locks');
     Object.defineProperty(navigator, 'locks', {
       configurable: true,
@@ -1361,5 +1365,84 @@ describe('EmbeddingQueue - 守恒计数、inFlight 去重、分类型 ETA 与协
       }
       vi.unstubAllGlobals();
     }
+  });
+});
+
+describe('EmbeddingQueue - applyTaskGate', () => {
+  beforeEach(() => {
+    EmbeddingQueue.__resetForTesting();
+    spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
+    spyOn(EmbeddingService, 'init').mockResolvedValue();
+    spyOn(settingsLookup, 'readEnableLocalEmbeddingFromDB').mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    EmbeddingQueue.__resetForTesting();
+    mock.restore();
+  });
+
+  test('前台翻译任务闸门暂缓后台向量化，不影响 userPaused 与 syncGated，释放后自动继续', async () => {
+    const embedded: string[] = [];
+    spyOn(ChapterEmbeddingService, 'embedChapter').mockImplementation(async (id) => {
+      embedded.push(id);
+      return true;
+    });
+
+    EmbeddingQueue.applyTaskGate(true);
+    expect(EmbeddingQueue.getProgress()).toMatchObject({
+      paused: true,
+      userPaused: false,
+      syncGated: false,
+      taskGated: true,
+    });
+
+    EmbeddingQueue.enqueueChapter('ch-deferred', 'book-1');
+    await new Promise((r) => setTimeout(r, 20));
+    expect(embedded).toEqual([]);
+
+    // 任务闸门生效期间，用户 resume 只清 userPaused，不会提前放行
+    EmbeddingQueue.pause();
+    expect(EmbeddingQueue.getProgress()).toMatchObject({
+      paused: true,
+      userPaused: true,
+      taskGated: true,
+    });
+    EmbeddingQueue.resume();
+    expect(EmbeddingQueue.getProgress()).toMatchObject({
+      paused: true,
+      userPaused: false,
+      taskGated: true,
+    });
+    expect(embedded).toEqual([]);
+
+    // 任务结束后释放闸门，自动恢复消费
+    EmbeddingQueue.applyTaskGate(false);
+    await waitForIdle();
+    expect(embedded).toEqual(['ch-deferred']);
+    expect(EmbeddingQueue.getProgress()).toMatchObject({
+      paused: false,
+      taskGated: false,
+    });
+  });
+
+  test('用户已暂停或同步闸门生效时，释放任务闸门仍保持暂停', () => {
+    EmbeddingQueue.pause();
+    EmbeddingQueue.applyTaskGate(true);
+    EmbeddingQueue.applyTaskGate(false);
+    expect(EmbeddingQueue.getProgress()).toMatchObject({
+      paused: true,
+      userPaused: true,
+      taskGated: false,
+    });
+
+    EmbeddingQueue.resume();
+    EmbeddingQueue.applySyncGate(true);
+    EmbeddingQueue.applyTaskGate(true);
+    EmbeddingQueue.applyTaskGate(false);
+    expect(EmbeddingQueue.getProgress()).toMatchObject({
+      paused: true,
+      syncGated: true,
+      taskGated: false,
+    });
   });
 });

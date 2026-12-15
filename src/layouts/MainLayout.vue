@@ -44,7 +44,12 @@ const skyTarget = computed(() =>
     ? '#route-outlet-mobile'
     : (chapterSky.value ?? `#route-outlet-${variant.value}`),
 );
-const { handleToastClose, quickStartGuideVisible, dismissQuickStartGuide } = useMainLayoutShell();
+const {
+  handleToastClose,
+  quickStartGuideVisible,
+  dismissQuickStartGuide,
+  hasActiveForegroundTask,
+} = useMainLayoutShell();
 // 任务中心共享状态：chip（各布局变体的系统条）、弹出层、固定面板与手机抽屉共用一份
 const taskCenter = provideTaskCenter();
 // 向量测试查询由任务中心「后台 · 向量化」区的「⋯」菜单打开，跨变体只挂一份
@@ -76,6 +81,7 @@ const variantComponent = computed(() => {
       :mobile="variant === 'mobile'"
       :workspace="variant === 'mobile' || !chapterSky"
       :panel-open="panelOpen"
+      :throttled="hasActiveForegroundTask"
     />
   </Teleport>
 

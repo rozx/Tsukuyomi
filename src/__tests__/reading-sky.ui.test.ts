@@ -571,3 +571,108 @@ it('手机模式渲染单画布全宽静谧背景并响应 window 滚动视差',
     host.remove();
   }
 });
+
+it('非预览模式窗口失焦时暂停画布与云雾动画，恢复焦点后继续', async () => {
+  const media = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal('matchMedia', () => media);
+  const frames = vi.fn((_callback: FrameRequestCallback) => 42);
+  const cancel = vi.fn();
+  vi.stubGlobal('requestAnimationFrame', frames);
+  vi.stubGlobal('cancelAnimationFrame', cancel);
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  const host = document.body.appendChild(document.createElement('main'));
+  try {
+    const preferences = reactive(normalizeReadingBackground());
+    app = createApp({ render: () => h(ReadingSky, { preferences, workspace: true }) });
+    app.mount(host);
+    await nextTick();
+    const right = host.querySelector<HTMLElement>('.sky-right')!;
+    expect(frames).toHaveBeenCalled();
+    expect(right.classList.contains('sky-paused')).toBe(false);
+
+    cancel.mockClear();
+    frames.mockClear();
+    window.dispatchEvent(new Event('blur'));
+    await nextTick();
+    expect(cancel).toHaveBeenCalledWith(42);
+    expect(frames).not.toHaveBeenCalled();
+    expect(right.classList.contains('sky-paused')).toBe(true);
+
+    window.dispatchEvent(new Event('focus'));
+    await nextTick();
+    expect(frames).toHaveBeenCalledTimes(1);
+    expect(right.classList.contains('sky-paused')).toBe(false);
+
+    app.unmount();
+    app = undefined;
+    frames.mockClear();
+    window.dispatchEvent(new Event('focus'));
+    expect(frames).not.toHaveBeenCalled();
+  } finally {
+    app?.unmount();
+    app = undefined;
+    host.remove();
+  }
+});
+
+it('throttled 模式下画布帧间隔放宽至 120ms，普通模式保持 48ms', async () => {
+  const media = Object.assign(new EventTarget(), { matches: false });
+  vi.stubGlobal('matchMedia', () => media);
+  let tick!: FrameRequestCallback;
+  vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => {
+    tick = fn;
+    return 7;
+  });
+  vi.stubGlobal('cancelAnimationFrame', vi.fn());
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  vi.spyOn(HTMLCanvasElement.prototype, 'clientWidth', 'get').mockReturnValue(200);
+  vi.spyOn(HTMLCanvasElement.prototype, 'clientHeight', 'get').mockReturnValue(600);
+  const { ctx, fill } = mockSkyContext();
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx);
+  const host = document.body.appendChild(document.createElement('main'));
+  try {
+    const props = reactive({
+      preferences: normalizeReadingBackground({ style: 'orbit' }),
+      workspace: true,
+      throttled: true,
+    });
+    const nowSpy = vi.spyOn(performance, 'now').mockReturnValue(1000);
+    app = createApp({ render: () => h(ReadingSky, props) });
+    app.mount(host);
+    await nextTick();
+    fill.mockClear();
+
+    // 60ms < 120ms：节流模式下跳过重绘
+    tick(1060);
+    expect(fill).not.toHaveBeenCalled();
+
+    // 130ms >= 120ms：触发重绘
+    tick(1130);
+    expect(fill).toHaveBeenCalled();
+
+    // 取消节流后，60ms >= 48ms 立即恢复重绘
+    props.throttled = false;
+    await nextTick();
+    fill.mockClear();
+    tick(1190);
+    expect(fill).toHaveBeenCalled();
+    nowSpy.mockRestore();
+  } finally {
+    app?.unmount();
+    app = undefined;
+    host.remove();
+  }
+});

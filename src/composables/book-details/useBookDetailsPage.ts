@@ -1,4 +1,5 @@
 import { useMemoryReferences } from './useMemoryReferences';
+import { areCharacterSettingsEqual, areTerminologiesEqual } from './stable-entities';
 import { resolveTranslationModelLabel } from 'src/utils/translation-model-label';
 import { getLanguageTranslation } from 'src/services/localization/selection';
 import { restoreChapterTranslations } from 'src/services/agent-base/translation/translation-versions';
@@ -90,7 +91,9 @@ import {
   countChapterProgress,
   countStoredChaptersProgress,
   summarizeBookProgress,
+  type ChapterProgressMap,
 } from 'src/services/agent-base/chapters/chapter-progress';
+import { loadChapterContent } from 'src/utils/chapter-content-loader';
 import { useParagraphTranslation } from 'src/composables/book-details/useParagraphTranslation';
 import { useEditMode } from 'src/composables/book-details/useEditMode';
 import { useParagraphNavigation } from 'src/composables/book-details/useParagraphNavigation';
@@ -343,9 +346,15 @@ function createBookDetailsPageContext() {
   const stableCharacterSettings = shallowRef<CharacterSetting[]>(EMPTY_CHARS);
   watchEffect(() => {
     const terms = book.value?.terminologies;
-    stableTerminologies.value = terms && terms.length > 0 ? terms : EMPTY_TERMS;
+    const nextTerms = terms && terms.length > 0 ? terms : EMPTY_TERMS;
+    if (!areTerminologiesEqual(stableTerminologies.value, nextTerms)) {
+      stableTerminologies.value = nextTerms;
+    }
     const chars = book.value?.characterSettings;
-    stableCharacterSettings.value = chars && chars.length > 0 ? chars : EMPTY_CHARS;
+    const nextChars = chars && chars.length > 0 ? chars : EMPTY_CHARS;
+    if (!areCharacterSettingsEqual(stableCharacterSettings.value, nextChars)) {
+      stableCharacterSettings.value = nextChars;
+    }
   });
 
   // ActionInfo Toast 处理
@@ -528,6 +537,7 @@ function createBookDetailsPageContext() {
   const isStatsCalculating = ref(false);
 
   const stats = ref<{ wordCount: number; chapterCount: number; volumeCount: number } | null>(null);
+  let statsSnapshot: { bookId: string; structureKey: string } | null = null;
   let statsRequest = 0;
   let statsDisposed = false;
   onUnmounted(() => {
@@ -535,9 +545,15 @@ function createBookDetailsPageContext() {
     statsRequest++;
   });
 
+  const buildBookStructureKey = (target: Novel): string =>
+    (target.volumes ?? [])
+      .map((volume) => `${volume.id}:${(volume.chapters ?? []).map((ch) => ch.id).join(',')}`)
+      .join('|');
+
   const calculateStats = async () => {
     if (statsDisposed || !book.value) return;
     const currentBook = book.value;
+    const structureKey = buildBookStructureKey(currentBook);
     const request = ++statsRequest;
     isStatsCalculating.value = true;
     try {
@@ -550,9 +566,11 @@ function createBookDetailsPageContext() {
         chapterCount: getTotalChapters(currentBook),
         volumeCount: currentBook.volumes?.length || 0,
       };
+      statsSnapshot = { bookId: currentBook.id, structureKey };
     } catch (error) {
       if (request === statsRequest) {
         stats.value = null;
+        statsSnapshot = null;
         console.error('Failed to calculate book stats:', error);
       }
     } finally {
@@ -564,13 +582,30 @@ function createBookDetailsPageContext() {
     book,
     (newBook) => {
       if (newBook) {
-        void calculateStats();
-        void calculateTranslationProgress();
+        const structureKey = buildBookStructureKey(newBook);
+        const refreshMeta = booksStore.lastRefreshMeta[newBook.id];
+        const isTranslationOnly =
+          refreshMeta?.reason === 'translation-only' && Boolean(refreshMeta.editedChapterId);
+        const canSkipStats =
+          isTranslationOnly &&
+          stats.value !== null &&
+          statsSnapshot?.bookId === newBook.id &&
+          statsSnapshot.structureKey === structureKey;
+        if (!canSkipStats) {
+          void calculateStats();
+        }
+        if (isTranslationOnly && refreshMeta?.editedChapterId) {
+          void updateChapterTranslationProgress(refreshMeta.editedChapterId);
+        } else {
+          void calculateTranslationProgress();
+        }
       } else {
         statsRequest++;
         isStatsCalculating.value = false;
         stats.value = null;
+        statsSnapshot = null;
         translationProgressState.value = null;
+        progressSnapshot = null;
       }
     },
     { immediate: false },
@@ -859,8 +894,12 @@ function createBookDetailsPageContext() {
     total: number;
     translated: number;
     firstIncompleteChapterId: string | null;
-    byChapter: Map<string, { total: number; translated: number }>;
+    byChapter: ChapterProgressMap;
   } | null>(null);
+  let progressSnapshot: { bookId: string; targetLanguage: string; structureKey: string } | null =
+    null;
+  let fullProgressNeeded = true;
+  const pendingIncrementalChapters = new Set<string>();
 
   // 章节列表批量启动（多选 + 确认对话框）；页面 dispatcher 负责 provide 给三个变体和对话框
   const chapterBatch = createChapterBatch(book, () => translationProgressState.value?.byChapter, {
@@ -868,15 +907,49 @@ function createBookDetailsPageContext() {
   });
 
   // 任务队列每批落盘都会刷新书籍对象并触发重算；计算中再次请求时不能丢弃，
-  // 否则最后一批写入后的进度会停在旧值。合并成一次补跑。
+  // 否则最后一批写入后的进度会停在旧值。合并成一次补跑；单章纯译文写回时仅增量重算变更章。
   // 「已译」与「没译完的章节」用基底的定义，与 Agent 工具看到的数字一致。
   const translationProgressTask = createCoalescedTask(async () => {
-    if (!book.value) return;
-    const volumes = book.value.volumes ?? [];
+    const currentBook = book.value;
+    if (!currentBook) return;
+    const volumes = currentBook.volumes ?? [];
+    const targetLanguage = currentBook.targetLanguage ?? 'zh-CN';
+    const structureKey = buildBookStructureKey(currentBook);
+    const canIncrement =
+      !fullProgressNeeded &&
+      translationProgressState.value !== null &&
+      progressSnapshot?.bookId === currentBook.id &&
+      progressSnapshot.targetLanguage === targetLanguage &&
+      progressSnapshot.structureKey === structureKey &&
+      pendingIncrementalChapters.size > 0;
+
+    if (canIncrement) {
+      const chapterIds = [...pendingIncrementalChapters];
+      pendingIncrementalChapters.clear();
+      const byChapter: ChapterProgressMap = new Map(translationProgressState.value!.byChapter);
+      for (const id of chapterIds) {
+        const chapter = findChapterInBook(currentBook, id);
+        const paragraphs = chapter?.content ?? (await loadChapterContent(id)) ?? [];
+        byChapter.set(id, countChapterProgress(paragraphs, targetLanguage));
+      }
+      if (book.value?.id !== currentBook.id) return;
+      const summary = summarizeBookProgress(volumes, byChapter);
+      translationProgressState.value = {
+        total: summary.total,
+        translated: summary.translated,
+        firstIncompleteChapterId: summary.firstUnfinishedChapterId,
+        byChapter,
+      };
+      return;
+    }
+
+    fullProgressNeeded = false;
+    pendingIncrementalChapters.clear();
     const byChapter = await countStoredChaptersProgress(
-      listBookChapters(book.value).map((chapter) => chapter.id),
-      book.value.targetLanguage ?? 'zh-CN',
+      listBookChapters(currentBook).map((chapter) => chapter.id),
+      targetLanguage,
     );
+    if (book.value?.id !== currentBook.id) return;
     const summary = summarizeBookProgress(volumes, byChapter);
     translationProgressState.value = {
       total: summary.total,
@@ -884,9 +957,16 @@ function createBookDetailsPageContext() {
       firstIncompleteChapterId: summary.firstUnfinishedChapterId,
       byChapter,
     };
+    progressSnapshot = { bookId: currentBook.id, targetLanguage, structureKey };
   });
 
   function calculateTranslationProgress(): Promise<void> {
+    fullProgressNeeded = true;
+    return translationProgressTask.run();
+  }
+
+  function updateChapterTranslationProgress(chapterId: string): Promise<void> {
+    pendingIncrementalChapters.add(chapterId);
     return translationProgressTask.run();
   }
 
@@ -1609,7 +1689,9 @@ function createBookDetailsPageContext() {
     mergedScoreBreakdowns,
     refreshReferencedMemories,
     scheduleMemoryPreview,
-  } = useMemoryReferences(book, selectedChapterWithContent, usedTerms, usedCharacters);
+  } = useMemoryReferences(book, selectedChapterWithContent, usedTerms, usedCharacters, {
+    deferRefresh: () => activeTranslationTaskCount.value > 0 && !isMemoryPopoverOpen.value,
+  });
 
   const handleToggleMemoryPopover = (event: Event) => {
     memoryPopover.value?.toggle(event);

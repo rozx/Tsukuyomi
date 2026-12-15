@@ -97,7 +97,15 @@ export async function maintainChapterContent(bookId: string, chapterIds: string[
       await ChapterEmbeddingService.deleteChunksForChapter(id);
     }
   } finally {
-    await FullTextIndexService.invalidateIndex(bookId);
+    if (
+      removedIds.length === 0 &&
+      presentIds.length > 0 &&
+      presentIds.length <= CACHE_FILL_MAX_CHAPTERS
+    ) {
+      await FullTextIndexService.patchChapters(bookId, presentIds);
+    } else {
+      await FullTextIndexService.invalidateIndex(bookId);
+    }
   }
 }
 
