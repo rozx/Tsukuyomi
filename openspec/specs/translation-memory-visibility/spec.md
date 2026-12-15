@@ -25,7 +25,7 @@ Each `Translation` SHALL record the memories referenced while producing it.
 
 ### Requirement: Chapter memory preview panel
 
-The book details page SHALL show the memories that would be injected for the current chapter.
+The book details page SHALL show the memories that would be injected for the current chapter. While foreground translation tasks are running and the chapter memory popover is closed, memory-change notifications SHALL be deferred and coalesced until the popover opens or active translation tasks complete; during background embedding queue runs, streaming `embedding-updated` events SHALL be coalesced without prematurely clearing the displayed preview count.
 
 #### Scenario: Preview states
 
@@ -44,6 +44,20 @@ The book details page SHALL show the memories that would be injected for the cur
 - **GIVEN** the preview lists memories
 - **WHEN** the user clicks a row or its view button
 - **THEN** the memory detail dialog opens for that memory
+
+#### Scenario: Deferring memory change refreshes while translating with closed popover
+
+- **GIVEN** a chapter memory preview is already computed, foreground translation tasks are active, and the chapter memory popover is closed
+- **WHEN** memory create, update, or `embedding-updated` events fire for the current book
+- **THEN** the preview SHALL NOT immediately run full-chapter semantic memory scoring while the popover remains closed and translation is active
+- **AND** the previously displayed preview count SHALL remain intact without flickering to zero
+- **AND** when the user opens the memory popover or all active translation tasks finish, the preview SHALL recompute once to reflect the accumulated changes
+
+#### Scenario: Coalescing background embedding-updated bursts
+
+- **GIVEN** the background embedding queue is actively processing batches (`EmbeddingQueue.isRunning() === true`)
+- **WHEN** multiple `embedding-updated` events arrive for the current book
+- **THEN** the preview SHALL preserve existing displayed references during the debounce window and coalesce refreshes using a longer trailing delay
 
 ### Requirement: Score breakdown tooltip
 

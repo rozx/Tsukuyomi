@@ -229,7 +229,7 @@ The system SHALL reuse the existing embedding queue to schedule both memory and 
 
 ### Requirement: Batch embeddings popup UI
 
-The system SHALL surface chapter and memory embedding progress and actions in the "Background · Embeddings" section of the header task center (see `header-task-center`). Per-book chapter statistics SHALL use the exact same single source of truth as backlog inspection (`inspectBookChapters`), excluding empty chapters and orphaned chunks, and SHALL reflect live session progress during forced rebuilds and backfill scans.
+The system SHALL surface chapter and memory embedding progress and actions in the "Background · Embeddings" section of the header task center (see `header-task-center`). Per-book chapter statistics SHALL use the exact same single source of truth as backlog inspection (`inspectBookChapters`), excluding empty chapters and orphaned chunks, SHALL reflect live session progress during forced rebuilds and backfill scans, and SHALL show an independent deferral notice when `taskGated` is active.
 
 #### Scenario: Popup shows accurate single-source chapter and memory stats
 
@@ -278,6 +278,13 @@ The system SHALL surface chapter and memory embedding progress and actions in th
 - **THEN** it shows that embedding is waiting for the sync to finish
 - **AND** backfill/rebuild actions are disabled while sync-gated
 - **AND** pressing resume does not start processing until the sync gate is released, while the user's own pause state is still recorded
+
+#### Scenario: Queue held by active translation tasks
+
+- **GIVEN** one or more chapter translation, polish, or proofreading tasks are running and have task-gated the embedding queue (`taskGated: true`, `syncGated: false`)
+- **WHEN** the background embeddings section renders
+- **THEN** it shows a localized deferral notice indicating embedding will resume after translation finishes
+- **AND** the user's manual pause toggle continues to reflect `userPaused` independently
 
 #### Scenario: Stale vectors after a model version, language, or content mismatch
 

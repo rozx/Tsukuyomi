@@ -5,7 +5,7 @@
 ## Requirements
 ### Requirement: Local embedding service
 
-The system SHALL generate embeddings locally in a dedicated Web Worker with `@huggingface/transformers` and the `hotchpotch/bekko-embedding-v1-a25m` ONNX model, producing L2-normalized 384-dimensional mean-pooled vectors. The model SHALL be loaded through a dynamic import so it stays out of the main bundle.
+The system SHALL generate L2-normalized 384-dimensional mean-pooled embeddings locally in a Web Worker using `@huggingface/transformers` (loaded dynamically, outside the main bundle) with `hotchpotch/bekko-embedding-v1-a25m`. When WebGPU is selected, the runtime SHALL prefer `powerPreference: 'low-power'` for adapter probing and ONNX WebGPU initialization, retain at least 512 query-cache entries, and pace background `'document'` batches while allowing immediate `'query'` preemption.
 
 #### Scenario: Vector version identifier
 
@@ -13,6 +13,13 @@ The system SHALL generate embeddings locally in a dedicated Web Worker with `@hu
 - **WHEN** it reports its model version
 - **THEN** the version string encodes model, dimensions, pooling, and raw-input mode (`bekko-embedding-v1-a25m@384@mean@raw`)
 - **AND** memory vectors are tagged with that version plus the memory segmentation suffix (`@ms2`)
+
+#### Scenario: WebGPU initialization uses low-power preference
+
+- **GIVEN** WebGPU is available in the runtime environment
+- **WHEN** `EmbeddingRuntime.init()` probes the adapter and initializes `@huggingface/transformers`
+- **THEN** `navigator.gpu.requestAdapter` SHALL be invoked with `{ powerPreference: 'low-power' }` first
+- **AND** `env.backends.onnx.webgpu.powerPreference` SHALL be set to `'low-power'` before pipeline creation
 
 ### Requirement: Global local-embedding switch
 
@@ -28,7 +35,7 @@ The system SHALL generate embeddings locally in a dedicated Web Worker with `@hu
 
 ### Requirement: Asynchronous embedding queue
 
-`EmbeddingQueue` SHALL embed memories and chapters in the background without blocking the UI, with exact in-flight tracking, strict count conservation, per-kind ETA estimation, accurate failure accounting, coalesced backlog scans, and cross-tab single-runner coordination.
+`EmbeddingQueue` SHALL embed memories and chapters in the background without blocking the UI, with exact in-flight tracking, strict count conservation, per-kind ETA estimation, accurate failure accounting, coalesced backlog scans, cross-tab single-runner coordination, and an independent foreground-task gate (`applyTaskGate`) that pauses background embedding while chapter translation, polishing, or proofreading tasks are actively running.
 
 #### Scenario: Memory batching
 
@@ -92,6 +99,14 @@ The system SHALL generate embeddings locally in a dedicated Web Worker with `@hu
 - **WHEN** a batch completes
 - **THEN** progress events with memory and chapter counts are emitted
 - **AND** each embedded memory dispatches an `embedding-updated` memory change event
+
+#### Scenario: Foreground translation task gate defers background embedding
+
+- **GIVEN** `EmbeddingQueue` has pending memory or chapter items and `userPaused` is `false`
+- **WHEN** `EmbeddingQueue.applyTaskGate(true)` is called because a foreground translation, polish, or proofreading task is running
+- **THEN** `getProgress()` SHALL report `taskGated: true`, `paused: true`, and `userPaused: false`
+- **AND** the queue SHALL NOT start new background batches while `taskGated` is `true`
+- **AND** when `EmbeddingQueue.applyTaskGate(false)` is called after foreground tasks end, the queue SHALL automatically resume consuming pending items unless `userPaused` or `syncGated` is `true`
 
 ### Requirement: Stale embedding detection
 
