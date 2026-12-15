@@ -65,6 +65,7 @@ export default {
     background: {
       title: '背景 · 向量化',
       syncWaiting: '同步中，稍後繼續',
+      taskWaiting: '翻譯中，稍後繼續',
       pause: '暫停向量化',
       resume: '繼續向量化',
       idle: '佇列閒置',

@@ -40,8 +40,6 @@ const isImportRoute = useImportRouteScope();
   flex-direction: column;
   background: var(--shell-opacity-96); /* token: night-300 @ 96% */
   border-left: 1px solid var(--white-opacity-8);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
   overflow: hidden;
   position: relative;
 }

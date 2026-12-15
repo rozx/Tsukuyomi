@@ -227,6 +227,7 @@ describe('记忆面板和详情界面语言', () => {
         paused: false,
         userPaused: false,
         syncGated: false,
+        taskGated: false,
         breakdown: {
           memory: { total: 0, completed: 0, failed: 0, inFlight: 0, pending: 0, remaining: 0 },
           chapter: { total: 50, completed: 10, failed: 0, inFlight: 1, pending: 39, remaining: 40 },

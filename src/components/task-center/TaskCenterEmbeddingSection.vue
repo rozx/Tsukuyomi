@@ -84,6 +84,9 @@ const sessionPercent = computed(() => {
       <span v-if="bg.syncGated.value" class="tc-emb-note">
         {{ t('embeddingUi.background.syncWaiting') }}
       </span>
+      <span v-else-if="bg.taskGated.value" class="tc-emb-note">
+        {{ t('embeddingUi.background.taskWaiting') }}
+      </span>
       <button
         type="button"
         class="tc-sh-action tc-emb-icon"

@@ -1,5 +1,5 @@
-import { computed, ref, watch, onUnmounted } from 'vue';
-import type { Ref } from 'vue';
+import { computed, ref, toValue, watch, onUnmounted } from 'vue';
+import type { MaybeRefOrGetter, Ref } from 'vue';
 import type {
   Novel,
   Chapter,
@@ -10,10 +10,19 @@ import type {
 import type { MemoryReference } from 'src/components/novel/memory-reference-types';
 import { getNameTranslation } from 'src/services/localization/selection';
 import { addMemoryChangeListener } from 'src/services/memory-cache';
+import { EmbeddingQueue } from 'src/services/embedding-queue';
 import {
   buildChapterSemanticQuery,
   selectRelevantMemoriesForChunk,
 } from 'src/services/agent-base/chunk/chunk-memories';
+
+/** 后台批量嵌入持续派发 embedding-updated 时的合并防抖窗口（ms） */
+const BACKGROUND_EMBEDDING_DEBOUNCE_MS = 2000;
+
+export interface UseMemoryReferencesOptions {
+  /** 为 true 时延迟响应记忆变更事件（如前台翻译中且记忆弹窗未打开），解除后合并刷新一次 */
+  deferRefresh?: MaybeRefOrGetter<boolean>;
+}
 
 /** 页面三变体共用的记忆预览；输入变化即废弃旧请求。 */
 export function useMemoryReferences(
@@ -21,6 +30,7 @@ export function useMemoryReferences(
   chapter: Readonly<Ref<Chapter | null>>,
   terms: Readonly<Ref<Terminology[]>>,
   characters: Readonly<Ref<CharacterSetting[]>>,
+  options?: UseMemoryReferencesOptions,
 ) {
   const usedMemoryReferences = ref<MemoryReference[]>([]);
   const isLoadingMemoryReferences = ref(false);
@@ -28,6 +38,7 @@ export function useMemoryReferences(
   let timer: ReturnType<typeof setTimeout> | null = null;
   let requestId = 0;
   let disposed = false;
+  let deferredDirty = false;
   const input = computed(() => {
     const targetLanguage = book.value?.targetLanguage ?? 'zh-CN';
     return {
@@ -58,6 +69,7 @@ export function useMemoryReferences(
   };
   const refreshReferencedMemories = async () => {
     if (disposed) return;
+    deferredDirty = false;
     if (timer) {
       clearTimeout(timer);
       timer = null;
@@ -95,26 +107,57 @@ export function useMemoryReferences(
       if (current()) isLoadingMemoryReferences.value = false;
     }
   };
-  const scheduleMemoryPreview = (delayMs = 500) => {
+  const scheduleMemoryPreview = (delayMs = 500, opts?: { preserveCurrent?: boolean }) => {
     ++requestId;
     if (timer) clearTimeout(timer);
-    clear();
+    if (!opts?.preserveCurrent) {
+      clear();
+    }
     isLoadingMemoryReferences.value = false;
-    if (disposed || !input.value.bookId || !input.value.text.trim()) return;
+    if (disposed || !input.value.bookId || !input.value.text.trim()) {
+      clear();
+      return;
+    }
     timer = setTimeout(() => {
       timer = null;
       void refreshReferencedMemories();
     }, delayMs);
   };
-  watch(inputKey, () => scheduleMemoryPreview(), { immediate: true, flush: 'sync' });
-  const unsubscribeMemory = addMemoryChangeListener(({ detail }) => {
-    if (detail.bookId === book.value?.id && detail.action !== 'accessed') {
+  watch(
+    inputKey,
+    () => {
+      deferredDirty = false;
       scheduleMemoryPreview();
+    },
+    { immediate: true, flush: 'sync' },
+  );
+  if (options?.deferRefresh !== undefined) {
+    watch(
+      () => Boolean(toValue(options.deferRefresh)),
+      (deferred) => {
+        if (!deferred && deferredDirty) {
+          deferredDirty = false;
+          scheduleMemoryPreview(500, { preserveCurrent: true });
+        }
+      },
+    );
+  }
+  const unsubscribeMemory = addMemoryChangeListener(({ detail }) => {
+    if (detail.bookId !== book.value?.id || detail.action === 'accessed') return;
+    if (toValue(options?.deferRefresh)) {
+      deferredDirty = true;
+      return;
     }
+    if (detail.action === 'embedding-updated' && EmbeddingQueue.isRunning()) {
+      scheduleMemoryPreview(BACKGROUND_EMBEDDING_DEBOUNCE_MS, { preserveCurrent: true });
+      return;
+    }
+    scheduleMemoryPreview();
   });
   onUnmounted(() => {
     unsubscribeMemory();
     disposed = true;
+    deferredDirty = false;
     ++requestId;
     if (timer) clearTimeout(timer);
     isLoadingMemoryReferences.value = false;

@@ -61,8 +61,8 @@ type FeatureExtractionPipeline = ((
  * 单例 Service。浏览器只需要一份 pipeline 实例。
  */
 export class EmbeddingRuntime {
-  // 足以容纳一轮最多 192 个重排段落和查询文本，避免按批扫描造成 LRU 抖动。
-  private static readonly QUERY_CACHE_LIMIT = 256;
+  // 足以容纳一轮最多 192 个重排段落、翻译块查询与重复检索，避免热查询被挤出 LRU。
+  private static readonly QUERY_CACHE_LIMIT = 512;
   private static readonly queryCache = new Map<string, Promise<Float32Array | null>>();
   private static readonly inferenceQueue: Array<{ task: EmbeddingTask; run: () => Promise<void> }> =
     [];
@@ -125,10 +125,16 @@ export class EmbeddingRuntime {
       try {
         const gpu = (
           navigator as Navigator & {
-            gpu?: { requestAdapter?: () => Promise<unknown> };
+            gpu?: {
+              requestAdapter?: (options?: {
+                powerPreference?: 'low-power' | 'high-performance';
+              }) => Promise<unknown>;
+            };
           }
         ).gpu;
-        const adapter = await gpu?.requestAdapter?.();
+        const adapter =
+          (await gpu?.requestAdapter?.({ powerPreference: 'low-power' })) ??
+          (await gpu?.requestAdapter?.());
         if (adapter) {
           const device = await (
             adapter as {
@@ -176,6 +182,15 @@ export class EmbeddingRuntime {
         if (wasm) {
           wasm.numThreads = 1;
           wasm.proxy = false;
+        }
+        // 覆盖 Transformers.js 默认的 high-performance，避免双显卡设备被后台小模型唤醒独显。
+        const webgpu = (
+          transformers.env?.backends?.onnx as {
+            webgpu?: { powerPreference?: 'low-power' | 'high-performance' };
+          }
+        )?.webgpu;
+        if (webgpu) {
+          webgpu.powerPreference = 'low-power';
         }
         const pipeline = transformers.pipeline as unknown as (
           task: string,
@@ -461,9 +476,10 @@ export class EmbeddingRuntime {
         const started = performance.now();
         await job.run();
         if (job.task === 'document') {
-          // 默认约一半时间用于后台推理，长批次最多休息 250ms，前台查询可打断休息。
+          // 控制后台持续占空比（约 40%）：长批次最多休息 500ms，前台查询可随时打断休息。
           this.nextBackgroundAt =
-            performance.now() + Math.min(250, Math.max(16, performance.now() - started));
+            performance.now() +
+            Math.min(500, Math.max(24, Math.round((performance.now() - started) * 1.5)));
         }
       }
     } finally {

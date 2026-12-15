@@ -15,6 +15,14 @@ async function load(backend: EmbeddingBackend) {
     wasm.numThreads = 1;
     wasm.proxy = false;
   }
+  const webgpu = (
+    env.backends.onnx as {
+      webgpu?: { powerPreference?: 'low-power' | 'high-performance' };
+    }
+  )?.webgpu;
+  if (webgpu) {
+    webgpu.powerPreference = 'low-power';
+  }
   const download = new EmbeddingDownloadProgress();
   const progress_callback = (event: EmbeddingProgressEvent) => {
     const percent = download.update(event).aggregatePercent;

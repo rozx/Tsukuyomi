@@ -322,6 +322,7 @@ export function createEmbeddingBackground(options: { visible: MaybeRefOrGetter<b
     scanning,
     userPaused: computed(() => progress.value.userPaused),
     syncGated: computed(() => progress.value.syncGated),
+    taskGated: computed(() => progress.value.taskGated),
     embeddingStatus,
     currentTask,
     processingOtherBook,

@@ -140,10 +140,14 @@ it('WebGPU 推理出错时释放会话并用 WASM 分批重试原查询', async 
     .fn()
     .mockResolvedValueOnce({ logits: { data: new Float32Array([1, 2, 3, 4]) } })
     .mockResolvedValueOnce({ logits: { data: new Float32Array([5]) } });
-  const load = vi.fn().mockResolvedValueOnce(gpu).mockResolvedValueOnce(wasm);
+  const webgpuEnv: { powerPreference?: string } = { powerPreference: 'high-performance' };
+  const load = vi.fn().mockImplementation(() => {
+    expect(webgpuEnv.powerPreference).toBe('low-power');
+    return Promise.resolve(load.mock.calls.length === 1 ? gpu : wasm);
+  });
   const tokenize = vi.fn();
   vi.doMock('@huggingface/transformers', () => ({
-    env: { backends: { onnx: { wasm: {} } } },
+    env: { backends: { onnx: { wasm: {}, webgpu: webgpuEnv } } },
     AutoTokenizer: { from_pretrained: () => Promise.resolve(tokenize) },
     AutoModelForSequenceClassification: { from_pretrained: load },
   }));
@@ -159,6 +163,7 @@ it('WebGPU 推理出错时释放会话并用 WASM 分批重试原查询', async 
         logits: [1, 2, 3, 4, 5],
       }),
     );
+    expect(webgpuEnv.powerPreference).toBe('low-power');
     expect(dispose).toHaveBeenCalledOnce();
     expect(load.mock.calls.map(([, opts]) => opts.device)).toEqual(['webgpu', 'wasm']);
     expect(tokenize).toHaveBeenLastCalledWith(

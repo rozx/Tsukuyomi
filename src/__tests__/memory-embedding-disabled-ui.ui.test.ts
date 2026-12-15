@@ -63,6 +63,7 @@ const pendingProgress: EmbeddingQueueProgress = {
   paused: false,
   userPaused: false,
   syncGated: false,
+  taskGated: false,
   breakdown: {
     memory: { total: 3, completed: 0, failed: 0, inFlight: 0, pending: 3, remaining: 3 },
     chapter: { total: 0, completed: 0, failed: 0, inFlight: 0, pending: 0, remaining: 0 },

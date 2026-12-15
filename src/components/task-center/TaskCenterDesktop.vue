@@ -226,8 +226,6 @@ const onPopoverHide = () => {
   border-radius: 12px;
   border: 1px solid rgba(163, 183, 207, 0.35);
   background: var(--shell-opacity-96);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
   overflow: hidden;
 }

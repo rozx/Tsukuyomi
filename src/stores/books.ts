@@ -12,7 +12,7 @@ import type { EntityRestoreSet } from 'src/services/library-persistence';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { useSettingsStore } from 'src/stores/settings';
 import { ImportLibraryReader } from 'src/services/import/import-library-reader';
-import { deleteCacheEntry } from 'src/utils/chapter-content-loader';
+import { deleteCacheEntry, setCacheEntry } from 'src/utils/chapter-content-loader';
 import { findChapterById, indexLoadedChapters } from 'src/utils/book-chapters';
 import type { AppLocale } from 'src/models/locale';
 import type { ParagraphTranslationEdit } from 'src/services/localization/paragraph-edit';
@@ -314,9 +314,61 @@ async function persistBookSnapshot(
   return saveBookMetadata(book, existingBook, updates, saveChapterContent);
 }
 
+export interface BookRefreshOptions {
+  /** 局部刷新时仅失效指定章节缓存；省略或 `'all'` 时清除整书未重读章节的缓存 */
+  invalidateChapters?: 'all' | readonly string[];
+  /** 刷新原因，供页面区分纯译文写回与全量/结构变更 */
+  reason?: 'translation-only' | 'metadata-only' | 'full';
+  /** 单章纯译文写回时的章节 ID */
+  editedChapterId?: string;
+}
+
+export interface BookRefreshMeta {
+  reason: 'translation-only' | 'metadata-only' | 'full';
+  editedChapterId?: string;
+  revision: number;
+}
+
+/** 将刷新的书籍与章节正文缓存同步，按选项选择性失效旧缓存 */
+function applyRefreshedChapterContents(
+  fresh: Novel,
+  chapterId: string | undefined,
+  loadedContent: Paragraph[] | undefined,
+  invalidateChapters: BookRefreshOptions['invalidateChapters'],
+): void {
+  const invalidateAll = !invalidateChapters || invalidateChapters === 'all';
+  const invalidateSet = invalidateAll ? null : new Set(invalidateChapters);
+  for (const volume of fresh.volumes ?? []) {
+    for (const chapter of volume.chapters ?? []) {
+      if (chapter.id === chapterId && loadedContent !== undefined) {
+        chapter.content = loadedContent;
+        setCacheEntry(chapter.id, loadedContent);
+      } else {
+        if (invalidateAll || invalidateSet?.has(chapter.id)) {
+          deleteCacheEntry(chapter.id);
+        }
+        delete chapter.content;
+      }
+      chapter.contentLoaded = chapter.content !== undefined;
+    }
+  }
+}
+
+function buildBookRefreshMeta(revision: number, options?: BookRefreshOptions): BookRefreshMeta {
+  const meta: BookRefreshMeta = {
+    reason: options?.reason ?? 'full',
+    revision,
+  };
+  if (options?.editedChapterId) {
+    meta.editedChapterId = options.editedChapterId;
+  }
+  return meta;
+}
+
 export const useBooksStore = defineStore('books', {
   state: () => ({
     storageRevisions: {} as Record<string, number>,
+    lastRefreshMeta: {} as Record<string, BookRefreshMeta>,
     books: [] as Novel[],
     isLoaded: false,
     isLoading: false,
@@ -343,7 +395,10 @@ export const useBooksStore = defineStore('books', {
       expectedBookLanguage?: AppLocale,
     ): Promise<void> {
       await BookService.editTitle(bookId, language, edit, expectedBookLanguage);
-      await this.refreshBookFromStorage(bookId);
+      await this.refreshBookFromStorage(bookId, undefined, {
+        invalidateChapters: [],
+        reason: 'metadata-only',
+      });
     },
     /**
      * 把一批译文修改写进一章，再从存储刷新这本书（写一次、刷新一次）。
@@ -366,13 +421,20 @@ export const useBooksStore = defineStore('books', {
         edits,
         expectedBookLanguage,
       );
-      const fresh = await this.refreshBookFromStorage(bookId, keepLoadedChapterId ?? undefined);
-      // 写入的这一章没有留在书库里时，带回的是刚写入的那份
-      if (keepLoadedChapterId !== chapterId) return saved.content;
+      const fresh = await this.refreshBookFromStorage(bookId, keepLoadedChapterId ?? undefined, {
+        invalidateChapters: [chapterId],
+        reason: 'translation-only',
+        editedChapterId: chapterId,
+      });
+      // 写入的这一章没有留在书库里时，不把旧快照回填进缓存（已由 refreshBookFromStorage 失效，后续按存储最新状态读取）
+      if (keepLoadedChapterId !== chapterId) {
+        return saved.content;
+      }
       return findChapterById(fresh, chapterId)?.chapter.content ?? [];
     },
     async rollbackBooks(books: Novel[]): Promise<void> {
       await BookService.rollbackBooks(books);
+      this.lastRefreshMeta = {};
       this.books = await BookService.getAllBooks();
     },
 
@@ -383,6 +445,7 @@ export const useBooksStore = defineStore('books', {
       knownSignatures?: readonly string[],
     ): Promise<void> {
       await BookService.replaceBooks(books, operationId, knownSignatures);
+      this.lastRefreshMeta = {};
       this.books = await BookService.getAllBooks();
     },
 
@@ -414,7 +477,11 @@ export const useBooksStore = defineStore('books', {
     },
 
     /** 读取已提交状态，不走 updateBook 的再次保存；执行前只加载需要的正文。 */
-    async refreshBookFromStorage(id: string, chapterId?: string): Promise<Novel | undefined> {
+    async refreshBookFromStorage(
+      id: string,
+      chapterId?: string,
+      options?: BookRefreshOptions,
+    ): Promise<Novel | undefined> {
       const loaded = await ImportLibraryReader.readBook(id, {
         chapterIds: chapterId ? [chapterId] : [],
       });
@@ -422,23 +489,19 @@ export const useBooksStore = defineStore('books', {
       if (loaded.kind === 'absent') {
         this.books = this.books.filter((book) => book.id !== id);
         delete this.storageRevisions[id];
+        delete this.lastRefreshMeta[id];
         return undefined;
       }
       const content = chapterId ? loaded.chapters[chapterId] : undefined;
       if (content?.kind === 'failed') throw new Error(`BOOK_READ_FAILED: ${content.message}`);
       const fresh = loaded.book;
-      for (const volume of fresh.volumes ?? [])
-        for (const chapter of volume.chapters ?? []) {
-          deleteCacheEntry(chapter.id);
-          if (chapter.id === chapterId && content?.kind === 'loaded')
-            chapter.content = content.content;
-          else delete chapter.content;
-          chapter.contentLoaded = chapter.content !== undefined;
-        }
+      const loadedContent = content?.kind === 'loaded' ? content.content : undefined;
+      applyRefreshedChapterContents(fresh, chapterId, loadedContent, options?.invalidateChapters);
+      this.lastRefreshMeta[id] = buildBookRefreshMeta(loaded.revision, options);
+      this.storageRevisions[id] = loaded.revision;
       const index = this.books.findIndex((book) => book.id === id);
       if (index >= 0) this.books[index] = fresh;
       else this.books.push(fresh);
-      this.storageRevisions[id] = loaded.revision;
       return fresh;
     },
 
@@ -480,6 +543,9 @@ export const useBooksStore = defineStore('books', {
         }
       }
 
+      for (const book of newBooksMap.values()) {
+        delete this.lastRefreshMeta[book.id];
+      }
       this.books = ordered;
 
       // 优化：BookService.bulkSaveBooks 内部使用的是 put，具有 UPSERT 语义
@@ -502,6 +568,7 @@ export const useBooksStore = defineStore('books', {
       const known = this.storageRevisions[id];
       if (committed.revision !== undefined && known !== undefined && committed.revision < known)
         return;
+      delete this.lastRefreshMeta[id];
       const index = this.books.findIndex((book) => book.id === id);
       if (index >= 0) this.books[index] = committed.book;
       if (committed.revision !== undefined) this.storageRevisions[id] = committed.revision;
@@ -529,6 +596,7 @@ export const useBooksStore = defineStore('books', {
       const removedChapterIds = collectRemovedChapterIds(existingBook.volumes, updates.volumes);
       const updatedBook = await mergeBookUpdates(existingBook, updates);
       if (options?.persist === false) {
+        delete this.lastRefreshMeta[id];
         this.books[index] = updatedBook;
         return;
       }
@@ -543,6 +611,7 @@ export const useBooksStore = defineStore('books', {
     async deleteBook(id: string): Promise<void> {
       if (!this.books.some((book) => book.id === id)) return;
       await BookService.deleteBook(id, { recordDeletion: true });
+      delete this.lastRefreshMeta[id];
       this.books = this.books.filter((book) => book.id !== id);
       const settingsStore = useSettingsStore();
       await settingsStore.reloadSyncConfigs();
@@ -553,6 +622,7 @@ export const useBooksStore = defineStore('books', {
      */
     async clearBooks(): Promise<void> {
       this.books = [];
+      this.lastRefreshMeta = {};
       await BookService.clearBooks();
     },
   },

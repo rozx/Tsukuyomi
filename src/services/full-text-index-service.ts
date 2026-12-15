@@ -352,6 +352,15 @@ export class FullTextIndexService {
     }
     await tx.done;
     const documents = this.buildIndexDocuments(book, chapters);
+    return this.commitDocuments(bookId, documents, sourceRevision, targetLanguage);
+  }
+
+  private static async commitDocuments(
+    bookId: string,
+    documents: IndexDocument[],
+    sourceRevision: number,
+    targetLanguage: AppLocale,
+  ): Promise<Fuse<IndexDocument>> {
     const inputSignature = await hashString(JSON.stringify({ targetLanguage, documents }));
     const fuse = this.createFuse(documents);
     await this.saveIndex(bookId, documents, inputSignature, sourceRevision, targetLanguage);
@@ -550,6 +559,137 @@ export class FullTextIndexService {
       if (results.length >= maxResults) break;
     }
     return results;
+  }
+
+  private static readonly MAX_INCREMENTAL_PATCH_CHAPTERS = 20;
+
+  private static async loadExistingDocumentsForPatch(
+    bookId: string,
+    targetLanguage: AppLocale,
+    expectedBaseRevision: number,
+    tx: Awaited<ReturnType<typeof openIndexIdentity>>['tx'],
+  ): Promise<IndexDocument[] | null> {
+    const cached = this.indexCache.get(bookId);
+    if (cached) {
+      if (
+        cached.targetLanguage === targetLanguage &&
+        cached.sourceRevision === expectedBaseRevision
+      ) {
+        return [...cached.fuse.getIndex().docs];
+      }
+      // 内存缓存落后于其他标签页提交或语言不匹配时丢弃旧缓存，改查 IndexedDB 中的最新基线
+      this.indexCache.delete(bookId);
+    }
+    const stored = await tx.objectStore('full-text-indexes').get(bookId);
+    if (
+      stored?.indexData &&
+      stored.schemaVersion === 2 &&
+      stored.targetLanguage === targetLanguage &&
+      stored.sourceRevision === expectedBaseRevision
+    ) {
+      return JSON.parse(stored.indexData) as IndexDocument[];
+    }
+    return null;
+  }
+
+  private static locateChaptersInBook(
+    book: Novel,
+    targetSet: ReadonlySet<string>,
+  ): Map<string, { chapter: Chapter; volumeIndex: number; chapterIndex: number }> | null {
+    const located = new Map<
+      string,
+      { chapter: Chapter; volumeIndex: number; chapterIndex: number }
+    >();
+    const volumes = book.volumes ?? [];
+    for (let vIndex = 0; vIndex < volumes.length; vIndex++) {
+      const chapters = volumes[vIndex]?.chapters ?? [];
+      for (let cIndex = 0; cIndex < chapters.length; cIndex++) {
+        const chapter = chapters[cIndex];
+        if (chapter && targetSet.has(chapter.id)) {
+          located.set(chapter.id, { chapter, volumeIndex: vIndex, chapterIndex: cIndex });
+        }
+      }
+    }
+    return located.size === targetSet.size ? located : null;
+  }
+
+  /**
+   * 对已有全文索引执行小批量章节增量修补：仅重读变更章节并原地替换对应索引文档。
+   * 必须提供本次写入提交后的 commitRevision，并确认当前库版本等于 commitRevision、
+   * 基线索引版本恰好为 commitRevision - 1；任一条件不满足或遭遇并发修改时安全回退到 invalidateIndex。
+   */
+  static async patchChapters(
+    bookId: string,
+    chapterIds: readonly string[],
+    options?: { commitRevision?: number },
+  ): Promise<void> {
+    const uniqueIds = [...new Set(chapterIds)];
+    const commitRevision = options?.commitRevision;
+    if (
+      uniqueIds.length === 0 ||
+      uniqueIds.length > this.MAX_INCREMENTAL_PATCH_CHAPTERS ||
+      commitRevision === undefined ||
+      !Number.isSafeInteger(commitRevision) ||
+      commitRevision <= 0
+    ) {
+      await this.invalidateIndex(bookId);
+      return;
+    }
+
+    try {
+      const { tx, book, sourceRevision, targetLanguage } = await openIndexIdentity(
+        bookId,
+        'readonly',
+      );
+      const targetSet = new Set(uniqueIds);
+      const existingDocs =
+        book && sourceRevision === commitRevision
+          ? await this.loadExistingDocumentsForPatch(bookId, targetLanguage, commitRevision - 1, tx)
+          : null;
+      const located = book && existingDocs ? this.locateChaptersInBook(book, targetSet) : null;
+      if (!existingDocs || !located) {
+        await tx.done;
+        await this.invalidateIndex(bookId);
+        return;
+      }
+
+      const loadedChapters = new Map<string, Chapter>();
+      for (const [id, info] of located) {
+        const row = await tx.objectStore('chapter-contents').get(id);
+        loadedChapters.set(id, {
+          ...info.chapter,
+          content: normalizeChapterLanguages(
+            row ? JSON.parse(row.content) : (info.chapter.content ?? []),
+          ),
+        });
+      }
+      await tx.done;
+
+      const replacementDocs: IndexDocument[] = [];
+      for (const info of located.values()) {
+        replacementDocs.push(
+          ...this.collectChapterDocuments(
+            info.chapter,
+            loadedChapters,
+            info.volumeIndex,
+            info.chapterIndex,
+          ),
+        );
+      }
+
+      const documents = existingDocs
+        .filter((doc) => !targetSet.has(doc.chapterId))
+        .concat(replacementDocs)
+        .sort(
+          (a, b) =>
+            a.volumeIndex - b.volumeIndex ||
+            a.chapterIndex - b.chapterIndex ||
+            a.paragraphIndex - b.paragraphIndex,
+        );
+      await this.commitDocuments(bookId, documents, sourceRevision, targetLanguage);
+    } catch {
+      await this.invalidateIndex(bookId);
+    }
   }
 
   /**

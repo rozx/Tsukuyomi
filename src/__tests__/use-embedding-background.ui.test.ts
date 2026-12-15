@@ -41,6 +41,7 @@ function progress(patch: Partial<EmbeddingQueueProgress> = {}): EmbeddingQueuePr
     paused: false,
     userPaused: false,
     syncGated: false,
+    taskGated: false,
     breakdown: {
       memory: { total: 0, completed: 0, failed: 0, inFlight: 0, pending: 0, remaining: 0 },
       chapter: { total: 0, completed: 0, failed: 0, inFlight: 0, pending: 0, remaining: 0 },
@@ -502,6 +503,44 @@ describe('后台向量化：TaskCenterEmbeddingSection 展示', () => {
     expect(headerCount).toBe('1');
     expect(container.textContent).toContain('8 / 10');
     expect(container.textContent).toContain('1 项失败');
+    container.remove();
+  });
+
+  it('翻译任务闸门生效且非同步挂起时展示「翻译中，稍后继续」提示', async () => {
+    vi.spyOn(EmbeddingQueue, 'getProgress').mockReturnValue(
+      progress({
+        pending: 3,
+        remaining: 3,
+        paused: true,
+        userPaused: false,
+        syncGated: false,
+        taskGated: true,
+      }),
+    );
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    useSettingsStore().settings.enableLocalEmbedding = true;
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/books/:id', component: { render: () => null } }],
+    });
+    await router.push('/books/b1');
+    const i18n = createI18n({ legacy: false, locale: 'zh-CN', messages });
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    app = createApp(
+      defineComponent({
+        setup() {
+          const center = provideTaskCenter();
+          center.setOpen(true);
+          return () => h(TaskCenterEmbeddingSection);
+        },
+      }),
+    );
+    app.use(pinia).use(router).use(i18n).mount(container);
+    await nextTick();
+
+    expect(container.textContent).toContain('翻译中，稍后继续');
     container.remove();
   });
 });

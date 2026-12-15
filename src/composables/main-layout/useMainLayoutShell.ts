@@ -1,4 +1,4 @@
-import { inject, onMounted, onUnmounted, watch } from 'vue';
+import { computed, inject, onMounted, onUnmounted, watch } from 'vue';
 import { routeLocationKey } from 'vue-router';
 import { useUiStore } from 'src/stores/ui';
 import { useContextStore } from 'src/stores/context';
@@ -191,6 +191,25 @@ export function useMainLayoutShell() {
   const taskQueue = useTaskQueueStore();
   configureTaskQueue({ notify: (message) => toast.add(message) });
 
+  // 前台存在运行中的章节翻译/润色/校对任务时，暂缓后台批量向量化以降低 GPU / CPU 竞争
+  const hasActiveForegroundTask = computed(
+    () => taskQueue.runningItems.length > 0 || aiProcessingStore.activeTranslationTaskCount > 0,
+  );
+  let taskGateApplied = false;
+  const applyTaskEmbeddingGate = async (shouldPause: boolean): Promise<void> => {
+    if (shouldPause === taskGateApplied) return;
+    taskGateApplied = shouldPause;
+    try {
+      const { EmbeddingQueue } = await import('src/services/embedding-queue');
+      EmbeddingQueue.applyTaskGate(shouldPause);
+    } catch {
+      // 非致命：队列模块加载失败不影响前台任务流转
+    }
+  };
+  watch(hasActiveForegroundTask, (active) => void applyTaskEmbeddingGate(active), {
+    immediate: true,
+  });
+
   onMounted(async () => {
     setupAutoSync();
     if (!settingsStore.isLoaded) await settingsStore.loadSettings();
@@ -206,11 +225,13 @@ export function useMainLayoutShell() {
 
   onUnmounted(() => {
     stopAutoSync();
+    if (taskGateApplied) void applyTaskEmbeddingGate(false);
   });
 
   return {
     handleToastClose,
     quickStartGuideVisible,
     dismissQuickStartGuide,
+    hasActiveForegroundTask,
   };
 }

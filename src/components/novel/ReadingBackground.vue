@@ -7,6 +7,7 @@
     :mobile="mobile"
     :workspace="workspace"
     :panel-open="panelOpen"
+    :throttled="throttled"
   />
 </template>
 
@@ -21,6 +22,7 @@ defineProps<{
   mobile?: boolean;
   workspace?: boolean;
   panelOpen?: boolean;
+  throttled?: boolean;
 }>();
 const ReadingSky = defineAsyncComponent(() => import('./ReadingSky.vue'));
 </script>

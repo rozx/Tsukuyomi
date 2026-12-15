@@ -162,7 +162,6 @@ onUnmounted(() => {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  scroll-behavior: smooth;
   background: var(--stream-label-bg);
   border: 1px solid rgba(255, 255, 255, 0.07);
   border-radius: 8px;

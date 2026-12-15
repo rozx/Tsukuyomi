@@ -66,6 +66,7 @@ export default {
     background: {
       title: 'Background · Embeddings',
       syncWaiting: 'Syncing, will resume after',
+      taskWaiting: 'Translating, will resume after',
       pause: 'Pause embeddings',
       resume: 'Resume embeddings',
       idle: 'Queue idle',

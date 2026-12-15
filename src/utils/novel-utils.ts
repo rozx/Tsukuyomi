@@ -1,5 +1,5 @@
 import type { Novel, Chapter, Volume, Paragraph } from 'src/models/novel';
-import { loadChapterContent } from 'src/utils/chapter-content-loader';
+import { loadChapterContent, readChapterContentsUncached } from 'src/utils/chapter-content-loader';
 import { getNameTranslation, getLanguageTranslation } from 'src/services/localization/selection';
 import type { AppLocale } from 'src/models/locale';
 
@@ -165,21 +165,6 @@ function getVolumeCharCount(volume: Volume): number {
 }
 
 /**
- * 计算卷的总字符数（异步版本）
- * @param volume 卷对象
- * @returns Promise<number> 总字符数
- */
-async function getVolumeCharCountAsync(volume: Volume): Promise<number> {
-  if (!volume.chapters || volume.chapters.length === 0) {
-    return 0;
-  }
-  const counts = await Promise.all(
-    volume.chapters.map((chapter) => getChapterCharCountAsync(chapter)),
-  );
-  return counts.reduce((total, count) => total + count, 0);
-}
-
-/**
  * 计算小说的总字符数
  * @param novel 小说对象
  * @returns 总字符数
@@ -192,7 +177,7 @@ export function getNovelCharCount(novel: Novel): number {
 }
 
 /**
- * 计算小说的总字符数（异步版本，会从 IndexedDB 加载内容）
+ * 计算小说的总字符数（异步版本，单事务批量从 IndexedDB 读取未加载章节且不污染阅读 LRU）
  * @param novel 小说对象
  * @returns Promise<number> 总字符数
  */
@@ -200,8 +185,31 @@ export async function getNovelCharCountAsync(novel: Novel): Promise<number> {
   if (!novel.volumes || novel.volumes.length === 0) {
     return 0;
   }
-  const counts = await Promise.all(novel.volumes.map((volume) => getVolumeCharCountAsync(volume)));
-  return counts.reduce((total, count) => total + count, 0);
+  let total = 0;
+  const missingIds: string[] = [];
+  for (const volume of novel.volumes) {
+    for (const chapter of volume.chapters ?? []) {
+      const fromMemory = getChapterCharCountFromMemory(chapter);
+      if (fromMemory !== null) {
+        total += fromMemory;
+      } else {
+        missingIds.push(chapter.id);
+      }
+    }
+  }
+  if (missingIds.length === 0) {
+    return total;
+  }
+  const loaded = await readChapterContentsUncached(missingIds);
+  for (const id of missingIds) {
+    const content = loaded.get(id);
+    if (content && content.length > 0) {
+      for (const para of content) {
+        total += para.text.length;
+      }
+    }
+  }
+  return total;
 }
 
 /**

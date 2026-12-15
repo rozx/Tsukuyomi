@@ -119,6 +119,11 @@ export async function loadChapterContentsBatch(
     return result;
   }
 
+  // 一次批量读超过 20 个未缓存章节（全书进度、全书扫描等）走无缓存单事务读，避免把正在阅读的热章挤出 LRU
+  if (uncachedIds.length > 20) {
+    return readChapterContentsUncached(chapterIds);
+  }
+
   try {
     const db = await getDB();
     const tx = db.transaction('chapter-contents', 'readonly');

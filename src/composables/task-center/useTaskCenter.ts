@@ -60,8 +60,7 @@ export interface TaskCenterRow {
 
 /** 详情视图展示的对象：章节任务行或其他 AI 活动 */
 export type TaskCenterDetailTarget =
-  | { kind: 'row'; row: TaskCenterRow }
-  | { kind: 'other'; task: AIProcessingTask };
+  { kind: 'row'; row: TaskCenterRow } | { kind: 'other'; task: AIProcessingTask };
 
 /**
  * 任务中心的共享状态与操作（chip、popup、固定面板、手机抽屉共用）。
@@ -75,7 +74,6 @@ export function createTaskCenter() {
   const settings = useSettingsStore();
   const ui = useUiStore();
   const router = useRouter();
-  const { now } = useNowClock();
 
   // ---------- 打开 / 确认 ----------
   const acknowledgedAt = ref(readAck());
@@ -156,6 +154,10 @@ export function createTaskCenter() {
   };
   /** 任务中心是否在屏幕上：popup / 手机抽屉打开，或固定面板显示 */
   const surfaceVisible = computed(() => isOpen.value || pinnedPanelShown.value);
+  // 仅当任务中心可见且存在运行中任务时驱动 1Hz 时长刷新，避免闲置常驻空转
+  const { now } = useNowClock(
+    () => surfaceVisible.value && (queue.runningItems.length > 0 || otherActiveCount.value > 0),
+  );
   const embeddingCollapsed = computed(() => ui.taskCenterEmbeddingCollapsed);
   const toggleEmbeddingCollapsed = () =>
     ui.setTaskCenterEmbeddingCollapsed(!ui.taskCenterEmbeddingCollapsed);

@@ -65,6 +65,7 @@ export default {
     background: {
       title: '后台 · 向量化',
       syncWaiting: '同步中，稍后继续',
+      taskWaiting: '翻译中，稍后继续',
       pause: '暂停向量化',
       resume: '继续向量化',
       idle: '队列空闲',

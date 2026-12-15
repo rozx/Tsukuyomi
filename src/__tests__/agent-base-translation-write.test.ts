@@ -315,7 +315,13 @@ describe('基底 · 写入后书库里留哪一章的正文', () => {
 
     expect(viaStore).toHaveBeenCalledTimes(1);
     expect(write).toHaveBeenCalledTimes(1);
-    expect(refresh.mock.calls).toEqual([[TWO, 'w2']]);
+    expect(refresh.mock.calls).toEqual([
+      [
+        TWO,
+        'w2',
+        { invalidateChapters: ['w1'], reason: 'translation-only', editedChapterId: 'w1' },
+      ],
+    ]);
   });
 });
 

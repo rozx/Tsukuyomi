@@ -111,27 +111,39 @@ function createStarField(ctx: Context, side: SkySide) {
   };
 }
 
-function crescent(ctx: Context, x: number, y: number, size: number) {
-  const r = size * 0.38;
-  ctx.save();
-  ctx.translate(x, y);
-  // 与月詠立绘一致，弧背在右，下方的月尖伸向左下，伴星落在开口内。
-  ctx.rotate(0.46);
-  const fill = ctx.createLinearGradient(r, -r, 0, r);
-  fill.addColorStop(0, '#9ebefb');
-  fill.addColorStop(0.52, '#f4f4ff');
-  fill.addColorStop(1, '#a8a0ea');
-  ctx.fillStyle = fill;
-  ctx.shadowBlur = 12;
-  ctx.shadowColor = '#a3c9ff';
-  ctx.beginPath();
-  ctx.arc(0, 0, r, -Math.PI / 2, Math.PI / 2);
-  ctx.ellipse(0, 0, r * 0.8, r, 0, Math.PI / 2, -Math.PI / 2, true);
-  ctx.fill();
-  ctx.shadowBlur = 0;
-  sparkle(ctx, -0.23 * r, -0.2 * r, 0.18 * r, '#fff4d6');
-  sparkle(ctx, -0.48 * r, -0.54 * r, 0.064 * r, SILVER);
-  ctx.restore();
+// 复用旋转与向量对象，避免每帧每个星轨重复分配堆内存。
+const ORBIT_ROTATION = new Euler(0, 0, 0, 'ZXY');
+const ORBIT_POINT = new Vector3();
+
+function createCrescentPainter(ctx: Context) {
+  let cachedRadius = -1;
+  let cachedFill: CanvasGradient | null = null;
+  return (x: number, y: number, size: number) => {
+    const r = size * 0.38;
+    if (cachedRadius !== r || !cachedFill) {
+      const fill = ctx.createLinearGradient(r, -r, 0, r);
+      fill.addColorStop(0, '#9ebefb');
+      fill.addColorStop(0.52, '#f4f4ff');
+      fill.addColorStop(1, '#a8a0ea');
+      cachedRadius = r;
+      cachedFill = fill;
+    }
+    ctx.save();
+    ctx.translate(x, y);
+    // 与月詠立绘一致，弧背在右，下方的月尖伸向左下，伴星落在开口内。
+    ctx.rotate(0.46);
+    ctx.fillStyle = cachedFill;
+    ctx.shadowBlur = 12;
+    ctx.shadowColor = '#a3c9ff';
+    ctx.beginPath();
+    ctx.arc(0, 0, r, -Math.PI / 2, Math.PI / 2);
+    ctx.ellipse(0, 0, r * 0.8, r, 0, Math.PI / 2, -Math.PI / 2, true);
+    ctx.fill();
+    ctx.shadowBlur = 0;
+    sparkle(ctx, -0.23 * r, -0.2 * r, 0.18 * r, '#fff4d6');
+    sparkle(ctx, -0.48 * r, -0.54 * r, 0.064 * r, SILVER);
+    ctx.restore();
+  };
 }
 
 // 星轨由空间圆环旋转后按深度透视投影，亮度和大小随远近变化。
@@ -143,17 +155,20 @@ function orbit(
   angle: number,
   index: number,
 ) {
-  const rotation = new Euler(
+  ORBIT_ROTATION.set(
     1.04 + 0.08 * index + 0.06 * Math.sin(angle),
     0.08 * Math.cos(angle),
     -0.47 + 0.04 * Math.sin(angle * 0.8),
     'ZXY',
   );
-  const point = new Vector3();
   function project(a: number) {
-    point.set(Math.cos(a), Math.sin(a), 0).applyEuler(rotation);
-    const scale = (radius * 6) / (6 - point.z);
-    return point.set(centerX + point.x * scale, centerY + point.y * scale, point.z);
+    ORBIT_POINT.set(Math.cos(a), Math.sin(a), 0).applyEuler(ORBIT_ROTATION);
+    const scale = (radius * 6) / (6 - ORBIT_POINT.z);
+    return ORBIT_POINT.set(
+      centerX + ORBIT_POINT.x * scale,
+      centerY + ORBIT_POINT.y * scale,
+      ORBIT_POINT.z,
+    );
   }
   ctx.strokeStyle = '#b0caff61';
   ctx.lineWidth = 0.75;
@@ -175,6 +190,7 @@ function orbit(
 export function createSkyPainter(canvas: HTMLCanvasElement, side: SkySide) {
   const ctx = canvas.getContext('2d');
   const paintStars = ctx && createStarField(ctx, side);
+  const paintCrescent = ctx && createCrescentPainter(ctx);
   let width = 0,
     height = 0;
   function resize() {
@@ -210,7 +226,7 @@ export function createSkyPainter(canvas: HTMLCanvasElement, side: SkySide) {
     if (style === 'stars' && side === 'right') return;
     const left = side === 'left';
     const { x, y, size } = composition(workspace, style === 'moonlit', progress);
-    if (!left && style === 'orbit' && size >= 40) crescent(ctx, x, y, size);
+    if (!left && style === 'orbit' && size >= 40) paintCrescent?.(x, y, size);
     const radius = left ? width * 1.1 : size * (style === 'orbit' ? 0.77 : 0.88);
     for (let i = 0; i < (left ? 2 : 3); i++) {
       orbit(
