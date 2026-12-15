@@ -316,7 +316,7 @@ export class LibraryPersistence {
     language: AppLocale,
     edit: TitleEdit,
     expectedBookLanguage?: AppLocale,
-  ): Promise<Novel> {
+  ): Promise<{ book: Novel; revision: number }> {
     if (!isAppLocale(language)) throw new Error('INVALID_LOCALE');
     let observed: SyncRevision[] = [];
     return reservedEditTransaction(
@@ -330,8 +330,8 @@ export class LibraryPersistence {
           applyTitleEdit(current, language, edit, revision, Date.now()),
         );
         await tx.objectStore('books').put(next);
-        await bumpBookRevision(tx.objectStore('book-revisions'), bookId);
-        return next;
+        const bookRevision = await bumpBookRevision(tx.objectStore('book-revisions'), bookId);
+        return { book: next, revision: bookRevision };
       },
       'TITLE_EDIT_CONFLICT',
     );
@@ -344,7 +344,7 @@ export class LibraryPersistence {
     language: AppLocale,
     edits: readonly ParagraphTranslationEdit[],
     expectedBookLanguage?: AppLocale,
-  ): Promise<{ book: Novel; content: Paragraph[]; changed: boolean }> {
+  ): Promise<{ book: Novel; content: Paragraph[]; changed: boolean; revision: number }> {
     const result = await this.editParagraphTranslationGroups(
       db,
       bookId,
@@ -356,6 +356,7 @@ export class LibraryPersistence {
       book: result.book,
       content: result.contents.get(chapterId)!,
       changed: result.changedChapterIds.length > 0,
+      revision: result.revision,
     };
   }
 
@@ -366,7 +367,12 @@ export class LibraryPersistence {
     language: AppLocale,
     groups: readonly ChapterTranslationEditGroup[],
     expectedBookLanguage?: AppLocale,
-  ): Promise<{ book: Novel; contents: Map<string, Paragraph[]>; changedChapterIds: string[] }> {
+  ): Promise<{
+    book: Novel;
+    contents: Map<string, Paragraph[]>;
+    changedChapterIds: string[];
+    revision: number;
+  }> {
     if (
       !isAppLocale(language) ||
       (expectedBookLanguage !== undefined && !isAppLocale(expectedBookLanguage))
@@ -379,6 +385,7 @@ export class LibraryPersistence {
         book: await readEditableBook(tx, bookId, expectedBookLanguage),
         contents: new Map(),
         changedChapterIds: [],
+        revision: (await tx.objectStore('book-revisions').get(bookId))?.revision ?? 0,
       }));
     let observed: SyncRevision[] = [];
     return reservedEditTransaction(
@@ -431,7 +438,10 @@ export class LibraryPersistence {
           );
           if (result.changed) changedIds.add(entry.group.chapterId);
         }
-        if (!changedIds.size) return { book, contents, changedChapterIds: [] };
+        if (!changedIds.size) {
+          const revision = (await tx.objectStore('book-revisions').get(bookId))?.revision ?? 0;
+          return { book, contents, changedChapterIds: [], revision };
+        }
         const lastEdited = new Date(updatedAt);
         const next = serializeBookRecord({
           ...book,
@@ -444,8 +454,8 @@ export class LibraryPersistence {
           })),
         });
         await tx.objectStore('books').put(next);
-        await bumpBookRevision(tx.objectStore('book-revisions'), bookId);
-        return { book: next, contents, changedChapterIds: [...changedIds] };
+        const bookRevision = await bumpBookRevision(tx.objectStore('book-revisions'), bookId);
+        return { book: next, contents, changedChapterIds: [...changedIds], revision: bookRevision };
       },
       'PARAGRAPH_EDIT_CONFLICT',
     );
@@ -747,14 +757,12 @@ export class LibraryPersistence {
         ? (book.volumes ?? []).flatMap((volume) =>
             (volume.chapters ?? [])
               .filter((chapter) => chapter.content?.length)
-              .map(
-                (chapter): ChapterRecord => ({
-                  chapterId: chapter.id,
-                  bookId: book.id,
-                  content: canonicalStringify(normalizeChapterLanguages(chapter.content)),
-                  lastModified: new Date().toISOString(),
-                }),
-              ),
+              .map((chapter): ChapterRecord => ({
+                chapterId: chapter.id,
+                bookId: book.id,
+                content: canonicalStringify(normalizeChapterLanguages(chapter.content)),
+                lastModified: new Date().toISOString(),
+              })),
           )
         : [],
     }));

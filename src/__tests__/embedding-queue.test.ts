@@ -1370,6 +1370,7 @@ describe('EmbeddingQueue - 守恒计数、inFlight 去重、分类型 ETA 与协
 
 describe('EmbeddingQueue - applyTaskGate', () => {
   beforeEach(() => {
+    vi.useFakeTimers();
     EmbeddingQueue.__resetForTesting();
     spyOn(EmbeddingService, 'isReady').mockReturnValue(true);
     spyOn(EmbeddingService, 'init').mockResolvedValue();
@@ -1379,6 +1380,7 @@ describe('EmbeddingQueue - applyTaskGate', () => {
   afterEach(() => {
     EmbeddingQueue.__resetForTesting();
     mock.restore();
+    vi.useRealTimers();
   });
 
   test('前台翻译任务闸门暂缓后台向量化，不影响 userPaused 与 syncGated，释放后自动继续', async () => {
@@ -1397,8 +1399,9 @@ describe('EmbeddingQueue - applyTaskGate', () => {
     });
 
     EmbeddingQueue.enqueueChapter('ch-deferred', 'book-1');
-    await new Promise((r) => setTimeout(r, 20));
+    await vi.advanceTimersByTimeAsync(200);
     expect(embedded).toEqual([]);
+    expect(EmbeddingQueue.isRunning()).toBe(false);
 
     // 任务闸门生效期间，用户 resume 只清 userPaused，不会提前放行
     EmbeddingQueue.pause();
@@ -1408,6 +1411,7 @@ describe('EmbeddingQueue - applyTaskGate', () => {
       taskGated: true,
     });
     EmbeddingQueue.resume();
+    await vi.advanceTimersByTimeAsync(200);
     expect(EmbeddingQueue.getProgress()).toMatchObject({
       paused: true,
       userPaused: false,
@@ -1417,11 +1421,13 @@ describe('EmbeddingQueue - applyTaskGate', () => {
 
     // 任务结束后释放闸门，自动恢复消费
     EmbeddingQueue.applyTaskGate(false);
-    await waitForIdle();
+    await vi.advanceTimersByTimeAsync(200);
     expect(embedded).toEqual(['ch-deferred']);
+    expect(EmbeddingQueue.isRunning()).toBe(false);
     expect(EmbeddingQueue.getProgress()).toMatchObject({
       paused: false,
       taskGated: false,
+      pending: 0,
     });
   });
 

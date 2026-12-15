@@ -90,6 +90,63 @@ describe('P0-1 章节缓存定向失效与全书无污染读取', () => {
     });
   });
 
+  it('keepLoadedChapterId !== chapterId 且期间发生并发写入时，不得用旧快照覆盖章节缓存', async () => {
+    const novel = makeBookWithChapters('b-race', 2);
+    await BookService.saveBook(novel);
+    const store = useBooksStore();
+    await store.loadBooks();
+
+    const originalRefresh = store.refreshBookFromStorage.bind(store);
+    let injectedConcurrentEdit = false;
+    vi.spyOn(store, 'refreshBookFromStorage').mockImplementation(async (id, chapterId, options) => {
+      if (!injectedConcurrentEdit) {
+        injectedConcurrentEdit = true;
+        // 模拟本次编辑提交后、刷新完成前另一项编辑已写入更新版本的译文
+        await BookService.editParagraphTranslations('b-race', 'b-race-c1', 'zh-CN', [
+          {
+            type: 'append',
+            paragraphId: 'b-race-c1-p1',
+            originalText: '正文1',
+            translation: {
+              id: 't-newer',
+              translation: '并发更新后的最新译文',
+              aiModelId: 'model-1',
+              language: 'zh-CN',
+            },
+          },
+        ]);
+      }
+      return originalRefresh(id, chapterId, options);
+    });
+
+    await store.editParagraphTranslations(
+      'b-race',
+      'b-race-c1',
+      'zh-CN',
+      [
+        {
+          type: 'append',
+          paragraphId: 'b-race-c1-p1',
+          originalText: '正文1',
+          translation: {
+            id: 't-older',
+            translation: '较旧的译文',
+            aiModelId: 'model-1',
+            language: 'zh-CN',
+          },
+        },
+      ],
+      undefined,
+      'b-race-c2',
+    );
+
+    // 不应把较旧快照写进缓存；读取章节正文必须拿到存储里的最新译文
+    const loaded = await ChapterContentService.loadChapterContent('b-race-c1');
+    const selectedId = loaded?.[0]?.selectedTranslationId;
+    const selectedText = loaded?.[0]?.translations.find((t) => t.id === selectedId)?.translation;
+    expect(selectedText).toBe('并发更新后的最新译文');
+  });
+
   it('editTitle 修改标题时不清空章节正文缓存', async () => {
     const novel = makeBookWithChapters('b-title', 2);
     await BookService.saveBook(novel);

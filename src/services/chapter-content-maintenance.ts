@@ -59,8 +59,17 @@ async function refreshChapterCache(
   return { presentIds, removedIds };
 }
 
+interface MaintainChapterContentOptions {
+  /** 本次章节写入提交后的书籍修改序号；仅当明确提供时才尝试全文索引原地修补 */
+  commitRevision?: number;
+}
+
 /** 提交后按当前数据库重建派生数据；重复执行不会把旧正文放回缓存。 */
-export async function maintainChapterContent(bookId: string, chapterIds: string[]): Promise<void> {
+export async function maintainChapterContent(
+  bookId: string,
+  chapterIds: string[],
+  options?: MaintainChapterContentOptions,
+): Promise<void> {
   const { presentIds, removedIds } = await refreshChapterCache(bookId, [...new Set(chapterIds)]);
   const [
     { markChapterDirty, cancelChapterDirty },
@@ -98,11 +107,14 @@ export async function maintainChapterContent(bookId: string, chapterIds: string[
     }
   } finally {
     if (
+      options?.commitRevision !== undefined &&
       removedIds.length === 0 &&
       presentIds.length > 0 &&
       presentIds.length <= CACHE_FILL_MAX_CHAPTERS
     ) {
-      await FullTextIndexService.patchChapters(bookId, presentIds);
+      await FullTextIndexService.patchChapters(bookId, presentIds, {
+        commitRevision: options.commitRevision,
+      });
     } else {
       await FullTextIndexService.invalidateIndex(bookId);
     }
@@ -110,10 +122,18 @@ export async function maintainChapterContent(bookId: string, chapterIds: string[
 }
 
 /** 普通保存的派生维护失败不改变已提交结果；导入直接调用上面的可重试入口。 */
-export async function maintainLibraryChanges(changes: Map<string, string[]>): Promise<void> {
+export async function maintainLibraryChanges(
+  changes: Map<string, string[]>,
+  commitRevisions?: ReadonlyMap<string, number>,
+): Promise<void> {
   for (const [bookId, ids] of changes) {
     try {
-      await maintainChapterContent(bookId, ids);
+      const commitRevision = commitRevisions?.get(bookId);
+      await maintainChapterContent(
+        bookId,
+        ids,
+        commitRevision !== undefined ? { commitRevision } : undefined,
+      );
     } catch (error) {
       console.warn('书籍已保存，但派生数据维护失败:', bookId, error);
     }

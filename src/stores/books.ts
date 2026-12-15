@@ -426,9 +426,8 @@ export const useBooksStore = defineStore('books', {
         reason: 'translation-only',
         editedChapterId: chapterId,
       });
-      // 写入的这一章没有留在书库里时，把刚写入的正文写回缓存并返回
+      // 写入的这一章没有留在书库里时，不把旧快照回填进缓存（已由 refreshBookFromStorage 失效，后续按存储最新状态读取）
       if (keepLoadedChapterId !== chapterId) {
-        setCacheEntry(chapterId, saved.content);
         return saved.content;
       }
       return findChapterById(fresh, chapterId)?.chapter.content ?? [];

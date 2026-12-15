@@ -566,17 +566,26 @@ export class FullTextIndexService {
   private static async loadExistingDocumentsForPatch(
     bookId: string,
     targetLanguage: AppLocale,
+    expectedBaseRevision: number,
     tx: Awaited<ReturnType<typeof openIndexIdentity>>['tx'],
   ): Promise<IndexDocument[] | null> {
     const cached = this.indexCache.get(bookId);
-    if (cached && cached.targetLanguage === targetLanguage) {
-      return [...cached.fuse.getIndex().docs];
+    if (cached) {
+      if (
+        cached.targetLanguage === targetLanguage &&
+        cached.sourceRevision === expectedBaseRevision
+      ) {
+        return [...cached.fuse.getIndex().docs];
+      }
+      // 内存缓存落后于其他标签页提交或语言不匹配时丢弃旧缓存，改查 IndexedDB 中的最新基线
+      this.indexCache.delete(bookId);
     }
     const stored = await tx.objectStore('full-text-indexes').get(bookId);
     if (
       stored?.indexData &&
       stored.schemaVersion === 2 &&
-      stored.targetLanguage === targetLanguage
+      stored.targetLanguage === targetLanguage &&
+      stored.sourceRevision === expectedBaseRevision
     ) {
       return JSON.parse(stored.indexData) as IndexDocument[];
     }
@@ -606,11 +615,23 @@ export class FullTextIndexService {
 
   /**
    * 对已有全文索引执行小批量章节增量修补：仅重读变更章节并原地替换对应索引文档。
-   * 索引尚未建立、语言或结构不匹配、超出小批量上限或遭遇并发修改时安全回退到 invalidateIndex。
+   * 必须提供本次写入提交后的 commitRevision，并确认当前库版本等于 commitRevision、
+   * 基线索引版本恰好为 commitRevision - 1；任一条件不满足或遭遇并发修改时安全回退到 invalidateIndex。
    */
-  static async patchChapters(bookId: string, chapterIds: readonly string[]): Promise<void> {
+  static async patchChapters(
+    bookId: string,
+    chapterIds: readonly string[],
+    options?: { commitRevision?: number },
+  ): Promise<void> {
     const uniqueIds = [...new Set(chapterIds)];
-    if (uniqueIds.length === 0 || uniqueIds.length > this.MAX_INCREMENTAL_PATCH_CHAPTERS) {
+    const commitRevision = options?.commitRevision;
+    if (
+      uniqueIds.length === 0 ||
+      uniqueIds.length > this.MAX_INCREMENTAL_PATCH_CHAPTERS ||
+      commitRevision === undefined ||
+      !Number.isSafeInteger(commitRevision) ||
+      commitRevision <= 0
+    ) {
       await this.invalidateIndex(bookId);
       return;
     }
@@ -621,9 +642,10 @@ export class FullTextIndexService {
         'readonly',
       );
       const targetSet = new Set(uniqueIds);
-      const existingDocs = book
-        ? await this.loadExistingDocumentsForPatch(bookId, targetLanguage, tx)
-        : null;
+      const existingDocs =
+        book && sourceRevision === commitRevision
+          ? await this.loadExistingDocumentsForPatch(bookId, targetLanguage, commitRevision - 1, tx)
+          : null;
       const located = book && existingDocs ? this.locateChaptersInBook(book, targetSet) : null;
       if (!existingDocs || !located) {
         await tx.done;

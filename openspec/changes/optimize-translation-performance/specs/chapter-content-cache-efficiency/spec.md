@@ -66,17 +66,18 @@
 
 ### Requirement: 既有全文索引支持小批量章节增量更新
 
-当某本书的全文索引已存在于内存或 IndexedDB 且单次内容维护仅涉及少量现存章节时，系统 SHALL 仅重建变更章节的索引文档并更新索引版本与签名，而非直接销毁整书索引。
+当某本书的全文索引已存在于内存或 IndexedDB 且单次内容维护携带本次写入的 `commitRevision`、仅涉及少量现存章节（≤ 20 章）、当前库版本等于 `commitRevision` 且基线索引版本恰好为 `commitRevision - 1` 时，系统 SHALL 仅重建变更章节的索引文档并更新索引版本与签名，而非直接销毁整书索引；当内存索引缓存落后于 IndexedDB 中匹配的基线版本时，系统 SHALL 丢弃旧内存缓存并基于 IndexedDB 基线修补。
 
 #### Scenario: 单章译文更新后原地修补既有全文索引
 
-- **GIVEN** 书籍已建立当前目标语言的 v2 全文索引
-- **WHEN** `FullTextIndexService.patchChapters` 收到 1 个变更章节 ID
+- **GIVEN** 书籍已建立当前目标语言的 v2 全文索引（版本为 `R`）
+- **WHEN** 单章译文提交将书籍版本推进至 `R + 1` 并调用 `FullTextIndexService.patchChapters`（携带 `commitRevision: R + 1`）
 - **THEN** 系统 MUST 仅读取该变更章节的正文并替换索引中该章节对应的文档
 - **AND** 后续全文搜索 MUST 能立即命中更新后的译文与其他未变章节内容，且无需重建整书索引
 
-#### Scenario: 索引不存在或批量变更超限时回退失效
+#### Scenario: 多标签页内存缓存陈旧或存在未索引中间版本时保持一致性
 
-- **GIVEN** 书籍尚未建立全文索引，或目标语言不匹配，或单次变更包含删除章节或超过增量上限
-- **WHEN** 触发全文索引维护
-- **THEN** 系统 MUST 安全回退至 `invalidateIndex` 逻辑，不留下不一致的索引缓存
+- **GIVEN** 标签页 A 内存中缓存了版本 `R` 的全文索引，而另一标签页修改了其他章节将书籍推进至 `R + 1`
+- **WHEN** 标签页 A 随后修改另一章并将书籍推进至 `R + 2`
+- **THEN** 若 IndexedDB 已存在版本 `R + 1` 的索引，系统 MUST 丢弃陈旧内存缓存并基于 IndexedDB 的 `R + 1` 基线完成修补
+- **AND** 若 IndexedDB 也不存在版本 `R + 1` 的基线索引（或缺失 `commitRevision`、索引不存在、目标语言不匹配、包含删除章节或超出增量上限），系统 MUST 安全回退至 `invalidateIndex` 逻辑，不留下不一致的索引缓存

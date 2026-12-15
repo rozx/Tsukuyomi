@@ -41,17 +41,19 @@ export class BookService {
     edit: TitleEdit,
     expectedBookLanguage?: AppLocale,
   ): Promise<Novel> {
-    const book = deserializeDates(
-      await LibraryPersistence.editTitle(
-        await getDB(),
-        bookId,
-        language,
-        edit,
-        expectedBookLanguage,
-      ),
+    const result = await LibraryPersistence.editTitle(
+      await getDB(),
+      bookId,
+      language,
+      edit,
+      expectedBookLanguage,
     );
+    const book = deserializeDates(result.book);
     if (edit.kind === 'chapter') {
-      await maintainLibraryChanges(new Map([[bookId, [edit.id]]]));
+      await maintainLibraryChanges(
+        new Map([[bookId, [edit.id]]]),
+        new Map([[bookId, result.revision]]),
+      );
     } else {
       // 卷标题不参与章节向量输入，仅失效全文索引。
       const { FullTextIndexService } = await import('./full-text-index-service');
@@ -108,7 +110,10 @@ export class BookService {
       expectedBookLanguage,
     );
     if (result.changedChapterIds.length)
-      await maintainLibraryChanges(new Map([[bookId, result.changedChapterIds]]));
+      await maintainLibraryChanges(
+        new Map([[bookId, result.changedChapterIds]]),
+        new Map([[bookId, result.revision]]),
+      );
     return { ...result, book: deserializeDates(result.book) };
   }
 
@@ -127,7 +132,11 @@ export class BookService {
       edits,
       expectedBookLanguage,
     );
-    if (result.changed) await maintainLibraryChanges(new Map([[bookId, [chapterId]]]));
+    if (result.changed)
+      await maintainLibraryChanges(
+        new Map([[bookId, [chapterId]]]),
+        new Map([[bookId, result.revision]]),
+      );
     return { ...result, book: deserializeDates(result.book) };
   }
 

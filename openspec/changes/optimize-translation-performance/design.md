@@ -67,7 +67,7 @@
 ### 6. 实体引用稳定、全文索引增量修补与按需 1Hz 时钟（P2）
 - **决策**：
   - 新增纯函数模块 `src/composables/book-details/stable-entities.ts`，对 `Terminology[]` 与 `CharacterSetting[]` 做字段级结构相等判断，内容未变时复用旧数组引用。
-  - `FullTextIndexService` 新增 `patchChapters(bookId, chapterIds)`：当内存或 IndexedDB 已存在当前语言的 v2 全文索引且本次仅变更少量未删除章节（≤ 20 章）时，仅重算这些章节的 `IndexDocument` 并原地替换，保存新 `sourceRevision` 与 `inputSignature`；否则回退 `invalidateIndex(bookId)`。
+  - `FullTextIndexService` 新增 `patchChapters(bookId, chapterIds, { commitRevision })`：仅当写入源传入本次提交版本 `commitRevision`、当前库版本等于 `commitRevision`、且内存缓存或 IndexedDB 已存在当前目标语言且 `sourceRevision === commitRevision - 1` 的 v2 基线索引（内存缓存版本落后时丢弃旧缓存改读 IndexedDB 基线）且变更均为少量未删除章节（≤ 20 章）时，仅重算这些章节的 `IndexDocument` 并原地替换，保存新 `sourceRevision` 与 `inputSignature`；否则安全回退 `invalidateIndex(bookId)`。
   - `useNowClock(active?: MaybeRefOrGetter<boolean>)` 仅在 `active` 为 `true` 时挂载 `setInterval`，切换为 `true` 时立即同步一次 `Date.now()`。`useTaskCenter` 仅在面板可见且有运行中任务时启用；`AppHeader` 复用 `useNowClock` 仅在 `syncState === 'ok' && Boolean(nextSyncTime)` 时计时。
 
 ## Risks / Trade-offs
