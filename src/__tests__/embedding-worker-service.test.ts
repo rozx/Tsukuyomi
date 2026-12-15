@@ -277,4 +277,36 @@ describe('浏览器嵌入 Worker 接口', () => {
     client.dispose();
     vi.useRealTimers();
   });
+
+  it('init 透传设备级 WebGPU 功耗偏好，切换后 applyPowerPreference 销毁并重建活跃 Worker，空闲时不自动启动', async () => {
+    const { setWebGpuPowerPreference } = await import('../utils/webgpu-power-preference');
+    localStorage.clear();
+
+    // 空闲态切换功耗偏好不应拉起 Worker 下载模型
+    setWebGpuPowerPreference('high-performance');
+    await EmbeddingService.applyPowerPreference();
+    expect(FakeWorker.instances).toHaveLength(0);
+    expect(EmbeddingService.getStatus()).toBe('idle');
+
+    // 初始化应透传当前保存的 high-performance
+    await EmbeddingService.init();
+    expect(FakeWorker.instances).toHaveLength(1);
+    const firstWorker = FakeWorker.instances[0]!;
+    expect(firstWorker.requests[0]).toMatchObject({
+      action: 'init',
+      powerPreference: 'high-performance',
+    });
+
+    // 已就绪时切换回 low-power，应销毁旧 Worker 并重建新 Worker 使 GPUAdapter 真正切换
+    setWebGpuPowerPreference('low-power');
+    await EmbeddingService.applyPowerPreference();
+    expect(firstWorker.terminated).toBe(true);
+    expect(FakeWorker.instances).toHaveLength(2);
+    expect(FakeWorker.instances[1]!.requests[0]).toMatchObject({
+      action: 'init',
+      powerPreference: 'low-power',
+    });
+    expect(EmbeddingService.isReady()).toBe(true);
+    localStorage.clear();
+  });
 });

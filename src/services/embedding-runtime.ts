@@ -12,12 +12,18 @@
 import { createCustomEventSubscriber, dispatchCustomEvent } from 'src/utils/dispatch-custom-event';
 import { EmbeddingDownloadProgress } from './embedding-download-progress';
 
-import { MODEL_ID, MODEL_VERSION, DIMENSIONS } from 'src/models/embedding';
+import {
+  MODEL_ID,
+  MODEL_VERSION,
+  DIMENSIONS,
+  DEFAULT_WEBGPU_POWER_PREFERENCE,
+} from 'src/models/embedding';
 import type {
   EmbeddingStatus,
   EmbeddingBackend,
   EmbeddingTask,
   EmbeddingProgressEvent,
+  WebGpuPowerPreference,
 } from 'src/models/embedding';
 const NATIVE_DIMENSIONS = DIMENSIONS;
 
@@ -86,6 +92,8 @@ export class EmbeddingRuntime {
   private static webGpuBlacklisted = false;
   /** 最终加载成功的后端,供 UI 展示 */
   private static activeBackend: EmbeddingBackend | null = null;
+  /** 本机 WebGPU 功耗偏好，默认 low-power，避免双显卡设备被后台小模型唤醒独显 */
+  private static powerPreference: WebGpuPowerPreference = DEFAULT_WEBGPU_POWER_PREFERENCE;
 
   private static readonly events = new EventTarget();
 
@@ -127,13 +135,13 @@ export class EmbeddingRuntime {
           navigator as Navigator & {
             gpu?: {
               requestAdapter?: (options?: {
-                powerPreference?: 'low-power' | 'high-performance';
+                powerPreference?: WebGpuPowerPreference;
               }) => Promise<unknown>;
             };
           }
         ).gpu;
         const adapter =
-          (await gpu?.requestAdapter?.({ powerPreference: 'low-power' })) ??
+          (await gpu?.requestAdapter?.({ powerPreference: this.powerPreference })) ??
           (await gpu?.requestAdapter?.());
         if (adapter) {
           const device = await (
@@ -164,7 +172,10 @@ export class EmbeddingRuntime {
    * 懒加载 pipeline。同一时刻多次调用复用同一个 Promise,避免并发下载。
    * 调用方不需要 try/catch,失败会 resolve(静默降级),错误通过 getStatus() 查询。
    */
-  static async init(): Promise<void> {
+  static async init(powerPreference?: WebGpuPowerPreference): Promise<void> {
+    if (powerPreference !== undefined) {
+      this.powerPreference = powerPreference;
+    }
     if (this.status === 'ready') return;
     if (this.initPromise) return this.initPromise;
 
@@ -183,14 +194,14 @@ export class EmbeddingRuntime {
           wasm.numThreads = 1;
           wasm.proxy = false;
         }
-        // 覆盖 Transformers.js 默认的 high-performance，避免双显卡设备被后台小模型唤醒独显。
+        // 按设备级偏好设置 ONNX WebGPU powerPreference（默认 low-power，可切换 high-performance）。
         const webgpu = (
           transformers.env?.backends?.onnx as {
-            webgpu?: { powerPreference?: 'low-power' | 'high-performance' };
+            webgpu?: { powerPreference?: WebGpuPowerPreference };
           }
         )?.webgpu;
         if (webgpu) {
-          webgpu.powerPreference = 'low-power';
+          webgpu.powerPreference = this.powerPreference;
         }
         const pipeline = transformers.pipeline as unknown as (
           task: string,
@@ -285,7 +296,10 @@ export class EmbeddingRuntime {
    * 重新加载:释放当前 pipeline 后重新初始化。
    * 模型文件已被浏览器 Cache API 缓存,重新加载不需要重新下载。
    */
-  static async reload(): Promise<void> {
+  static async reload(powerPreference?: WebGpuPowerPreference): Promise<void> {
+    if (powerPreference !== undefined) {
+      this.powerPreference = powerPreference;
+    }
     // 若正在退避等待重试，立刻打断等待而非阻塞长达 20 秒
     this.cancelRetryWait?.();
     if (this.initPromise) await this.initPromise;
@@ -304,7 +318,7 @@ export class EmbeddingRuntime {
     this.activeBackend = null;
     this.webGpuBlacklisted = false;
     this.nextBackgroundAt = 0;
-    await this.init();
+    await this.init(this.powerPreference);
   }
 
   /**
@@ -634,6 +648,7 @@ export class EmbeddingRuntime {
     this.retryCount = 0;
     this.activeBackend = null;
     this.webGpuBlacklisted = false;
+    this.powerPreference = DEFAULT_WEBGPU_POWER_PREFERENCE;
   }
 
   /** 测试专用:跳过自动重试 */

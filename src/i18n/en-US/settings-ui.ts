@@ -72,6 +72,11 @@ export default {
         'A locally run embedding model that provides vectors for memory injection and chapter embeddings below',
       modelSize:
         '(WebGPU / WASM share the ~190 MiB default ONNX artifact, with an int8 vocabulary and fp32 Transformer; downloaded to the browser cache on first use)',
+      powerPreference: 'WebGPU power mode',
+      powerPreferenceHint:
+        'Applies only to local embedding and reranking models on this device (not synced). Defaults to low power to avoid waking a discrete GPU and spinning up fans; switching automatically reloads active models. Has no effect on the WASM backend.',
+      powerLow: 'Low power (recommended, prefer integrated GPU)',
+      powerHigh: 'High performance (prefer discrete GPU)',
       memoryTitle: 'Memory injection',
       memoryDescription:
         'Automatically include the most relevant memories as context when translating',

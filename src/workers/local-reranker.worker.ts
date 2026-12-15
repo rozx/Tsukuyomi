@@ -1,13 +1,28 @@
-import type { EmbeddingBackend, EmbeddingProgressEvent } from 'src/models/embedding';
-import { RERANK_QUERY_LIMIT, type RankReply, type RankRequest } from 'src/models/local-reranker';
+import {
+  DEFAULT_WEBGPU_POWER_PREFERENCE,
+  type EmbeddingBackend,
+  type EmbeddingProgressEvent,
+  type WebGpuPowerPreference,
+} from 'src/models/embedding';
+import {
+  RERANK_QUERY_LIMIT,
+  type RankReply,
+  type RankRequest,
+  type RankWorkerMessage,
+} from 'src/models/local-reranker';
 import { EmbeddingDownloadProgress } from 'src/services/embedding-download-progress';
 
 const MODEL = 'Horizon-Labs/multilingual-reranker-small';
 const scope = self as unknown as {
-  onmessage: (event: MessageEvent<RankRequest | null>) => void;
+  onmessage: (event: MessageEvent<RankWorkerMessage>) => void;
   postMessage: (message: RankReply) => void;
 };
-async function load(backend: EmbeddingBackend) {
+
+function isRankRequest(message: RankWorkerMessage): message is RankRequest {
+  return message !== null && 'query' in message && 'passages' in message;
+}
+
+async function load(backend: EmbeddingBackend, powerPreference: WebGpuPowerPreference) {
   const { env, AutoTokenizer, AutoModelForSequenceClassification } =
     await import('@huggingface/transformers');
   const wasm = env.backends.onnx.wasm;
@@ -17,11 +32,11 @@ async function load(backend: EmbeddingBackend) {
   }
   const webgpu = (
     env.backends.onnx as {
-      webgpu?: { powerPreference?: 'low-power' | 'high-performance' };
+      webgpu?: { powerPreference?: WebGpuPowerPreference };
     }
   )?.webgpu;
   if (webgpu) {
-    webgpu.powerPreference = 'low-power';
+    webgpu.powerPreference = powerPreference;
   }
   const download = new EmbeddingDownloadProgress();
   const progress_callback = (event: EmbeddingProgressEvent) => {
@@ -63,17 +78,19 @@ async function load(backend: EmbeddingBackend) {
 }
 
 let runtime: Awaited<ReturnType<typeof load>> | undefined;
-async function run(request: RankRequest | null) {
+async function run(message: RankWorkerMessage) {
   const backend = runtime?.backend ?? ('gpu' in navigator ? 'webgpu' : 'wasm');
+  const powerPreference = message?.powerPreference ?? DEFAULT_WEBGPU_POWER_PREFERENCE;
+  const queryRequest = isRankRequest(message) ? message : null;
   try {
-    runtime ??= await load(backend);
-    const logits = request ? await runtime.predict(request) : undefined;
+    runtime ??= await load(backend, powerPreference);
+    const logits = queryRequest ? await runtime.predict(queryRequest) : undefined;
     scope.postMessage({ status: 'ready', backend, logits });
   } catch (error) {
     if (backend !== 'webgpu') throw error;
     await runtime?.dispose().catch(() => {});
-    runtime = await load('wasm');
-    const logits = request ? await runtime.predict(request) : undefined;
+    runtime = await load('wasm', powerPreference);
+    const logits = queryRequest ? await runtime.predict(queryRequest) : undefined;
     scope.postMessage({ status: 'ready', backend: 'wasm', logits });
   }
 }

@@ -1,11 +1,13 @@
 import { getActivePinia } from 'pinia';
 import { distinctPhrases } from './chapter-search-intents';
 import { isMobileDevice } from 'src/utils/platform';
+import { getWebGpuPowerPreference } from 'src/utils/webgpu-power-preference';
 import {
   RERANK_QUERY_LIMIT,
   type RankReply,
   type RankRequest,
   type RankState,
+  type RankWarmupRequest,
 } from 'src/models/local-reranker';
 import type { AppSettings } from 'src/models/settings';
 
@@ -107,11 +109,20 @@ class RerankerClient {
   warmup() {
     if (!this.canRun || this.worker) return;
     try {
-      this.start().postMessage(null);
+      this.start().postMessage({
+        powerPreference: getWebGpuPowerPreference(),
+      } satisfies RankWarmupRequest);
       this.armTimeout(120000);
     } catch {
       this.stop('failed');
     }
+  }
+  /** 切换本机 WebGPU 功耗偏好后，仅重启已激活的重排 Worker；未启用或尚未启动时不触发加载。 */
+  applyPowerPreference() {
+    if (!this.canRun) return;
+    if (!this.worker && this.state.status !== 'failed') return;
+    this.stop();
+    this.warmup();
   }
   get busy() {
     return !!this.pending;

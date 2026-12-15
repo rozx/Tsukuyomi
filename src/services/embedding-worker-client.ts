@@ -6,6 +6,7 @@ import type {
   EmbeddingWorkerMessage,
   EmbeddingWorkerRequest,
   SerializedEmbeddingError,
+  WebGpuPowerPreference,
 } from 'src/models/embedding';
 
 interface PendingRequest {
@@ -19,7 +20,7 @@ interface Callbacks {
   onFatal: (error: Error) => void;
 }
 type Payload =
-  | { action: 'init' | 'reload' }
+  | { action: 'init' | 'reload'; powerPreference?: WebGpuPowerPreference }
   | { action: 'embed'; texts: string[]; task: EmbeddingTask; priority: EmbeddingTask };
 
 function errorFrom(data: SerializedEmbeddingError): Error {
@@ -51,8 +52,11 @@ export class EmbeddingWorkerClient {
   get generation(): number {
     return this.currentGeneration;
   }
-  async initialize(action: 'init' | 'reload'): Promise<EmbeddingInitResult> {
-    const data = await this.request({ action });
+  async initialize(
+    action: 'init' | 'reload',
+    powerPreference?: WebGpuPowerPreference,
+  ): Promise<EmbeddingInitResult> {
+    const data = await this.request(powerPreference ? { action, powerPreference } : { action });
     if (Array.isArray(data)) throw new Error('嵌入 Worker 初始化响应无效');
     return data;
   }

@@ -105,4 +105,13 @@ describe('模型 Worker 消息处理', () => {
       f.messages.find((message) => message.kind === 'response' && message.id === 2),
     ).toMatchObject({ success: false });
   });
+
+  it('init 与 reload 透传 powerPreference 到 runtime', async () => {
+    const f = fixture();
+    f.send({ id: 1, generation: 0, action: 'init', powerPreference: 'high-performance' });
+    await vi.waitFor(() => expect(f.runtime.init).toHaveBeenCalledWith('high-performance'));
+
+    f.send({ id: 2, generation: 1, action: 'reload', powerPreference: 'low-power' });
+    await vi.waitFor(() => expect(f.runtime.reload).toHaveBeenCalledWith('low-power'));
+  });
 });

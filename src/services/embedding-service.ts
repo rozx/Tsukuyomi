@@ -2,6 +2,7 @@
 import { EmbeddingWorkerClient } from './embedding-worker-client';
 import { createCustomEventSubscriber, dispatchCustomEvent } from 'src/utils/dispatch-custom-event';
 import { cosineSimilarity } from 'src/utils/cosine-similarity';
+import { getWebGpuPowerPreference } from 'src/utils/webgpu-power-preference';
 import { MODEL_ID, MODEL_VERSION } from 'src/models/embedding';
 import type {
   EmbeddingBackend,
@@ -126,7 +127,7 @@ export class EmbeddingService {
   ): Promise<void> {
     const generation = client.generation;
     try {
-      const result = await client.initialize(action);
+      const result = await client.initialize(action, getWebGpuPowerPreference());
       if (this.client !== client || client.generation !== generation) return;
       this.activeBackend = result.backend;
       this.lastError = result.error
@@ -144,8 +145,8 @@ export class EmbeddingService {
   static warmup(): Promise<void> {
     return this.init();
   }
-  static reload(): Promise<void> {
-    const reusable = this.isReady();
+  static reload(options?: { freshWorker?: boolean }): Promise<void> {
+    const reusable = !options?.freshWorker && this.isReady();
     this.client?.invalidate();
     if (!reusable) {
       this.client?.dispose();
@@ -154,6 +155,11 @@ export class EmbeddingService {
     this.initPromise = null;
     this.setStatus('idle');
     return this.beginInitialization(reusable ? 'reload' : 'init');
+  }
+  /** 切换本机 WebGPU 功耗偏好后，若 Worker 已启动则销毁重建以申请新的 GPUAdapter；空闲态不主动下载模型。 */
+  static applyPowerPreference(): Promise<void> {
+    if (this.status === 'idle') return Promise.resolve();
+    return this.reload({ freshWorker: true });
   }
   static async embed(text: string, task: EmbeddingTask): Promise<Float32Array | null> {
     if (!text?.trim()) return null;

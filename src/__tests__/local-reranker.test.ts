@@ -56,7 +56,7 @@ function mockWorker() {
     }),
   );
   LocalReranker.setEnabled(true);
-  expect(send).toHaveBeenCalledWith(null);
+  expect(send).toHaveBeenCalledWith({ powerPreference: 'low-power' });
   const ready = () =>
     worker.onmessage?.(new MessageEvent('message', { data: { status: 'ready', backend: 'wasm' } }));
   return { terminate, send, ready };
@@ -172,5 +172,80 @@ it('WebGPU 推理出错时释放会话并用 WASM 分批重试原查询', async 
     );
   } finally {
     vi.doUnmock('@huggingface/transformers');
+  }
+});
+
+it('重排 Worker 透传设备级 WebGPU 功耗偏好，切换时仅重启已激活 Worker 且未启用时不启动', async () => {
+  const { setWebGpuPowerPreference } = await import('../utils/webgpu-power-preference');
+  localStorage.clear();
+  const created: Array<{ terminate: ReturnType<typeof vi.fn>; send: ReturnType<typeof vi.fn> }> =
+    [];
+  vi.stubGlobal(
+    'Worker',
+    vi.fn(function () {
+      const entry = { terminate: vi.fn(), send: vi.fn() };
+      created.push(entry);
+      return {
+        terminate: entry.terminate,
+        postMessage: entry.send,
+        onmessage: undefined as undefined | ((e: MessageEvent) => void),
+      };
+    }),
+  );
+
+  // 未启用重排时切换功耗偏好，不得分配 Worker
+  setWebGpuPowerPreference('high-performance');
+  LocalReranker.applyPowerPreference();
+  expect(created).toHaveLength(0);
+
+  // 启用重排后，预热消息携带 high-performance
+  LocalReranker.setEnabled(true);
+  expect(created).toHaveLength(1);
+  expect(created[0]!.send).toHaveBeenCalledWith({ powerPreference: 'high-performance' });
+
+  // 活跃期间切换回 low-power，终止旧 Worker 并以 low-power 重启新 Worker
+  setWebGpuPowerPreference('low-power');
+  LocalReranker.applyPowerPreference();
+  expect(created[0]!.terminate).toHaveBeenCalledOnce();
+  expect(created).toHaveLength(2);
+  expect(created[1]!.send).toHaveBeenCalledWith({ powerPreference: 'low-power' });
+
+  localStorage.clear();
+});
+
+it('local-reranker.worker 收到 high-performance 偏好时写入 ONNX webgpu 配置', async () => {
+  vi.resetModules();
+  const postMessage = vi.fn();
+  const port = { postMessage, onmessage: undefined as undefined | ((e: MessageEvent) => void) };
+  vi.stubGlobal('self', port);
+  vi.stubGlobal('navigator', { gpu: {} });
+  const webgpuEnv: { powerPreference?: string } = { powerPreference: 'low-power' };
+  const modelFn = Object.assign(
+    vi.fn().mockResolvedValue({ logits: { data: new Float32Array([0.5]) } }),
+    { dispose: vi.fn().mockResolvedValue(undefined) },
+  );
+  const load = vi.fn().mockImplementation(() => {
+    expect(webgpuEnv.powerPreference).toBe('high-performance');
+    return Promise.resolve(modelFn);
+  });
+  vi.doMock('@huggingface/transformers', () => ({
+    env: { backends: { onnx: { wasm: {}, webgpu: webgpuEnv } } },
+    AutoTokenizer: { from_pretrained: () => Promise.resolve(vi.fn()) },
+    AutoModelForSequenceClassification: { from_pretrained: load },
+  }));
+  try {
+    await import('../workers/local-reranker.worker');
+    port.onmessage!(new MessageEvent('message', { data: { powerPreference: 'high-performance' } }));
+    await vi.waitFor(() =>
+      expect(postMessage).toHaveBeenCalledWith({
+        status: 'ready',
+        backend: 'webgpu',
+        logits: undefined,
+      }),
+    );
+    expect(webgpuEnv.powerPreference).toBe('high-performance');
+  } finally {
+    vi.doUnmock('@huggingface/transformers');
+    vi.resetModules();
   }
 });

@@ -8,11 +8,12 @@ import type {
   EmbeddingWorkerPort,
   EmbeddingWorkerRequest,
   SerializedEmbeddingError,
+  WebGpuPowerPreference,
 } from 'src/models/embedding';
 
 interface Runtime {
-  init(): Promise<void>;
-  reload(): Promise<void>;
+  init(powerPreference?: WebGpuPowerPreference): Promise<void>;
+  reload(powerPreference?: WebGpuPowerPreference): Promise<void>;
   getStatus(): EmbeddingStatus;
   getActiveBackend(): EmbeddingBackend | null;
   getLastError(): Error | null;
@@ -93,8 +94,8 @@ export function startEmbeddingWorker(port: EmbeddingWorkerPort, runtime: Runtime
         return;
       }
       eventGeneration = request.generation;
-      if (request.action === 'reload') await runtime.reload();
-      else await runtime.init();
+      if (request.action === 'reload') await runtime.reload(request.powerPreference);
+      else await runtime.init(request.powerPreference);
       const error = runtime.getLastError();
       port.postMessage({
         kind: 'response',

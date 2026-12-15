@@ -958,6 +958,35 @@ describe('EmbeddingRuntime - WebGPU 低功耗与缓存/冷却优化', () => {
     }
   });
 
+  test('初始化 WebGPU 时显式传入 high-performance 会应用到适配器探测和 ONNX 配置', async () => {
+    const originalGpu = Object.getOwnPropertyDescriptor(navigator, 'gpu');
+    const adapterOptions: unknown[] = [];
+    let powerPrefAtPipelineCreate: string | undefined;
+    mockWebGpuEnv.powerPreference = 'low-power';
+    Object.defineProperty(navigator, 'gpu', {
+      configurable: true,
+      value: {
+        requestAdapter: (opts?: unknown) => {
+          adapterOptions.push(opts);
+          return Promise.resolve({ requestDevice: () => Promise.resolve({ destroy() {} }) });
+        },
+      },
+    });
+    mockPipelineFactory = async () => {
+      powerPrefAtPipelineCreate = mockWebGpuEnv.powerPreference;
+      return async () => fakePooledOutput(1, 0.5);
+    };
+    try {
+      await EmbeddingService.init('high-performance');
+      expect(adapterOptions[0]).toEqual({ powerPreference: 'high-performance' });
+      expect(powerPrefAtPipelineCreate).toBe('high-performance');
+      expect(mockWebGpuEnv.powerPreference).toBe('high-performance');
+    } finally {
+      if (originalGpu) Object.defineProperty(navigator, 'gpu', originalGpu);
+      else delete (navigator as Navigator & { gpu?: unknown }).gpu;
+    }
+  });
+
   test('查询向量缓存可容纳 512 条不提前淘汰早期查询', async () => {
     let calls = 0;
     mockPipelineImpl = async (input) => {

@@ -5,6 +5,8 @@ export const DIMENSIONS = 384;
 
 export type EmbeddingStatus = 'idle' | 'loading' | 'ready' | 'failed';
 export type EmbeddingBackend = 'webgpu' | 'wasm';
+export type WebGpuPowerPreference = 'low-power' | 'high-performance';
+export const DEFAULT_WEBGPU_POWER_PREFERENCE: WebGpuPowerPreference = 'low-power';
 export type EmbeddingTask = 'query' | 'document';
 export type EmbeddingEventName = 'progress' | 'status-changed' | 'ready' | 'error';
 
@@ -32,7 +34,8 @@ export interface EmbeddingInitResult {
 type RequestIdentity = { id: number; generation: number };
 export type EmbeddingWorkerRequest = RequestIdentity &
   (
-    | { action: 'init' | 'reload' | 'clear-cache' }
+    | { action: 'init' | 'reload'; powerPreference?: WebGpuPowerPreference }
+    | { action: 'clear-cache' }
     | { action: 'embed'; texts: string[]; task: EmbeddingTask; priority: EmbeddingTask }
   );
 type EventDetails = {

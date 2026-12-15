@@ -23,6 +23,7 @@ import SettingsField from './form/SettingsField.vue';
 import SettingsToggleRow from './form/SettingsToggleRow.vue';
 import SettingsNote from './form/SettingsNote.vue';
 import SettingsStatus from './form/SettingsStatus.vue';
+import WebGpuPowerPreferenceField from './WebGpuPowerPreferenceField.vue';
 
 const settingsStore = useSettingsStore();
 const { t } = useI18n();
@@ -324,64 +325,68 @@ const semanticDescription = computed(() => {
         </template>
       </SettingsToggleRow>
 
-      <div v-if="effectiveEnableLocalEmbedding" class="embedding-status">
-        <div class="flex items-center justify-between gap-3">
-          <div class="flex items-center gap-2">
-            <span :class="[statusIcon, statusClass]"></span>
-            <span class="text-xs text-moon/80">{{ statusLabel }}</span>
+      <template v-if="effectiveEnableLocalEmbedding">
+        <div class="embedding-status">
+          <div class="flex items-center justify-between gap-3">
+            <div class="flex items-center gap-2">
+              <span :class="[statusIcon, statusClass]"></span>
+              <span class="text-xs text-moon/80">{{ statusLabel }}</span>
+            </div>
+            <Button
+              v-if="statusAction"
+              :label="statusAction.label"
+              :icon="statusAction.icon"
+              size="small"
+              :severity="statusAction.severity"
+              :text="statusAction.text"
+              @click="statusAction.handler"
+            />
           </div>
-          <Button
-            v-if="statusAction"
-            :label="statusAction.label"
-            :icon="statusAction.icon"
-            size="small"
-            :severity="statusAction.severity"
-            :text="statusAction.text"
-            @click="statusAction.handler"
-          />
+
+          <div v-if="showProgressBar">
+            <div class="flex items-center justify-between text-xs text-moon/70 mb-2">
+              <span>{{ t('settingsUi.embedding.loadingProgress') }}</span>
+              <span v-if="downloadProgress !== null" class="tabular-nums"
+                >{{ downloadProgress }}%</span
+              >
+            </div>
+            <ProgressBar
+              :value="progressValue"
+              :mode="progressMode"
+              :show-value="false"
+              class="h-2 embedding-download-progress"
+              :aria-label="t('settingsUi.embedding.loadingProgress')"
+            />
+            <p class="text-xs text-moon/70 mt-2">{{ downloadPhaseLabel }}</p>
+            <p v-if="downloadFile" class="text-xs text-moon/50 mt-1 truncate">{{ downloadFile }}</p>
+          </div>
+
+          <SettingsStatus v-if="showError" tone="error">{{ lastError }}</SettingsStatus>
+
+          <SettingsStatus tone="muted">
+            {{ MODEL_ID }}
+            {{ t('settingsUi.embedding.modelSize') }}
+          </SettingsStatus>
+
+          <!-- 运行后端与模型版本（原向量化面板底部的状态块） -->
+          <dl
+            class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs text-moon/60"
+            data-testid="embedding-backend-info"
+          >
+            <dt>{{ t('embeddingUi.backend') }}</dt>
+            <dd :class="backendClass">{{ backendLabel }}</dd>
+            <dt>{{ t('embeddingUi.model') }}</dt>
+            <dd class="font-mono break-all text-moon/70">
+              {{ MODEL_VERSION
+              }}<span class="text-moon/50">{{
+                t('embeddingUi.chapterModel', { version: chapterModelVersion })
+              }}</span>
+            </dd>
+          </dl>
         </div>
 
-        <div v-if="showProgressBar">
-          <div class="flex items-center justify-between text-xs text-moon/70 mb-2">
-            <span>{{ t('settingsUi.embedding.loadingProgress') }}</span>
-            <span v-if="downloadProgress !== null" class="tabular-nums"
-              >{{ downloadProgress }}%</span
-            >
-          </div>
-          <ProgressBar
-            :value="progressValue"
-            :mode="progressMode"
-            :show-value="false"
-            class="h-2 embedding-download-progress"
-            :aria-label="t('settingsUi.embedding.loadingProgress')"
-          />
-          <p class="text-xs text-moon/70 mt-2">{{ downloadPhaseLabel }}</p>
-          <p v-if="downloadFile" class="text-xs text-moon/50 mt-1 truncate">{{ downloadFile }}</p>
-        </div>
-
-        <SettingsStatus v-if="showError" tone="error">{{ lastError }}</SettingsStatus>
-
-        <SettingsStatus tone="muted">
-          {{ MODEL_ID }}
-          {{ t('settingsUi.embedding.modelSize') }}
-        </SettingsStatus>
-
-        <!-- 运行后端与模型版本（原向量化面板底部的状态块） -->
-        <dl
-          class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-xs text-moon/60"
-          data-testid="embedding-backend-info"
-        >
-          <dt>{{ t('embeddingUi.backend') }}</dt>
-          <dd :class="backendClass">{{ backendLabel }}</dd>
-          <dt>{{ t('embeddingUi.model') }}</dt>
-          <dd class="font-mono break-all text-moon/70">
-            {{ MODEL_VERSION
-            }}<span class="text-moon/50">{{
-              t('embeddingUi.chapterModel', { version: chapterModelVersion })
-            }}</span>
-          </dd>
-        </dl>
-      </div>
+        <WebGpuPowerPreferenceField />
+      </template>
     </SettingsSection>
 
     <SettingsSection v-if="effectiveEnableLocalEmbedding" :title="t('embeddingUi.rerankerTitle')">

@@ -67,6 +67,11 @@ export default {
       modelDescription: '本地執行的嵌入模型，為下方記憶注入與章節嵌入提供向量',
       modelSize:
         '（WebGPU / WASM 共用約 190 MiB 預設 ONNX 檔案，詞表 int8、Transformer fp32，首次使用需下載到瀏覽器快取）',
+      powerPreference: 'WebGPU 功耗模式',
+      powerPreferenceHint:
+        '僅對本裝置的本地嵌入與重排序模型生效（不參與同步）。預設低功耗以避免喚醒獨立顯卡與風扇高轉；切換後會自動重新載入已載入的模型，WASM 後端不受影響。',
+      powerLow: '低功耗（推薦，優先內顯）',
+      powerHigh: '高效能（優先獨顯）',
       memoryTitle: '記憶注入',
       memoryDescription: '翻譯時自動選擇最相關的記憶作為上下文',
       charBudget: '字元預算',
