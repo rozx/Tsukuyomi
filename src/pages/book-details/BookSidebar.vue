@@ -43,33 +43,46 @@ const catalogHeaderClass = computed(() =>
 );
 const batch = ctx.chapterBatch;
 const selecting = computed(() => batch.selection.active.value);
+const managing = computed(() => ctx.isTablet.value && ctx.isTabletCatalogManaging.value);
 // 多选时标题换成已选数量，按钮换成「选未翻译」与退出
 const catalogHeaderText = computed(() =>
   selecting.value
     ? t('taskQueueUi.batch.selectedCount', { count: batch.selection.count.value })
     : t('readerUi.catalog'),
 );
-const catalogActions = computed(() =>
-  selecting.value
-    ? [{ icon: 'pi-times', label: t('taskQueueUi.batch.exit'), run: () => batch.selection.exit() }]
-    : [
-        {
-          icon: 'pi-list-check',
-          label: t('taskQueueUi.batch.multiSelect'),
-          run: () => ctx.chapterBatch.selection.enter(),
-        },
-        {
-          icon: 'pi-folder-plus',
-          label: t('readerUi.addVolume'),
-          run: () => (ctx.showAddVolumeDialog.value = true),
-        },
-        {
-          icon: 'pi-file-plus',
-          label: t('readerUi.addChapter'),
-          run: () => ctx.openAddChapterDialog(),
-        },
-      ],
+const manageButtonLabel = computed(() =>
+  managing.value ? t('libraryUi.done') : t('readerUi.manageCatalog'),
 );
+const catalogActions = computed(() => {
+  if (selecting.value) {
+    return [
+      { icon: 'pi-times', label: t('taskQueueUi.batch.exit'), run: () => batch.selection.exit() },
+    ];
+  }
+  const addActions = [
+    {
+      icon: 'pi-folder-plus',
+      label: t('readerUi.addVolume'),
+      run: () => (ctx.showAddVolumeDialog.value = true),
+    },
+    {
+      icon: 'pi-file-plus',
+      label: t('readerUi.addChapter'),
+      run: () => ctx.openAddChapterDialog(),
+    },
+  ];
+  if (managing.value) {
+    return addActions;
+  }
+  return [
+    {
+      icon: 'pi-list-check',
+      label: t('taskQueueUi.batch.multiSelect'),
+      run: () => ctx.enterTabletBatchSelection(),
+    },
+    ...addActions,
+  ];
+});
 </script>
 
 <template>
@@ -118,7 +131,7 @@ const catalogActions = computed(() =>
       <!-- 设置快捷入口（手机端在设置页已有二级导航） -->
       <BookSidebarSettingsMenu v-if="isDesktop" />
 
-      <!-- 目录工具：普通模式与多选模式共用同一行结构和样式，只替换文字与按钮 -->
+      <!-- 目录工具：普通模式、平板管理模式与多选模式共用同一行结构 -->
       <div class="sidebar-section-header sidebar-title-wrapper">
         <component :is="catalogHeaderTag" :class="catalogHeaderClass">{{
           catalogHeaderText
@@ -139,6 +152,17 @@ const catalogActions = computed(() =>
             {{ t('taskQueueUi.batch.selectUntranslated') }}
           </button>
           <button
+            v-if="ctx.isTablet.value && !selecting"
+            type="button"
+            class="sidebar-icon-btn sidebar-icon-btn--text"
+            :class="{ 'sidebar-icon-btn--active': managing }"
+            :aria-pressed="managing"
+            data-testid="tablet-catalog-manage-btn"
+            @click="ctx.toggleTabletCatalogManage()"
+          >
+            {{ manageButtonLabel }}
+          </button>
+          <button
             v-for="action in catalogActions"
             :key="action.icon"
             type="button"
@@ -152,18 +176,22 @@ const catalogActions = computed(() =>
         </div>
       </div>
 
-      <!-- 卷和章节列表：平板用 mobile-style 轻量树，桌面/手机端保留原 VolumesList -->
+      <!-- 卷和章节列表：平板用无外框全宽树，桌面/手机端保留原 VolumesList -->
       <VolumesListTablet
         v-if="ctx.isTablet.value"
         :volumes="ctx.volumes.value"
         :book="bookOrNull"
         :selected-chapter-id="ctx.selectedChapterId.value"
+        :is-page-loading="ctx.isPageLoading.value"
         :is-loading-chapter-content="ctx.isLoadingChapterContent.value"
+        :managing="managing"
         :is-volume-expanded="ctx.isVolumeExpanded"
-        :chapter-status-icon="ctx.chapterStatusIcon"
-        :chapter-status-color="ctx.chapterStatusColor"
+        :chapter-status="ctx.chapterStatus"
+        :chapter-status-percent="ctx.chapterStatusPercent"
         :chapter-status-text-color="ctx.chapterStatusTextColor"
         :chapter-status-label="ctx.chapterStatusLabel"
+        :volume-done-count="ctx.volumeDoneCount"
+        :has-progress-data="ctx.hasTranslationProgress.value"
         @toggle-volume="ctx.onToggleVolume"
         @navigate-to-chapter="ctx.onNavigateToChapter"
         @edit-volume="ctx.onEditVolume"
@@ -440,6 +468,17 @@ const catalogActions = computed(() =>
   padding: 0 0.55rem;
   font-family: inherit;
   font-size: 0.75rem;
+}
+
+.sidebar-icon-btn--active {
+  background: var(--btn-primary-bg);
+  border: 1px solid var(--btn-primary-border);
+  color: var(--btn-primary-color);
+}
+
+.sidebar-icon-btn--active:hover {
+  background: var(--btn-primary-hover-bg);
+  color: var(--btn-primary-hover-color);
 }
 
 .sidebar-icon-btn:disabled {

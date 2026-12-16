@@ -7,6 +7,7 @@
  * 的时机、缓存策略不同）。
  */
 
+import type { Chapter } from 'src/models/novel';
 import type { ChapterProgress } from 'src/services/agent-base/chapters/chapter-progress';
 
 export type ChapterStatus = 'done' | 'inProgress' | 'pending';
@@ -57,12 +58,32 @@ export function chapterStatusTextColor(status: ChapterStatus): string {
   }
 }
 
+export function chapterStatusPercent(
+  byChapter: ProgressByChapter | null | undefined,
+  chapterId: string,
+): number | null {
+  const s = byChapter?.get(chapterId);
+  if (!s || s.total === 0) return null;
+  return Math.round((s.translated / s.total) * 100);
+}
+
+export function countVolumeDoneChapters(
+  byChapter: ProgressByChapter | null | undefined,
+  chapters: readonly Pick<Chapter, 'id'>[] | undefined,
+): number {
+  if (!byChapter || !chapters || chapters.length === 0) return 0;
+  let done = 0;
+  for (const ch of chapters) {
+    if (getChapterStatus(byChapter, ch.id) === 'done') done += 1;
+  }
+  return done;
+}
+
 export function chapterStatusLabel(
   byChapter: ProgressByChapter | null | undefined,
   chapterId: string,
 ): string {
-  const s = byChapter?.get(chapterId);
-  if (!s || s.total === 0) return '—';
-  const pct = Math.round((s.translated / s.total) * 100);
+  const pct = chapterStatusPercent(byChapter, chapterId);
+  if (pct === null) return '—';
   return `${pct}%`;
 }

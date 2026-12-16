@@ -30,12 +30,7 @@ const actionMenuRef = t.actionMenuRef;
     :class="{ 'tablet-library--list-open': t.isListOpen.value }"
   >
     <!-- 竖屏叠层：list dock 打开时点外侧关闭；横屏由 CSS display:none 隐藏 -->
-    <div
-      v-if="t.isListOpen.value"
-      class="tl-list-scrim"
-      aria-hidden="true"
-      @click="t.toggleList"
-    />
+    <div v-if="t.isListOpen.value" class="tl-list-scrim" aria-hidden="true" @click="t.toggleList" />
 
     <!-- 左侧书籍列表 -->
     <BooksTabletSidebar />
@@ -48,7 +43,11 @@ const actionMenuRef = t.actionMenuRef;
 
     <!-- 隐藏的文件输入（JSON 导入）—— 桌面与手机都在自己模板里挂一份 -->
     <input
-      :ref="(el) => { t.ctx.fileInputRef.value = el as HTMLInputElement | null; }"
+      :ref="
+        (el) => {
+          t.ctx.fileInputRef.value = el as HTMLInputElement | null;
+        }
+      "
       type="file"
       accept=".json,.txt"
       class="hidden"
@@ -113,7 +112,11 @@ const actionMenuRef = t.actionMenuRef;
 <style>
 .tablet-library {
   position: relative;
-  font-family: 'Noto Sans SC', 'PingFang SC', -apple-system, sans-serif;
+  font-family:
+    'Noto Sans SC',
+    'PingFang SC',
+    -apple-system,
+    sans-serif;
   overflow: hidden;
 }
 
@@ -654,21 +657,25 @@ const actionMenuRef = t.actionMenuRef;
   letter-spacing: 0.1em;
 }
 
-/* 章节树 */
+/* 章节目录：按卷分区卡片 + 卷内响应式 CSS Grid */
 .tl-chapters {
   margin-bottom: 24px;
 }
 
 .tl-chapters-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
-  font-size: 10px;
-  color: var(--moon-50-opacity-55);
-  text-transform: uppercase;
-  letter-spacing: 0.16em;
-  font-weight: 500;
+  gap: 8px 10px;
   margin-bottom: 12px;
+}
+
+.tl-chapters-title {
+  font-size: 11px;
+  color: var(--moon-50-opacity-65);
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  font-weight: 600;
 }
 
 .tl-chapters-loading {
@@ -676,142 +683,252 @@ const actionMenuRef = t.actionMenuRef;
   align-items: center;
   gap: 4px;
   font-size: 10px;
-  letter-spacing: 0.1em;
-  /* token: accent-silver @ 70% */
+  letter-spacing: 0.08em;
   color: var(--accent-opacity-70);
-  text-transform: none;
 }
 
 .tl-chapters-loading i {
   font-size: 10px;
 }
 
-/* 章节树：2 列 grid（依照 mockup），同一卷的 header + 章节保持在一个 group 内避免跨列断裂 */
-.tl-tree {
-  columns: 2;
-  column-gap: 20px;
-}
-
-.tl-tree-group {
-  break-inside: avoid;
-  page-break-inside: avoid;
-  margin-bottom: 4px;
-}
-
-.tl-tree-vol {
+.tl-chapters-tools {
+  margin-left: auto;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 8px 4px;
-  margin: 0 -4px;
-  border-radius: 6px;
-  font-size: 12px;
-  font-weight: 600;
-  color: var(--moon-50-opacity-100);
-  cursor: pointer;
-  transition: background 120ms cubic-bezier(0.4, 0, 0.2, 1);
+  flex-wrap: wrap;
+  gap: 6px;
 }
 
-.tl-tree-vol:hover {
-  /* token: white @ 3% */
+.tl-chapters-tool-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border: 1px solid var(--white-opacity-8);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--moon-50-opacity-80);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background 140ms cubic-bezier(0.4, 0, 0.2, 1),
+    border-color 140ms cubic-bezier(0.4, 0, 0.2, 1),
+    color 140ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.tl-chapters-tool-btn i {
+  font-size: 10px;
+}
+
+.tl-chapters-tool-btn:hover {
+  background: var(--white-opacity-5);
+  border-color: var(--white-opacity-14);
+  color: var(--moon-50-opacity-100);
+}
+
+.tl-chapters-tool-btn--ghost {
+  border-color: transparent;
+  color: var(--moon-50-opacity-65);
+}
+
+.tl-chapters-tool-btn--ghost:hover {
+  border-color: transparent;
+}
+
+.tl-vol-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.tl-vol-card {
+  border: 1px solid var(--white-opacity-8);
+  border-radius: 12px;
+  background: var(--white-opacity-2);
+  overflow: hidden;
+}
+
+.tl-vol-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  cursor: pointer;
+  transition: background 140ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.tl-vol-head:hover {
   background: var(--white-opacity-3);
 }
 
-.tl-tree-vol-icon-open {
-  /* token: tsukuyomi-300 */
+.tl-vol-head--open {
+  border-bottom: 1px solid var(--white-opacity-6);
+}
+
+.tl-vol-chevron {
+  font-size: 11px;
   color: var(--tsukuyomi-300);
-  font-size: 11px;
+  flex-shrink: 0;
+  transition: transform 160ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.tl-tree-vol-icon-closed {
-  /* token: accent-silver @ 55% */
-  color: var(--accent-opacity-55);
-  font-size: 11px;
+.tl-vol-chevron--open {
+  transform: rotate(90deg);
 }
 
-.tl-tree-vol-title {
+.tl-vol-title {
   flex: 1;
   min-width: 0;
+  font-family: 'Noto Serif JP', 'Songti SC', 'STSong', serif;
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--moon-50-opacity-100);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.tl-tree-chap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 0 6px 20px;
+.tl-vol-bar {
+  width: 64px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--white-opacity-8);
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.tl-vol-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--tsukuyomi-300);
+  transition: width 220ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.tl-vol-bar-fill--done {
+  background: #a7d1b0;
+}
+
+.tl-vol-count {
+  font-family: 'JetBrains Mono', monospace;
   font-size: 11px;
-  /* token: moon-50 @ 80% */
-  color: var(--moon-50-opacity-80);
+  color: var(--moon-50-opacity-55);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.tl-vol-count--done {
+  color: #a7d1b0;
+}
+
+.tl-vol-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(248px, 1fr));
+  gap: 6px;
+  padding: 10px;
+}
+
+.tl-chap-card {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 9px 10px;
+  border: 1px solid var(--white-opacity-5);
+  border-radius: 8px;
+  background: rgba(0, 0, 0, 0.14);
   cursor: pointer;
-  border-radius: 4px;
-  transition: background 120ms cubic-bezier(0.4, 0, 0.2, 1);
+  transition:
+    background 140ms cubic-bezier(0.4, 0, 0.2, 1),
+    border-color 140ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
-.tl-tree-chap:hover {
-  /* token: white @ 3% */
-  background: var(--white-opacity-3);
+.tl-chap-card:hover {
+  background: var(--white-opacity-5);
+  border-color: var(--tsukuyomi-opacity-30);
 }
 
-.tl-tree-chap--readonly {
+.tl-chap-card--readonly {
   cursor: default;
 }
 
-.tl-tree-chap--readonly:hover {
-  background: transparent;
+.tl-chap-card--readonly:hover {
+  background: rgba(0, 0, 0, 0.14);
+  border-color: var(--white-opacity-5);
 }
 
-.tl-tree-chap > i {
-  font-size: 10px;
+.tl-chap-lead {
+  display: inline-flex;
+  align-items: center;
+  margin-top: 2px;
   flex-shrink: 0;
 }
 
-.tl-tree-chap-title {
+.tl-chap-body {
   flex: 1;
   min-width: 0;
+}
+
+.tl-chap-title {
+  font-size: 12.5px;
+  line-height: 1.38;
+  color: var(--moon-50-opacity-90);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  -webkit-box-orient: vertical;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
-.tl-tree-count {
+.tl-chap-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
   font-family: 'JetBrains Mono', monospace;
-  font-size: 10px;
-  color: var(--moon-50-opacity-50);
-  flex-shrink: 0;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
 }
 
-.tl-tree-more {
-  padding: 6px 0 6px 20px;
-  font-size: 10px;
-  /* token: tsukuyomi-300 @ 75% */
-  color: var(--tsukuyomi-300-opacity-75);
-  cursor: pointer;
-  font-style: italic;
-  transition: color 120ms cubic-bezier(0.4, 0, 0.2, 1);
+.tl-chap-idx {
+  color: var(--moon-50-opacity-45);
 }
 
-.tl-tree-more:hover {
-  /* token: tsukuyomi-300 */
+.tl-chap-status--done {
+  color: #a7d1b0;
+}
+
+.tl-chap-status--inProgress {
   color: var(--tsukuyomi-300);
+}
+
+.tl-chap-status--pending {
+  color: var(--moon-50-opacity-45);
+}
+
+@media (max-width: 820px) {
+  .tl-vol-bar {
+    display: none;
+  }
 }
 
 .tl-tree-more-btn {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: none;
   background: transparent;
   color: var(--btn-text-color);
-  border-radius: 4px;
+  border-radius: 5px;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 120ms cubic-bezier(0.4, 0, 0.2, 1),
+  transition:
+    background 120ms cubic-bezier(0.4, 0, 0.2, 1),
     color 120ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
@@ -825,45 +942,34 @@ const actionMenuRef = t.actionMenuRef;
 }
 
 .tl-chapters-edit-btn {
-  margin-left: auto;
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  padding: 4px 8px;
-  border: 1px solid transparent;
+  padding: 4px 10px;
+  border: 1px solid var(--white-opacity-8);
   background: transparent;
-  /* token: tsukuyomi-300 @ 85% */
-  color: var(--btn-text-color);
+  color: var(--moon-50-opacity-85);
   border-radius: 6px;
   font-family: inherit;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 500;
-  letter-spacing: 0.12em;
-  text-transform: uppercase;
   cursor: pointer;
   transition: all 140ms cubic-bezier(0.4, 0, 0.2, 1);
 }
 
 .tl-chapters-edit-btn:hover {
   background: var(--btn-text-hover-bg);
-  /* token: tsukuyomi-300 */
   color: var(--btn-text-hover-color);
 }
 
 .tl-chapters-edit-btn--on {
   background: var(--btn-primary-bg);
   border-color: var(--btn-primary-border);
-  /* token: tsukuyomi-300 */
   color: var(--btn-primary-color);
 }
 
 .tl-chapters-edit-btn--on:hover {
-  /* token: tsukuyomi-500 @ 24% */
   background: var(--btn-primary-hover-bg);
-}
-
-.tl-chapters-edit-btn i {
-  font-size: 10px;
 }
 
 .tl-chapters-empty {

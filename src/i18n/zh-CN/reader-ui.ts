@@ -4,6 +4,7 @@ export default {
     chapterUnit: '章',
     book: '书籍',
     catalog: '目录',
+    manageCatalog: '管理',
     settings: '设置',
     terms: '术语',
     characters: '角色',

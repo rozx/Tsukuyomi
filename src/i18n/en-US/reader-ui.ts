@@ -4,6 +4,7 @@ export default {
     chapterUnit: 'chapter | chapters',
     book: 'Book',
     catalog: 'Contents',
+    manageCatalog: 'Manage',
     settings: 'Settings',
     terms: 'Terms',
     characters: 'Characters',

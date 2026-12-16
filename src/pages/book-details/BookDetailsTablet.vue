@@ -69,7 +69,7 @@ const columnsHeader = computed(() => {
 
 /* ─── 横屏：sidebar 参与 flex 布局，折叠时宽度归零，内容面板自动填满 ─── */
 .book-details-tablet :deep(.book-sidebar) {
-  width: 17rem;
+  width: 18.5rem;
   transition:
     width 220ms cubic-bezier(0.22, 1, 0.36, 1),
     transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
@@ -95,7 +95,7 @@ const columnsHeader = computed(() => {
     top: 0;
     left: 0;
     bottom: 0;
-    width: 17rem;
+    width: 20rem;
     max-width: 86%;
     z-index: 20;
     /* token: near night-300 @ 96% */
@@ -106,7 +106,7 @@ const columnsHeader = computed(() => {
   }
 
   .book-details-tablet :deep(.book-sidebar.book-sidebar-tablet-collapsed) {
-    width: 17rem;
+    width: 20rem;
     border-right-color: var(--white-opacity-6);
     transform: translateX(-100%);
   }
