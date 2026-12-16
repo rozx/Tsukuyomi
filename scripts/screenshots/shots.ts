@@ -38,7 +38,7 @@ async function click(page: Page, selector: string): Promise<void> {
 
 /** 月詠面板的开合状态会被记住，所以每张截图前都按清单对齐一次 */
 async function setAssistant(page: Page, open: boolean): Promise<void> {
-  const toggle = await page.$('button.system-bar-chip[aria-pressed]');
+  const toggle = await page.$('button.system-bar-chip:not(.tsl-toggle)[aria-pressed]');
   if (!toggle) return;
   const pressed = await toggle.evaluate((node) => node.getAttribute('aria-pressed') === 'true');
   if (pressed !== open) await toggle.click();

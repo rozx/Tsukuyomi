@@ -26,10 +26,9 @@ import { isPortrait } from 'src/utils/device-orientation';
 import { getVolumeDisplayTitle } from 'src/utils/novel-utils';
 import {
   getChapterStatus,
-  chapterStatusIcon,
-  chapterStatusColor,
-  chapterStatusTextColor,
-  chapterStatusLabel,
+  chapterStatusPercent,
+  countVolumeDoneChapters,
+  type ChapterStatus,
 } from 'src/utils/chapter-status';
 import {
   buildVolumeActionMenuItems,
@@ -161,27 +160,56 @@ function createBooksTabletPageContext() {
     { immediate: true },
   );
 
-  // 卷展开 / 折叠状态（默认折叠，只显示前 COLLAPSED_PREVIEW 章作为预览）
-  const COLLAPSED_PREVIEW = 5;
+  // 卷展开 / 折叠状态：切换书籍时默认仅展开第一卷（单卷书即展开该卷），其余卷彻底折叠为 0 章
   const expandedVolumes = reactive<Record<string, boolean>>({});
+  const resetVolumeExpansion = (book: Novel | null) => {
+    for (const key of Object.keys(expandedVolumes)) {
+      delete expandedVolumes[key];
+    }
+    const firstVol = book?.volumes?.[0];
+    if (firstVol) {
+      expandedVolumes[firstVol.id] = true;
+    }
+  };
+  watch(
+    () => selectedBook.value?.id,
+    () => resetVolumeExpansion(selectedBook.value),
+    { immediate: true },
+  );
+
   const isVolumeExpanded = (id: string): boolean => expandedVolumes[id] === true;
   const toggleVolume = (id: string): void => {
     expandedVolumes[id] = !isVolumeExpanded(id);
   };
-  const visibleChapters = (volumeId: string, chapters: Chapter[]): Chapter[] =>
-    isVolumeExpanded(volumeId) ? chapters : chapters.slice(0, COLLAPSED_PREVIEW);
+  const allVolumesExpanded = computed(() => {
+    const vols = selectedBook.value?.volumes ?? [];
+    return vols.length > 0 && vols.every((v) => isVolumeExpanded(v.id));
+  });
+  const toggleAllVolumes = (): void => {
+    const vols = selectedBook.value?.volumes ?? [];
+    const expand = !allVolumesExpanded.value;
+    for (const vol of vols) {
+      expandedVolumes[vol.id] = expand;
+    }
+  };
 
-  const chIcon = (id: string) => chapterStatusIcon(getChapterStatus(progressByChapter.value, id));
-  const chColor = (id: string) => chapterStatusColor(getChapterStatus(progressByChapter.value, id));
-  const chTextColor = (id: string) =>
-    chapterStatusTextColor(getChapterStatus(progressByChapter.value, id));
-  const chLabel = (id: string) => chapterStatusLabel(progressByChapter.value, id);
+  const hasProgressData = computed(() => progressByChapter.value !== null);
+  const chStatus = (id: string): ChapterStatus => getChapterStatus(progressByChapter.value, id);
+  const chPercent = (id: string): number | null =>
+    chapterStatusPercent(progressByChapter.value, id);
+  const volDoneCount = (volume: Volume): number =>
+    countVolumeDoneChapters(progressByChapter.value, volume.chapters);
+  const volProgressPercent = (volume: Volume): number => {
+    const total = volume.chapters?.length ?? 0;
+    if (total === 0) return 0;
+    return Math.round((volDoneCount(volume) / total) * 100);
+  };
 
   const editMode = ref(false);
   const toggleEditMode = () => {
     editMode.value = !editMode.value;
   };
-  const chapterRowRole = (chapter: Chapter) => (editMode.value ? undefined : 'button');
+  const chapterRowRole = (_chapter: Chapter) => (editMode.value ? undefined : 'button');
 
   function openChapter(book: Novel, chapter: Chapter): void {
     if (editMode.value) return; // 编辑模式下章节点击无效，避免误触离开列表
@@ -192,6 +220,12 @@ function createBooksTabletPageContext() {
   // ───── 卷 / 章节编辑（复用 useChapterManagement 的 dialog 状态 + CRUD） ─────
   const selectedBookForEdit = computed<Novel | undefined>(() => selectedBook.value ?? undefined);
   const chapterMgmt = useChapterManagement(selectedBookForEdit);
+  const openAddVolume = () => {
+    chapterMgmt.showAddVolumeDialog.value = true;
+  };
+  const openAddChapter = () => {
+    chapterMgmt.openAddChapterDialog();
+  };
   const volumeOptions = computed(() =>
     (selectedBook.value?.volumes ?? []).map((v) => ({
       label: getVolumeDisplayTitle(v, selectedBook.value),
@@ -304,20 +338,23 @@ function createBooksTabletPageContext() {
     selectBook,
     progressByChapter,
     isLoadingProgress,
-    COLLAPSED_PREVIEW,
+    hasProgressData,
     isVolumeExpanded,
     toggleVolume,
-    visibleChapters,
-    chIcon,
-    chColor,
-    chTextColor,
-    chLabel,
+    allVolumesExpanded,
+    toggleAllVolumes,
+    chStatus,
+    chPercent,
+    volDoneCount,
+    volProgressPercent,
     editMode,
     toggleEditMode,
     chapterRowRole,
     openChapter,
     selectedBookForEdit,
     chapterMgmt,
+    openAddVolume,
+    openAddChapter,
     volumeOptions,
     actionMenuRef,
     actionTarget,

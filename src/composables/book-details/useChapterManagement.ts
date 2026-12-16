@@ -111,7 +111,10 @@ export function useChapterManagement(
 
   // --- Add Logic ---
 
-  const handleAddVolume = async () => {
+  const handleAddVolume = async (title?: string) => {
+    if (typeof title === 'string') {
+      newVolumeTitle.value = title;
+    }
     if (!book.value || !newVolumeTitle.value.trim() || isAddingVolume.value) {
       return;
     }
@@ -138,7 +141,11 @@ export function useChapterManagement(
     }
   };
 
-  const handleAddChapter = async () => {
+  const handleAddChapter = async (data?: { title: string; volumeId: string }) => {
+    if (data) {
+      newChapterTitle.value = data.title;
+      selectedVolumeId.value = data.volumeId;
+    }
     if (
       !book.value ||
       !newChapterTitle.value.trim() ||
@@ -235,7 +242,11 @@ export function useChapterManagement(
     showEditChapterDialog.value = true;
   };
 
-  const handleEditVolume = async () => {
+  const handleEditVolume = async (data?: { title: string; translation: string }) => {
+    if (data) {
+      editingVolumeTitle.value = data.title;
+      editingVolumeTranslation.value = data.translation;
+    }
     if (
       !book.value ||
       !editingVolumeId.value ||
@@ -332,7 +343,24 @@ export function useChapterManagement(
     editingChapterCreatedAt.value = undefined;
   };
 
-  const handleEditChapter = async () => {
+  const handleEditChapter = async (data?: {
+    title: string;
+    translation: string;
+    targetVolumeId: string;
+    webUrl?: string | undefined;
+    translationInstructions?: string;
+    polishInstructions?: string;
+    proofreadingInstructions?: string;
+  }) => {
+    if (data) {
+      editingChapterTitle.value = data.title;
+      editingChapterTranslation.value = data.translation;
+      editingChapterTargetVolumeId.value = data.targetVolumeId;
+      editingChapterWebUrl.value = data.webUrl || '';
+      editingChapterTranslationInstructions.value = data.translationInstructions || '';
+      editingChapterPolishInstructions.value = data.polishInstructions || '';
+      editingChapterProofreadingInstructions.value = data.proofreadingInstructions || '';
+    }
     if (
       !book.value ||
       !editingChapterId.value ||

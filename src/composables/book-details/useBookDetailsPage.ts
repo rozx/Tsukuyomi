@@ -117,6 +117,9 @@ import {
   chapterStatusColor as chapterStatusColorPure,
   chapterStatusTextColor as chapterStatusTextColorPure,
   chapterStatusLabel as chapterStatusLabelPure,
+  chapterStatusPercent as chapterStatusPercentPure,
+  countVolumeDoneChapters as countVolumeDoneChaptersPure,
+  type ChapterStatus,
 } from 'src/utils/chapter-status';
 import { isPortrait } from 'src/utils/device-orientation';
 import { createChapterBatch } from 'src/composables/book-details/useChapterBatch';
@@ -269,6 +272,13 @@ function createBookDetailsPageContext() {
   const toggleTabletSidebar = () => {
     isTabletSidebarOpen.value = !isTabletSidebarOpen.value;
   };
+  const closePortraitTabletSidebar = () => {
+    if (isTablet.value && isPortrait()) {
+      isTabletSidebarOpen.value = false;
+    }
+  };
+  // 平板阅读器目录「管理模式」：开启后卷头/章节显示 ⋮ 操作按钮并禁用点击跳转，与批量多选互斥
+  const isTabletCatalogManaging = ref(false);
 
   // 滚动容器引用
   const scrollableContentRef = ref<HTMLElement | null>(null);
@@ -454,11 +464,8 @@ function createBookDetailsPageContext() {
   const {
     showAddVolumeDialog,
     showAddChapterDialog,
-    newVolumeTitle,
-    newChapterTitle,
-    selectedVolumeId,
-    handleAddVolume: originalHandleAddVolume,
-    handleAddChapter: originalHandleAddChapter,
+    handleAddVolume,
+    handleAddChapter,
     openAddChapterDialog,
     showEditVolumeDialog,
     showEditChapterDialog,
@@ -476,8 +483,8 @@ function createBookDetailsPageContext() {
     editingChapterCreatedAt,
     openEditVolumeDialog,
     openEditChapterDialog,
-    handleEditVolume: originalHandleEditVolume,
-    handleEditChapter: originalHandleEditChapter,
+    handleEditVolume,
+    handleEditChapter,
     showDeleteVolumeConfirm,
     showDeleteChapterConfirm,
     deletingVolumeTitle,
@@ -493,42 +500,6 @@ function createBookDetailsPageContext() {
     isDeletingVolume,
     isDeletingChapter,
   } = useChapterManagement(book, saveState);
-
-  const handleAddVolume = (title: string) => {
-    newVolumeTitle.value = title;
-    void originalHandleAddVolume();
-  };
-
-  const handleAddChapter = (data: { title: string; volumeId: string }) => {
-    newChapterTitle.value = data.title;
-    selectedVolumeId.value = data.volumeId;
-    void originalHandleAddChapter();
-  };
-
-  const handleEditVolume = (data: { title: string; translation: string }) => {
-    editingVolumeTitle.value = data.title;
-    editingVolumeTranslation.value = data.translation;
-    void originalHandleEditVolume();
-  };
-
-  const handleEditChapter = (data: {
-    title: string;
-    translation: string;
-    targetVolumeId: string;
-    webUrl?: string | undefined;
-    translationInstructions?: string;
-    polishInstructions?: string;
-    proofreadingInstructions?: string;
-  }) => {
-    editingChapterTitle.value = data.title;
-    editingChapterTranslation.value = data.translation;
-    editingChapterTargetVolumeId.value = data.targetVolumeId;
-    editingChapterWebUrl.value = data.webUrl || '';
-    editingChapterTranslationInstructions.value = data.translationInstructions || '';
-    editingChapterPolishInstructions.value = data.polishInstructions || '';
-    editingChapterProofreadingInstructions.value = data.proofreadingInstructions || '';
-    void originalHandleEditChapter();
-  };
 
   const getCoverUrl = (b: Novel): string => CoverService.getCoverUrl(b, settings.uiLocale);
 
@@ -656,6 +627,7 @@ function createBookDetailsPageContext() {
     if (isSmallScreen.value) {
       workspaceMode.value = 'content';
     }
+    closePortraitTabletSidebar();
     void scrollCurrentContentToTop();
   };
 
@@ -668,6 +640,9 @@ function createBookDetailsPageContext() {
   const onNavigateToChapterList = () => {
     if (isSmallScreen.value) {
       workspaceMode.value = 'catalog';
+    }
+    if (isTablet.value) {
+      isTabletSidebarOpen.value = true;
     }
     if (bookId.value) {
       void bookDetailsStore.setSelectedChapter(bookId.value, null);
@@ -804,6 +779,7 @@ function createBookDetailsPageContext() {
     if (isSmallScreen.value) {
       workspaceMode.value = 'settings';
     }
+    closePortraitTabletSidebar();
     if (bookId.value) {
       contextStore.setContext({
         currentBookId: bookId.value,
@@ -826,6 +802,7 @@ function createBookDetailsPageContext() {
     if (isSmallScreen.value) {
       workspaceMode.value = 'settings';
     }
+    closePortraitTabletSidebar();
     if (bookId.value) {
       contextStore.setContext({
         currentBookId: bookId.value,
@@ -844,6 +821,7 @@ function createBookDetailsPageContext() {
     if (isSmallScreen.value) {
       workspaceMode.value = 'settings';
     }
+    closePortraitTabletSidebar();
     if (bookId.value) {
       contextStore.setContext({
         currentBookId: bookId.value,
@@ -904,6 +882,23 @@ function createBookDetailsPageContext() {
   // 章节列表批量启动（多选 + 确认对话框）；页面 dispatcher 负责 provide 给三个变体和对话框
   const chapterBatch = createChapterBatch(book, () => translationProgressState.value?.byChapter, {
     isVolumeExpanded,
+  });
+
+  const toggleTabletCatalogManage = () => {
+    const next = !isTabletCatalogManaging.value;
+    if (next && chapterBatch.selection.active.value) {
+      chapterBatch.selection.exit();
+    }
+    isTabletCatalogManaging.value = next;
+  };
+
+  const enterTabletBatchSelection = () => {
+    isTabletCatalogManaging.value = false;
+    chapterBatch.selection.enter();
+  };
+
+  watch(bookId, () => {
+    isTabletCatalogManaging.value = false;
   });
 
   // 任务队列每批落盘都会刷新书籍对象并触发重算；计算中再次请求时不能丢弃，
@@ -1024,6 +1019,17 @@ function createBookDetailsPageContext() {
     if (!s || s.total === 0) return 0;
     return Math.round((s.translated / s.total) * 100);
   });
+
+  const hasTranslationProgress = computed(() => translationProgressState.value !== null);
+
+  const chapterStatus = (chapterId: string): ChapterStatus =>
+    getChapterStatusPure(translationProgressState.value?.byChapter, chapterId);
+
+  const chapterStatusPercent = (chapterId: string): number | null =>
+    chapterStatusPercentPure(translationProgressState.value?.byChapter, chapterId);
+
+  const volumeDoneCount = (volume: Volume): number =>
+    countVolumeDoneChaptersPure(translationProgressState.value?.byChapter, volume.chapters);
 
   const chapterStatusIcon = (chapterId: string): string =>
     chapterStatusIconPure(
@@ -2286,6 +2292,9 @@ function createBookDetailsPageContext() {
     activeNotesTab,
     isTabletSidebarOpen,
     toggleTabletSidebar,
+    isTabletCatalogManaging,
+    toggleTabletCatalogManage,
+    enterTabletBatchSelection,
     isPageLoading,
     isStatsCalculating,
     stats,
@@ -2439,6 +2448,10 @@ function createBookDetailsPageContext() {
     formatWordCount: (count: number | null) => formatWordCount(count, settings.uiLocale),
     getVolumeDisplayTitle,
     getChapterDisplayTitle,
+    hasTranslationProgress,
+    chapterStatus,
+    chapterStatusPercent,
+    volumeDoneCount,
     chapterStatusIcon,
     chapterStatusColor,
     chapterStatusTextColor,
