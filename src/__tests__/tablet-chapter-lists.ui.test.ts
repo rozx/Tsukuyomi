@@ -431,4 +431,65 @@ describe('BooksTabletChapterTree · 平板书库详情按卷卡片与响应式�
     el.querySelector<HTMLElement>('.tl-chap-card')?.click();
     expect(pushSpy).not.toHaveBeenCalled();
   });
+
+  it('通过新增卷/新增章对话保存回调实际写入书籍并关闭对话框', async () => {
+    const initialBook = mkBook('lib-save', [mkVolume('v1', '第一卷', [mkChapter('c1', '第一章')])]);
+    stubOrientation(false);
+    const pinia = createPinia();
+    setActivePinia(pinia);
+    await useSettingsStore().setUiLocale('zh-CN');
+    const booksStore = useBooksStore();
+    await booksStore.addBook(initialBook);
+    mockBooksPage.filteredBooks = ref(booksStore.books);
+
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [
+        { path: '/books', component: { render: () => null } },
+        { path: '/books/:id', component: { render: () => null } },
+      ],
+    });
+    await router.push('/books');
+
+    let ctx!: ReturnType<typeof provideBooksTabletPage>;
+    const app = createApp(
+      defineComponent({
+        setup() {
+          ctx = provideBooksTabletPage();
+          return () => h(BooksTabletChapterTree);
+        },
+      }),
+    );
+    const el = document.body.appendChild(document.createElement('div'));
+    app
+      .use(pinia)
+      .use(router)
+      .use(PrimeVue)
+      .use(ToastService)
+      .use(createI18n({ legacy: false, locale: 'zh-CN', messages }))
+      .mount(el);
+    activeApp = app;
+    await flush();
+
+    // 模拟 AddVolumeDialog @save(title) 回调
+    el.querySelector<HTMLButtonElement>('[data-testid="tl-add-vol"]')?.click();
+    await nextTick();
+    expect(ctx.chapterMgmt.showAddVolumeDialog.value).toBe(true);
+    await ctx.chapterMgmt.handleAddVolume('第二卷 · 新篇章');
+    await flush();
+    expect(ctx.chapterMgmt.showAddVolumeDialog.value).toBe(false);
+    const afterVol = booksStore.getBookById('lib-save');
+    expect(afterVol?.volumes).toHaveLength(2);
+
+    // 模拟 AddChapterDialog @save({ title, volumeId }) 回调
+    el.querySelector<HTMLButtonElement>('[data-testid="tl-add-chap"]')?.click();
+    await nextTick();
+    expect(ctx.chapterMgmt.showAddChapterDialog.value).toBe(true);
+    const newVolId = afterVol!.volumes![1]!.id;
+    await ctx.chapterMgmt.handleAddChapter({ title: '序章 · 星夜', volumeId: newVolId });
+    await flush();
+    expect(ctx.chapterMgmt.showAddChapterDialog.value).toBe(false);
+    const afterChap = booksStore.getBookById('lib-save');
+    expect(afterChap?.volumes?.[1]?.chapters).toHaveLength(1);
+  });
 });

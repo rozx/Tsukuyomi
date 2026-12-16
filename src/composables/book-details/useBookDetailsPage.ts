@@ -464,11 +464,8 @@ function createBookDetailsPageContext() {
   const {
     showAddVolumeDialog,
     showAddChapterDialog,
-    newVolumeTitle,
-    newChapterTitle,
-    selectedVolumeId,
-    handleAddVolume: originalHandleAddVolume,
-    handleAddChapter: originalHandleAddChapter,
+    handleAddVolume,
+    handleAddChapter,
     openAddChapterDialog,
     showEditVolumeDialog,
     showEditChapterDialog,
@@ -486,8 +483,8 @@ function createBookDetailsPageContext() {
     editingChapterCreatedAt,
     openEditVolumeDialog,
     openEditChapterDialog,
-    handleEditVolume: originalHandleEditVolume,
-    handleEditChapter: originalHandleEditChapter,
+    handleEditVolume,
+    handleEditChapter,
     showDeleteVolumeConfirm,
     showDeleteChapterConfirm,
     deletingVolumeTitle,
@@ -503,42 +500,6 @@ function createBookDetailsPageContext() {
     isDeletingVolume,
     isDeletingChapter,
   } = useChapterManagement(book, saveState);
-
-  const handleAddVolume = (title: string) => {
-    newVolumeTitle.value = title;
-    void originalHandleAddVolume();
-  };
-
-  const handleAddChapter = (data: { title: string; volumeId: string }) => {
-    newChapterTitle.value = data.title;
-    selectedVolumeId.value = data.volumeId;
-    void originalHandleAddChapter();
-  };
-
-  const handleEditVolume = (data: { title: string; translation: string }) => {
-    editingVolumeTitle.value = data.title;
-    editingVolumeTranslation.value = data.translation;
-    void originalHandleEditVolume();
-  };
-
-  const handleEditChapter = (data: {
-    title: string;
-    translation: string;
-    targetVolumeId: string;
-    webUrl?: string | undefined;
-    translationInstructions?: string;
-    polishInstructions?: string;
-    proofreadingInstructions?: string;
-  }) => {
-    editingChapterTitle.value = data.title;
-    editingChapterTranslation.value = data.translation;
-    editingChapterTargetVolumeId.value = data.targetVolumeId;
-    editingChapterWebUrl.value = data.webUrl || '';
-    editingChapterTranslationInstructions.value = data.translationInstructions || '';
-    editingChapterPolishInstructions.value = data.polishInstructions || '';
-    editingChapterProofreadingInstructions.value = data.proofreadingInstructions || '';
-    void originalHandleEditChapter();
-  };
 
   const getCoverUrl = (b: Novel): string => CoverService.getCoverUrl(b, settings.uiLocale);
 
