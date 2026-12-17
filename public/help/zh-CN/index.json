@@ -553,6 +553,15 @@
     }
   },
   {
+    "id": "v0.22.1",
+    "title": "v0.22.1",
+    "file": "RELEASE_NOTES_v0.22.1.md",
+    "path": "releaseNotes",
+    "category": "更新日志",
+    "description": "翻译性能与功耗优化（缓存保活、翻译期暂缓后台向量化、设备级 WebGPU 功耗模式与合成降载）、术语/角色/记忆整合为设定笔记页与整行网格分页、平板章节目录重设计、平板背景精修与手机端静谧动态背景、平板弹窗尺寸与安全依赖修复",
+    "categoryId": "release-notes"
+  },
+  {
     "id": "v0.22.0",
     "title": "v0.22.0",
     "file": "RELEASE_NOTES_v0.22.0.md",

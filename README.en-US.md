@@ -50,13 +50,13 @@ Should 銀河 and 天の川 both be “the&nbsp;Milky&nbsp;Way”?
 
 For a fuller walkthrough, see [Quick start](public/help/en-US/front-page.md) and the [AI import workspace guide](public/help/en-US/import-guide.md).
 
-## 🆕 What’s new in v0.22.0
+## 🆕 What’s new in v0.22.1
 
-- **Find a scene.** Search titles, excerpts and summaries, then compare chapter rankings with [on-device reranking](public/help/en-US/local-embedding.md).
-- **Reading backgrounds.** Choose Moonlit reading or Silver orbits in [Settings](public/help/en-US/settings-guide.md) on desktop and tablet.
-- **Large libraries.** Gist sync reuses hashes for unchanged books. Full backups process records in chunks to reduce memory use.
+- **Translation performance & power.** Keep chapter caches warm with incremental updates, pause background embeddings during translation, and switch **WebGPU power mode** per device in [Settings](public/help/en-US/settings-guide.md).
+- **Notes & lore and row-aligned grids.** Terms, characters, and memories are unified into one **Notes & lore** page, and desktop library and note grids align page sizes to whole rows.
+- **Tablet chapter lists & ambient skies.** Redesigned tablet reader and library chapter catalogs, refined tablet backgrounds, and a quiet ambient starfield across mobile pages.
 
-[Read the v0.22.0 release notes (Chinese)](public/releaseNotes/RELEASE_NOTES_v0.22.0.md) · [Full changelog](https://github.com/rozx/Tsukuyomi/releases)
+[Read the v0.22.1 release notes (Chinese)](public/releaseNotes/RELEASE_NOTES_v0.22.1.md) · [Full changelog](https://github.com/rozx/Tsukuyomi/releases)
 
 ## ✨ Features
 

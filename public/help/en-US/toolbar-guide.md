@@ -36,17 +36,17 @@ From left to right:
   - While chapter tasks run, it shows the running count and an overall progress bar. When items are also queued, it shows running and queued counts with a segmented bar (done / running / not started).
   - When only other AI activity, such as an assistant chat, is running, it shows "AI working" with a pulsing dot. While the queue is paused it shows "Paused · N queued". After a batch ends, it shows done and failed counts until you open the task center or clear finished items.
   - When a new task starts, the chip only flashes; the task center does not open by itself.
-  - When only background embeddings are running, it also shows a pulsing dot; they do not count toward the running count or the progress bar. Nothing is shown while embeddings are paused or suspended for sync.
+  - When only background embeddings are running, it also shows a pulsing dot; they do not count toward the running count or the progress bar. Nothing is shown while embeddings are paused, suspended for sync, or deferred during translation.
   - Click to open the task center. Chapter tasks are grouped into "Running" / "Queued" / "Finished". Click a task to see its details (thinking, tool calls, and output); stop, retry, drag to reorder, or pause and resume the queue. When local embeddings are enabled, a "Background · Embeddings" section comes next (see [Background embeddings](/help/toolbar-guide#toolbar-guide-section-10) below), and "Other AI activity" below it lists assistant chats, single-paragraph tasks, and similar items. The task center can be pinned as a floating panel that you can move and resize, or collapsed into a mini progress bar. See [Task queue and task center](/help/book-details-translation#book-details-translation-section-9).
 - **Sync status**:
 
-| State    | Display                 | Meaning                                                              |
-| :------- | :---------------------- | :------------------------------------------------------------------- |
-| Disabled | Cloud / Sync            | No Gist configuration or automatic sync disabled                     |
-| Unsynced | Clock / Not synced      | Local and remote state have not aligned                              |
-| Synced   | Check mark / countdown | Time until the next sync                                             |
-| Pending  | Cloud upload / N changes    | Books, models, covers, settings, memories, or deletions await upload |
-| Syncing  | Rotating arrows / Syncing       | Upload, download, or merge in progress                               |
+| State    | Display                   | Meaning                                                              |
+| :------- | :------------------------ | :------------------------------------------------------------------- |
+| Disabled | Cloud / Sync              | No Gist configuration or automatic sync disabled                     |
+| Unsynced | Clock / Not synced        | Local and remote state have not aligned                              |
+| Synced   | Check mark / countdown    | Time until the next sync                                             |
+| Pending  | Cloud upload / N changes  | Books, models, covers, settings, memories, or deletions await upload |
+| Syncing  | Rotating arrows / Syncing | Upload, download, or merge in progress                               |
 
 Click to open the "Sync status" panel: "Last synced", "Next sync", the "Pending changes" list, and "Remote data" counts (books / AI models). While syncing, it shows an "Overall progress" percentage and bar; the percentage never goes backwards. The current stage appears under the bar: "Preparing local data" / "Downloading" / "Uploading" / "Applying" / "Merging" / "Saving sync state". The bottom of the panel has a "Sync" button; turning on "Force push local data to remote (replace remote)" changes it to "Force push to remote". The button is unavailable when Gist sync is disabled, a sync is running, or deleted items are being restored.
 
@@ -143,7 +143,7 @@ A compact system bar plus a left navigation rail. There is no vertical tool rail
 
 Embeddings no longer have a separate button or drawer. When local embeddings are actually available, the task center shows a "Background · Embeddings" section above "Other AI activity", with the same content in all three layouts (the desktop/tablet popover and pinned panel, and the mobile bottom sheet). When local embeddings are off, the section does not appear.
 
-- **Section header**: the total remaining count (including in-flight items) and a "Pause embeddings" / "Resume embeddings" button. Click the title to collapse or expand the section (collapsed by default; the state is remembered). During cloud sync it shows "Syncing, will resume after", and the queue continues automatically when sync finishes; if you paused during sync, it stays paused afterward.
+- **Section header**: the total remaining count (including in-flight items) and a "Pause embeddings" / "Resume embeddings" button. Click the title to collapse or expand the section (collapsed by default; the state is remembered). During cloud sync it shows "Syncing, will resume after", and while chapter translation, polishing, or proofreading tasks run it shows "Translating, will resume after" and pauses the background queue automatically; it resumes afterward while preserving any manual pause.
 - **Queue line**: shows "Scanning pending items…" while scanning; while running, shows the kind and count being processed ("This book · Chapter ×N", or "Another book · …" with that book's title when another book is being processed), live session progress ("completed / total" with a progress bar and a "{count} failed" notice if any items failed), and per-kind estimated time left. When idle it shows "Queue idle" or "N pending".
 - **Outdated vectors**: when model-version or signature mismatches leave old vectors, it shows "Outdated vectors: N chapters / N memories"; click "Rebuild" to queue them.
 - **Book details**: the current book title, a "Backfill missing" button, and "Embedded X / Y" progress for "Chapter vectors" and "Memory vectors" (action buttons are disabled while scanning or sync-gated, and explicitly clicking backfill or rebuild resumes a manually paused queue). The "⋯" menu has "Rebuild this book's chapter embeddings", "Test vector search", and "Embedding settings".

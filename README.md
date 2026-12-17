@@ -50,13 +50,13 @@
 
 更详细的步骤见[快速开始](public/help/zh-CN/front-page.md)和 [AI 导入工作台指南](public/help/zh-CN/import-guide.md)。
 
-## 🆕 v0.22.0 更新亮点
+## 🆕 v0.22.1 更新亮点
 
-- **查找情节**。按章名、原文摘录和梗概搜索，用[本地重排序](public/help/zh-CN/local-embedding.md)对照候选章节。
-- **阅读背景**。桌面和平板可在[设置](public/help/zh-CN/settings-guide.md)中选择「月下读书」或「银蓝星轨」。
-- **大书库同步**。Gist 同步复用未改动书籍的哈希，整库备份分块生成，减少内存占用。
+- **翻译性能与功耗**。章节缓存保活与增量统计，翻译期间自动暂缓后台向量化；在[设置](public/help/zh-CN/settings-guide.md)的「本地嵌入」中可按设备切换「WebGPU 功耗模式」。
+- **设定笔记与网格分页**。术语、角色设定与记忆整合为统一「设定笔记」页，桌面书库与设定笔记卡片网格自动按整行分页。
+- **平板目录与全端动态背景**。重设计平板阅读器与书库两处章节目录，并把静谧星点动态背景扩展到手机端。
 
-[阅读 v0.22.0 发布说明](public/releaseNotes/RELEASE_NOTES_v0.22.0.md) · [全部更新日志](https://github.com/rozx/Tsukuyomi/releases)
+[阅读 v0.22.1 发布说明](public/releaseNotes/RELEASE_NOTES_v0.22.1.md) · [全部更新日志](https://github.com/rozx/Tsukuyomi/releases)
 
 ## ✨ 特性
 

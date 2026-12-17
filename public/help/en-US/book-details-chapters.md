@@ -73,7 +73,8 @@ Use the arrow beside a volume title. Expansion state is saved locally per book.
 ## 👀 List indicators {#book-details-chapters-section-11}
 
 - Selected chapter highlights.
-- Hover reveals edit/delete.
+- On desktop, hover reveals edit/delete.
+- On tablet, the sidebar contents tree shows a compact progress ring per chapter and hides trailing `⋮` buttons during normal reading; tap "Manage" next to the contents heading to reveal volume/chapter `⋮` menus (edit, move up/down, delete) while disabling chapter navigation, and tap "Done" to exit (mutually exclusive with "Select").
 - Legacy summaries, if present, have an info icon with a preview.
 
 ## 🔄 Check updates and website import {#book-details-chapters-section-12}

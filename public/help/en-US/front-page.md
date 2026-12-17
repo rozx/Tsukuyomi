@@ -56,9 +56,11 @@ Welcome to **Tsukuyomi**. This guide introduces the main features and workflows 
 
 ### 🧩 Terms, characters, and memories {#front-page-section-8}
 
+Open **Notes & lore** from the book details sidebar on desktop or tablet (or use the four segmented tabs in the mobile book overview) to switch between all three reference panels:
+
 - **Terms**: maintain names and their translations.
 - **Characters**: maintain character details, aliases, and speech styles.
-- **Memories**: maintain plot and background information, with filtering by type.
+- **Memories**: maintain plot and background information, with search and filters.
 - AI may create or update these records during translation. Review its changes.
 
 > 💡 See [Terminology](/help/book-details-terminology), [Characters](/help/book-details-characters), and [Memories](/help/book-details-memory).

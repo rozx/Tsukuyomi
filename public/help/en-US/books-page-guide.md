@@ -11,7 +11,7 @@ The book library manages all your projects, with search, sorting, import, editin
 - **Add book**: manually, from a website, or from JSON.
 - **Card actions**: favorite, check for updates, edit, and delete.
 - **Check all for updates**: check every checkable book in the library for new chapters at once.
-- **Pagination**: 10/20/50/100 books per page.
+- **Pagination**: on desktop, page size automatically aligns to whole grid rows based on column count and viewport height.
 
 ---
 
@@ -168,8 +168,8 @@ Toggle the star to mark a favorite. Combine this with **Favorites first** to kee
 
 ## 📋 View and pagination {#books-page-guide-section-13}
 
-- A responsive grid adjusts its column count to the screen.
-- The default page size is 20; choose 10/20/50/100.
+- **Desktop grid and pagination**: the responsive grid adjusts its column count to the screen, and the page size automatically aligns to whole rows (starting from a base of 20 items and at least 2 rows) so pages do not end with an incomplete trailing row.
+- **Tablet master-detail view and chapter catalog**: the book list sits on the left while the right pane shows the selected book's details and "Chapters". Volumes render as stacked section cards with a responsive chapter grid inside (each card shows a compact progress ring and up to two lines of title), and any volume can collapse completely (switching books opens the first volume by default). The catalog header provides "Expand all" / "Collapse all", "+ volume", "+ chapter", and a "Manage" / "Done" toggle.
 
 ---
 

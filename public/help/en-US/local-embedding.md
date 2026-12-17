@@ -60,6 +60,8 @@ Model loading, tokenization, and inference run in a dedicated browser Web Worker
 | **WASM**   | The same default ONNX artifact                   | ~190 MiB | Browsers without an available WebGPU adapter or device |
 
 > An unavailable adapter selects WASM for the session. Clicking "Reload" in settings checks WebGPU again. Actual inference speed depends on hardware, input length, and backend.
+>
+> **WebGPU power mode**: to avoid waking a discrete GPU and spinning up fans on laptops and dual-GPU devices, both local embeddings and search reranking initialize WebGPU with "Low power (recommended, prefer integrated GPU)" by default. You can switch to "High performance (prefer discrete GPU)" under **Settings → Local embeddings**. This preference applies only to this device (not synced); switching automatically reloads already-loaded models from the browser cache and has no effect on the WASM backend.
 
 ### Mobile restriction {#local-embedding-section-6}
 
@@ -92,11 +94,11 @@ About the progress display:
 
 Embeddings have no separate entry button or drawer. While local embeddings are effectively enabled, the "Tasks" task center in the top bar shows a "Background · Embeddings" section above "Other AI activity". The desktop/tablet popover and pinned floating panel and the mobile bottom sheet show the same content; when local embeddings are off or on a physical mobile device, the section does not appear. Availability follows the effective local embeddings setting, independently of layout breakpoints, so narrowing a desktop browser keeps it usable.
 
-Background embeddings do not count toward chapter tasks' counts, concurrency slots, or queue order. When only embeddings are running, the task center chip shows a pulsing dot (without a progress bar); while embeddings are paused or suspended for sync, the chip counts as idle.
+Background embeddings do not count toward chapter tasks' counts, concurrency slots, or queue order. When only embeddings are running, the task center chip shows a pulsing dot (without a progress bar); while embeddings are paused, suspended for sync, or deferred during translation, the chip counts as idle.
 
 ### Section header and queue {#local-embedding-section-9}
 
-- **Section header**: the "Background · Embeddings" title, the total remaining count (including in-flight items so the final item does not drop to 0 early), and a "Pause embeddings" / "Resume embeddings" button. Click the title to collapse or expand the section (collapsed by default); the collapsed state is remembered.
+- **Section header**: the "Background · Embeddings" title, the total remaining count (including in-flight items so the final item does not drop to 0 early), and a "Pause embeddings" / "Resume embeddings" button. During cloud sync it shows "Syncing, will resume after"; while chapter translation, polishing, or proofreading tasks are running, it shows "Translating, will resume after" and pauses the background queue automatically. Click the title to collapse or expand the section (collapsed by default); the collapsed state is remembered.
 - **Queue line** (when expanded): shows "Scanning pending items…" while scanning; while running, shows "This book · {kind} ×{count}" for this book, or, highlighted, "Another book · {kind} ×{count}" with that book's **title**. During batch backfills or forced rebuilds it also displays live queue session progress ("completed / total" with a progress bar) and a "{count} failed" notice when failures occur. Time left is estimated from separate recent-batch timing windows for memories and chapters and summed. When the queue is idle it shows "Queue idle"; while paused it shows "Paused · N pending". The queue is shared across books, so it can include other books' tasks.
 - **Outdated vectors**: when stale vectors exist (mismatched model version, target language, input signature, or missing title chunk), it shows "Outdated vectors: N chapters / N memories"; click "Rebuild" to queue them. The notice hides while that rebuild runs, and after the queue finishes, the latest counts decide whether it appears again. Stale vectors are not counted as embedded, so totals may drop noticeably after an upgrade.
 
@@ -160,6 +162,8 @@ Cloud sync and revision restoration temporarily suspend the queue through a **de
 - This avoids vector writes racing `overwriteFromSnapshot` or indexing partially restored data.
 
 In the UI: during sync, the header of the task center's "Background · Embeddings" section shows "Syncing, will resume after" and disables "Backfill missing", "Rebuild", and "Rebuild this book's chapter embeddings". The pause / resume button reflects your own pause state; clicking "Resume embeddings" during sync still waits until sync finishes before processing starts. When sync finishes, the queue continues automatically without a click; if you clicked "Pause embeddings" during sync, the queue stays paused afterwards.
+
+**Automatic pause during translation**: while chapter translation, polishing, or proofreading tasks are running, the background embedding queue also pauses automatically so it does not compete with foreground work for CPU/GPU, and the section header shows "Translating, will resume after". Processing resumes automatically when those tasks end while preserving any manual pause; if cloud sync and translation overlap, "Syncing, will resume after" takes precedence.
 
 ---
 
