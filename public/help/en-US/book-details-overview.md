@@ -74,9 +74,9 @@ Settings views show a context label with icon, name, and Translation/Notes/Updat
 
 Same sidebar/workspace structure, with:
 
-- Collapsible contents: the "Collapse contents" / "Expand contents" button at the far left of the top system bar opens or closes the volume and chapter contents. In portrait, the contents opens as an overlay and closes when you tap outside; in landscape, it takes part in the layout. There is no vertical toolbar on the right, so content extends to the right edge; Tsukuyomi opens from the top system bar.
+- Collapsible contents: the "Collapse contents" / "Expand contents" button at the far left of the top system bar opens or closes the volume and chapter contents. In portrait, the contents opens as a 20rem overlay drawer (up to 86% wide) and closes automatically when you pick a chapter, switch settings, or tap outside; in landscape, it docks at 18.5rem. There is no vertical toolbar on the right, so content extends to the right edge; Tsukuyomi opens from the top system bar.
 - Compact chapter toolbar with secondary actions in an overflow menu.
-- Touch-friendly single-column contents cards.
+- Full-width borderless contents tree (`VolumesListTablet`): volume headers show a collapse chevron and translated/total chapter counts; chapter rows indent along a tree guide line with up to two lines of title and a compact progress ring. A "Manage" / "Done" toggle in the contents header (mutually exclusive with "Select") keeps trailing `⋮` action buttons hidden during normal reading and disables chapter navigation while managing.
 - Settings expansion shared with desktop across breakpoint changes.
 
 ---

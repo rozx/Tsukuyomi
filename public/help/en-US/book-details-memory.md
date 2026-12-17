@@ -165,7 +165,7 @@ By default the search returns every memory at or above the minimum relevance, up
 
 Reference memories in the book toolbar previews current-chapter choices and each memory's relevance. Hover over a score to see what it rests on: semantic confidence (with the raw cosine), literal match, the matched source spelling if any ("The source contains …"), and relevance as the stronger of the two. Translations saved before this change still show the earlier three-part weighted table. The preview refreshes when the chapter changes.
 
-Preview does not update access times, book revisions, or execution score records. On scoring failure, preview and injection both fall back to the latest 15 memories. Only real injection publishes execution scores, keeping previews from interfering with running tasks.
+Preview does not update access times, book revisions, or execution score records. On scoring failure, preview and injection both fall back to the latest 15 memories. Only real injection publishes execution scores, keeping previews from interfering with running tasks. While a foreground translation task is running and the memory dialog is closed, automatic preview refreshes are coalesced until the dialog opens or translation ends; during background batch embedding, refreshes are also debounced while keeping the existing badge count steady.
 
 ### AI search {#book-details-memory-section-25}
 

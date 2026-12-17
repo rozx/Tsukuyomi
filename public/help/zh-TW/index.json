@@ -553,6 +553,15 @@
     }
   },
   {
+    "id": "v0.22.1",
+    "title": "v0.22.1",
+    "file": "RELEASE_NOTES_v0.22.1.md",
+    "path": "releaseNotes",
+    "category": "更新紀錄",
+    "description": "翻譯效能與功耗最佳化（快取保活、翻譯期暫緩背景向量化、裝置級 WebGPU 功耗模式與合成降載）、術語／角色／記憶整合為設定筆記頁與整列網格分頁、平板章節目錄重設計、平板背景精修與手機端靜謐動態背景、平板彈窗尺寸與相依安全修正",
+    "categoryId": "release-notes"
+  },
+  {
     "id": "v0.22.0",
     "title": "v0.22.0",
     "file": "RELEASE_NOTES_v0.22.0.md",

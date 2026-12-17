@@ -553,6 +553,15 @@
     }
   },
   {
+    "id": "v0.22.1",
+    "title": "v0.22.1",
+    "file": "RELEASE_NOTES_v0.22.1.md",
+    "path": "releaseNotes",
+    "category": "Release notes",
+    "description": "Translation performance and power optimization (cache retention, background embedding pause during translation, per-device WebGPU power mode, lighter GPU compositing), unified Notes & lore page with row-aligned grid pagination, redesigned tablet chapter lists, refined tablet and phone ambient backgrounds, and tablet dialog sizing and security dependency fixes",
+    "categoryId": "release-notes"
+  },
+  {
     "id": "v0.22.0",
     "title": "v0.22.0",
     "file": "RELEASE_NOTES_v0.22.0.md",

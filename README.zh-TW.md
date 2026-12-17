@@ -50,13 +50,13 @@
 
 更詳細的步驟見[快速開始](public/help/zh-TW/front-page.md)和 [AI 匯入工作台指南](public/help/zh-TW/import-guide.md)。
 
-## 🆕 v0.22.0 更新亮點
+## 🆕 v0.22.1 更新亮點
 
-- **搜尋情節**。依章名、原文摘錄和梗概搜尋，用[本機重新排序](public/help/zh-TW/local-embedding.md)對照候選章節。
-- **閱讀背景**。桌面和平板可在[設定](public/help/zh-TW/settings-guide.md)中選擇「月下讀書」或「銀藍星軌」。
-- **大型書庫同步**。Gist 同步沿用未變更書籍的雜湊值，整個書庫的備份會分塊產生，減少記憶體用量。
+- **翻譯效能與功耗**。章節快取保活與增量統計，翻譯期間自動暫緩背景向量化；可在[設定](public/help/zh-TW/settings-guide.md)的「本機嵌入」依裝置切換「WebGPU 功耗模式」。
+- **設定筆記與網格分頁**。術語、角色設定與記憶整合為統一「設定筆記」頁，桌面書庫與設定筆記卡片網格自動依整列分頁。
+- **平板目錄與全端動態背景**。重設計平板閱讀器與書庫兩處章節目錄，並將靜謐星點動態背景擴展至手機端。
 
-[閱讀 v0.22.0 發布說明（簡體中文）](public/releaseNotes/RELEASE_NOTES_v0.22.0.md) · [全部更新紀錄](https://github.com/rozx/Tsukuyomi/releases)
+[閱讀 v0.22.1 發布說明（簡體中文）](public/releaseNotes/RELEASE_NOTES_v0.22.1.md) · [全部更新紀錄](https://github.com/rozx/Tsukuyomi/releases)
 
 ## ✨ 特性
 
