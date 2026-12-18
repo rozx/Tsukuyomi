@@ -25,6 +25,8 @@ defineProps<{
   /** 多选模式：显示复选框与状态徽章，隐藏拖拽和行内操作 */
   selecting?: boolean;
   checked?: boolean;
+  /** 倒序展示时禁用拖拽与上移/下移，防止错位 */
+  reorderDisabled?: boolean;
 }>();
 
 defineEmits<{
@@ -50,7 +52,7 @@ defineEmits<{
       'drag-over': isDragOver,
       dragging: isDragging,
     }"
-    :draggable="!touchMode && !selecting"
+    :draggable="!touchMode && !selecting && !reorderDisabled"
     role="button"
     tabindex="0"
     @click="$emit('navigate')"
@@ -69,7 +71,12 @@ defineEmits<{
         :aria-label="t('readerUi.chapterLoading')"
       />
       <ChapterBatchCheck v-else-if="selecting" :state="checked ? 'all' : 'none'" />
-      <i v-else-if="!touchMode" class="pi pi-bars drag-handle" aria-hidden="true" @click.stop />
+      <i
+        v-else-if="!touchMode && !reorderDisabled"
+        class="pi pi-bars drag-handle"
+        aria-hidden="true"
+        @click.stop
+      />
       <i class="pi pi-file chapter-icon"></i>
       <span class="chapter-title">{{ getChapterDisplayTitle(chapter, book || undefined) }}</span>
     </div>
@@ -89,8 +96,8 @@ defineEmits<{
         icon="pi pi-arrow-up"
         class="p-button-text p-button-sm p-button-rounded action-button"
         size="small"
-        :title="t('readerUi.moveUp')"
-        :disabled="isMovingChapter || index === 0"
+        :title="reorderDisabled ? t('readerUi.reorderDisabledInReverse') : t('readerUi.moveUp')"
+        :disabled="reorderDisabled || isMovingChapter || index === 0"
         @click="$emit('move', 'up')"
       />
       <Button
@@ -98,8 +105,8 @@ defineEmits<{
         icon="pi pi-arrow-down"
         class="p-button-text p-button-sm p-button-rounded action-button"
         size="small"
-        :title="t('readerUi.moveDown')"
-        :disabled="isMovingChapter || index === volumeChaptersCount - 1"
+        :title="reorderDisabled ? t('readerUi.reorderDisabledInReverse') : t('readerUi.moveDown')"
+        :disabled="reorderDisabled || isMovingChapter || index === volumeChaptersCount - 1"
         @click="$emit('move', 'down')"
       />
       <Button

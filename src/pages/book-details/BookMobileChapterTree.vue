@@ -85,7 +85,7 @@ const chapterCount = (vol: Volume) => vol.chapters?.length ?? 0;
 </script>
 
 <template>
-  <template v-for="vol in ctx.volumes.value" :key="vol.id">
+  <template v-for="vol in ctx.sortedVolumes.value" :key="vol.id">
     <component
       :is="volumeTag"
       :class="volumeRowClass(vol.id)"
@@ -154,7 +154,7 @@ const chapterCount = (vol: Volume) => vol.chapters?.length ?? 0;
     </template>
   </template>
 
-  <div v-if="ctx.volumes.value.length === 0" class="mbd-tree-empty">
+  <div v-if="ctx.sortedVolumes.value.length === 0" class="mbd-tree-empty">
     <i class="pi pi-folder-open" aria-hidden="true" />
     <span>{{ t('readerUi.noStructure') }}</span>
   </div>

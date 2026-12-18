@@ -32,6 +32,7 @@ const props = defineProps<{
   isPageLoading?: boolean;
   isLoadingChapterContent?: boolean;
   managing?: boolean;
+  reorderDisabled?: boolean;
   isVolumeExpanded: (volumeId: string) => boolean;
   chapterStatus: (chapterId: string) => ChapterStatus;
   chapterStatusPercent: (chapterId: string) => number | null;
@@ -40,6 +41,9 @@ const props = defineProps<{
   volumeDoneCount: (volume: Volume) => number;
   hasProgressData?: boolean;
 }>();
+
+const scrollContainer = ref<HTMLElement | null>(null);
+defineExpose({ scrollContainer });
 
 const emit = defineEmits<{
   (e: 'toggle-volume', volumeId: string): void;
@@ -77,8 +81,8 @@ const actionMenuItems = computed<MenuItem[]>(() => {
   }
   return buildChapterActionMenuItems(
     {
-      canMoveUp: target.index > 0,
-      canMoveDown: target.index < target.chaptersLen - 1,
+      canMoveUp: !props.reorderDisabled && target.index > 0,
+      canMoveDown: !props.reorderDisabled && target.index < target.chaptersLen - 1,
       onEdit: () => emit('edit-chapter', target.chapter),
       onMoveUp: () =>
         emit('move-chapter', {
@@ -161,7 +165,7 @@ const volumeBadgeText = (vol: Volume) => {
 </script>
 
 <template>
-  <div class="vt-tree">
+  <div ref="scrollContainer" class="vt-tree">
     <div v-if="isPageLoading" class="vt-loading">
       <Skeleton height="36px" class="vt-skeleton" />
       <Skeleton height="32px" class="vt-skeleton" />

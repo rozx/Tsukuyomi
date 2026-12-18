@@ -169,5 +169,10 @@ export default {
     loadingChapterDots: 'Loading chapter content...',
     cancel: 'Cancel',
     save: 'Save',
+    catalogSortAsc: 'Oldest first',
+    catalogSortDesc: 'Newest first',
+    catalogSortToDesc: 'Oldest first — switch to newest first',
+    catalogSortToAsc: 'Newest first — switch to oldest first',
+    reorderDisabledInReverse: 'Reordering is disabled in reverse order',
   },
 };

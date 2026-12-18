@@ -6,7 +6,7 @@ import { useI18n } from 'vue-i18n';
  * 从 BookDetailsDesktop 抽出以降低其模板复杂度。样式（book-sidebar* / book-header* / sidebar-*）
  * 为本组件 scoped；BookDetailsTablet 仍通过 :deep() 复用这些类名做平板适配。
  */
-import { computed } from 'vue';
+import { computed, onUnmounted, ref, watch } from 'vue';
 import Skeleton from 'primevue/skeleton';
 import VolumesList from 'src/components/novel/VolumesList.vue';
 import VolumesListTablet from 'src/components/novel/VolumesListTablet.vue';
@@ -17,6 +17,16 @@ import ChapterBatchActions from 'src/components/novel/chapter-batch/ChapterBatch
 const { t } = useI18n();
 
 const ctx = injectBookDetailsPage();
+
+const volumesListRef = ref<{ scrollContainer: HTMLElement | null } | null>(null);
+watch(
+  () => volumesListRef.value?.scrollContainer ?? null,
+  (el) => ctx.setCatalogScrollElement(el),
+  { immediate: true, flush: 'post' },
+);
+onUnmounted(() => {
+  ctx.setCatalogScrollElement(null);
+});
 
 // 侧栏显隐 / 折叠的复合 class（吸收 && 分支，保持模板零分支）
 const sidebarClass = computed(() => ({
@@ -53,13 +63,27 @@ const catalogHeaderText = computed(() =>
 const manageButtonLabel = computed(() =>
   managing.value ? t('libraryUi.done') : t('readerUi.manageCatalog'),
 );
-const catalogActions = computed(() => {
+interface CatalogActionItem {
+  icon: string;
+  label: string;
+  active?: boolean;
+  run: () => void;
+}
+const sortAction = computed<CatalogActionItem>(() => ({
+  icon: ctx.isCatalogReversed.value ? 'pi-sort-amount-down' : 'pi-sort-amount-down-alt',
+  label: ctx.isCatalogReversed.value
+    ? t('readerUi.catalogSortToAsc')
+    : t('readerUi.catalogSortToDesc'),
+  active: ctx.isCatalogReversed.value,
+  run: () => ctx.toggleCatalogSortOrder(),
+}));
+const catalogActions = computed<CatalogActionItem[]>(() => {
   if (selecting.value) {
     return [
       { icon: 'pi-times', label: t('taskQueueUi.batch.exit'), run: () => batch.selection.exit() },
     ];
   }
-  const addActions = [
+  const addActions: CatalogActionItem[] = [
     {
       icon: 'pi-folder-plus',
       label: t('readerUi.addVolume'),
@@ -72,9 +96,10 @@ const catalogActions = computed(() => {
     },
   ];
   if (managing.value) {
-    return addActions;
+    return [sortAction.value, ...addActions];
   }
   return [
+    sortAction.value,
     {
       icon: 'pi-list-check',
       label: t('taskQueueUi.batch.multiSelect'),
@@ -167,6 +192,8 @@ const catalogActions = computed(() => {
             :key="action.icon"
             type="button"
             class="sidebar-icon-btn"
+            :class="{ 'sidebar-icon-btn--active': action.active }"
+            :aria-pressed="action.active !== undefined ? action.active : undefined"
             :title="action.label"
             :aria-label="action.label"
             @click="action.run"
@@ -179,12 +206,14 @@ const catalogActions = computed(() => {
       <!-- 卷和章节列表：平板用无外框全宽树，桌面/手机端保留原 VolumesList -->
       <VolumesListTablet
         v-if="ctx.isTablet.value"
-        :volumes="ctx.volumes.value"
+        ref="volumesListRef"
+        :volumes="ctx.sortedVolumes.value"
         :book="bookOrNull"
         :selected-chapter-id="ctx.selectedChapterId.value"
         :is-page-loading="ctx.isPageLoading.value"
         :is-loading-chapter-content="ctx.isLoadingChapterContent.value"
         :managing="managing"
+        :reorder-disabled="ctx.isCatalogReversed.value"
         :is-volume-expanded="ctx.isVolumeExpanded"
         :chapter-status="ctx.chapterStatus"
         :chapter-status-percent="ctx.chapterStatusPercent"
@@ -202,7 +231,8 @@ const catalogActions = computed(() => {
       />
       <VolumesList
         v-else
-        :volumes="ctx.volumes.value"
+        ref="volumesListRef"
+        :volumes="ctx.sortedVolumes.value"
         :book="bookOrNull"
         :selected-chapter-id="ctx.selectedChapterId.value"
         :is-page-loading="ctx.isPageLoading.value"
@@ -213,6 +243,7 @@ const catalogActions = computed(() => {
         :drag-over-index="ctx.dragOverIndex.value"
         :touch-mode="ctx.isSmallScreen.value"
         :is-moving-chapter="ctx.isMovingChapter.value"
+        :reorder-disabled="ctx.isCatalogReversed.value"
         @toggle-volume="ctx.onToggleVolume"
         @navigate-to-chapter="ctx.onNavigateToChapter"
         @edit-volume="ctx.onEditVolume"

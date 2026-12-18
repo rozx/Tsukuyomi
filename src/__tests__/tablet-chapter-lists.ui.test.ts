@@ -139,6 +139,7 @@ describe('VolumesListTablet · 平板阅读器侧栏目录', () => {
       isPageLoading?: boolean;
       isLoadingChapterContent?: boolean;
       selectedChapterId?: string | null;
+      reorderDisabled?: boolean;
     } = {},
   ) {
     const pinia = createPinia();
@@ -167,6 +168,7 @@ describe('VolumesListTablet · 平板阅读器侧栏目录', () => {
               isPageLoading: options.isPageLoading ?? false,
               isLoadingChapterContent: options.isLoadingChapterContent ?? false,
               managing: options.managing ?? false,
+              reorderDisabled: options.reorderDisabled ?? false,
               isVolumeExpanded: (id: string) => expanded.value.has(id),
               chapterStatus: (id: string) =>
                 id === 'c1' ? 'done' : id === 'c2' ? 'inProgress' : 'pending',
@@ -260,6 +262,22 @@ describe('VolumesListTablet · 平板阅读器侧栏目录', () => {
     expect(el.querySelectorAll('.cb-check')).toHaveLength(4);
     el.querySelectorAll<HTMLElement>('.vt-row--chapter')[0]?.click();
     expect(onNavigate).not.toHaveBeenCalled();
+  });
+
+  it('倒序禁用重排时章节菜单中的上移与下移均处于禁用态', async () => {
+    const { el } = mountVolumesList({ managing: true, reorderDisabled: true });
+    await flush();
+
+    // index 2 是中间章 c2 的 ⋮ 按钮（0=卷，1=c1，2=c2）
+    const moreButtons = el.querySelectorAll<HTMLButtonElement>('.vt-row-more');
+    moreButtons[2]?.click();
+    await flush();
+
+    const menuItems = [...document.body.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    const moveUp = menuItems.find((item) => item.textContent?.includes('上移'));
+    const moveDown = menuItems.find((item) => item.textContent?.includes('下移'));
+    expect(moveUp?.getAttribute('aria-disabled')).toBe('true');
+    expect(moveDown?.getAttribute('aria-disabled')).toBe('true');
   });
 });
 

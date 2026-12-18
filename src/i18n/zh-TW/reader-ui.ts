@@ -168,5 +168,10 @@ export default {
     loadingChapterDots: '正在載入章節內容...',
     cancel: '取消',
     save: '儲存',
+    catalogSortAsc: '正序',
+    catalogSortDesc: '倒序',
+    catalogSortToDesc: '目前正序，點擊切換為倒序',
+    catalogSortToAsc: '目前倒序，點擊切換為正序',
+    reorderDisabledInReverse: '倒序下暫不支援調整順序',
   },
 };

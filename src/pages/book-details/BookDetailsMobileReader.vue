@@ -13,6 +13,7 @@ import MobileBottomSheet from 'src/components/layout/MobileBottomSheet.vue';
 import { injectBookDetailsPage } from 'src/composables/book-details/useBookDetailsPage';
 import type { Chapter } from 'src/models/novel';
 import BookMobileChapterTree from './BookMobileChapterTree.vue';
+import BookMobileCatalogSortButton from './BookMobileCatalogSortButton.vue';
 import BookMobileParagraphList from './BookMobileParagraphList.vue';
 import BookMobileBatchPicker from './BookMobileBatchPicker.vue';
 
@@ -174,6 +175,9 @@ const pickChapterFromSheet = (ch: Chapter) => {
         :eyebrow="t('readerUi.bookCatalogCategory')"
         max-height="86dvh"
       >
+        <div class="mbd-chapter-actions">
+          <BookMobileCatalogSortButton />
+        </div>
         <div class="mbr-chapter-picker-tree">
           <BookMobileChapterTree
             volume-tag="button"

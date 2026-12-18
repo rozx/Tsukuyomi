@@ -12,6 +12,7 @@ import MemoryPanel from 'src/components/novel/MemoryPanel.vue';
 import { injectBookDetailsPage } from 'src/composables/book-details/useBookDetailsPage';
 import type { Chapter, Volume } from 'src/models/novel';
 import BookMobileChapterTree from './BookMobileChapterTree.vue';
+import BookMobileCatalogSortButton from './BookMobileCatalogSortButton.vue';
 import ChapterBatchActions from 'src/components/novel/chapter-batch/ChapterBatchActions.vue';
 
 const { t } = useI18n();
@@ -58,6 +59,7 @@ const onChapterAction = (payload: { chapter: Chapter; volumeId: string; index: n
         </button>
       </div>
       <div v-else class="mbd-chapter-actions">
+        <BookMobileCatalogSortButton />
         <button class="mbd-link-btn" @click="batch.selection.enter()">
           <i class="pi pi-list-check" aria-hidden="true" />{{ t('taskQueueUi.batch.multiSelect') }}
         </button>

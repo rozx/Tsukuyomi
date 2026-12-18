@@ -376,6 +376,7 @@ const ctx = injectBookDetailsPage();
 
 .mbd-chapter-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
   margin-bottom: 8px;
   padding: 0 2px;
@@ -387,7 +388,7 @@ const ctx = injectBookDetailsPage();
   gap: 4px;
   padding: 4px 8px;
   background: transparent;
-  border: none;
+  border: 1px solid transparent;
   /* 按钮系统：文字按钮（与桌面目录行的图标按钮一致） */
   color: var(--btn-text-color);
   cursor: pointer;
@@ -395,6 +396,17 @@ const ctx = injectBookDetailsPage();
   font-size: 12px;
   border-radius: var(--btn-radius);
   transition: background 150ms cubic-bezier(0.4, 0, 0.2, 1);
+}
+
+.mbd-link-btn--active {
+  background: var(--btn-primary-bg);
+  border-color: var(--btn-primary-border);
+  color: var(--btn-primary-color);
+}
+
+.mbd-link-btn--active:hover {
+  background: var(--btn-primary-hover-bg);
+  color: var(--btn-primary-hover-color);
 }
 
 .mbd-link-btn i {
