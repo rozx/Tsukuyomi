@@ -233,4 +233,34 @@ describe('useCatalogScrollMemory', () => {
     expect(currentY).toBe(0);
     expect(savedPositions.get('book-a')).toBeUndefined();
   });
+
+  it('真实容器高度尚未撑开时延迟重试恢复，避免被浏览器钳位为 0', async () => {
+    savedPositions.set('book-a', 900);
+    const el = document.createElement('div');
+    let scrollTop = 0;
+    let scrollHeight = 484;
+    const clientHeight = 484;
+    Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => scrollHeight });
+    Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => clientHeight });
+    Object.defineProperty(el, 'scrollTop', {
+      configurable: true,
+      get: () => scrollTop,
+      set: (value: number) => {
+        const max = Math.max(0, scrollHeight - clientHeight);
+        scrollTop = Math.min(value, max);
+      },
+    });
+
+    const { isReady, memory } = mountHarness({ initialBookId: 'book-a', initialReady: false });
+    memory.setCatalogScrollElement(el);
+
+    isReady.value = true;
+    await flushMicrotasksAndTimers();
+    // 模拟真实浏览器中骨架屏替换或卷展开晚一拍完成
+    scrollHeight = 2400;
+    await vi.advanceTimersByTimeAsync(50);
+
+    expect(scrollTop).toBe(900);
+    expect(savedPositions.get('book-a')).toBe(900);
+  });
 });

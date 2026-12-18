@@ -81,6 +81,7 @@ declare module 'vue' {
     ChapterParagraphRow: typeof import('./components/novel/ChapterParagraphRow.vue')['default']
     ChapterPreviewSection: typeof import('./components/novel/ChapterPreviewSection.vue')['default']
     ChapterPreviewText: typeof import('./components/book-sync/fragments/ChapterPreviewText.vue')['default']
+    ChapterProgressRing: typeof import('./components/novel/ChapterProgressRing.vue')['default']
     ChapterScrollbar: typeof import('./components/novel/ChapterScrollbar.vue')['default']
     ChapterSettingsBody: typeof import('./components/novel/ChapterSettingsBody.vue')['default']
     ChapterSettingsPopover: typeof import('./components/novel/ChapterSettingsPopover.vue')['default']
@@ -289,5 +290,6 @@ declare module 'vue' {
     UpdatedChapterList: typeof import('./components/book-sync/fragments/UpdatedChapterList.vue')['default']
     VolumesList: typeof import('./components/novel/VolumesList.vue')['default']
     VolumesListTablet: typeof import('./components/novel/VolumesListTablet.vue')['default']
+    WebGpuPowerPreferenceField: typeof import('./components/settings/WebGpuPowerPreferenceField.vue')['default']
   }
 }

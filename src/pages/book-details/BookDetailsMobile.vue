@@ -119,6 +119,8 @@ const ctx = injectBookDetailsPage();
   flex: 1;
   min-height: 0;
   overflow: visible;
+  /* 防止统计条等异步区域在视口上方插入时触发滚动锚定，把已恢复的目录位置逐次往下推 */
+  overflow-anchor: none;
   /* Horizontal + bottom padding only — NO padding-top. Sticky elements inside
      (panel toolbars in terminology / character / memory tabs) use `top: 0` to
      stick under the appbar; padding-top would offset their stick point and

@@ -626,8 +626,11 @@ async function migrateBookDetailsUiBackToLocalStorage(
 ): Promise<void> {
   const stored = await db.get('book-details-ui', 'state');
   if (!stored) return;
-  const { key: _key, ...state } = stored;
-  localStorage.setItem('tsukuyomi-book-details-ui', JSON.stringify(state));
+  if (!localStorage.getItem('tsukuyomi-book-details-ui')) {
+    const { key: _key, ...state } = stored;
+    localStorage.setItem('tsukuyomi-book-details-ui', JSON.stringify(state));
+  }
+  await db.delete('book-details-ui', 'state');
 }
 
 async function migrateUiStateBackToLocalStorage(db: IDBPDatabase<TsukuyomiDB>): Promise<void> {
