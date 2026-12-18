@@ -30,8 +30,12 @@ const chapterSheetTitle = computed(() =>
     ? ctx.getChapterDisplayTitle(chapterActionTarget.value.chapter, ctx.book.value || undefined)
     : t('readerUi.chapterActions'),
 );
-const moveUpDisabled = computed(() => !chapterActionCanMoveUp.value);
-const moveDownDisabled = computed(() => !chapterActionCanMoveDown.value);
+const moveUpDisabled = computed(
+  () => ctx.isCatalogReversed.value || !chapterActionCanMoveUp.value,
+);
+const moveDownDisabled = computed(
+  () => ctx.isCatalogReversed.value || !chapterActionCanMoveDown.value,
+);
 
 // 卷 / 章节行的"更多操作" picker —— 手机端替代桌面右键菜单 / 悬浮按钮。
 // 通过单个 bottom sheet 承载编辑 / 删除 / 上移 / 下移动作，避免每行塞一堆图标。

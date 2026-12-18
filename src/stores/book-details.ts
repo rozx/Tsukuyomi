@@ -10,6 +10,8 @@ const DEFAULT_TRANSLATION_PROGRESS_STATE = {
   todoCollapsed: false,
 };
 
+export type CatalogSortOrder = 'asc' | 'desc';
+
 /**
  * 书籍详情页面 UI 状态
  */
@@ -20,6 +22,10 @@ interface BookDetailsUiState {
   selectedChapter: Record<string, string | null>;
   // 每个书籍的翻译进度面板显示状态
   showTranslationProgress: Record<string, boolean>;
+  // 每个书籍的目录排序偏好（未记录时默认 'asc'）
+  catalogSortOrder: Record<string, CatalogSortOrder>;
+  // 每个书籍的目录滚动位置（未记录时默认 0）
+  catalogScrollTop: Record<string, number>;
   // 任务详细过程（任务中心展开行）的 UI 状态
   translationProgress: {
     // 每个任务的自动滚动状态
@@ -38,11 +44,42 @@ type PersistedBookDetailsShape = Partial<
   }
 >;
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function sanitizeCatalogSortOrderMap(raw: unknown): Record<string, CatalogSortOrder> {
+  if (!isPlainRecord(raw)) return {};
+  const result: Record<string, CatalogSortOrder> = {};
+  for (const [bookId, value] of Object.entries(raw)) {
+    if (!bookId) continue;
+    if (value === 'desc' || value === 'asc') {
+      result[bookId] = value;
+    }
+  }
+  return result;
+}
+
+function sanitizeCatalogScrollTopMap(raw: unknown): Record<string, number> {
+  if (!isPlainRecord(raw)) return {};
+  const result: Record<string, number> = {};
+  for (const [bookId, value] of Object.entries(raw)) {
+    if (!bookId || typeof value !== 'number' || !Number.isFinite(value)) continue;
+    const normalized = Math.round(value);
+    if (normalized > 0) {
+      result[bookId] = normalized;
+    }
+  }
+  return result;
+}
+
 function buildEmptyBookDetailsState(): BookDetailsUiState {
   return {
     expandedVolumes: {},
     selectedChapter: {},
     showTranslationProgress: {},
+    catalogSortOrder: {},
+    catalogScrollTop: {},
     translationProgress: { ...DEFAULT_TRANSLATION_PROGRESS_STATE },
   };
 }
@@ -56,12 +93,20 @@ function mergeTranslationProgress(
   };
 }
 
-function mergeStoredBookDetailsState(parsed: PersistedBookDetailsShape): BookDetailsUiState {
+function mergeStoredBookDetailsState(parsed: unknown): BookDetailsUiState {
+  if (!isPlainRecord(parsed)) return buildEmptyBookDetailsState();
+  const shape = parsed as PersistedBookDetailsShape;
   return {
-    expandedVolumes: parsed.expandedVolumes || {},
-    selectedChapter: parsed.selectedChapter || {},
-    showTranslationProgress: parsed.showTranslationProgress || {},
-    translationProgress: mergeTranslationProgress(parsed.translationProgress),
+    expandedVolumes: isPlainRecord(shape.expandedVolumes) ? shape.expandedVolumes : {},
+    selectedChapter: isPlainRecord(shape.selectedChapter) ? shape.selectedChapter : {},
+    showTranslationProgress: isPlainRecord(shape.showTranslationProgress)
+      ? shape.showTranslationProgress
+      : {},
+    catalogSortOrder: sanitizeCatalogSortOrderMap(shape.catalogSortOrder),
+    catalogScrollTop: sanitizeCatalogScrollTopMap(shape.catalogScrollTop),
+    translationProgress: mergeTranslationProgress(
+      isPlainRecord(shape.translationProgress) ? shape.translationProgress : undefined,
+    ),
   };
 }
 
@@ -69,7 +114,7 @@ function loadStateFromStorage(): BookDetailsUiState {
   try {
     const stored = localStorage.getItem(STORAGE_KEY);
     if (!stored) return buildEmptyBookDetailsState();
-    return mergeStoredBookDetailsState(JSON.parse(stored) as PersistedBookDetailsShape);
+    return mergeStoredBookDetailsState(JSON.parse(stored) as unknown);
   } catch (error) {
     console.error('Failed to load book details UI state from storage:', error);
     return buildEmptyBookDetailsState();
@@ -101,6 +146,8 @@ export const useBookDetailsStore = defineStore('book-details', {
     expandedVolumes: {},
     selectedChapter: {},
     showTranslationProgress: {},
+    catalogSortOrder: {},
+    catalogScrollTop: {},
     translationProgress: { ...DEFAULT_TRANSLATION_PROGRESS_STATE },
     isLoaded: false,
     pendingParagraphTarget: null,
@@ -125,6 +172,25 @@ export const useBookDetailsStore = defineStore('book-details', {
         return state.selectedChapter[bookId] || null;
       };
     },
+
+    /**
+     * 获取指定书籍的目录排序偏好
+     */
+    getCatalogSortOrder: (state) => {
+      return (bookId: string): CatalogSortOrder => {
+        return state.catalogSortOrder[bookId] === 'desc' ? 'desc' : 'asc';
+      };
+    },
+
+    /**
+     * 获取指定书籍的目录滚动位置
+     */
+    getCatalogScrollTop: (state) => {
+      return (bookId: string): number => {
+        const value = state.catalogScrollTop[bookId];
+        return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : 0;
+      };
+    },
   },
 
   actions: {
@@ -140,6 +206,8 @@ export const useBookDetailsStore = defineStore('book-details', {
       this.expandedVolumes = state.expandedVolumes;
       this.selectedChapter = state.selectedChapter;
       this.showTranslationProgress = state.showTranslationProgress;
+      this.catalogSortOrder = state.catalogSortOrder;
+      this.catalogScrollTop = state.catalogScrollTop;
       this.translationProgress = state.translationProgress;
       this.isLoaded = true;
     },
@@ -168,6 +236,38 @@ export const useBookDetailsStore = defineStore('book-details', {
     },
 
     /**
+     * 设置指定书籍的目录排序偏好（设为默认值 asc 时移除键以保持存储精简）
+     */
+    setCatalogSortOrder(bookId: string, order: CatalogSortOrder): void {
+      if (!bookId) return;
+      if (order === 'desc') {
+        if (this.catalogSortOrder[bookId] === 'desc') return;
+        this.catalogSortOrder[bookId] = 'desc';
+      } else {
+        if (!(bookId in this.catalogSortOrder)) return;
+        delete this.catalogSortOrder[bookId];
+      }
+      this.saveAllState();
+    },
+
+    /**
+     * 设置指定书籍的目录滚动位置（<= 0 或非有限数时归一化为 0 并移除键）
+     */
+    setCatalogScrollTop(bookId: string, scrollTop: number): void {
+      if (!bookId) return;
+      const normalized = Number.isFinite(scrollTop) ? Math.max(0, Math.round(scrollTop)) : 0;
+      const previous = this.catalogScrollTop[bookId] ?? 0;
+      if (normalized === 0) {
+        if (!(bookId in this.catalogScrollTop)) return;
+        delete this.catalogScrollTop[bookId];
+      } else {
+        if (previous === normalized) return;
+        this.catalogScrollTop[bookId] = normalized;
+      }
+      this.saveAllState();
+    },
+
+    /**
      * 请求书籍详情页打开指定章节后定位并滚动到目标段落（仅会话内存态，不持久化）
      */
     requestParagraphNavigation(target: PendingParagraphTarget): void {
@@ -189,6 +289,8 @@ export const useBookDetailsStore = defineStore('book-details', {
         expandedVolumes: this.expandedVolumes,
         selectedChapter: this.selectedChapter,
         showTranslationProgress: this.showTranslationProgress,
+        catalogSortOrder: this.catalogSortOrder,
+        catalogScrollTop: this.catalogScrollTop,
         translationProgress: this.translationProgress,
       });
     },

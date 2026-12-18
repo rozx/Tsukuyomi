@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n';
 
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import Button from 'primevue/button';
 import Skeleton from 'primevue/skeleton';
 import type { Volume, Chapter, Novel } from 'src/models/novel';
@@ -34,7 +34,11 @@ const props = defineProps<{
   dragOverIndex: number | null;
   touchMode?: boolean;
   isMovingChapter?: boolean;
+  reorderDisabled?: boolean;
 }>();
+
+const scrollContainer = ref<HTMLElement | null>(null);
+defineExpose({ scrollContainer });
 
 const emit = defineEmits<{
   (e: 'toggle-volume', volumeId: string): void;
@@ -145,7 +149,7 @@ const hasVolumes = computed(() => props.volumes.length > 0);
 </script>
 
 <template>
-  <div class="volumes-container">
+  <div ref="scrollContainer" class="volumes-container">
     <!-- 加载状态 -->
     <div v-if="isPageLoading" class="volumes-loading">
       <Skeleton height="60px" class="mb-2" />
@@ -225,6 +229,7 @@ const hasVolumes = computed(() => props.volumes.length > 0);
               :is-dragging="isChapterDragging(chapter.id)"
               :selecting="selecting"
               :checked="isChecked(chapter.id)"
+              :reorder-disabled="reorderDisabled"
               @navigate="handleNavigateToChapter(chapter)"
               @edit="handleEditChapter(chapter)"
               @delete="handleDeleteChapter(chapter)"

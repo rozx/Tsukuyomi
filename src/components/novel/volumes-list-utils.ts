@@ -1,4 +1,6 @@
 import type { AppLocale } from 'src/models/locale';
+import type { Volume } from 'src/models/novel';
+import type { CatalogSortOrder } from 'src/stores/book-details';
 import { translateText } from 'src/i18n/translate';
 import type { MenuItem } from 'primevue/menuitem';
 
@@ -16,6 +18,20 @@ export const isSelectedChapterLoading = (
 
 export const canNavigateToChapter = (state: ChapterLoadingState, chapterId: string): boolean => {
   return !isSelectedChapterLoading(state, chapterId);
+};
+
+/**
+ * 按目录排序方向生成展示用的卷与章节数组，不修改底层存储顺序。
+ */
+export const sortCatalogVolumes = (
+  volumes: readonly Volume[],
+  order: CatalogSortOrder,
+): Volume[] => {
+  if (order !== 'desc') return [...volumes];
+  return [...volumes].reverse().map((volume) => ({
+    ...volume,
+    chapters: volume.chapters ? [...volume.chapters].reverse() : volume.chapters,
+  }));
 };
 
 /**

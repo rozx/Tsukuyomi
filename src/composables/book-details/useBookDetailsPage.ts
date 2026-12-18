@@ -24,7 +24,9 @@ import { useBooksStore } from 'src/stores/books';
 import { useSettingsStore } from 'src/stores/settings';
 import { translateText } from 'src/i18n/translate';
 import { localizedErrorMessage } from 'src/utils/localized-error';
-import { useBookDetailsStore } from 'src/stores/book-details';
+import { useBookDetailsStore, type CatalogSortOrder } from 'src/stores/book-details';
+import { sortCatalogVolumes } from 'src/components/novel/volumes-list-utils';
+import { useCatalogScrollMemory } from 'src/composables/book-details/useCatalogScrollMemory';
 import { useContextStore } from 'src/stores/context';
 import { describeAppPage } from 'src/services/agent-base/app/app-context';
 import { useUiStore } from 'src/stores/ui';
@@ -589,6 +591,25 @@ function createBookDetailsPageContext() {
     return book.value.volumes;
   });
 
+  const catalogSortOrder = computed<CatalogSortOrder>(() => {
+    if (!bookId.value) return 'asc';
+    return bookDetailsStore.getCatalogSortOrder(bookId.value);
+  });
+
+  const isCatalogReversed = computed(() => catalogSortOrder.value === 'desc');
+
+  const sortedVolumes = computed(() => sortCatalogVolumes(volumes.value, catalogSortOrder.value));
+
+  let flushCatalogScroll: () => void = () => undefined;
+  let resetCatalogScroll: (targetBookId?: string) => void = () => undefined;
+
+  const toggleCatalogSortOrder = () => {
+    if (!bookId.value) return;
+    const next: CatalogSortOrder = isCatalogReversed.value ? 'asc' : 'desc';
+    bookDetailsStore.setCatalogSortOrder(bookId.value, next);
+    resetCatalogScroll(bookId.value);
+  };
+
   const volumeOptions = computed(() => {
     return volumes.value.map((volume) => ({
       label: getVolumeDisplayTitle(volume, book.value),
@@ -619,6 +640,8 @@ function createBookDetailsPageContext() {
 
   const navigateToChapterInternal = (chapter: Chapter) => {
     if (!bookId.value) return;
+    // 手机端进入阅读器前先刷写概览目录滚动位置，避免切换视图时丢失
+    flushCatalogScroll();
     void bookDetailsStore.setSelectedChapter(bookId.value, chapter.id);
     if (selectedSettingMenu.value) {
       void router.replace(`/books/${bookId.value}`);
@@ -674,6 +697,7 @@ function createBookDetailsPageContext() {
   };
 
   const onDragStart = (...args: unknown[]) => {
+    if (isCatalogReversed.value) return;
     const event = args[0] as DragEvent | undefined;
     const chapter = args[1] as Chapter | undefined;
     const volumeId = args[2] as string | undefined;
@@ -697,6 +721,7 @@ function createBookDetailsPageContext() {
   };
 
   const onDrop = (...args: unknown[]) => {
+    if (isCatalogReversed.value) return;
     const event = args[0] as DragEvent | undefined;
     const targetVolumeId = args[1] as string | undefined;
     const targetIndex = args[2] as number | undefined;
@@ -728,6 +753,7 @@ function createBookDetailsPageContext() {
   };
 
   const onMoveChapter = async (...args: unknown[]) => {
+    if (isCatalogReversed.value) return;
     const payload = args[0] as MoveChapterPayload | undefined;
     if (!payload || !book.value || isMovingChapter.value) return;
     const targetIndex = resolveMoveTargetIndex(book.value, payload);
@@ -857,6 +883,24 @@ function createBookDetailsPageContext() {
     }
     return null;
   });
+
+  const isCatalogReady = computed(() => Boolean(book.value) && !isPageLoading.value);
+  const isMobileOverviewCatalogActive = computed(
+    () => isPhone.value && !selectedChapter.value && selectedSettingMenu.value === null,
+  );
+  const {
+    setCatalogScrollElement,
+    flushPendingScroll: flushCatalogScrollImpl,
+    resetScrollPosition: resetCatalogScrollImpl,
+  } = useCatalogScrollMemory({
+    bookId,
+    isReady: isCatalogReady,
+    isMobileOverviewCatalogActive,
+    getSavedScrollTop: (id) => bookDetailsStore.getCatalogScrollTop(id),
+    saveScrollTop: (id, top) => bookDetailsStore.setCatalogScrollTop(id, top),
+  });
+  flushCatalogScroll = flushCatalogScrollImpl;
+  resetCatalogScroll = resetCatalogScrollImpl;
 
   const prevChapter = computed(() => {
     if (!book.value || !selectedChapterId.value) return null;
@@ -2278,6 +2322,10 @@ function createBookDetailsPageContext() {
     bookId,
     chapterBatch,
     volumes,
+    sortedVolumes,
+    catalogSortOrder,
+    isCatalogReversed,
+    toggleCatalogSortOrder,
     volumeOptions,
     selectedChapter,
     selectedChapterId,
@@ -2303,6 +2351,7 @@ function createBookDetailsPageContext() {
     chapterContentPanelRef,
     setScrollableContentRef,
     setChapterContentPanelRef,
+    setCatalogScrollElement,
     // 章节虚拟滚动：当前编辑段落 id（钉住）+ 注册按索引滚动的回调
     currentlyEditingParagraphId,
     registerChapterScroller,
