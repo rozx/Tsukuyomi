@@ -196,7 +196,10 @@ export interface CloudVaultItemSyncState {
   kind: CloudVaultItemKind;
   bookId: string | null;
   itemId: string;
+  /** 本地内容/哈希对应的已应用远端版本号（作为下次写入的 expectedVersion 基准） */
   version: number;
+  /** 远端最新版本号（仅在 remoteNeedsFetch = true、尚未拉取合并时高于 version） */
+  remoteVersion?: number;
   seq: number;
   etag?: string;
   localHash?: string;

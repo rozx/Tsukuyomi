@@ -91,10 +91,6 @@ import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { useCloudSyncStore } from 'src/stores/cloud-sync';
 import { useSettingsStore } from 'src/stores/settings';
 
-const emit = defineEmits<{
-  registered: [recoveryKey: string];
-}>();
-
 const { t } = useI18n();
 const cloudStore = useCloudSyncStore();
 const settingsStore = useSettingsStore();
@@ -179,12 +175,11 @@ async function handleSubmit() {
     }
 
     if (authMode.value === 'register') {
-      const { recoveryKey } = await cloudStore.register({
+      await cloudStore.register({
         email: emailInput.value,
         otpCode: otpInput.value,
         masterPassword: passwordInput.value,
       });
-      emit('registered', recoveryKey);
       passwordInput.value = '';
       otpInput.value = '';
       return;

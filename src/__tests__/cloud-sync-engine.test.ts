@@ -598,4 +598,405 @@ describe('CloudSyncEngine (Cloud-Backed Local-First)', () => {
     expect(delRes).toEqual({ latestSeq: 21, storageUsedBytes: 512 });
     expect(await CloudVaultMetaService.getItem('book:b-del')).toBeUndefined();
   });
+
+  it('preserves unsynced local AI models on pull, preserves chapter baseline version on invalidation, and only advances pull cursor', async () => {
+    const userId = 'u-pres';
+    const vaultKey = generateVaultKey();
+    const modelsKey = cloudSingletonKey('ai_models');
+    const chKey = cloudChapterKey('b1', 'c1');
+
+    const localModel = {
+      id: 'm-local',
+      name: 'Local New Model',
+      provider: 'openai' as const,
+      model: 'gpt-4o',
+      temperature: 0.7,
+      maxInputTokens: 8192,
+      maxOutputTokens: 4096,
+      apiKey: 'k1',
+      baseUrl: 'https://api.example.com',
+      enabled: true,
+      isDefault: {
+        translation: { enabled: true, temperature: 0.3 },
+        proofreading: { enabled: false, temperature: 0.3 },
+        termsTranslation: { enabled: false, temperature: 0.3 },
+        assistant: { enabled: false, temperature: 0.5 },
+      },
+      lastEdited: new Date('2026-12-05T00:00:00Z'),
+    };
+    const remoteModel = {
+      ...localModel,
+      id: 'm-remote',
+      name: 'Remote Model',
+      lastEdited: new Date('2026-12-04T00:00:00Z'),
+    };
+
+    const book: Novel = {
+      id: 'b1',
+      title: 'Book',
+      lastEdited: new Date('2026-12-01T00:00:00Z'),
+      createdAt: new Date('2026-11-01T00:00:00Z'),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            {
+              id: 'c1',
+              title: 'C1',
+              lastEdited: new Date('2026-12-01T00:00:00Z'),
+              createdAt: new Date('2026-11-01T00:00:00Z'),
+            },
+          ],
+        },
+      ],
+    };
+
+    // Baseline v1 for chapter c1 (edited locally after v1)
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${chKey}`,
+        vaultKey: chKey,
+        kind: 'chapter',
+        bookId: 'b1',
+        itemId: 'c1',
+        version: 1,
+        seq: 2,
+        localHash: 'hash-v1-old',
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    const modelsCipher = await encryptVaultItem(vaultKey, userId, modelsKey, 1, [remoteModel]);
+    const api = new CloudApiClient({
+      baseUrl: 'https://api.tsukuyomi.rozx.moe',
+      accessToken: 'tok',
+    });
+    vi.spyOn(api, 'getChanges').mockResolvedValue({
+      latestSeq: 10,
+      minRetainedSeq: 0,
+      resetRequired: false,
+      hasMore: false,
+      changes: [
+        {
+          key: modelsKey,
+          kind: 'singleton',
+          bookId: null,
+          itemId: 'ai_models',
+          version: 2,
+          seq: 9,
+          cipherVersion: 1,
+          ciphertextSha256: 'sha-m',
+          sizeBytes: 100,
+          deleted: false,
+          updatedAt: 2000,
+        },
+        {
+          key: chKey,
+          kind: 'chapter',
+          bookId: 'b1',
+          itemId: 'c1',
+          version: 2,
+          seq: 10,
+          cipherVersion: 1,
+          ciphertextSha256: 'sha-ch2',
+          sizeBytes: 100,
+          deleted: false,
+          updatedAt: 2000,
+        },
+      ],
+    });
+    vi.spyOn(api, 'getItem').mockResolvedValue({
+      status: 'ok',
+      etag: '"v2-m"',
+      item: {
+        key: modelsKey,
+        kind: 'singleton',
+        bookId: null,
+        itemId: 'ai_models',
+        version: 2,
+        seq: 9,
+        cipherVersion: 1,
+        ciphertextBase64: modelsCipher,
+        ciphertextSha256: 'sha-m',
+        sizeBytes: 100,
+        deleted: false,
+        updatedAt: 2000,
+      },
+    });
+
+    const pushedOps: CloudBatchOperation[] = [];
+    vi.spyOn(api, 'batchOps').mockImplementation((ops) => {
+      pushedOps.push(...ops);
+      return Promise.resolve({
+        status: 'ok',
+        latestSeq: 12, // Interleaved seq 11 happened on another device
+        storageUsedBytes: 2048,
+        applied: ops.map((op, i) => ({
+          key: op.key,
+          kind: op.key.startsWith('singleton:')
+            ? 'singleton'
+            : op.key.startsWith('book:')
+              ? 'book'
+              : 'chapter',
+          bookId: op.key.startsWith('singleton:') ? null : 'b1',
+          itemId: op.key.split(':').at(-1)!,
+          version: (op.expectedVersion ?? 0) + 1,
+          seq: 12 + i,
+          cipherVersion: 1,
+          ciphertextSha256: 'sha',
+          sizeBytes: 100,
+          deleted: false,
+          updatedAt: 3000,
+        })),
+      });
+    });
+
+    const { adapter } = createMemoryAdapter({
+      books: [book],
+      aiModels: [localModel],
+      chapters: {
+        c1: [
+          {
+            id: 'p1',
+            text: '原文',
+            selectedTranslationId: 't1',
+            translations: [{ id: 't1', translation: '本地新译', aiModelId: 'm1' }],
+          },
+        ],
+      },
+    });
+    const engine = new CloudSyncEngine({ api, adapter, userId, vaultKey });
+
+    const bidir = await engine.syncBidirectional(5);
+    // Must ONLY return consumed pull cursor (10), NOT push global latestSeq (12)
+    expect(bidir.latestSeq).toBe(10);
+
+    // Local model MUST have been preserved alongside remote model
+    const mergedModelIds = adapter
+      .getAIModels()
+      .map((m) => m.id)
+      .sort();
+    expect(mergedModelIds).toEqual(['m-local', 'm-remote']);
+
+    // Chapter push MUST use baseline expectedVersion = 1 (NOT remoteVersion = 2) so 409 triggers
+    const chOp = pushedOps.find((op) => op.key === chKey);
+    expect(chOp?.expectedVersion).toBe(1);
+  });
+
+  it('revalidates existing chapters on bootstrap reset, pushes deleted memories, resolves 4+ conflicts in one batch, and merges translation revisions', async () => {
+    const userId = 'u-multi';
+    const vaultKey = generateVaultKey();
+
+    // 1. Existing chapter meta with remoteNeedsFetch = false gets revalidated on bootstrap
+    const ch1Key = cloudChapterKey('b1', 'c1');
+    const delMemKey = cloudMemoryKey('b1', 'm-deleted');
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${ch1Key}`,
+        vaultKey: ch1Key,
+        kind: 'chapter',
+        bookId: 'b1',
+        itemId: 'c1',
+        version: 1,
+        seq: 1,
+        etag: '"v1-ch1"',
+        localHash: 'stale-hash',
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+      {
+        key: `item:${delMemKey}`,
+        vaultKey: delMemKey,
+        kind: 'memory',
+        bookId: 'b1',
+        itemId: 'm-deleted',
+        version: 2,
+        seq: 3,
+        localHash: 'mem-hash',
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    const book: Novel = {
+      id: 'b1',
+      title: 'Multi-Chapter Book',
+      lastEdited: new Date('2026-12-01T00:00:00Z'),
+      createdAt: new Date('2026-11-01T00:00:00Z'),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: ['c1', 'c2', 'c3', 'c4'].map((id) => ({
+            id,
+            title: id,
+            lastEdited: new Date('2026-12-01T00:00:00Z'),
+            createdAt: new Date('2026-11-01T00:00:00Z'),
+          })),
+        },
+      ],
+    };
+
+    // Prepare newer remote revision on same translation ID for c1
+    const remoteCh1Cipher = await encryptVaultItem(vaultKey, userId, ch1Key, 1, {
+      bookId: 'b1',
+      chapterId: 'c1',
+      paragraphs: [
+        {
+          id: 'p1',
+          text: '原文',
+          selectedTranslationId: 't-shared',
+          translations: [
+            {
+              id: 't-shared',
+              language: 'zh-CN',
+              translation: '远端更新译文(v2)',
+              aiModelId: 'm1',
+              revision: { counter: 2, actorId: 'remote-dev' },
+            },
+          ],
+        },
+      ],
+    });
+
+    const chaptersInit: Record<string, Paragraph[]> = {
+      c1: [
+        {
+          id: 'p1',
+          text: '原文',
+          selectedTranslationId: 't-shared',
+          translations: [
+            {
+              id: 't-shared',
+              language: 'zh-CN',
+              translation: '本地旧译文(v1)',
+              aiModelId: 'm1',
+              revision: { counter: 1, actorId: 'local-dev' },
+            },
+            {
+              id: 't-local-extra',
+              language: 'zh-CN',
+              translation: '本地新增译文',
+              aiModelId: 'm2',
+            },
+          ],
+        },
+      ],
+      c2: [{ id: 'p2', text: '2', selectedTranslationId: '', translations: [] }],
+      c3: [{ id: 'p3', text: '3', selectedTranslationId: '', translations: [] }],
+      c4: [{ id: 'p4', text: '4', selectedTranslationId: '', translations: [] }],
+    };
+
+    const { adapter, chapters } = createMemoryAdapter({ books: [book], chapters: chaptersInit });
+    const api = new CloudApiClient({
+      baseUrl: 'https://api.tsukuyomi.rozx.moe',
+      accessToken: 'tok',
+    });
+
+    vi.spyOn(api, 'bootstrap').mockResolvedValue({
+      latestSeq: 20,
+      minRetainedSeq: 15,
+      storageUsedBytes: 2048,
+      singletons: [],
+      books: [],
+    });
+
+    // Bootstrap MUST mark existing chapter c1 as remoteNeedsFetch = true
+    const engine = new CloudSyncEngine({ api, adapter, userId, vaultKey });
+    const bootRes = await engine.bootstrapFromCloud();
+    expect(bootRes.invalidatedChapters).toBe(1);
+    expect((await CloudVaultMetaService.getItem(ch1Key))?.remoteNeedsFetch).toBe(true);
+
+    // 4 consecutive 409 conflicts in a single batch (c1, c2, c3, c4) MUST ALL resolve without failing!
+    const remoteVersions = new Map<string, number>([
+      [cloudChapterKey('b1', 'c1'), 3],
+      [cloudChapterKey('b1', 'c2'), 3],
+      [cloudChapterKey('b1', 'c3'), 3],
+      [cloudChapterKey('b1', 'c4'), 3],
+    ]);
+    let sawDeleteMemOp = false;
+    let batchCalls = 0;
+
+    vi.spyOn(api, 'batchOps').mockImplementation((ops) => {
+      batchCalls += 1;
+      if (ops.some((o) => o.op === 'delete' && o.key === delMemKey)) {
+        sawDeleteMemOp = true;
+      }
+      for (let idx = 0; idx < ops.length; idx += 1) {
+        const op = ops[idx]!;
+        const reqVer = remoteVersions.get(op.key);
+        if (reqVer !== undefined && (op.expectedVersion ?? 0) < reqVer) {
+          return Promise.resolve({
+            status: 'conflict',
+            latestSeq: 25,
+            conflict: {
+              index: idx,
+              key: op.key,
+              current: {
+                key: op.key,
+                kind: 'chapter',
+                bookId: 'b1',
+                itemId: op.key.split(':').at(-1)!,
+                version: reqVer,
+                seq: 25,
+                cipherVersion: 1,
+                ciphertextBase64: op.key === ch1Key ? remoteCh1Cipher : null,
+                ciphertextSha256: 'sha',
+                sizeBytes: 100,
+                deleted: false,
+                updatedAt: 5000,
+              },
+            },
+          });
+        }
+      }
+      return Promise.resolve({
+        status: 'ok',
+        latestSeq: 30,
+        storageUsedBytes: 4096,
+        applied: ops.map((op, i) => ({
+          key: op.key,
+          kind: op.key.startsWith('singleton:')
+            ? 'singleton'
+            : op.key.startsWith('book:')
+              ? 'book'
+              : op.key.startsWith('chapter:')
+                ? 'chapter'
+                : 'memory',
+          bookId: op.key.startsWith('singleton:') ? null : 'b1',
+          itemId: op.key.split(':').at(-1)!,
+          version: (op.expectedVersion ?? 0) + 1,
+          seq: 26 + i,
+          cipherVersion: 1,
+          ciphertextSha256: 'sha',
+          sizeBytes: 100,
+          deleted: op.op === 'delete',
+          updatedAt: 6000,
+        })),
+      });
+    });
+
+    const pushRes = await engine.pushLocalSnapshot();
+    expect(batchCalls).toBe(5); // 4 conflicts resolved one-by-one + 1 final success
+    expect(pushRes.pushedCount).toBeGreaterThan(0);
+    expect(sawDeleteMemOp).toBe(true);
+    expect(await CloudVaultMetaService.getItem(delMemKey)).toBeUndefined();
+
+    // Verify revision-aware paragraph merge: remote newer revision won on t-shared while t-local-extra kept
+    const mergedP1 = chapters.get('c1')?.[0];
+    expect(mergedP1?.translations.find((t) => t.id === 't-shared')?.translation).toBe(
+      '远端更新译文(v2)',
+    );
+    expect(mergedP1?.translations.find((t) => t.id === 't-local-extra')?.translation).toBe(
+      '本地新增译文',
+    );
+  });
 });

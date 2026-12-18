@@ -259,7 +259,317 @@ describe('useCloudSyncStore', () => {
     expect(await store.fetchChapterOnDemand('b1', 'c1')).toBeUndefined();
     expect(await store.fetchBookMemories('b1')).toBe(0);
     await store.deleteBookRemote('b1');
-    expect(store.account.lastSyncedSeq).toBe(9);
+    // deleteBookRemote MUST NOT advance pull cursor lastSyncedSeq (remains 2)
+    expect(store.account.lastSyncedSeq).toBe(2);
     expect(store.account.storageUsedBytes).toBe(1200);
+  });
+
+  it('shares a single token refresh across concurrent actions after reload and discards stale overview responses after logout', async () => {
+    const store = useCloudSyncStore();
+    const dek = generateVaultKey();
+    store.account = {
+      key: 'account',
+      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+      email: 'reader@example.com',
+      userId: 'u-conc',
+      sessionId: 's-conc',
+      enabled: true,
+      useCookie: false,
+      refreshToken: 'rt-persisted',
+      lastSyncedSeq: 1,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 1000,
+      storageDriver: 'durable-object',
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256',
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    // Simulate post-reload state: unlocked locally with null accessToken
+    store.setUnlockedForTesting(dek, null);
+
+    let refreshCalls = 0;
+    let resolveDelayedMe!: (r: Response) => void;
+    let delayMe = false;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = urlFromInput(input);
+      if (url.endsWith('/v1/auth/refresh')) {
+        refreshCalls += 1;
+        return Promise.resolve(
+          jsonResp({
+            accessToken: 'acc-restored',
+            accessTokenExpiresIn: 900,
+            refreshToken: 'rt-rotated',
+            refreshTokenExpiresAt: Date.now() + 86400_000,
+            sessionId: 's-conc',
+            user: {
+              id: 'u-conc',
+              email: 'reader@example.com',
+              role: 'user',
+              planId: 'free',
+              quotaBytes: 20_000_000,
+              storageUsedBytes: 1000,
+            },
+            vaultCrypto: {
+              kdfAlg: 'pbkdf2-sha256',
+              kdfParams: { iterations: 10_000 },
+              kdfSalt: 'AAAA',
+              wrappedVaultKey: 'BBBB',
+              keyVersion: 1,
+            },
+          }),
+        );
+      }
+      if (url.endsWith('/v1/me')) {
+        const resp = jsonResp({
+          user: {
+            id: 'u-conc',
+            email: 'reader@example.com',
+            role: 'user',
+            status: 'active',
+            createdAt: 1,
+          },
+          plan: {
+            id: 'free',
+            name: 'Free',
+            quotaBytes: 20_000_000,
+            maxItemBytes: 1_000_000,
+            dailyWriteOpsLimit: 2000,
+            membershipExpiresAt: null,
+          },
+          storage: {
+            driver: 'durable-object',
+            usedBytes: 2500,
+            doStorageBytes: 2500,
+            logicalContentBytes: 2000,
+            quotaBytes: 20_000_000,
+            latestSeq: 2,
+            itemCounts: { singleton: 0, book: 0, chapter: 0, memory: 0 },
+            tombstoneCount: 0,
+            dailyWriteOpsUsed: 0,
+            dailyWriteOpsLimit: 2000,
+          },
+          system: { storageWritePaused: false },
+        });
+        if (delayMe) {
+          return new Promise<Response>((resolve) => {
+            resolveDelayedMe = resolve;
+          });
+        }
+        return Promise.resolve(resp);
+      }
+      if (url.endsWith('/v1/me/sessions')) {
+        return Promise.resolve(jsonResp({ sessions: [] }));
+      }
+      if (url.includes('/v1/vault/changes')) {
+        return Promise.resolve(
+          jsonResp({
+            latestSeq: 1,
+            minRetainedSeq: 0,
+            resetRequired: false,
+            hasMore: false,
+            changes: [],
+          }),
+        );
+      }
+      if (url.endsWith('/v1/vault/batch')) {
+        return Promise.resolve(jsonResp({ latestSeq: 2, applied: [], storageUsedBytes: 2500 }));
+      }
+      if (url.endsWith('/v1/auth/logout')) {
+        return Promise.resolve(jsonResp({ ok: true }));
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    // Concurrent syncNow + refreshAccountOverview share ONE refresh call
+    await Promise.all([store.syncNow(), store.refreshAccountOverview()]);
+    expect(refreshCalls).toBe(1);
+    expect(store.account?.storageUsedBytes).toBe(2500);
+
+    // Trigger overview, then log out BEFORE overview resolves -> stale overview MUST be discarded
+    delayMe = true;
+    const inflightOverview = store.refreshAccountOverview();
+    await store.logout(false);
+    expect(store.account).toBeNull();
+    expect(store.isLoggedIn).toBe(false);
+
+    resolveDelayedMe(
+      jsonResp({
+        user: {
+          id: 'u-conc',
+          email: 'reader@example.com',
+          role: 'user',
+          status: 'active',
+          createdAt: 1,
+        },
+        plan: {
+          id: 'free',
+          name: 'Free',
+          quotaBytes: 20_000_000,
+          maxItemBytes: 1_000_000,
+          dailyWriteOpsLimit: 2000,
+          membershipExpiresAt: null,
+        },
+        storage: {
+          driver: 'durable-object',
+          usedBytes: 9999,
+          doStorageBytes: 9999,
+          logicalContentBytes: 9000,
+          quotaBytes: 20_000_000,
+          latestSeq: 2,
+          itemCounts: { singleton: 0, book: 0, chapter: 0, memory: 0 },
+          tombstoneCount: 0,
+          dailyWriteOpsUsed: 0,
+          dailyWriteOpsLimit: 2000,
+        },
+        system: { storageWritePaused: false },
+      }),
+    );
+    await inflightOverview;
+
+    expect(store.account).toBeNull();
+    expect(store.isLoggedIn).toBe(false);
+    expect(await CloudVaultMetaService.loadAccount()).toBeUndefined();
+  });
+
+  it('wires loadChapterWithCloudSync for on-demand chapter fetch and booksStore.deleteBook for durable remote deletion', async () => {
+    const { loadChapterWithCloudSync } =
+      await import('src/composables/book-details/useCloudChapterLoader');
+    const { useBooksStore } = await import('src/stores/books');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudBookKey, cloudChapterKey } = await import('src/models/cloud-sync');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const dek = generateVaultKey();
+    const userId = 'u-wire';
+
+    const account = {
+      key: 'account' as const,
+      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+      email: 'wire@example.com',
+      userId,
+      sessionId: 's-wire',
+      enabled: true,
+      useCookie: false,
+      lastSyncedSeq: 1,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 5000,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+    store.setUnlockedForTesting(dek, 'acc-wire');
+
+    const chKey = cloudChapterKey('book-w', 'ch-w');
+    const remoteCipher = await encryptVaultItem(dek, userId, chKey, 1, {
+      bookId: 'book-w',
+      chapterId: 'ch-w',
+      paragraphs: [
+        {
+          id: 'p1',
+          text: '云端按需正文',
+          selectedTranslationId: '',
+          translations: [],
+        },
+      ],
+    });
+
+    let remoteDeleteCalls = 0;
+    let failDelete = true;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = urlFromInput(input);
+      if (url.includes(encodeURIComponent(chKey)) && init?.method === 'GET') {
+        return Promise.resolve(
+          jsonResp({
+            item: {
+              key: chKey,
+              kind: 'chapter',
+              bookId: 'book-w',
+              itemId: 'ch-w',
+              version: 2,
+              seq: 4,
+              cipherVersion: 1,
+              ciphertextBase64: remoteCipher,
+              ciphertextSha256: 'sha-w',
+              sizeBytes: 120,
+              deleted: false,
+              updatedAt: 2000,
+            },
+          }),
+        );
+      }
+      if (url.endsWith('/v1/vault/books/book-w') && init?.method === 'DELETE') {
+        remoteDeleteCalls += 1;
+        if (failDelete) {
+          return Promise.resolve(jsonResp({ error: { code: 'OFFLINE', message: 'offline' } }, 503));
+        }
+        return Promise.resolve(
+          jsonResp({ bookId: 'book-w', deletedCount: 2, latestSeq: 8, storageUsedBytes: 100 }),
+        );
+      }
+      if (url.includes('/v1/vault/changes')) {
+        return Promise.resolve(
+          jsonResp({
+            latestSeq: 1,
+            minRetainedSeq: 0,
+            resetRequired: false,
+            hasMore: false,
+            changes: [],
+          }),
+        );
+      }
+      if (url.endsWith('/v1/vault/batch')) {
+        return Promise.resolve(jsonResp({ latestSeq: 9, applied: [], storageUsedBytes: 100 }));
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    // 1. Opening a chapter without local content fetches it on demand from cloud
+    const loadedChapter = await loadChapterWithCloudSync('book-w', {
+      id: 'ch-w',
+      title: 'Ch W',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+    });
+    expect(loadedChapter.content?.[0]?.text).toBe('云端按需正文');
+
+    // 2. Deleting a book locally persists durable deletedLocally tombstone even when remote DELETE fails offline
+    await booksStore.addBook({
+      id: 'book-w',
+      title: 'Wire Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [],
+    });
+    await booksStore.deleteBook('book-w');
+    expect(remoteDeleteCalls).toBe(1);
+    const pendingTombstone = await CloudVaultMetaService.getItem(cloudBookKey('book-w'));
+    expect(pendingTombstone?.deletedLocally).toBe(true);
+
+    // 3. Subsequent syncNow flushes the pending book cascade deletion when back online
+    failDelete = false;
+    await store.syncNow();
+    expect(remoteDeleteCalls).toBe(2);
+    expect(await CloudVaultMetaService.getItem(cloudBookKey('book-w'))).toBeUndefined();
   });
 });

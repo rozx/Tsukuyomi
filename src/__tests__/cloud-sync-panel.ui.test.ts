@@ -81,4 +81,67 @@ describe('CloudSyncPanel', () => {
     expect(host.textContent).toContain('立即云同步');
     expect(host.textContent).toContain('只读保护');
   });
+
+  it('displays the one-time Recovery Key banner even after registration switches login state and unmounts CloudSyncAuthForm', async () => {
+    const store = useCloudSyncStore();
+    store.setKdfIterationsForTesting(10_000);
+    store.isInitialized = true;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/v1/auth/register')) {
+        const body = JSON.parse(typeof init?.body === 'string' ? init.body : '{}') as Record<
+          string,
+          unknown
+        >;
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              accessToken: 'acc-reg',
+              accessTokenExpiresIn: 900,
+              refreshToken: 'ref-reg',
+              refreshTokenExpiresAt: Date.now() + 86400_000,
+              sessionId: 'sess-reg',
+              user: {
+                id: 'u-reg',
+                email: 'new@rozx.moe',
+                role: 'user',
+                planId: 'free',
+                quotaBytes: 20_000_000,
+                storageUsedBytes: 0,
+              },
+              vaultCrypto: {
+                kdfAlg: body.kdfAlg,
+                kdfParams: body.kdfParams,
+                kdfSalt: body.kdfSalt,
+                wrappedVaultKey: body.wrappedVaultKey,
+                keyVersion: 1,
+              },
+            }),
+            { status: 201, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    });
+
+    const host = mountPanel();
+    await nextTick();
+
+    const { recoveryKey } = await store.register({
+      email: 'new@rozx.moe',
+      otpCode: '123456',
+      masterPassword: 'strong-password-123',
+    });
+    await nextTick();
+
+    // Form unmounted as isLoggedIn flipped to true, yet banner MUST display the exact Recovery Key
+    expect(store.isLoggedIn).toBe(true);
+    expect(host.textContent).toContain(recoveryKey);
+    expect(host.textContent).toContain('我已妥善保存');
+
+    store.dismissPendingRecoveryKey();
+    await nextTick();
+    expect(host.textContent).not.toContain(recoveryKey);
+  });
 });

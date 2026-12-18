@@ -4,9 +4,9 @@
       {{ t('syncUi.cloud.description') }}
     </template>
 
-    <!-- 一次性 Recovery Key 展示横幅 -->
+    <!-- 一次性 Recovery Key 展示横幅（由持久态 Store 托管，注册切换登录态卸载表单也不会丢失） -->
     <div
-      v-if="generatedRecoveryKey"
+      v-if="cloudStore.pendingRecoveryKey"
       class="rounded-lg border border-amber-500/40 bg-amber-500/10 p-4 space-y-2"
     >
       <div class="font-medium text-amber-300">
@@ -16,7 +16,7 @@
         {{ t('syncUi.cloud.recoveryBannerDesc') }}
       </p>
       <code class="block select-all break-all rounded bg-surface-950/70 p-2 font-mono text-xs">
-        {{ generatedRecoveryKey }}
+        {{ cloudStore.pendingRecoveryKey }}
       </code>
       <div class="flex flex-wrap gap-2 pt-1">
         <Button
@@ -31,12 +31,12 @@
           severity="warn"
           icon="pi pi-check"
           :label="t('syncUi.cloud.dismissRecoveryKey')"
-          @click="generatedRecoveryKey = null"
+          @click="cloudStore.dismissPendingRecoveryKey()"
         />
       </div>
     </div>
 
-    <CloudSyncAuthForm v-if="!cloudStore.isLoggedIn" @registered="generatedRecoveryKey = $event" />
+    <CloudSyncAuthForm v-if="!cloudStore.isLoggedIn" />
 
     <!-- 已登录但本地密文库已锁定 -->
     <div v-else-if="!cloudStore.isUnlocked" class="space-y-4">
@@ -91,7 +91,6 @@ const cloudStore = useCloudSyncStore();
 const toast = useToastWithHistory();
 
 const unlockPasswordInput = ref('');
-const generatedRecoveryKey = ref<string | null>(null);
 
 onMounted(async () => {
   await cloudStore.initialize();
@@ -114,14 +113,14 @@ async function handleUnlock() {
 
 async function handleLogout(all: boolean) {
   await cloudStore.logout(all);
-  generatedRecoveryKey.value = null;
 }
 
 async function copyRecoveryKey() {
-  if (!generatedRecoveryKey.value || typeof navigator === 'undefined' || !navigator.clipboard) {
+  const key = cloudStore.pendingRecoveryKey;
+  if (!key || typeof navigator === 'undefined' || !navigator.clipboard) {
     return;
   }
-  await navigator.clipboard.writeText(generatedRecoveryKey.value);
+  await navigator.clipboard.writeText(key);
   toast.add({
     severity: 'success',
     summary: t('syncUi.cloud.actionSucceeded'),

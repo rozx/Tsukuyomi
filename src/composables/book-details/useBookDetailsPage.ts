@@ -88,6 +88,11 @@ import {
   findChapterInBook,
   loadChapterWithContent,
 } from 'src/services/agent-base/library/book-access';
+import {
+  loadChapterWithCloudSync,
+  shouldReloadChapterFromCloud,
+  useCloudChapterInvalidationWatcher,
+} from 'src/composables/book-details/useCloudChapterLoader';
 import { findAdjacentChapter, moveBookChapters } from 'src/services/agent-base/chapters/chapters';
 import {
   countChapterProgress,
@@ -1210,7 +1215,7 @@ function createBookDetailsPageContext() {
   const loadChapterContentLazily = async (chapter: Chapter): Promise<void> => {
     isLoadingChapterContent.value = true;
     try {
-      const chapterWithContent = await loadChapterWithContent(chapter);
+      const chapterWithContent = await loadChapterWithCloudSync(bookId.value, chapter);
       selectedChapterWithContent.value = chapterWithContent;
     } catch (error) {
       console.error('Failed to load chapter content:', error);
@@ -1227,6 +1232,13 @@ function createBookDetailsPageContext() {
       isLoadingChapterContent.value = false;
     }
   };
+
+  useCloudChapterInvalidationWatcher({
+    bookId,
+    selectedChapter,
+    isEditingOriginalText,
+    reloadChapter: loadChapterContentLazily,
+  });
 
   // 选中章节 watcher — 懒加载内容
   watch(
@@ -1245,7 +1257,11 @@ function createBookDetailsPageContext() {
         workspaceMode.value = 'content';
       }
 
-      if (expandChapterContentIfPresent(selectedChapter.value)) return;
+      const needsCloudReload = await shouldReloadChapterFromCloud(
+        bookId.value,
+        selectedChapter.value,
+      );
+      if (!needsCloudReload && expandChapterContentIfPresent(selectedChapter.value)) return;
       await loadChapterContentLazily(selectedChapter.value);
     },
     { immediate: true },

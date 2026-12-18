@@ -135,11 +135,26 @@ export class CloudApiClient {
     );
   }
 
+  private async refreshOrInvalidate(): Promise<void> {
+    try {
+      await this.refreshSessionSingleFlight();
+    } catch (refreshErr) {
+      if (refreshErr instanceof CloudApiError && this.onAuthInvalidated) {
+        await this.onAuthInvalidated(refreshErr);
+      }
+      throw refreshErr;
+    }
+  }
+
   private async doFetch(
     path: string,
     init: CloudFetchInit = {},
     isRetry = false,
   ): Promise<Response> {
+    if (init.auth && !isRetry && !this.accessToken && (this.refreshToken || this.useCookie)) {
+      await this.refreshOrInvalidate();
+    }
+
     const resp = await this.fetchImpl(`${this.baseUrl}${path}`, {
       ...init,
       headers: this.buildRequestHeaders(init),
@@ -154,14 +169,7 @@ export class CloudApiClient {
 
     // 单飞自动刷新：并发请求同时遇到 TOKEN_EXPIRED 时仅发起一次 /v1/auth/refresh
     if (this.canAutoRefresh(err, init, isRetry)) {
-      try {
-        await this.refreshSessionSingleFlight();
-      } catch (refreshErr) {
-        if (refreshErr instanceof CloudApiError && this.onAuthInvalidated) {
-          await this.onAuthInvalidated(refreshErr);
-        }
-        throw refreshErr;
-      }
+      await this.refreshOrInvalidate();
       return this.doFetch(path, init, true);
     }
 

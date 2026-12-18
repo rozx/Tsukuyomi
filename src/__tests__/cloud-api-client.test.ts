@@ -179,4 +179,69 @@ describe('CloudApiClient', () => {
         err.status === 507,
     );
   });
+
+  it('proactively restores a missing access token via single-flight refresh before authenticated requests', async () => {
+    let refreshCount = 0;
+    const mockFetch = vi.fn<CloudFetchFn>((input, init) => {
+      const url = urlFromInput(input);
+      const auth = new Headers(init?.headers).get('Authorization');
+
+      if (url.endsWith('/v1/auth/refresh')) {
+        refreshCount += 1;
+        return Promise.resolve(
+          jsonResp({
+            accessToken: 'restored-access-token',
+            accessTokenExpiresIn: 900,
+            refreshToken: 'rotated-refresh-token',
+            refreshTokenExpiresAt: Date.now() + 86400_000,
+            sessionId: 's-1',
+            user: {
+              id: 'u1',
+              email: 'a@b.c',
+              role: 'user',
+              planId: 'free',
+              quotaBytes: 20_000_000,
+              storageUsedBytes: 0,
+            },
+            vaultCrypto: {
+              kdfAlg: 'pbkdf2-sha256',
+              kdfParams: { iterations: 600_000 },
+              kdfSalt: 'AAAA',
+              wrappedVaultKey: 'BBBB',
+              keyVersion: 1,
+            },
+          }),
+        );
+      }
+
+      if (auth === 'Bearer restored-access-token') {
+        return Promise.resolve(
+          jsonResp({
+            latestSeq: 7,
+            minRetainedSeq: 0,
+            resetRequired: false,
+            hasMore: false,
+            changes: [],
+          }),
+        );
+      }
+
+      return Promise.resolve(
+        jsonResp({ error: { code: 'UNAUTHORIZED', message: 'missing token' } }, 401),
+      );
+    });
+
+    const client = new CloudApiClient({
+      baseUrl: 'https://api.tsukuyomi.rozx.moe',
+      accessToken: null,
+      refreshToken: 'persisted-refresh-token',
+      useCookie: false,
+      fetchImpl: mockFetch,
+    });
+
+    const [a, b] = await Promise.all([client.getChanges(0), client.getChanges(1)]);
+    expect(a.latestSeq).toBe(7);
+    expect(b.latestSeq).toBe(7);
+    expect(refreshCount).toBe(1);
+  });
 });

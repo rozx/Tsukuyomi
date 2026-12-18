@@ -18,6 +18,7 @@ import type { AppLocale } from 'src/models/locale';
 import type { ParagraphTranslationEdit } from 'src/services/localization/paragraph-edit';
 import type { TitleEdit } from 'src/services/localization/title-edit';
 import { buildBookFieldPatch } from 'src/services/book-field-patch';
+import { notifyCloudLocalBookDeleted } from 'src/services/cloud/cloud-delete-hook';
 
 function collectRemovedChapterIds(
   previousVolumes: Volume[] | undefined,
@@ -606,15 +607,34 @@ export const useBooksStore = defineStore('books', {
     },
 
     /**
+     * 清除指定章节在书库内存中的缓存正文（不删除 IndexedDB 副本，供云同步标记失效后按需重载）
+     */
+    invalidateChapterContentInMemory(bookId: string, chapterId: string): void {
+      const book = this.books.find((b) => b.id === bookId);
+      if (!book?.volumes) return;
+      for (const vol of book.volumes) {
+        const chapter = vol.chapters?.find((ch) => ch.id === chapterId);
+        if (chapter) {
+          delete chapter.content;
+          chapter.contentLoaded = false;
+          return;
+        }
+      }
+    },
+
+    /**
      * 删除书籍
      */
-    async deleteBook(id: string): Promise<void> {
+    async deleteBook(id: string, options?: { skipCloudSync?: boolean }): Promise<void> {
       if (!this.books.some((book) => book.id === id)) return;
       await BookService.deleteBook(id, { recordDeletion: true });
       delete this.lastRefreshMeta[id];
       this.books = this.books.filter((book) => book.id !== id);
       const settingsStore = useSettingsStore();
       await settingsStore.reloadSyncConfigs();
+      if (!options?.skipCloudSync) {
+        await notifyCloudLocalBookDeleted(id);
+      }
     },
 
     /**

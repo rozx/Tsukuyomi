@@ -88,6 +88,37 @@ export class CloudVaultMetaService {
     await this.deleteItems(targetKeys);
   }
 
+  static async markItemDeletedLocally(params: {
+    vaultKey: string;
+    kind: CloudVaultItemSyncState['kind'];
+    bookId: string | null;
+    itemId: string;
+  }): Promise<void> {
+    const existing = await this.getItem(params.vaultKey);
+    // 未登录云同步且本地无该条目同步记录时，不写入无意义墓碑
+    if (!existing) {
+      const account = await this.loadAccount();
+      if (!account) return;
+    }
+    await this.putItems([
+      {
+        key: cloudMetaItemStoreKey(params.vaultKey),
+        vaultKey: params.vaultKey,
+        kind: params.kind,
+        bookId: params.bookId,
+        itemId: params.itemId,
+        version: existing?.version ?? 0,
+        seq: existing?.seq ?? 0,
+        ...(existing?.etag !== undefined ? { etag: existing.etag } : {}),
+        ...(existing?.localHash !== undefined ? { localHash: existing.localHash } : {}),
+        remoteNeedsFetch: false,
+        dirty: true,
+        deletedLocally: true,
+        updatedAt: Date.now(),
+      },
+    ]);
+  }
+
   static async clearAll(): Promise<void> {
     const db = await getDB();
     await db.clear('cloud-sync-meta');
