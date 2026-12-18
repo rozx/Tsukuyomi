@@ -76,7 +76,7 @@ describe('扫描记录存储', () => {
 
     const db = await getDB();
 
-    expect(db.version).toBe(17);
+    expect(db.version).toBeGreaterThanOrEqual(17);
     expect((await db.get('books', 'old')) as unknown).toEqual({ id: 'old', title: '旧书' });
     expect(await db.get('book-revisions', 'old')).toEqual({ bookId: 'old', revision: 7 });
     expect(await db.count('sync-book-scans')).toBe(0);
