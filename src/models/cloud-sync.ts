@@ -1,0 +1,232 @@
+export type CloudKdfAlg = 'pbkdf2-sha256' | 'argon2id';
+export type CloudPlatform = 'web' | 'electron' | 'mobile';
+export type CloudOtpPurpose = 'register' | 'vault_reset';
+export type CloudStorageDriver = 'durable-object' | 'remote-http';
+export type CloudVaultItemKind = 'singleton' | 'book' | 'chapter' | 'memory';
+export type CloudSingletonName = 'settings' | 'ai_models' | 'cover_history';
+
+export const DEFAULT_CLOUD_API_ENDPOINT = 'https://api.tsukuyomi.rozx.moe';
+export const DEFAULT_PBKDF2_ITERATIONS = 600_000;
+export const CURRENT_CIPHER_VERSION = 1;
+
+export interface CloudPbkdf2Params {
+  iterations: number;
+}
+
+export interface CloudArgon2idParams {
+  memoryKiB: number;
+  iterations: number;
+  parallelism: number;
+}
+
+export type CloudKdfParams = CloudPbkdf2Params | CloudArgon2idParams;
+
+export interface CloudKdfDescriptor {
+  kdfAlg: CloudKdfAlg;
+  kdfParams: CloudKdfParams;
+  kdfSalt: string; // base64
+}
+
+export interface CloudVaultCryptoMaterial extends CloudKdfDescriptor {
+  wrappedVaultKey: string; // base64 AES-GCM envelope
+  keyVersion: number;
+}
+
+export interface CloudUserProfile {
+  id: string;
+  email: string;
+  role: 'user' | 'admin';
+  planId: string;
+  quotaBytes: number;
+  storageUsedBytes: number;
+}
+
+export interface CloudSessionInfo {
+  id: string;
+  deviceName: string | null;
+  platform: CloudPlatform;
+  current: boolean;
+  lastUsedAt: number;
+  createdAt: number;
+  expiresAt: number;
+}
+
+export interface CloudAccountOverview {
+  user: {
+    id: string;
+    email: string;
+    role: 'user' | 'admin';
+    status: string;
+    createdAt: number;
+  };
+  plan: {
+    id: string;
+    name: string;
+    quotaBytes: number;
+    maxItemBytes: number;
+    dailyWriteOpsLimit: number;
+    membershipExpiresAt: number | null;
+  };
+  storage: {
+    driver: CloudStorageDriver;
+    usedBytes: number;
+    doStorageBytes: number;
+    logicalContentBytes: number;
+    quotaBytes: number;
+    latestSeq: number;
+    itemCounts: Record<CloudVaultItemKind, number>;
+    tombstoneCount: number;
+    dailyWriteOpsUsed: number;
+    dailyWriteOpsLimit: number;
+  };
+  system: {
+    storageWritePaused: boolean;
+  };
+}
+
+export interface CloudAuthSessionResponse {
+  accessToken: string;
+  accessTokenExpiresIn: number;
+  refreshToken?: string;
+  refreshTokenExpiresAt: number;
+  sessionId: string;
+  user: CloudUserProfile;
+  vaultCrypto: CloudVaultCryptoMaterial;
+}
+
+export interface CloudVaultItemMeta {
+  key: string;
+  kind: CloudVaultItemKind;
+  bookId: string | null;
+  itemId: string;
+  version: number;
+  seq: number;
+  cipherVersion: number;
+  ciphertextSha256: string | null;
+  sizeBytes: number;
+  deleted: boolean;
+  updatedAt: number;
+}
+
+export interface CloudVaultItemRecord extends CloudVaultItemMeta {
+  ciphertextBase64: string | null;
+}
+
+export interface CloudBootstrapResponse {
+  latestSeq: number;
+  minRetainedSeq: number;
+  storageUsedBytes: number;
+  singletons: CloudVaultItemRecord[];
+  books: CloudVaultItemRecord[];
+}
+
+export interface CloudChangesResponse {
+  latestSeq: number;
+  minRetainedSeq: number;
+  resetRequired: boolean;
+  hasMore: boolean;
+  changes: CloudVaultItemMeta[];
+}
+
+export type CloudBatchOperation =
+  | {
+      op: 'put';
+      key: string;
+      ciphertextBase64: string;
+      cipherVersion: number;
+      expectedVersion: number;
+    }
+  | {
+      op: 'delete';
+      key: string;
+      expectedVersion?: number;
+    };
+
+export interface CloudBatchResponse {
+  latestSeq: number;
+  applied: CloudVaultItemMeta[];
+  storageUsedBytes: number;
+}
+
+export interface CloudConflictErrorBody {
+  error: {
+    code: 'CONFLICT';
+    message: string;
+  };
+  current?: CloudVaultItemRecord | null;
+  item?: CloudVaultItemMeta;
+  latestSeq?: number;
+  conflict?: {
+    index: number;
+    key: string;
+    current: CloudVaultItemRecord | null;
+  };
+}
+
+/**
+ * 持久化到 IndexedDB `cloud-sync-meta`（key = 'account'）的非敏感设备配置。
+ * 严格零知识约束：明文主密码与解包后的 `vaultKey` 绝不出现在本结构中。
+ */
+export interface CloudSyncPersistedAccount {
+  key: 'account';
+  apiEndpoint: string;
+  email: string;
+  userId: string;
+  sessionId: string;
+  enabled: boolean;
+  useCookie: boolean;
+  refreshToken?: string;
+  lastSyncedSeq: number;
+  lastSyncTime: number;
+  planId: string;
+  planName: string;
+  quotaBytes: number;
+  storageUsedBytes: number;
+  storageDriver: CloudStorageDriver;
+  storageWritePaused: boolean;
+  vaultCrypto: CloudVaultCryptoMaterial;
+}
+
+/**
+ * 持久化到 IndexedDB `cloud-sync-meta`（key = `item:<vaultKey>`）的单条目同步状态。
+ */
+export interface CloudVaultItemSyncState {
+  key: string; // `item:<vaultKey>`
+  vaultKey: string;
+  kind: CloudVaultItemKind;
+  bookId: string | null;
+  itemId: string;
+  version: number;
+  seq: number;
+  etag?: string;
+  localHash?: string;
+  /** 远端已有新版本，但该章节尚未下载到本地热缓存（打开时按需拉取） */
+  remoteNeedsFetch: boolean;
+  /** 本地存在未推送至远端的变更 */
+  dirty: boolean;
+  /** 本地已删除，待同步墓碑至远端 */
+  deletedLocally: boolean;
+  updatedAt: number;
+}
+
+export type CloudSyncMetaRecord = CloudSyncPersistedAccount | CloudVaultItemSyncState;
+
+export function cloudSingletonKey(name: CloudSingletonName): string {
+  return `singleton:${name}`;
+}
+
+export function cloudBookKey(bookId: string): string {
+  return `book:${bookId}`;
+}
+
+export function cloudChapterKey(bookId: string, chapterId: string): string {
+  return `chapter:${bookId}:${chapterId}`;
+}
+
+export function cloudMemoryKey(bookId: string, memoryId: string): string {
+  return `memory:${bookId}:${memoryId}`;
+}
+
+export function cloudMetaItemStoreKey(vaultKey: string): string {
+  return `item:${vaultKey}`;
+}

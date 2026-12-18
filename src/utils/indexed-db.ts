@@ -18,6 +18,7 @@ import type {
   ImportTask,
 } from 'src/models/import';
 import type { EntityRestoreOperation } from 'src/services/localization/restore';
+import type { CloudSyncMetaRecord } from 'src/models/cloud-sync';
 
 /**
  * 书籍详情页面 UI 状态
@@ -212,6 +213,11 @@ export interface TsukuyomiDB extends DBSchema {
     value: TaskQueueRecord;
     indexes: { 'by-status': string; 'by-order': number };
   };
+  /** Tsukuyomi Cloud E2EE 同步元数据（v18+）：账号非敏感配置与条目游标，绝不存明文主密码或 DEK */
+  'cloud-sync-meta': {
+    key: string;
+    value: CloudSyncMetaRecord;
+  };
 }
 
 const DB_NAME = 'tsukuyomi';
@@ -219,7 +225,8 @@ const DB_NAME = 'tsukuyomi';
 // v13 增量创建同步章节结构基准，不改动现有存储。
 // v16 增量创建章节任务队列仓库，不改动现有存储。
 // v17 增量创建同步扫描结果仓库，不改动现有存储。
-const DB_VERSION = 17;
+// v18 增量创建 Tsukuyomi Cloud E2EE 同步元数据仓库，不改动现有存储。
+const DB_VERSION = 18;
 
 let dbPromise: Promise<IDBPDatabase<TsukuyomiDB>> | null = null;
 let dbDirty = false;
@@ -328,6 +335,9 @@ function ensureObjectStores(db: IDBPDatabase<TsukuyomiDB>): void {
     const chapterEmbeddingsStore = db.createObjectStore('chapter-embeddings');
     chapterEmbeddingsStore.createIndex('by-chapterId', 'chapterId', { unique: false });
     chapterEmbeddingsStore.createIndex('by-bookId', 'bookId', { unique: false });
+  }
+  if (!db.objectStoreNames.contains('cloud-sync-meta')) {
+    db.createObjectStore('cloud-sync-meta', { keyPath: 'key' });
   }
 }
 
@@ -689,6 +699,7 @@ async function clearAllData(): Promise<void> {
     'sync-chapter-baselines',
     'sync-book-scans',
     'task-queue',
+    'cloud-sync-meta',
   ] as const;
 
   const existingStores = storeNames.filter((storeName) => db.objectStoreNames.contains(storeName));

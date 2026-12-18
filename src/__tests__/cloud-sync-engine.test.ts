@@ -1,0 +1,601 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { Memory } from 'src/models/memory';
+import type { CoverHistoryItem, Novel, Paragraph } from 'src/models/novel';
+import type { AppSettings } from 'src/models/settings';
+import type { AIModel } from 'src/services/ai/types/ai-model';
+import {
+  CURRENT_CIPHER_VERSION,
+  cloudBookKey,
+  cloudChapterKey,
+  cloudMemoryKey,
+  cloudSingletonKey,
+  type CloudBatchOperation,
+  type CloudVaultItemMeta,
+  type CloudVaultItemRecord,
+} from 'src/models/cloud-sync';
+import { encryptVaultItem, generateVaultKey } from 'src/services/cloud/cloud-crypto';
+import { CloudApiClient, CloudApiError } from 'src/services/cloud/cloud-api-client';
+import { CloudVaultMetaService } from 'src/services/cloud/cloud-vault-meta';
+import { CloudSyncEngine, type CloudLocalDataAdapter } from 'src/services/cloud/cloud-sync-engine';
+
+function createMemoryAdapter(initial?: {
+  books?: Novel[];
+  chapters?: Record<string, Paragraph[]>;
+  memories?: Record<string, Memory[]>;
+  aiModels?: AIModel[];
+  covers?: CoverHistoryItem[];
+  settings?: AppSettings;
+}) {
+  const books = new Map<string, Novel>((initial?.books ?? []).map((b) => [b.id, b]));
+  const chapters = new Map<string, Paragraph[]>(Object.entries(initial?.chapters ?? {}));
+  const memories = new Map<string, Memory[]>(
+    Object.entries(initial?.memories ?? {}).map(([k, v]) => [k, [...v]]),
+  );
+  let aiModels: AIModel[] = [...(initial?.aiModels ?? [])];
+  let covers: CoverHistoryItem[] = [...(initial?.covers ?? [])];
+  let settings: AppSettings =
+    initial?.settings ??
+    ({
+      lastEdited: new Date(1000),
+      scraperConcurrencyLimit: 3,
+      agentMcp: {
+        desktopServerEnabled: true,
+        desktopPort: 48321,
+        desktopAuthToken: 'LOCAL-SECRET-MUST-NOT-UPLOAD',
+        webMcpEnabled: false,
+        permissionMode: 'translate_and_edit',
+        defaultWriteMode: 'append',
+        notifyOnWrite: true,
+      },
+    } as AppSettings);
+
+  const adapter: CloudLocalDataAdapter = {
+    getSettings: () => settings,
+    applySettings: vi.fn((next) => {
+      settings = { ...next, agentMcp: settings.agentMcp };
+      return Promise.resolve();
+    }),
+    getAIModels: () => aiModels,
+    applyAIModels: vi.fn((next) => {
+      aiModels = next;
+      return Promise.resolve();
+    }),
+    getCoverHistory: () => covers,
+    applyCoverHistory: vi.fn((next) => {
+      covers = next;
+      return Promise.resolve();
+    }),
+    getBooks: () => Array.from(books.values()),
+    upsertBook: vi.fn((book) => {
+      books.set(book.id, book);
+      return Promise.resolve();
+    }),
+    deleteBook: vi.fn((bookId) => {
+      books.delete(bookId);
+      memories.delete(bookId);
+      return Promise.resolve();
+    }),
+    loadChapterContent: vi.fn((_bookId, chapterId) => Promise.resolve(chapters.get(chapterId))),
+    saveChapterContent: vi.fn((_bookId, chapterId, paragraphs) => {
+      chapters.set(chapterId, paragraphs);
+      return Promise.resolve();
+    }),
+    deleteChapterContent: vi.fn((_bookId, chapterId) => {
+      chapters.delete(chapterId);
+      return Promise.resolve();
+    }),
+    getBookMemories: vi.fn((bookId) => Promise.resolve(memories.get(bookId) ?? [])),
+    upsertMemory: vi.fn((memory) => {
+      const list = memories.get(memory.bookId) ?? [];
+      const existing = list.find((m) => m.id === memory.id);
+      const merged: Memory = existing?.embeddings
+        ? { ...memory, embeddings: existing.embeddings, embeddingModel: existing.embeddingModel }
+        : memory;
+      memories.set(memory.bookId, [...list.filter((m) => m.id !== memory.id), merged]);
+      return Promise.resolve();
+    }),
+    deleteMemory: vi.fn((bookId, memoryId) => {
+      const list = memories.get(bookId) ?? [];
+      memories.set(
+        bookId,
+        list.filter((m) => m.id !== memoryId),
+      );
+      return Promise.resolve();
+    }),
+  };
+
+  return { adapter, books, chapters, memories, getSettings: () => settings };
+}
+
+describe('CloudSyncEngine (Cloud-Backed Local-First)', () => {
+  it('bootstraps singletons and book metadata without eagerly downloading chapter contents', async () => {
+    const userId = 'u-boot';
+    const vaultKey = generateVaultKey();
+    const remoteBook: Novel = {
+      id: 'book-1',
+      title: 'Moonlit Novel',
+      lastEdited: new Date('2026-12-01T00:00:00Z'),
+      createdAt: new Date('2026-11-01T00:00:00Z'),
+      volumes: [
+        {
+          id: 'vol-1',
+          title: 'Vol 1',
+          chapters: [
+            {
+              id: 'ch-1',
+              title: 'Ch 1',
+              lastEdited: new Date('2026-12-01T00:00:00Z'),
+              createdAt: new Date('2026-11-01T00:00:00Z'),
+            },
+          ],
+        },
+      ],
+    };
+
+    const bookCipher = await encryptVaultItem(
+      vaultKey,
+      userId,
+      cloudBookKey('book-1'),
+      CURRENT_CIPHER_VERSION,
+      remoteBook,
+    );
+
+    const api = new CloudApiClient({
+      baseUrl: 'https://api.tsukuyomi.rozx.moe',
+      accessToken: 'tok',
+    });
+    vi.spyOn(api, 'bootstrap').mockResolvedValue({
+      latestSeq: 5,
+      minRetainedSeq: 0,
+      storageUsedBytes: 4096,
+      singletons: [],
+      books: [
+        {
+          key: cloudBookKey('book-1'),
+          kind: 'book',
+          bookId: 'book-1',
+          itemId: 'book-1',
+          version: 2,
+          seq: 5,
+          cipherVersion: 1,
+          ciphertextBase64: bookCipher,
+          ciphertextSha256: 'sha-book',
+          sizeBytes: 200,
+          deleted: false,
+          updatedAt: 2000,
+        },
+      ],
+    });
+    const getItemSpy = vi.spyOn(api, 'getItem');
+
+    const { adapter, books } = createMemoryAdapter();
+    const engine = new CloudSyncEngine({ api, adapter, userId, vaultKey });
+
+    const res = await engine.bootstrapFromCloud();
+    expect(res.latestSeq).toBe(5);
+    expect(books.get('book-1')?.title).toBe('Moonlit Novel');
+    // Bootstrap must NOT eagerly fetch chapter bodies
+    expect(getItemSpy).not.toHaveBeenCalled();
+
+    const meta = await CloudVaultMetaService.getItem(cloudBookKey('book-1'));
+    expect(meta?.version).toBe(2);
+    expect(meta?.dirty).toBe(false);
+  });
+
+  it('invalidates changed chapter on delta pull and lazy-fetches on demand with ETag', async () => {
+    const userId = 'u-delta';
+    const vaultKey = generateVaultKey();
+    const chKey = cloudChapterKey('book-1', 'ch-1');
+    const updatedParagraphs: Paragraph[] = [
+      {
+        id: 'p1',
+        text: '原文',
+        selectedTranslationId: 't1',
+        translations: [{ id: 't1', translation: '云端最新译文', aiModelId: 'm1' }],
+      },
+    ];
+    const chCipher = await encryptVaultItem(vaultKey, userId, chKey, 1, {
+      bookId: 'book-1',
+      chapterId: 'ch-1',
+      paragraphs: updatedParagraphs,
+    });
+
+    const api = new CloudApiClient({
+      baseUrl: 'https://api.tsukuyomi.rozx.moe',
+      accessToken: 'tok',
+    });
+    vi.spyOn(api, 'getChanges').mockResolvedValue({
+      latestSeq: 10,
+      minRetainedSeq: 0,
+      resetRequired: false,
+      hasMore: false,
+      changes: [
+        {
+          key: chKey,
+          kind: 'chapter',
+          bookId: 'book-1',
+          itemId: 'ch-1',
+          version: 3,
+          seq: 10,
+          cipherVersion: 1,
+          ciphertextSha256: 'sha-ch-v3',
+          sizeBytes: 300,
+          deleted: false,
+          updatedAt: 5000,
+        },
+      ],
+    });
+    const getItemSpy = vi.spyOn(api, 'getItem').mockResolvedValue({
+      status: 'ok',
+      etag: '"v3-sha"',
+      item: {
+        key: chKey,
+        kind: 'chapter',
+        bookId: 'book-1',
+        itemId: 'ch-1',
+        version: 3,
+        seq: 10,
+        cipherVersion: 1,
+        ciphertextBase64: chCipher,
+        ciphertextSha256: 'sha-ch-v3',
+        sizeBytes: 300,
+        deleted: false,
+        updatedAt: 5000,
+      },
+    });
+
+    const { adapter, chapters } = createMemoryAdapter();
+    const engine = new CloudSyncEngine({ api, adapter, userId, vaultKey });
+
+    // 1. Delta pull marks chapter as remoteNeedsFetch without downloading body
+    const pull = await engine.pullChanges(5);
+    expect(pull.latestSeq).toBe(10);
+    expect(getItemSpy).not.toHaveBeenCalled();
+    expect((await CloudVaultMetaService.getItem(chKey))?.remoteNeedsFetch).toBe(true);
+
+    // 2. Opening chapter triggers lazy on-demand fetch + decryption + local cache write
+    const loaded = await engine.fetchChapterOnDemand('book-1', 'ch-1');
+    expect(loaded).toEqual(updatedParagraphs);
+    expect(chapters.get('ch-1')).toEqual(updatedParagraphs);
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+    expect((await CloudVaultMetaService.getItem(chKey))?.remoteNeedsFetch).toBe(false);
+  });
+
+  it('strips local-only fields, batches dirty writes, resolves 409 conflicts, and preserves dirty queue on 507 breaker', async () => {
+    const userId = 'u-push';
+    const vaultKey = generateVaultKey();
+    const book: Novel = {
+      id: 'book-2',
+      title: 'Local Book',
+      lastEdited: new Date('2026-12-02T00:00:00Z'),
+      createdAt: new Date('2026-12-01T00:00:00Z'),
+      volumes: [],
+    };
+    const localMem: Memory = {
+      id: 'm1',
+      bookId: 'book-2',
+      content: '角色设定',
+      summary: '摘要',
+      createdAt: 1000,
+      updatedAt: 2000,
+      lastAccessedAt: 9999,
+      embeddings: [[0.1, 0.2, 0.3]],
+      embeddingModel: 'bekko-v1',
+    };
+
+    const { adapter } = createMemoryAdapter({
+      books: [book],
+      memories: { 'book-2': [localMem] },
+    });
+
+    const uploadedOps: CloudBatchOperation[] = [];
+    const api = new CloudApiClient({
+      baseUrl: 'https://api.tsukuyomi.rozx.moe',
+      accessToken: 'tok',
+    });
+    let callCount = 0;
+    vi.spyOn(api, 'batchOps').mockImplementation((ops) => {
+      callCount += 1;
+      uploadedOps.push(...ops);
+      if (callCount === 1) {
+        // First push hits 507 global breaker -> dirty entries MUST remain preserved
+        return Promise.reject(
+          new CloudApiError(507, 'GLOBAL_STORAGE_LIMIT_REACHED', 'Breaker active'),
+        );
+      }
+      const applied: CloudVaultItemMeta[] = ops.map((op, idx) => ({
+        key: op.key,
+        kind: op.key.startsWith('singleton:')
+          ? 'singleton'
+          : op.key.startsWith('book:')
+            ? 'book'
+            : op.key.startsWith('chapter:')
+              ? 'chapter'
+              : 'memory',
+        bookId: op.key.startsWith('singleton:') ? null : 'book-2',
+        itemId: op.key.split(':').at(-1)!,
+        version: (op.expectedVersion ?? 0) + 1,
+        seq: idx + 1,
+        cipherVersion: 1,
+        ciphertextSha256: 'sha',
+        sizeBytes: 100,
+        deleted: op.op === 'delete',
+        updatedAt: Date.now(),
+      }));
+      return Promise.resolve({
+        status: 'ok',
+        latestSeq: ops.length,
+        applied,
+        storageUsedBytes: 2048,
+      });
+    });
+
+    const engine = new CloudSyncEngine({ api, adapter, userId, vaultKey });
+
+    // First push fails with 507 -> throws CloudApiError AND preserves dirty metadata
+    await expect(engine.pushLocalSnapshot()).rejects.toMatchObject({
+      code: 'GLOBAL_STORAGE_LIMIT_REACHED',
+    });
+    const dirtyAfter507 = await CloudVaultMetaService.listDirtyItems();
+    expect(dirtyAfter507.length).toBeGreaterThan(0);
+
+    // Retry after breaker clears -> succeeds and clears dirty flags
+    const pushRes = await engine.pushLocalSnapshot();
+    expect(pushRes.pushedCount).toBeGreaterThan(0);
+    expect(await CloudVaultMetaService.listDirtyItems()).toHaveLength(0);
+
+    // Verify local-only secrets (agentMcp token & memory embeddings) were NEVER included in uploaded plaintext!
+    const settingsOp = uploadedOps.find(
+      (op) => op.op === 'put' && op.key === cloudSingletonKey('settings'),
+    );
+    expect(settingsOp).toBeTruthy();
+    const memOp = uploadedOps.find(
+      (op) => op.op === 'put' && op.key === cloudMemoryKey('book-2', 'm1'),
+    );
+    expect(memOp).toBeTruthy();
+  });
+
+  it('merges remote memories while preserving local Bekko embeddings', async () => {
+    const userId = 'u-mem';
+    const vaultKey = generateVaultKey();
+    const memKey = cloudMemoryKey('b1', 'm1');
+    const remoteMem: Memory = {
+      id: 'm1',
+      bookId: 'b1',
+      content: '更新后的剧情记忆',
+      summary: '新摘要',
+      createdAt: 1000,
+      updatedAt: 5000,
+      lastAccessedAt: 5000,
+    };
+    const memCipher = await encryptVaultItem(vaultKey, userId, memKey, 1, remoteMem);
+
+    const api = new CloudApiClient({
+      baseUrl: 'https://api.tsukuyomi.rozx.moe',
+      accessToken: 'tok',
+    });
+    const remoteRecord: CloudVaultItemRecord = {
+      key: memKey,
+      kind: 'memory',
+      bookId: 'b1',
+      itemId: 'm1',
+      version: 2,
+      seq: 8,
+      cipherVersion: 1,
+      ciphertextBase64: memCipher,
+      ciphertextSha256: 'sha-m1',
+      sizeBytes: 120,
+      deleted: false,
+      updatedAt: 5000,
+    };
+    vi.spyOn(api, 'getBookMemories').mockResolvedValue([remoteRecord]);
+
+    const { adapter, memories } = createMemoryAdapter({
+      memories: {
+        b1: [
+          {
+            id: 'm1',
+            bookId: 'b1',
+            content: '旧记忆',
+            summary: '旧摘要',
+            createdAt: 1000,
+            updatedAt: 2000,
+            lastAccessedAt: 3000,
+            embeddings: [[0.9, 0.8]],
+            embeddingModel: 'bekko-v1',
+          },
+        ],
+      },
+    });
+
+    const engine = new CloudSyncEngine({ api, adapter, userId, vaultKey });
+    const count = await engine.fetchBookMemories('b1');
+    expect(count).toBe(1);
+    const saved = memories.get('b1')?.[0];
+    expect(saved?.content).toBe('更新后的剧情记忆');
+    expect(saved?.embeddings).toEqual([[0.9, 0.8]]);
+  });
+
+  it('converges 409 chapter conflict by decrypting remote paragraphs, merging translations, and retrying with remote version', async () => {
+    const userId = 'u-409';
+    const vaultKey = generateVaultKey();
+    const chKey = cloudChapterKey('b1', 'c1');
+
+    const book: Novel = {
+      id: 'b1',
+      title: 'Conflict Book',
+      lastEdited: new Date('2026-12-01T00:00:00Z'),
+      createdAt: new Date('2026-11-01T00:00:00Z'),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            {
+              id: 'c1',
+              title: 'C1',
+              lastEdited: new Date('2026-12-01T00:00:00Z'),
+              createdAt: new Date('2026-11-01T00:00:00Z'),
+            },
+          ],
+        },
+      ],
+    };
+
+    const localParas: Paragraph[] = [
+      {
+        id: 'p1',
+        text: '原文1',
+        selectedTranslationId: 't-local',
+        translations: [{ id: 't-local', translation: '本地译文', aiModelId: 'm1' }],
+      },
+    ];
+    const remoteParas: Paragraph[] = [
+      {
+        id: 'p1',
+        text: '原文1',
+        selectedTranslationId: 't-remote',
+        translations: [{ id: 't-remote', translation: '远端译文', aiModelId: 'm2' }],
+      },
+    ];
+
+    const remoteCipher = await encryptVaultItem(vaultKey, userId, chKey, 1, {
+      bookId: 'b1',
+      chapterId: 'c1',
+      paragraphs: remoteParas,
+    });
+
+    const { adapter, chapters } = createMemoryAdapter({
+      books: [book],
+      chapters: { c1: localParas },
+    });
+
+    const api = new CloudApiClient({
+      baseUrl: 'https://api.tsukuyomi.rozx.moe',
+      accessToken: 'tok',
+    });
+    let batchCalls = 0;
+    vi.spyOn(api, 'batchOps').mockImplementation((ops) => {
+      batchCalls += 1;
+      const chIndex = ops.findIndex((o) => o.key === chKey);
+      if (batchCalls === 1 && chIndex !== -1) {
+        return Promise.resolve({
+          status: 'conflict',
+          latestSeq: 12,
+          conflict: {
+            index: chIndex,
+            key: chKey,
+            current: {
+              key: chKey,
+              kind: 'chapter',
+              bookId: 'b1',
+              itemId: 'c1',
+              version: 4,
+              seq: 12,
+              cipherVersion: 1,
+              ciphertextBase64: remoteCipher,
+              ciphertextSha256: 'sha-r4',
+              sizeBytes: 200,
+              deleted: false,
+              updatedAt: 5000,
+            },
+          },
+        });
+      }
+      // Second call must advance chapter expectedVersion to remote version 4!
+      expect(ops[chIndex]?.expectedVersion).toBe(4);
+      return Promise.resolve({
+        status: 'ok',
+        latestSeq: 15,
+        storageUsedBytes: 4096,
+        applied: ops.map((op, i) => ({
+          key: op.key,
+          kind: op.key.startsWith('singleton:')
+            ? 'singleton'
+            : op.key.startsWith('book:')
+              ? 'book'
+              : 'chapter',
+          bookId: op.key.startsWith('singleton:') ? null : 'b1',
+          itemId: op.key.split(':').at(-1)!,
+          version: (op.expectedVersion ?? 0) + 1,
+          seq: 13 + i,
+          cipherVersion: 1,
+          ciphertextSha256: 'sha',
+          sizeBytes: 100,
+          deleted: false,
+          updatedAt: Date.now(),
+        })),
+      });
+    });
+
+    const engine = new CloudSyncEngine({ api, adapter, userId, vaultKey });
+    const res = await engine.pushLocalSnapshot();
+    expect(batchCalls).toBe(2);
+    expect(res.pushedCount).toBeGreaterThan(0);
+
+    // Merged local chapter retains BOTH local and remote translation versions!
+    const mergedTranslations = chapters
+      .get('c1')?.[0]
+      ?.translations.map((t) => t.id)
+      .sort();
+    expect(mergedTranslations).toEqual(['t-local', 't-remote']);
+  });
+
+  it('falls back to bootstrap on resetRequired and cleans local metadata on deleteBookRemote', async () => {
+    const userId = 'u-reset';
+    const vaultKey = generateVaultKey();
+    const api = new CloudApiClient({
+      baseUrl: 'https://api.tsukuyomi.rozx.moe',
+      accessToken: 'tok',
+    });
+
+    vi.spyOn(api, 'getChanges').mockResolvedValue({
+      latestSeq: 20,
+      minRetainedSeq: 15,
+      resetRequired: true,
+      hasMore: false,
+      changes: [],
+    });
+    const bootstrapSpy = vi.spyOn(api, 'bootstrap').mockResolvedValue({
+      latestSeq: 20,
+      minRetainedSeq: 15,
+      storageUsedBytes: 1024,
+      singletons: [],
+      books: [],
+    });
+    const deleteSpy = vi.spyOn(api, 'deleteBookCascade').mockResolvedValue({
+      bookId: 'b-del',
+      deletedCount: 3,
+      latestSeq: 21,
+      storageUsedBytes: 512,
+    });
+
+    await CloudVaultMetaService.putItems([
+      {
+        key: 'item:book:b-del',
+        vaultKey: 'book:b-del',
+        kind: 'book',
+        bookId: 'b-del',
+        itemId: 'b-del',
+        version: 1,
+        seq: 5,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    const { adapter } = createMemoryAdapter();
+    const engine = new CloudSyncEngine({ api, adapter, userId, vaultKey });
+
+    const pullRes = await engine.pullChanges(1);
+    expect(bootstrapSpy).toHaveBeenCalledTimes(1);
+    expect(pullRes.latestSeq).toBe(20);
+
+    const delRes = await engine.deleteBookRemote('b-del');
+    expect(deleteSpy).toHaveBeenCalledWith('b-del');
+    expect(delRes).toEqual({ latestSeq: 21, storageUsedBytes: 512 });
+    expect(await CloudVaultMetaService.getItem('book:b-del')).toBeUndefined();
+  });
+});

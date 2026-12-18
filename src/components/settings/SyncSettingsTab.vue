@@ -18,6 +18,7 @@ import ForceSyncToggle from 'src/components/sync/ForceSyncToggle.vue';
 import RestoreDeletedItemsDialog from 'src/components/dialogs/RestoreDeletedItemsDialog.vue';
 import SyncRevisionCard from 'src/components/settings/SyncRevisionCard.vue';
 import SyncCleanupPanel from 'src/components/settings/SyncCleanupPanel.vue';
+import CloudSyncPanel from 'src/components/settings/CloudSyncPanel.vue';
 import SettingsPanel from 'src/components/settings/form/SettingsPanel.vue';
 import SettingsSection from 'src/components/settings/form/SettingsSection.vue';
 import SettingsField from 'src/components/settings/form/SettingsField.vue';
@@ -953,6 +954,9 @@ const deleteGist = () => {
 
 <template>
   <SettingsPanel>
+    <!-- Tsukuyomi Cloud E2EE 云同步（与下方 GitHub Gist 共存） -->
+    <CloudSyncPanel />
+
     <!-- 账号与 Gist -->
     <SettingsSection :title="t('syncUi.settings.title')">
       <template #description>
