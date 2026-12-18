@@ -4,16 +4,21 @@ import { loadChapterWithContent } from 'src/services/agent-base/library/book-acc
 import { useCloudSyncStore } from 'src/stores/cloud-sync';
 
 /**
+ * 同步判断云端密文库当前是否已解锁（用于热路径避免不必要的微任务延迟）。
+ */
+export function isCloudSyncUnlocked(): boolean {
+  return useCloudSyncStore().isUnlocked;
+}
+
+/**
  * 判断该章节是否存在待从云端按需拉取的新版本（忽略内存中已有旧正文）。
  */
 export async function shouldReloadChapterFromCloud(
   bookId: string | undefined,
   chapter: Chapter,
 ): Promise<boolean> {
-  if (!bookId) return false;
-  const cloudStore = useCloudSyncStore();
-  if (!cloudStore.isUnlocked) return false;
-  return cloudStore.isChapterRemotePending(bookId, chapter.id);
+  if (!bookId || !isCloudSyncUnlocked()) return false;
+  return useCloudSyncStore().isChapterRemotePending(bookId, chapter.id);
 }
 
 /**

@@ -89,6 +89,7 @@ import {
   loadChapterWithContent,
 } from 'src/services/agent-base/library/book-access';
 import {
+  isCloudSyncUnlocked,
   loadChapterWithCloudSync,
   shouldReloadChapterFromCloud,
   useCloudChapterInvalidationWatcher,
@@ -1257,11 +1258,12 @@ function createBookDetailsPageContext() {
         workspaceMode.value = 'content';
       }
 
-      const needsCloudReload = await shouldReloadChapterFromCloud(
-        bookId.value,
-        selectedChapter.value,
-      );
-      if (!needsCloudReload && expandChapterContentIfPresent(selectedChapter.value)) return;
+      if (selectedChapter.value.content !== undefined) {
+        const needsCloudReload =
+          isCloudSyncUnlocked() &&
+          (await shouldReloadChapterFromCloud(bookId.value, selectedChapter.value));
+        if (!needsCloudReload && expandChapterContentIfPresent(selectedChapter.value)) return;
+      }
       await loadChapterContentLazily(selectedChapter.value);
     },
     { immediate: true },
