@@ -2,6 +2,7 @@ import { defineStore, acceptHMRUpdate } from 'pinia';
 import {
   DEFAULT_CLOUD_API_ENDPOINT,
   DEFAULT_PBKDF2_ITERATIONS,
+  cloudBookKey,
   cloudChapterKey,
   type CloudAuthSessionResponse,
   type CloudPlatform,
@@ -40,9 +41,17 @@ let memoryAccessToken: string | null = null;
 let kdfIterationsOverride: number | null = null;
 let sessionGeneration = 0;
 let sharedSessionClient: { key: string; client: CloudApiClient } | null = null;
+const hydratedMemoryBookIds = new Set<string>();
+const inFlightMemoryHydrations = new Map<string, Promise<number>>();
+
+function resetMemoryHydrationState(): void {
+  hydratedMemoryBookIds.clear();
+  inFlightMemoryHydrations.clear();
+}
 
 function resetSharedClient(): void {
   sharedSessionClient = null;
+  resetMemoryHydrationState();
 }
 
 function detectPlatform(): CloudPlatform {
@@ -120,7 +129,7 @@ function buildLocalDataAdapter(host: CloudStoreHost): CloudLocalDataAdapter {
     },
     getCoverHistory: () => coverHistoryStore.covers,
     applyCoverHistory: async (covers) => {
-      await coverHistoryStore.upsertCovers(covers);
+      await coverHistoryStore.replaceHistory(covers);
     },
     getBooks: () => booksStore.books,
     upsertBook: async (book) => {
@@ -132,8 +141,17 @@ function buildLocalDataAdapter(host: CloudStoreHost): CloudLocalDataAdapter {
       }
     },
     deleteBook: async (bookId) => {
+      hydratedMemoryBookIds.delete(bookId);
       if (booksStore.getBookById(bookId)) {
         await booksStore.deleteBook(bookId, { skipCloudSync: true });
+      }
+      const memories = await MemoryService.getAllBookMemories(bookId);
+      for (const mem of memories) {
+        try {
+          await MemoryService.deleteMemory(bookId, mem.id, { skipCloudTombstone: true });
+        } catch {
+          // 远端级联删除对应的记忆在本地可能已被清理
+        }
       }
     },
     loadChapterContent: (_bookId, chapterId) => ChapterContentService.loadChapterContent(chapterId),
@@ -152,7 +170,7 @@ function buildLocalDataAdapter(host: CloudStoreHost): CloudLocalDataAdapter {
     upsertMemory: (memory) => MemoryService.upsertMemoryForSync(memory),
     deleteMemory: async (bookId, memoryId) => {
       try {
-        await MemoryService.deleteMemory(bookId, memoryId);
+        await MemoryService.deleteMemory(bookId, memoryId, { skipCloudTombstone: true });
       } catch {
         // 远端墓碑对应的记忆在本地可能从未拉取，忽略不存在错误
       }
@@ -236,6 +254,8 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
     pendingRecoveryKey: null as string | null,
     /** 章节热缓存被远端增量同步失效时的响应式信号，驱动已打开章节重新按需加载 */
     chapterInvalidationTick: 0,
+    /** 完成一次 bootstrap（冷启动或 resetRequired 回退）后的响应式信号，驱动已打开书籍预热历史记忆 */
+    memoryBootstrapTick: 0,
     lastSyncSummary: null as {
       pulledCount: number;
       invalidatedChapters: number;
@@ -662,6 +682,10 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
           storageWritePaused: false,
         };
         await CloudVaultMetaService.saveAccount(this.account);
+        if (res.bootstrapped) {
+          resetMemoryHydrationState();
+          this.memoryBootstrapTick += 1;
+        }
         this.lastSyncSummary = {
           pulledCount: res.pulledCount,
           invalidatedChapters: res.invalidatedChapters,
@@ -701,11 +725,60 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
 
     async fetchBookMemories(bookId: string): Promise<number> {
       if (!this.account || !memoryVaultKey) return 0;
-      return createCloudSyncEngine(this).fetchBookMemories(bookId);
+      const gen = sessionGeneration;
+      const sid = this.account.sessionId;
+      const count = await createCloudSyncEngine(this).fetchBookMemories(bookId);
+      if (isSameSession(this, gen, sid)) {
+        hydratedMemoryBookIds.add(bookId);
+      }
+      return count;
+    },
+
+    /**
+     * 按需预热单本书历史记忆（带单飞并发去重、跨刷新持久化标记与离线降级）：
+     * - 仅在新设备 bootstrap 后或 `resetRequired` 重建后执行一次远端拉取；
+     * - 离线/网络失败时不标记已预热，降级使用本地 IndexedDB 记忆，下次打开或读取时自动重试。
+     */
+    async ensureBookMemoriesHydrated(bookId: string): Promise<number> {
+      if (!bookId || !this.account || !memoryVaultKey) return 0;
+      if (hydratedMemoryBookIds.has(bookId)) return 0;
+
+      const existingTask = inFlightMemoryHydrations.get(bookId);
+      if (existingTask) return existingTask;
+
+      const gen = sessionGeneration;
+      const sid = this.account.sessionId;
+      let task: Promise<number> | null = null;
+      task = (async () => {
+        try {
+          const bookMeta = await CloudVaultMetaService.getItem(cloudBookKey(bookId));
+          if (!isSameSession(this, gen, sid) || !memoryVaultKey) return 0;
+          if (bookMeta?.memoriesHydrated) {
+            hydratedMemoryBookIds.add(bookId);
+            return 0;
+          }
+          const count = await createCloudSyncEngine(this).fetchBookMemories(bookId);
+          if (isSameSession(this, gen, sid)) {
+            hydratedMemoryBookIds.add(bookId);
+          }
+          return count;
+        } catch (err) {
+          console.warn('[cloud-sync] 预热书籍记忆失败，降级使用本地记忆:', err);
+          return 0;
+        } finally {
+          if (inFlightMemoryHydrations.get(bookId) === task) {
+            inFlightMemoryHydrations.delete(bookId);
+          }
+        }
+      })();
+
+      inFlightMemoryHydrations.set(bookId, task);
+      return task;
     },
 
     async deleteBookRemote(bookId: string): Promise<void> {
       if (!this.account || !memoryVaultKey) return;
+      hydratedMemoryBookIds.delete(bookId);
       const gen = sessionGeneration;
       const sid = this.account.sessionId;
       const res = await createCloudSyncEngine(this).deleteBookRemote(bookId);

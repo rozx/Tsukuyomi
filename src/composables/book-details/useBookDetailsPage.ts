@@ -92,6 +92,7 @@ import {
   isCloudSyncUnlocked,
   loadChapterWithCloudSync,
   shouldReloadChapterFromCloud,
+  useCloudBookMemoryPreloader,
   useCloudChapterInvalidationWatcher,
 } from 'src/composables/book-details/useCloudChapterLoader';
 import { findAdjacentChapter, moveBookChapters } from 'src/services/agent-base/chapters/chapters';
@@ -1759,6 +1760,13 @@ function createBookDetailsPageContext() {
     scheduleMemoryPreview,
   } = useMemoryReferences(book, selectedChapterWithContent, usedTerms, usedCharacters, {
     deferRefresh: () => activeTranslationTaskCount.value > 0 && !isMemoryPopoverOpen.value,
+  });
+
+  useCloudBookMemoryPreloader({
+    bookId,
+    onHydrated: () => {
+      scheduleMemoryPreview();
+    },
   });
 
   const handleToggleMemoryPopover = (event: Event) => {

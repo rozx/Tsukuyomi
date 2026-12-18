@@ -1001,7 +1001,11 @@ export class MemoryService {
   /**
    * 删除 Memory
    */
-  static async deleteMemory(bookId: string, memoryId: string): Promise<void> {
+  static async deleteMemory(
+    bookId: string,
+    memoryId: string,
+    options?: { skipCloudTombstone?: boolean },
+  ): Promise<void> {
     if (!bookId) {
       throw new LocalizedError('BOOK_ID_REQUIRED', 'aiEntityFeedback.bookRequired');
     }
@@ -1038,15 +1042,17 @@ export class MemoryService {
       }
 
       // 同步记录 Tsukuyomi Cloud 记忆删除墓碑，供增量云同步删除远端记录
-      try {
-        await CloudVaultMetaService.markItemDeletedLocally({
-          vaultKey: cloudMemoryKey(bookId, memoryId),
-          kind: 'memory',
-          bookId,
-          itemId: memoryId,
-        });
-      } catch {
-        // 记录云端删除墓碑失败不应阻止本地删除操作
+      if (!options?.skipCloudTombstone) {
+        try {
+          await CloudVaultMetaService.markItemDeletedLocally({
+            vaultKey: cloudMemoryKey(bookId, memoryId),
+            kind: 'memory',
+            bookId,
+            itemId: memoryId,
+          });
+        } catch {
+          // 记录云端删除墓碑失败不应阻止本地删除操作
+        }
       }
 
       // 清除缓存

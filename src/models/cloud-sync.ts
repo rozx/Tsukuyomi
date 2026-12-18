@@ -205,6 +205,8 @@ export interface CloudVaultItemSyncState {
   localHash?: string;
   /** 远端已有新版本，但该章节尚未下载到本地热缓存（打开时按需拉取） */
   remoteNeedsFetch: boolean;
+  /** 仅用于 book 条目：标记本设备在最近一次 bootstrap 后是否已完成该书历史记忆预热 */
+  memoriesHydrated?: boolean;
   /** 本地存在未推送至远端的变更 */
   dirty: boolean;
   /** 本地已删除，待同步墓碑至远端 */

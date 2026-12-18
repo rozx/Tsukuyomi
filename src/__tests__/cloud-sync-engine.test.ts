@@ -13,10 +13,15 @@ import {
   type CloudVaultItemMeta,
   type CloudVaultItemRecord,
 } from 'src/models/cloud-sync';
-import { encryptVaultItem, generateVaultKey } from 'src/services/cloud/cloud-crypto';
+import {
+  encryptVaultItem,
+  generateVaultKey,
+  sha256HexString,
+} from 'src/services/cloud/cloud-crypto';
 import { CloudApiClient, CloudApiError } from 'src/services/cloud/cloud-api-client';
 import { CloudVaultMetaService } from 'src/services/cloud/cloud-vault-meta';
 import { CloudSyncEngine, type CloudLocalDataAdapter } from 'src/services/cloud/cloud-sync-engine';
+import { canonicalStringify } from 'src/utils/canonical-json';
 
 function createMemoryAdapter(initial?: {
   books?: Novel[];
@@ -998,5 +1003,302 @@ describe('CloudSyncEngine (Cloud-Backed Local-First)', () => {
     expect(mergedP1?.translations.find((t) => t.id === 't-local-extra')?.translation).toBe(
       '本地新增译文',
     );
+  });
+
+  it('persists remoteNeedsFetch = true before invoking invalidateChapterCache in pullChanges and bootstrapFromCloud', async () => {
+    const userId = 'u-order';
+    const vaultKey = generateVaultKey();
+    const chKey = cloudChapterKey('b1', 'c1');
+
+    const localParagraphs: Paragraph[] = [
+      { id: 'p1', text: '干净章节原文', selectedTranslationId: '', translations: [] },
+    ];
+    const cleanHash = await sha256HexString(
+      canonicalStringify({ bookId: 'b1', chapterId: 'c1', paragraphs: localParagraphs }),
+    );
+
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${chKey}`,
+        vaultKey: chKey,
+        kind: 'chapter',
+        bookId: 'b1',
+        itemId: 'c1',
+        version: 1,
+        seq: 1,
+        etag: '"v1-c1"',
+        localHash: cleanHash,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    const observedDuringPull: Array<boolean | undefined> = [];
+    const { adapter } = createMemoryAdapter({ chapters: { c1: localParagraphs } });
+    adapter.invalidateChapterCache = async (bookId, chapterId) => {
+      const meta = await CloudVaultMetaService.getItem(cloudChapterKey(bookId, chapterId));
+      observedDuringPull.push(meta?.remoteNeedsFetch);
+    };
+
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    vi.spyOn(api, 'getChanges').mockResolvedValueOnce({
+      latestSeq: 2,
+      minRetainedSeq: 0,
+      resetRequired: false,
+      hasMore: false,
+      changes: [
+        {
+          key: chKey,
+          kind: 'chapter',
+          bookId: 'b1',
+          itemId: 'c1',
+          version: 2,
+          seq: 2,
+          cipherVersion: 1,
+          ciphertextSha256: 'sha-v2',
+          sizeBytes: 120,
+          deleted: false,
+          updatedAt: 2000,
+        },
+      ],
+    });
+
+    const engine = new CloudSyncEngine({ api, adapter, userId, vaultKey });
+    await engine.pullChanges(1);
+    expect(observedDuringPull).toEqual([true]);
+
+    // Reset remoteNeedsFetch to false and verify bootstrapFromCloud also persists BEFORE invalidating
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${chKey}`,
+        vaultKey: chKey,
+        kind: 'chapter',
+        bookId: 'b1',
+        itemId: 'c1',
+        version: 2,
+        seq: 2,
+        etag: '"v2-c1"',
+        localHash: cleanHash,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 2000,
+      },
+    ]);
+
+    const observedDuringBootstrap: Array<boolean | undefined> = [];
+    adapter.invalidateChapterCache = async (bookId, chapterId) => {
+      const meta = await CloudVaultMetaService.getItem(cloudChapterKey(bookId, chapterId));
+      observedDuringBootstrap.push(meta?.remoteNeedsFetch);
+    };
+    vi.spyOn(api, 'bootstrap').mockResolvedValueOnce({
+      latestSeq: 10,
+      minRetainedSeq: 0,
+      storageUsedBytes: 1024,
+      singletons: [],
+      books: [],
+    });
+
+    await engine.bootstrapFromCloud();
+    expect(observedDuringBootstrap).toEqual([true]);
+  });
+
+  it('reconciles remotely deleted synced books on bootstrap reset while preserving unsynced local new books', async () => {
+    const userId = 'u-boot-del';
+    const vaultKey = generateVaultKey();
+
+    const deletedBook: Novel = {
+      id: 'b-deleted',
+      title: 'Remotely Deleted Book',
+      createdAt: new Date('2026-11-01T00:00:00Z'),
+      lastEdited: new Date('2026-12-01T00:00:00Z'),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            {
+              id: 'c-del',
+              title: 'C1',
+              createdAt: new Date('2026-11-01T00:00:00Z'),
+              lastEdited: new Date('2026-12-01T00:00:00Z'),
+            },
+          ],
+        },
+      ],
+    };
+    const keptBook: Novel = {
+      id: 'b-kept',
+      title: 'Still On Cloud',
+      createdAt: new Date('2026-11-01T00:00:00Z'),
+      lastEdited: new Date('2026-12-02T00:00:00Z'),
+      volumes: [],
+    };
+    const unsyncedNewBook: Novel = {
+      id: 'b-local-new',
+      title: 'Unsynced Offline New Book',
+      createdAt: new Date('2026-12-10T00:00:00Z'),
+      lastEdited: new Date('2026-12-10T00:00:00Z'),
+      volumes: [],
+    };
+    const deletedBookMemory: Memory = {
+      id: 'm-del',
+      bookId: 'b-deleted',
+      summary: '旧书记忆',
+      content: '应随远端删书一起清理',
+      createdAt: 1000,
+      lastAccessedAt: 1000,
+    };
+
+    const delBookKey = cloudBookKey('b-deleted');
+    const delChKey = cloudChapterKey('b-deleted', 'c-del');
+    const delMemKey = cloudMemoryKey('b-deleted', 'm-del');
+    const keptBookKey = cloudBookKey('b-kept');
+
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${delBookKey}`,
+        vaultKey: delBookKey,
+        kind: 'book',
+        bookId: 'b-deleted',
+        itemId: 'b-deleted',
+        version: 2,
+        seq: 3,
+        localHash: 'hash-del-book',
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+      {
+        key: `item:${delChKey}`,
+        vaultKey: delChKey,
+        kind: 'chapter',
+        bookId: 'b-deleted',
+        itemId: 'c-del',
+        version: 1,
+        seq: 4,
+        localHash: 'hash-del-ch',
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+      {
+        key: `item:${delMemKey}`,
+        vaultKey: delMemKey,
+        kind: 'memory',
+        bookId: 'b-deleted',
+        itemId: 'm-del',
+        version: 1,
+        seq: 5,
+        localHash: 'hash-del-mem',
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+      {
+        key: `item:${keptBookKey}`,
+        vaultKey: keptBookKey,
+        kind: 'book',
+        bookId: 'b-kept',
+        itemId: 'b-kept',
+        version: 1,
+        seq: 2,
+        localHash: 'hash-kept-book',
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    const keptCipher = await encryptVaultItem(vaultKey, userId, keptBookKey, 1, keptBook);
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    vi.spyOn(api, 'getChanges').mockResolvedValueOnce({
+      latestSeq: 50,
+      minRetainedSeq: 40,
+      resetRequired: true,
+      hasMore: false,
+      changes: [],
+    });
+    vi.spyOn(api, 'bootstrap').mockResolvedValueOnce({
+      latestSeq: 50,
+      minRetainedSeq: 40,
+      storageUsedBytes: 2048,
+      singletons: [],
+      books: [
+        {
+          key: keptBookKey,
+          kind: 'book',
+          bookId: 'b-kept',
+          itemId: 'b-kept',
+          version: 1,
+          seq: 2,
+          cipherVersion: 1,
+          ciphertextBase64: keptCipher,
+          ciphertextSha256: 'sha-kept',
+          sizeBytes: 120,
+          deleted: false,
+          updatedAt: 2000,
+        },
+      ],
+    });
+
+    const pushedKeys: string[] = [];
+    vi.spyOn(api, 'batchOps').mockImplementation((ops) => {
+      pushedKeys.push(...ops.map((op) => op.key));
+      return Promise.resolve({
+        status: 'ok',
+        latestSeq: 51,
+        storageUsedBytes: 2560,
+        applied: ops.map((op, i) => ({
+          key: op.key,
+          kind: op.key.startsWith('singleton:') ? 'singleton' : 'book',
+          bookId: op.key.startsWith('book:') ? op.key.slice('book:'.length) : null,
+          itemId: op.key.split(':').at(-1)!,
+          version: (op.expectedVersion ?? 0) + 1,
+          seq: 51 + i,
+          cipherVersion: 1,
+          ciphertextSha256: 'sha',
+          sizeBytes: 100,
+          deleted: false,
+          updatedAt: 3000,
+        })),
+      });
+    });
+
+    const { adapter, chapters, memories } = createMemoryAdapter({
+      books: [deletedBook, keptBook, unsyncedNewBook],
+      chapters: {
+        'c-del': [{ id: 'p1', text: '旧书正文', selectedTranslationId: '', translations: [] }],
+      },
+      memories: {
+        'b-deleted': [deletedBookMemory],
+      },
+    });
+
+    const engine = new CloudSyncEngine({ api, adapter, userId, vaultKey });
+    await engine.syncBidirectional(5);
+
+    // 1. Remotely deleted synced book and all its local chapters/memories/sync-meta must be cleaned up
+    expect(
+      adapter
+        .getBooks()
+        .map((b) => b.id)
+        .sort(),
+    ).toEqual(['b-kept', 'b-local-new']);
+    expect(chapters.has('c-del')).toBe(false);
+    expect(memories.get('b-deleted') ?? []).toEqual([]);
+    expect(await CloudVaultMetaService.getItem(delBookKey)).toBeUndefined();
+    expect(await CloudVaultMetaService.getItem(delChKey)).toBeUndefined();
+    expect(await CloudVaultMetaService.getItem(delMemKey)).toBeUndefined();
+
+    // 2. Remotely deleted book must NOT be re-uploaded; unsynced local new book MUST be uploaded
+    expect(pushedKeys).not.toContain(delBookKey);
+    expect(pushedKeys).toContain(cloudBookKey('b-local-new'));
   });
 });

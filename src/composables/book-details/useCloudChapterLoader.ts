@@ -75,3 +75,36 @@ export function useCloudChapterInvalidationWatcher(options: {
     },
   );
 }
+
+/**
+ * 书籍打开 / 记忆首次读取前的云端历史记忆预热入口：
+ * - 若云端密文库未解锁，立即返回 0（零额外网络/存储开销）；
+ * - 离线或云端暂不可达时优雅降级返回 0，继续使用本地 IndexedDB 记忆。
+ */
+export async function preloadBookMemoriesFromCloud(bookId: string | undefined): Promise<number> {
+  if (!bookId) return 0;
+  const cloudStore = useCloudSyncStore();
+  if (!cloudStore.isUnlocked) return 0;
+  return cloudStore.ensureBookMemoriesHydrated(bookId);
+}
+
+/**
+ * 监听书籍切换、云同步解锁与 bootstrap 完成事件，在书籍打开流程自动预热该书历史记忆。
+ */
+export function useCloudBookMemoryPreloader(options: {
+  bookId: Ref<string>;
+  onHydrated?: () => void;
+}): void {
+  const cloudStore = useCloudSyncStore();
+  watch(
+    [options.bookId, () => cloudStore.isUnlocked, () => cloudStore.memoryBootstrapTick],
+    async ([currentBookId, unlocked]) => {
+      if (!currentBookId || !unlocked) return;
+      const count = await cloudStore.ensureBookMemoriesHydrated(currentBookId);
+      if (count > 0 && options.bookId.value === currentBookId) {
+        options.onHydrated?.();
+      }
+    },
+    { immediate: true },
+  );
+}
