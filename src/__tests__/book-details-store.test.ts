@@ -133,4 +133,25 @@ describe('useBookDetailsStore · 目录排序与滚动位置持久化', () => {
     store.setCatalogScrollTop('', 120);
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
   });
+
+  it('未显式调用 loadState 时写入其他字段不得覆盖已持久化的滚动位置与排序', () => {
+    localStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({
+        expandedVolumes: { 'book-a': ['v1'] },
+        selectedChapter: {},
+        showTranslationProgress: {},
+        catalogSortOrder: { 'book-a': 'desc' },
+        catalogScrollTop: { 'book-a': 888 },
+      }),
+    );
+
+    const store = useBookDetailsStore();
+    store.toggleVolume('book-a', 'v2');
+
+    expect(store.getCatalogSortOrder('book-a')).toBe('desc');
+    expect(store.getCatalogScrollTop('book-a')).toBe(888);
+    expect(store.isVolumeExpanded('book-a', 'v1')).toBe(true);
+    expect(store.isVolumeExpanded('book-a', 'v2')).toBe(true);
+  });
 });

@@ -132,12 +132,17 @@ export function useCatalogScrollMemory(options: UseCatalogScrollMemoryOptions) {
     }, 0);
   };
 
-  const tryRestoreElement = async () => {
+  const MAX_RESTORE_RETRIES = 20;
+  const RESTORE_RETRY_DELAY_MS = 16;
+
+  const tryRestoreElement = async (attempt = 0) => {
     if (!pendingElementRestore || !currentElement || !isReady.value || !bookId.value) return;
-    const token = ++elementRestoreToken;
+    const token = attempt === 0 ? ++elementRestoreToken : elementRestoreToken;
     const targetBookId = bookId.value;
     const targetEl = currentElement;
-    await nextTick();
+    if (attempt === 0) {
+      await nextTick();
+    }
     if (
       disposed ||
       token !== elementRestoreToken ||
@@ -147,8 +152,24 @@ export function useCatalogScrollMemory(options: UseCatalogScrollMemoryOptions) {
     ) {
       return;
     }
+    const targetTop = getSavedScrollTop(targetBookId);
     isProgrammaticElementScroll = true;
-    targetEl.scrollTop = getSavedScrollTop(targetBookId);
+    targetEl.scrollTop = targetTop;
+
+    // 真实浏览器中骨架屏替换或卷展开可能晚于 nextTick；scrollHeight > 0 且不足以容纳目标偏移时短暂重试
+    const maxScroll = Math.max(0, targetEl.scrollHeight - targetEl.clientHeight);
+    if (targetTop > 0 && targetEl.scrollHeight > 0 && maxScroll < targetTop) {
+      if (attempt < MAX_RESTORE_RETRIES) {
+        clearElementTimer();
+        elementClearTimer = setTimeout(() => {
+          elementClearTimer = null;
+          if (token === elementRestoreToken) {
+            void tryRestoreElement(attempt + 1);
+          }
+        }, RESTORE_RETRY_DELAY_MS);
+        return;
+      }
+    }
     scheduleClearElementFlag(token);
   };
 
@@ -280,7 +301,7 @@ export function useCatalogScrollMemory(options: UseCatalogScrollMemoryOptions) {
         void tryRestoreWindow();
       }
     },
-    { flush: 'sync' },
+    { flush: 'post' },
   );
 
   watch(

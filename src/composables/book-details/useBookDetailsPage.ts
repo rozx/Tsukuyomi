@@ -248,6 +248,9 @@ function createBookDetailsPageContext() {
   const router = useRouter();
   const booksStore = useBooksStore();
   const bookDetailsStore = useBookDetailsStore();
+  // 提前从 localStorage 同步恢复目录展开/排序/滚动位置（内部幂等），
+  // 避免 App.vue 异步迁移完成前渲染出折叠态或读取到默认 0。
+  bookDetailsStore.loadState();
   const contextStore = useContextStore();
   const taskCenter = injectTaskCenterOptional();
   const uiStore = useUiStore();

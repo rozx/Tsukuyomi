@@ -216,6 +216,7 @@ export const useBookDetailsStore = defineStore('book-details', {
      * 切换卷的展开/折叠状态
      */
     toggleVolume(bookId: string, volumeId: string): void {
+      if (!this.isLoaded) this.loadState();
       const volumeIds = this.expandedVolumes[bookId] || [];
       const index = volumeIds.indexOf(volumeId);
       if (index > -1) {
@@ -231,6 +232,7 @@ export const useBookDetailsStore = defineStore('book-details', {
      * 设置选中的章节
      */
     setSelectedChapter(bookId: string, chapterId: string | null): void {
+      if (!this.isLoaded) this.loadState();
       this.selectedChapter[bookId] = chapterId;
       this.saveAllState();
     },
@@ -240,6 +242,7 @@ export const useBookDetailsStore = defineStore('book-details', {
      */
     setCatalogSortOrder(bookId: string, order: CatalogSortOrder): void {
       if (!bookId) return;
+      if (!this.isLoaded) this.loadState();
       if (order === 'desc') {
         if (this.catalogSortOrder[bookId] === 'desc') return;
         this.catalogSortOrder[bookId] = 'desc';
@@ -255,6 +258,7 @@ export const useBookDetailsStore = defineStore('book-details', {
      */
     setCatalogScrollTop(bookId: string, scrollTop: number): void {
       if (!bookId) return;
+      if (!this.isLoaded) this.loadState();
       const normalized = Number.isFinite(scrollTop) ? Math.max(0, Math.round(scrollTop)) : 0;
       const previous = this.catalogScrollTop[bookId] ?? 0;
       if (normalized === 0) {
