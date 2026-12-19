@@ -45,6 +45,9 @@
   - `http:` / `https:` 页面：动态加载 `https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit` 并显式渲染，保留 `widgetId`，提交后调用 `window.turnstile.reset(widgetId)`。
   - `file:` 协议（Electron 打包态）：渲染 `<iframe :src="${apiEndpoint}/v1/auth/challenge?action=${action}&nonce=${nonce}&theme=dark">`，通过严格校验 `event.origin === new URL(apiEndpoint).origin` 与 `nonce` 的 `postMessage` 接收一次性 Token，重置时更换 `nonce` 重载 iframe。
 - 每次 `otp/send` 与表单提交各自消费一枚独立 Token 并在请求结束后立即重置。
+- **两步式注册流程**：`CloudSyncAuthForm.vue` 在注册模式下拆分为两步，确保同一界面任意时刻至多只渲染一个 `CloudTurnstileWidget`（通过 `:key="activeTurnstileAction"` 在阶段切换时干净卸载旧实例并挂载新实例）：
+  - 第 1 步（验证邮箱）：输入邮箱 + 单个 `action="otp_send"` Turnstile → 点击「发送验证码」，成功后自动进入第 2 步；若用户手头已有有效验证码，也支持在填写邮箱后点击「已有验证码？直接填写」直接进入第 2 步。
+  - 第 2 步（设置主密码）：展示当前注册邮箱并提供「修改邮箱 / 重新发送」返回第 1 步，填写 6 位验证码、主密码、「在此设备保持解锁」与单个 `action="register"` Turnstile → 完成注册。
 
 ### 3. 主密码强度规则
 

@@ -488,4 +488,265 @@ describe('CloudSyncPanel', () => {
     expect(latest.detail).not.toContain('internal server detail');
     expect(latest.detail).toMatch(/验证码邮件|邮件发送/);
   });
+
+  it('splits registration into two steps so only one Turnstile widget is rendered at a time and switches action from otp_send to register', async () => {
+    const store = useCloudSyncStore();
+    store.isInitialized = true;
+
+    const renderedCalls: Array<{
+      id: string;
+      action?: string;
+      callback?: (token: string) => void;
+    }> = [];
+    let widgetCounter = 0;
+    const mockRemove = vi.fn();
+    const mockReset = vi.fn();
+    const mockRender = vi.fn(
+      (
+        _container: HTMLElement | string,
+        options: { sitekey: string; action?: string; callback?: (token: string) => void },
+      ) => {
+        widgetCounter += 1;
+        const id = `w-reg-${widgetCounter}`;
+        renderedCalls.push({
+          id,
+          ...(options.action !== undefined ? { action: options.action } : {}),
+          ...(options.callback ? { callback: options.callback } : {}),
+        });
+        return id;
+      },
+    );
+    window.turnstile = {
+      render: mockRender,
+      remove: mockRemove,
+      reset: mockReset,
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/v1/status')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ok: true,
+              service: 'tsukuyomi-backend',
+              turnstile: { enabled: true, siteKey: '0x4AAAAAAG2_qOvh7ZP-m0dm' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    });
+    const sendOtpSpy = vi
+      .spyOn(store, 'sendOtp')
+      .mockResolvedValue({ sent: true, cooldownSeconds: 60, expiresInSeconds: 600 });
+    const registerSpy = vi.spyOn(store, 'register').mockResolvedValue({
+      recoveryKey: 'AAAA-BBBB-CCCC',
+    });
+
+    const host = mountPanel();
+    await vi.waitFor(() => {
+      expect(renderedCalls.some((c) => c.action === 'login')).toBe(true);
+    });
+    expect(host.querySelectorAll('[data-testid="cloud-turnstile-widget"]').length).toBe(1);
+
+    const findButton = (label: string) =>
+      Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes(label));
+
+    // Switch to Register mode -> Step 1 only
+    findButton('注册')!.click();
+    await vi.waitFor(() => {
+      expect(renderedCalls.some((c) => c.action === 'otp_send')).toBe(true);
+    });
+
+    expect(host.querySelectorAll('[data-testid="cloud-turnstile-widget"]').length).toBe(1);
+    expect(renderedCalls.some((c) => c.action === 'register')).toBe(false);
+    expect(host.querySelector('[data-testid="register-step-indicator"]')).not.toBeNull();
+    expect(host.querySelector('input[placeholder*="6 位"]')).toBeNull();
+    expect(host.querySelector('input[type="password"]')).toBeNull();
+    expect(host.querySelector('#cloud-auth-remember-device')).toBeNull();
+
+    // Fill email & solve Step 1 Turnstile -> Send OTP
+    const emailInput = host.querySelector<HTMLInputElement>('input[type="email"]')!;
+    emailInput.value = 'twostep@example.com';
+    emailInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await nextTick();
+
+    const otpCall = renderedCalls.find((c) => c.action === 'otp_send')!;
+    otpCall.callback?.('tok-otp-1');
+    await nextTick();
+
+    findButton('发送验证码')!.click();
+    await vi.waitFor(() => {
+      expect(sendOtpSpy).toHaveBeenCalledWith(
+        'twostep@example.com',
+        'register',
+        expect.any(String),
+        'tok-otp-1',
+      );
+      expect(renderedCalls.some((c) => c.action === 'register')).toBe(true);
+    });
+
+    // Step 2: still only 1 Turnstile widget, old otp_send widget removed, email summary shown
+    expect(host.querySelectorAll('[data-testid="cloud-turnstile-widget"]').length).toBe(1);
+    expect(mockRemove).toHaveBeenCalledWith(otpCall.id);
+    const summary = host.querySelector('[data-testid="register-email-summary"]');
+    expect(summary?.textContent).toContain('twostep@example.com');
+    expect(host.querySelector('input[type="email"]')).toBeNull();
+    expect(host.querySelector('#cloud-auth-remember-device')).not.toBeNull();
+
+    // Fill OTP & password, verify submitting BEFORE solving Step 2 Turnstile is blocked (no stale token reuse)
+    const otpInput = host.querySelector<HTMLInputElement>('input[placeholder*="6 位"]')!;
+    otpInput.value = '654321';
+    otpInput.dispatchEvent(new Event('input', { bubbles: true }));
+    const pwdInput = host.querySelector<HTMLInputElement>('input[type="password"]')!;
+    pwdInput.value = 'StrongPass123!';
+    pwdInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await nextTick();
+
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    findButton('注册并生成恢复密钥')!.click();
+    await nextTick();
+    expect(registerSpy).not.toHaveBeenCalled();
+
+    // Solve Step 2 Turnstile -> submit register with fresh register token
+    const registerCall = renderedCalls.find((c) => c.action === 'register')!;
+    registerCall.callback?.('tok-reg-1');
+    await nextTick();
+
+    findButton('注册并生成恢复密钥')!.click();
+    await vi.waitFor(() => {
+      expect(registerSpy).toHaveBeenCalledWith({
+        email: 'twostep@example.com',
+        otpCode: '654321',
+        masterPassword: 'StrongPass123!',
+        turnstileToken: 'tok-reg-1',
+        rememberDeviceUnlock: true,
+      });
+    });
+
+    delete window.turnstile;
+  });
+
+  it('supports jumping to step 2 with an existing code, returning to step 1, and resetting otp_send Turnstile on failure', async () => {
+    const store = useCloudSyncStore();
+    store.isInitialized = true;
+
+    const renderedCalls: Array<{
+      id: string;
+      action?: string;
+      callback?: (token: string) => void;
+    }> = [];
+    let widgetCounter = 0;
+    const mockReset = vi.fn();
+    window.turnstile = {
+      render: vi.fn(
+        (
+          _container: HTMLElement | string,
+          options: { sitekey: string; action?: string; callback?: (token: string) => void },
+        ) => {
+          widgetCounter += 1;
+          const id = `w-nav-${widgetCounter}`;
+          renderedCalls.push({
+            id,
+            ...(options.action !== undefined ? { action: options.action } : {}),
+            ...(options.callback ? { callback: options.callback } : {}),
+          });
+          return id;
+        },
+      ),
+      remove: vi.fn(),
+      reset: mockReset,
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/v1/status')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ok: true,
+              service: 'tsukuyomi-backend',
+              turnstile: { enabled: true, siteKey: '0x4AAAAAAG2_qOvh7ZP-m0dm' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    });
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const host = mountPanel();
+    await vi.waitFor(() => {
+      expect(renderedCalls.some((c) => c.action === 'login')).toBe(true);
+    });
+
+    const findButton = (label: string) =>
+      Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes(label));
+
+    findButton('注册')!.click();
+    await vi.waitFor(() => {
+      expect(renderedCalls.some((c) => c.action === 'otp_send')).toBe(true);
+    });
+
+    // Existing code shortcut is disabled until email is entered
+    const hasOtpBtn = findButton('已有验证码');
+    expect(hasOtpBtn).toBeDefined();
+    expect(hasOtpBtn!.disabled).toBe(true);
+
+    const emailInput = host.querySelector<HTMLInputElement>('input[type="email"]')!;
+    emailInput.value = 'existing@example.com';
+    emailInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await nextTick();
+    expect(hasOtpBtn!.disabled).toBe(false);
+
+    // Jump straight to Step 2 with existing code
+    hasOtpBtn!.click();
+    await vi.waitFor(() => {
+      expect(renderedCalls.some((c) => c.action === 'register')).toBe(true);
+    });
+    expect(host.querySelectorAll('[data-testid="cloud-turnstile-widget"]').length).toBe(1);
+    const summary = host.querySelector('[data-testid="register-email-summary"]');
+    expect(summary?.textContent).toContain('existing@example.com');
+    expect(summary?.textContent).not.toContain('验证码已发送至');
+
+    // Return to Step 1 -> email preserved, back to single otp_send widget
+    findButton('修改邮箱 / 重新发送')!.click();
+    await vi.waitFor(() => {
+      expect(renderedCalls.filter((c) => c.action === 'otp_send').length).toBe(2);
+    });
+    expect(host.querySelectorAll('[data-testid="cloud-turnstile-widget"]').length).toBe(1);
+    expect(host.querySelector<HTMLInputElement>('input[type="email"]')?.value).toBe(
+      'existing@example.com',
+    );
+
+    // Failed sendOtp stays on Step 1 and resets otp_send Turnstile
+    const sendOtpSpy = vi.spyOn(store, 'sendOtp').mockRejectedValueOnce(new Error('send failed'));
+    const latestOtpCall = renderedCalls.filter((c) => c.action === 'otp_send').at(-1)!;
+    latestOtpCall.callback?.('tok-fail-1');
+    await nextTick();
+
+    findButton('发送验证码')!.click();
+    await vi.waitFor(() => {
+      expect(sendOtpSpy).toHaveBeenCalledTimes(1);
+      expect(mockReset).toHaveBeenCalledWith(latestOtpCall.id);
+    });
+    expect(host.querySelector('input[type="email"]')).not.toBeNull();
+    expect(host.querySelector('input[placeholder*="6 位"]')).toBeNull();
+
+    // Switching away to Login and back to Register resets to Step 1
+    findButton('已有验证码')!.click();
+    await nextTick();
+    expect(host.querySelector('[data-testid="register-email-summary"]')).not.toBeNull();
+    findButton('登录')!.click();
+    await nextTick();
+    findButton('注册')!.click();
+    await nextTick();
+    expect(host.querySelector('input[type="email"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="register-email-summary"]')).toBeNull();
+
+    delete window.turnstile;
+  });
 });
