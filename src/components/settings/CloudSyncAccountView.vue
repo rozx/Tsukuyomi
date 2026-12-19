@@ -310,6 +310,7 @@ import {
   validateMasterPassword,
 } from 'src/services/cloud/cloud-password';
 import { useCloudSyncStore } from 'src/stores/cloud-sync';
+import { LocalizedError } from 'src/utils/localized-error';
 
 const emit = defineEmits<{
   logout: [all: boolean];
@@ -390,7 +391,9 @@ async function handleRefreshOverview() {
 async function handleChangePassword() {
   const check = validateMasterPassword(nextPwdInput.value);
   if (!check.valid) {
-    showCloudError(new Error(t(getMasterPasswordReasonI18nKey(check.reason))));
+    showCloudError(
+      new LocalizedError('WEAK_MASTER_PASSWORD', getMasterPasswordReasonI18nKey(check.reason)),
+    );
     return;
   }
   try {
@@ -460,7 +463,9 @@ function closeDangerPanel() {
 async function handleConfirmDangerAction() {
   if (!activeDangerAction.value) return;
   if (!dangerPasswordInput.value) {
-    showCloudError(new Error(t('syncUi.cloud.currentPasswordRequired')));
+    showCloudError(
+      new LocalizedError('CURRENT_PASSWORD_REQUIRED', 'syncUi.cloud.currentPasswordRequired'),
+    );
     return;
   }
   const action = activeDangerAction.value;

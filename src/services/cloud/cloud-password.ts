@@ -1,3 +1,6 @@
+import type { MessageKey } from 'src/i18n/types';
+import { LocalizedError } from 'src/utils/localized-error';
+
 export const MIN_MASTER_PASSWORD_LENGTH = 10;
 const MAX_MASTER_PASSWORD_LENGTH = 256;
 const PASSPHRASE_MIN_LENGTH = 16;
@@ -116,13 +119,13 @@ export function validateMasterPassword(password: string): MasterPasswordValidati
 export function assertStrongMasterPassword(password: string): void {
   const result = validateMasterPassword(password);
   if (!result.valid) {
-    throw new Error(result.message ?? '主密码强度不足');
+    throw new LocalizedError('WEAK_MASTER_PASSWORD', getMasterPasswordReasonI18nKey(result.reason));
   }
 }
 
 export function getMasterPasswordReasonI18nKey(
   reason: MasterPasswordRejectReason | undefined,
-): string {
+): MessageKey {
   switch (reason) {
     case 'empty':
       return 'syncUi.cloud.passwordReasonEmpty';

@@ -132,15 +132,18 @@ import SettingsField from 'src/components/settings/form/SettingsField.vue';
 import SettingsToggleRow from 'src/components/settings/form/SettingsToggleRow.vue';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { DEFAULT_CLOUD_API_ENDPOINT, type CloudTurnstileAction } from 'src/models/cloud-sync';
+import { resolveAppLocale } from 'src/models/locale';
+import { CloudApiError } from 'src/services/cloud/cloud-api-client';
+import { formatCloudError } from 'src/services/cloud/cloud-error-format';
 import {
   getMasterPasswordReasonI18nKey,
   validateMasterPassword,
 } from 'src/services/cloud/cloud-password';
-import { CloudApiError } from 'src/services/cloud/cloud-api-client';
 import { useCloudSyncStore } from 'src/stores/cloud-sync';
 import { useSettingsStore } from 'src/stores/settings';
+import { LocalizedError } from 'src/utils/localized-error';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const cloudStore = useCloudSyncStore();
 const settingsStore = useSettingsStore();
 const toast = useToastWithHistory();
@@ -207,10 +210,11 @@ const submitLabel = computed(() => {
 });
 
 function showError(err: unknown) {
+  console.error('[cloud-sync] auth action failed:', err);
   toast.add({
     severity: 'error',
     summary: t('syncUi.cloud.actionFailed'),
-    detail: err instanceof Error ? err.message : String(err),
+    detail: formatCloudError(err, resolveAppLocale(locale.value), 'auth'),
     life: 5000,
   });
 }
@@ -232,7 +236,7 @@ async function handleSendOtp() {
   if (!emailInput.value.trim()) return;
   const requiresTurnstile = await ensureTurnstileStatusLoaded();
   if (requiresTurnstile && !otpTurnstileToken.value) {
-    showError(new Error(t('syncUi.cloud.turnstileRequired')));
+    showError(new LocalizedError('TURNSTILE_REQUIRED_LOCAL', 'syncUi.cloud.turnstileRequired'));
     return;
   }
   const token = otpTurnstileToken.value || undefined;
@@ -259,13 +263,15 @@ async function handleSubmit() {
   if (authMode.value !== 'login') {
     const check = validateMasterPassword(passwordInput.value);
     if (!check.valid) {
-      showError(new Error(t(getMasterPasswordReasonI18nKey(check.reason))));
+      showError(
+        new LocalizedError('WEAK_MASTER_PASSWORD', getMasterPasswordReasonI18nKey(check.reason)),
+      );
       return;
     }
   }
   const requiresTurnstile = await ensureTurnstileStatusLoaded();
   if (requiresTurnstile && !submitTurnstileToken.value) {
-    showError(new Error(t('syncUi.cloud.turnstileRequired')));
+    showError(new LocalizedError('TURNSTILE_REQUIRED_LOCAL', 'syncUi.cloud.turnstileRequired'));
     return;
   }
   const token = submitTurnstileToken.value || undefined;
