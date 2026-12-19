@@ -65,6 +65,20 @@ function createInMemoryCloudServer() {
   const store = new Map<string, CloudVaultItemRecord>();
   let seq = 0;
 
+  const getChangesFn = vi.fn((since: number) => {
+    const changes: CloudVaultItemMeta[] = Array.from(store.values())
+      .filter((r) => r.seq > since)
+      .sort((a, b) => a.seq - b.seq)
+      .map(({ ciphertextBase64: _c, ...meta }) => meta);
+    return Promise.resolve({
+      latestSeq: seq,
+      minRetainedSeq: 0,
+      resetRequired: false,
+      hasMore: false,
+      changes,
+    });
+  });
+
   const api = {
     bootstrap: vi.fn(() => {
       // Intentionally return ai_models BEFORE settings (alphabetical SQL ORDER BY key ASC)
@@ -80,19 +94,7 @@ function createInMemoryCloudServer() {
         books,
       });
     }),
-    getChanges: vi.fn((since: number) => {
-      const changes: CloudVaultItemMeta[] = Array.from(store.values())
-        .filter((r) => r.seq > since)
-        .sort((a, b) => a.seq - b.seq)
-        .map(({ ciphertextBase64: _c, ...meta }) => meta);
-      return Promise.resolve({
-        latestSeq: seq,
-        minRetainedSeq: 0,
-        resetRequired: false,
-        hasMore: false,
-        changes,
-      });
-    }),
+    getChanges: getChangesFn,
     getItem: vi.fn((key: string) => {
       const rec = store.get(key);
       if (!rec || rec.deleted) return Promise.resolve({ status: 'not_found' as const });
@@ -147,7 +149,7 @@ function createInMemoryCloudServer() {
     }),
   };
 
-  return { api: api as unknown as CloudApiClient, store, getSeq: () => seq };
+  return { api: api as unknown as CloudApiClient, store, getSeq: () => seq, getChangesFn };
 }
 
 function createDeviceAdapter(initial: { settings: AppSettings; models: AIModel[] }) {
@@ -663,5 +665,105 @@ describe('CloudSyncEngine API key opt-out & remote purge', () => {
     );
     expect(cloudModels[0]!.temperature).toBe(0.9);
     expect(cloudModels[0]!.apiKey).toBe('');
+  });
+
+  it('refreshes remote syncApiKeys=false policy when pullChanges fetches concurrently purged ai_models before settings change is seen', async () => {
+    const userId = 'u-pull-race-policy-refresh';
+    const vaultKey = generateVaultKey();
+    const server = createInMemoryCloudServer();
+
+    // Device B initially synced at seq=2 with syncApiKeys=true and a local API key
+    const deviceB = createDeviceAdapter({
+      settings: makeSettings(),
+      models: [makeModel({ id: 'm1', temperature: 0.7, apiKey: 'sk-device-b-keep-me' })],
+    });
+    let policyB: CloudSyncPolicy = { syncApiKeys: true, updatedAt: 0 };
+    const engineB = new CloudSyncEngine({
+      api: server.api,
+      adapter: deviceB.adapter,
+      userId,
+      vaultKey,
+      getSyncPolicy: () => policyB,
+      onSyncPolicyUpdated: (next) => {
+        policyB = next;
+      },
+    });
+    await engineB.pushLocalSnapshot();
+    const cursorBeforeRace = server.getSeq();
+
+    // Step 1: Another edit bumps ai_models to v2 on server (delta changes will list ONLY ai_models)
+    const remoteEditedAt = new Date('2026-12-18T00:00:00Z');
+    const v2ModelsCipher = await encryptVaultItem(
+      vaultKey,
+      userId,
+      cloudSingletonKey('ai_models'),
+      CURRENT_CIPHER_VERSION,
+      [
+        makeModel({
+          id: 'm1',
+          temperature: 0.4,
+          apiKey: 'sk-device-b-keep-me',
+          lastEdited: remoteEditedAt,
+        }),
+      ],
+    );
+    await server.api.batchOps([
+      {
+        op: 'put',
+        key: cloudSingletonKey('ai_models'),
+        ciphertextBase64: v2ModelsCipher,
+        cipherVersion: CURRENT_CIPHER_VERSION,
+        expectedVersion: 1,
+      },
+    ]);
+
+    // Step 2: Intercept getChanges so right AFTER Device B receives the delta containing ONLY ai_models,
+    // Device A completes purgeRemoteApiKeys (overwriting settings with syncApiKeys=false AND ai_models with apiKey='')
+    const origImpl = server.getChangesFn.getMockImplementation()!;
+    server.getChangesFn.mockImplementationOnce(async (since: number) => {
+      const res = await origImpl(since);
+      const purgedSettingsCipher = await encryptVaultItem(
+        vaultKey,
+        userId,
+        cloudSingletonKey('settings'),
+        CURRENT_CIPHER_VERSION,
+        {
+          lastEdited: new Date('2026-12-10T00:00:00Z'),
+          scraperConcurrencyLimit: 3,
+          __cloudSyncPolicy: { syncApiKeys: false, updatedAt: 20_000 },
+        },
+      );
+      const purgedModelsCipher = await encryptVaultItem(
+        vaultKey,
+        userId,
+        cloudSingletonKey('ai_models'),
+        CURRENT_CIPHER_VERSION,
+        [makeModel({ id: 'm1', temperature: 0.4, apiKey: '', lastEdited: remoteEditedAt })],
+      );
+      await server.api.batchOps([
+        {
+          op: 'put',
+          key: cloudSingletonKey('settings'),
+          ciphertextBase64: purgedSettingsCipher,
+          cipherVersion: CURRENT_CIPHER_VERSION,
+          expectedVersion: server.store.get(cloudSingletonKey('settings'))!.version,
+        },
+        {
+          op: 'put',
+          key: cloudSingletonKey('ai_models'),
+          ciphertextBase64: purgedModelsCipher,
+          cipherVersion: CURRENT_CIPHER_VERSION,
+          expectedVersion: server.store.get(cloudSingletonKey('ai_models'))!.version,
+        },
+      ]);
+      return res;
+    });
+
+    // Device B pulls changes -> sees ai_models with empty apiKey -> MUST refresh settings policy before applying!
+    await engineB.pullChanges(cursorBeforeRace);
+
+    expect(policyB).toEqual({ syncApiKeys: false, updatedAt: 20_000 });
+    expect(deviceB.getModels()[0]!.temperature).toBe(0.4);
+    expect(deviceB.getModels()[0]!.apiKey).toBe('sk-device-b-keep-me');
   });
 });

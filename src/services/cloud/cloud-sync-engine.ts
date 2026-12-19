@@ -579,9 +579,22 @@ export class CloudSyncEngine {
     record: CloudVaultItemRecord,
     existing: CloudVaultItemSyncState | undefined,
   ): Promise<{ localHash: string; listItemIds: string[]; dirty: boolean }> {
-    const policy = this.getEffectivePolicy();
     const remoteSorted = sortAIModelsById(await this.decryptRecordPayload<AIModel[]>(record));
     const localSorted = sortAIModelsById(this.adapter.getAIModels());
+    let policy = this.getEffectivePolicy();
+
+    // 若增量变更先返回了 ai_models（或他端在 changes 与 getItem 之间刚完成云端密钥清除），
+    // 在把空 apiKey 写入本机前先向远端 settings 确认最新策略，防止永久覆写本机已保存密钥。
+    const wouldBlankLocalKey =
+      policy.syncApiKeys &&
+      localSorted.some((localModel) => {
+        if (!localModel.apiKey) return false;
+        const remoteMatch = remoteSorted.find((r) => r.id === localModel.id);
+        return remoteMatch !== undefined && !remoteMatch.apiKey;
+      });
+    if (wouldBlankLocalKey) {
+      policy = await this.refreshRemoteSyncPolicy();
+    }
 
     if (policy.syncApiKeys) {
       return this.applyRemoteListSingleton(
