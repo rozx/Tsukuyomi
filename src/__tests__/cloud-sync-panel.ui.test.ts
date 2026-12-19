@@ -171,6 +171,253 @@ describe('CloudSyncPanel', () => {
     expect(host.textContent).not.toContain(recoveryKey);
   });
 
+  it('shows Turnstile widget when /v1/status enables it and validates Electron iframe postMessage origin & nonce', async () => {
+    const { default: CloudTurnstileWidget } =
+      await import('../components/settings/CloudTurnstileWidget.vue');
+    const store = useCloudSyncStore();
+    store.isInitialized = true;
+
+    const mockRender = vi.fn(() => 'w-1');
+    const mockRemove = vi.fn();
+    const mockReset = vi.fn();
+    window.turnstile = {
+      render: mockRender,
+      remove: mockRemove,
+      reset: mockReset,
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/v1/status')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ok: true,
+              service: 'tsukuyomi-backend',
+              turnstile: { enabled: true, siteKey: '0x4AAAAAAG2_qOvh7ZP-m0dm' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    });
+
+    const host = mountPanel();
+    await vi.waitFor(() => {
+      expect(host.querySelector('[data-testid="cloud-turnstile-widget"]')).not.toBeNull();
+      expect(mockRender).toHaveBeenCalledWith(
+        expect.any(HTMLElement),
+        expect.objectContaining({
+          sitekey: '0x4AAAAAAG2_qOvh7ZP-m0dm',
+          action: 'login',
+        }),
+      );
+    });
+
+    // Also test Electron file:// iframe mode origin & nonce strict checking directly
+    app?.unmount();
+    document.body.innerHTML = '';
+    const tokens: string[] = [];
+    const iframeHost = document.createElement('div');
+    document.body.append(iframeHost);
+    app = createApp({
+      render: () =>
+        h(CloudTurnstileWidget, {
+          siteKey: '0x4AAAAAAG2_qOvh7ZP-m0dm',
+          action: 'register',
+          apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+          mode: 'iframe',
+          onToken: (val: string) => tokens.push(val),
+        }),
+    });
+    app.use(getActivePinia()!).use(createAppI18n('zh-CN')).use(PrimeVue).mount(iframeHost);
+    await nextTick();
+
+    const iframe = iframeHost.querySelector('iframe');
+    expect(iframe).not.toBeNull();
+    const iframeUrl = new URL(iframe!.src);
+    expect(iframeUrl.origin).toBe('https://api.tsukuyomi.rozx.moe');
+    expect(iframeUrl.pathname).toBe('/v1/auth/challenge');
+    expect(iframeUrl.searchParams.get('action')).toBe('register');
+    const nonce = iframeUrl.searchParams.get('nonce')!;
+    expect(nonce.length).toBeGreaterThanOrEqual(8);
+
+    // Wrong origin MUST be ignored
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: 'https://evil.example',
+        data: { type: 'tsukuyomi-turnstile', nonce, status: 'solved', token: 'evil-tok' },
+      }),
+    );
+    // Wrong nonce MUST be ignored
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: 'https://api.tsukuyomi.rozx.moe',
+        data: { type: 'tsukuyomi-turnstile', nonce: 'wrong-nonce', status: 'solved', token: 'bad' },
+      }),
+    );
+    expect(tokens).toEqual([]);
+
+    // Valid origin + nonce MUST emit token
+    window.dispatchEvent(
+      new MessageEvent('message', {
+        origin: 'https://api.tsukuyomi.rozx.moe',
+        data: { type: 'tsukuyomi-turnstile', nonce, status: 'solved', token: 'valid-electron-tok' },
+      }),
+    );
+    expect(tokens).toEqual(['valid-electron-tok']);
+    delete window.turnstile;
+  });
+
+  it('renders API key opt-out toggle, remote API key purge, and clear vault / delete account confirmation flows', async () => {
+    const store = useCloudSyncStore();
+    store.account = {
+      key: 'account',
+      email: 'privacy@rozx.moe',
+      userId: 'u-ui-priv',
+      sessionId: 's-ui-priv',
+      enabled: true,
+      useCookie: false,
+      refreshToken: 'rt',
+      lastSyncedSeq: 3,
+      lastSyncTime: 1700000000000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 1_000_000,
+      storageDriver: 'durable-object',
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256',
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAAAAAAAAAAAAAAAAAAAA==',
+        wrappedVaultKey: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+        keyVersion: 1,
+      },
+    };
+    store.isInitialized = true;
+    store.setUnlockedForTesting(new Uint8Array(32).fill(2), 'acc-ui');
+
+    const setSyncApiKeysSpy = vi.spyOn(store, 'setSyncApiKeys').mockResolvedValue();
+    const purgeSpy = vi
+      .spyOn(store, 'purgeRemoteApiKeys')
+      .mockResolvedValue({ purged: true, latestSeq: 4, storageUsedBytes: 900_000 });
+    const clearSpy = vi.spyOn(store, 'clearRemoteVault').mockResolvedValue({ storageUsedBytes: 0 });
+    const deleteSpy = vi.spyOn(store, 'deleteAccount').mockResolvedValue();
+
+    const host = mountPanel();
+    await nextTick();
+
+    // Privacy section & API key toggle (defaults ON)
+    expect(host.textContent).toContain('在云同步中包含 API 密钥');
+    const toggleInput = host.querySelector<HTMLInputElement>('#cloud-sync-api-keys');
+    expect(toggleInput).not.toBeNull();
+    expect(toggleInput!.checked).toBe(true);
+    toggleInput!.click();
+    await nextTick();
+    expect(setSyncApiKeysSpy).toHaveBeenCalledWith(false);
+
+    // Purge remote API keys inline confirmation flow
+    const findButtonByText = (label: string) =>
+      Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes(label));
+
+    findButtonByText('清除云端 API 密钥')!.click();
+    await nextTick();
+    expect(host.textContent).toContain('确认清除云端 API 密钥');
+    findButtonByText('确认清除云端密钥')!.click();
+    await nextTick();
+    expect(purgeSpy).toHaveBeenCalledTimes(1);
+
+    // Danger zone: Clear cloud vault with master password input
+    findButtonByText('清空云端密文库')!.click();
+    await nextTick();
+    expect(host.textContent).toContain('确认清空云端密文库');
+    const pwdInputs = host.querySelectorAll<HTMLInputElement>('input[type="password"]');
+    const dangerPwdInput = pwdInputs[pwdInputs.length - 1]!;
+    dangerPwdInput.value = 'StrongMaster1!';
+    dangerPwdInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await nextTick();
+    findButtonByText('确认清空云端数据')!.click();
+    await nextTick();
+    expect(clearSpy).toHaveBeenCalledWith('StrongMaster1!');
+
+    // Danger zone: Delete cloud account with master password input
+    findButtonByText('注销云端账号')!.click();
+    await nextTick();
+    expect(host.textContent).toContain('确认永久注销云端账号');
+    const pwdInputs2 = host.querySelectorAll<HTMLInputElement>('input[type="password"]');
+    const deletePwdInput = pwdInputs2[pwdInputs2.length - 1]!;
+    deletePwdInput.value = 'StrongMaster1!';
+    deletePwdInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await nextTick();
+    findButtonByText('确认永久注销账号')!.click();
+    await nextTick();
+    expect(deleteSpy).toHaveBeenCalledWith('StrongMaster1!');
+  });
+
+  it('removes failed Turnstile script nodes on load error and creates a fresh script tag on retry', async () => {
+    const { default: CloudTurnstileWidget } =
+      await import('../components/settings/CloudTurnstileWidget.vue');
+    delete window.turnstile;
+    document.querySelectorAll('script[data-tsukuyomi-turnstile="1"]').forEach((el) => el.remove());
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    app = createApp({
+      render: () =>
+        h(CloudTurnstileWidget, {
+          siteKey: '0x4AAAAAAG2_qOvh7ZP-m0dm',
+          action: 'login',
+          apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+          mode: 'script',
+        }),
+    });
+    app.use(getActivePinia()!).use(createAppI18n('zh-CN')).use(PrimeVue).mount(host);
+    await nextTick();
+
+    const firstScript = document.head.querySelector<HTMLScriptElement>(
+      'script[data-tsukuyomi-turnstile="1"]',
+    );
+    expect(firstScript).not.toBeNull();
+
+    // Simulate network failure on first script load
+    firstScript!.dispatchEvent(new Event('error'));
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain('重试');
+    });
+    // Failed script tag MUST have been removed from document.head
+    expect(document.head.querySelector('script[data-tsukuyomi-turnstile="1"]')).toBeNull();
+
+    // Click retry -> MUST inject a brand-new script tag and resolve once loaded
+    const retryBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('重试'),
+    );
+    expect(retryBtn).toBeDefined();
+    retryBtn!.click();
+    await nextTick();
+
+    const secondScript = document.head.querySelector<HTMLScriptElement>(
+      'script[data-tsukuyomi-turnstile="1"]',
+    );
+    expect(secondScript).not.toBeNull();
+    expect(secondScript).not.toBe(firstScript);
+
+    const mockRender = vi.fn(() => 'w-retry-ok');
+    window.turnstile = {
+      render: mockRender,
+      remove: vi.fn(),
+      reset: vi.fn(),
+    };
+    secondScript!.dispatchEvent(new Event('load'));
+    await vi.waitFor(() => {
+      expect(mockRender).toHaveBeenCalledTimes(1);
+    });
+
+    secondScript?.remove();
+    delete window.turnstile;
+  });
+
   it('shows localized error message in toast history instead of raw backend error.message when OTP delivery fails', async () => {
     const { useToastHistoryStore } = await import('../stores/toast-history');
     const toastHistoryStore = useToastHistoryStore();
@@ -179,18 +426,33 @@ describe('CloudSyncPanel', () => {
     const store = useCloudSyncStore();
     store.isInitialized = true;
 
-    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          error: {
-            code: 'EMAIL_DELIVERY_FAILED',
-            message: 'SMTP AUTH PLAIN failed: internal server detail should never show',
-          },
-          requestId: 'req-123',
-        }),
-        { status: 502, headers: { 'Content-Type': 'application/json' } },
-      ),
-    );
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/v1/status')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ok: true,
+              service: 'tsukuyomi-backend',
+              turnstile: { enabled: false, siteKey: null },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            error: {
+              code: 'EMAIL_DELIVERY_FAILED',
+              message: 'SMTP AUTH PLAIN failed: internal server detail should never show',
+            },
+            requestId: 'req-123',
+          }),
+          { status: 502, headers: { 'Content-Type': 'application/json' } },
+        ),
+      );
+    });
     vi.spyOn(console, 'error').mockImplementation(() => undefined);
 
     const host = mountPanel();

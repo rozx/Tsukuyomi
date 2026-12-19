@@ -455,9 +455,24 @@ export default {
       sendOtp: 'Send Code',
       otpSent: 'Verification code sent. Please check your inbox.',
       passwordLabel: 'Master Password',
-      passwordPlaceholder: 'At least 8 characters (do not forget this)',
+      passwordPlaceholder: 'At least 10 characters (do not forget this)',
+      passwordRuleHint:
+        'Use 10–256 characters with at least two character types (letters, numbers, symbols), or a 16+ character passphrase.',
+      passwordReasonEmpty: 'Master password is required',
+      passwordReasonTooShort: 'Master password must be at least 10 characters',
+      passwordReasonTooLong: 'Master password cannot exceed 256 characters',
+      passwordReasonCommon:
+        'Master password is too weak. Avoid repeated, sequential, or common passwords.',
+      passwordReasonLowVariety:
+        'Include at least two of letters, numbers, or symbols (or use a 16+ character passphrase).',
+      turnstileLabel: 'Human Verification',
+      turnstileOtpLabel: 'Verification for Sending Code',
+      turnstileRequired: 'Please complete the human verification before continuing',
+      turnstileFailed: 'Human verification failed to load or verify. Please retry.',
+      turnstileRetry: 'Retry Verification',
       newPasswordLabel: 'New Master Password',
       currentPasswordLabel: 'Current Master Password',
+      currentPasswordRequired: 'Please enter your current master password',
       recoveryKeyLabel: 'Recovery Key',
       recoveryKeyPlaceholder: 'XXXX-XXXX-...',
       loginBtn: 'Sign In & Unlock',
@@ -490,6 +505,37 @@ export default {
         'Pulled {pulled} items, marked {chapters} chapters for on-demand refresh, pushed {pushed} items',
       breakerWarning:
         'The global 5 GB free-tier read-only circuit breaker is currently active: reading and deleting books to free space still work, and your local edits are safely queued until space frees up.',
+      privacyTitle: 'Privacy & API Key Sync',
+      syncApiKeysLabel: 'Include API keys in Cloud Sync',
+      syncApiKeysHint:
+        'Applies to Tsukuyomi Cloud only (does not affect Gist Sync). When enabled, AI model API keys and Tavily / Firecrawl keys are end-to-end encrypted locally before upload. When disabled, these keys are excluded while customHeaders and local keys remain untouched.',
+      syncApiKeysUpdatedOn: 'Cloud API key sync enabled (takes effect on next sync)',
+      syncApiKeysUpdatedOff:
+        'Cloud API key sync disabled (local keys preserved; use the purge button below to remove previously uploaded cloud keys)',
+      purgeApiKeysBtn: 'Purge Remote API Keys',
+      purgeApiKeysConfirmTitle: 'Confirm Remote API Key Purge',
+      purgeApiKeysConfirmDesc:
+        'This disables Cloud API key sync and immediately overwrites remote settings and model configs without API keys (also notifying your other devices not to re-upload them). Local API keys and model customHeaders are unaffected.',
+      purgeApiKeysConfirmBtn: 'Confirm Purge',
+      purgeApiKeysSuccess:
+        'Remote API keys purged and Cloud API key sync disabled (local keys preserved)',
+      dangerTitle: 'Cloud Data Cleanup & Account Deletion',
+      dangerDesc:
+        'These actions only affect your remote cloud vault or cloud account. Books, translations, settings, and API keys stored on this device remain intact.',
+      clearVaultBtn: 'Clear Cloud Vault',
+      clearVaultConfirmTitle: 'Confirm Clearing Cloud Vault',
+      clearVaultConfirmDesc:
+        'Permanently deletes all encrypted books, chapters, memories, and settings in your cloud vault and frees your cloud quota. Your account stays signed in and local data is unaffected. Enter your current master password to confirm:',
+      clearVaultConfirmBtn: 'Confirm Clear Vault',
+      clearVaultSuccess: 'Cloud vault cleared (local data preserved)',
+      deleteAccountBtn: 'Delete Cloud Account',
+      deleteAccountConfirmTitle: 'Confirm Permanent Account Deletion',
+      deleteAccountConfirmDesc:
+        'Permanently deletes your Tsukuyomi Cloud account, all sessions, and all cloud-encrypted data. This cannot be undone; local data is unaffected. Enter your current master password to confirm:',
+      deleteAccountConfirmBtn: 'Confirm Delete Account',
+      deleteAccountSuccess:
+        'Cloud account permanently deleted and signed out (local data preserved)',
+      cancelBtn: 'Cancel',
       sessionsTitle: 'Active Device Sessions',
       currentDevice: 'This device',
       revokeSession: 'Revoke',
@@ -516,6 +562,8 @@ export default {
         conflict: 'Cloud data was updated by another device. Please retry syncing.',
         emailAlreadyRegistered:
           'This email is already registered. Sign in instead or use your Recovery Key.',
+        disposableEmailNotAllowed:
+          'Disposable or temporary email addresses are not allowed. Please use a regular email address.',
         invalidCredentials: 'Incorrect email, master password, or Recovery Key.',
         invalidOtp: 'Incorrect verification code. Please check and try again.',
         otpExpired: 'The verification code has expired. Please request a new one.',
@@ -527,6 +575,12 @@ export default {
         registrationClosed: 'New account registration is currently closed.',
         rateLimited: 'Too many requests. Please wait a moment and try again.',
         rateLimitedWithSeconds: 'Too many requests. Please try again in about {seconds} seconds.',
+        accountLocked:
+          'Too many failed verification attempts. This account is temporarily locked; please try again later.',
+        accountLockedWithSeconds:
+          'Too many failed verification attempts. This account is temporarily locked; please try again in about {seconds} seconds.',
+        emailQuotaExceeded:
+          'Verification email sending quota temporarily reached. Please try again later.',
         dailyWriteLimitExceeded: 'Daily cloud write limit reached. Please try again tomorrow.',
         itemTooLarge: 'A single synced item exceeds the cloud size limit.',
         userQuotaExceeded:

@@ -12,6 +12,7 @@ import type {
   CloudKdfParams,
   CloudOtpPurpose,
   CloudPlatform,
+  CloudServerStatusResponse,
   CloudSessionInfo,
   CloudVaultItemMeta,
   CloudVaultItemRecord,
@@ -231,10 +232,16 @@ export class CloudApiClient {
 
   // ---------- 公开与认证接口 ----------
 
+  async getStatus(): Promise<CloudServerStatusResponse> {
+    const resp = await this.doFetch('/v1/status', { method: 'GET' });
+    return (await resp.json()) as CloudServerStatusResponse;
+  }
+
   async sendOtp(params: {
     email: string;
     purpose: CloudOtpPurpose;
     locale?: AppLocale;
+    turnstileToken?: string;
   }): Promise<{ sent: true; cooldownSeconds: number; expiresInSeconds: number }> {
     const resp = await this.doFetch('/v1/auth/otp/send', {
       method: 'POST',
@@ -261,6 +268,7 @@ export class CloudApiClient {
     wrappedVaultKey: string;
     recoveryAuthKey: string;
     recoveryWrappedVaultKey: string;
+    turnstileToken?: string;
     deviceName?: string;
     platform: CloudPlatform;
     useCookie?: boolean;
@@ -275,6 +283,7 @@ export class CloudApiClient {
   async login(payload: {
     email: string;
     authKey: string;
+    turnstileToken?: string;
     deviceName?: string;
     platform: CloudPlatform;
     useCookie?: boolean;
@@ -326,7 +335,11 @@ export class CloudApiClient {
     };
   }
 
-  async verifyRecoveryKey(payload: { email: string; recoveryAuthKey: string }): Promise<{
+  async verifyRecoveryKey(payload: {
+    email: string;
+    recoveryAuthKey: string;
+    turnstileToken?: string;
+  }): Promise<{
     recoveryToken: string;
     expiresInSeconds: number;
     recoveryWrappedVaultKey: string;
@@ -381,6 +394,23 @@ export class CloudApiClient {
     await this.doFetch(`/v1/me/sessions/${encodeURIComponent(sessionId)}`, {
       method: 'DELETE',
       auth: true,
+    });
+  }
+
+  async clearRemoteVault(currentAuthKey: string): Promise<{ storageUsedBytes: number }> {
+    const resp = await this.doFetch('/v1/me/vault/clear', {
+      method: 'POST',
+      auth: true,
+      body: JSON.stringify({ currentAuthKey }),
+    });
+    return (await resp.json()) as { storageUsedBytes: number };
+  }
+
+  async deleteAccount(currentAuthKey: string): Promise<void> {
+    await this.doFetch('/v1/me', {
+      method: 'DELETE',
+      auth: true,
+      body: JSON.stringify({ currentAuthKey }),
     });
   }
 

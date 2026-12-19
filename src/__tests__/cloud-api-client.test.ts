@@ -244,4 +244,68 @@ describe('CloudApiClient', () => {
     expect(b.latestSeq).toBe(7);
     expect(refreshCount).toBe(1);
   });
+
+  it('fetches public server status including Turnstile config, forwards turnstileToken, and calls clearRemoteVault / deleteAccount', async () => {
+    const calls: Array<{ url: string; method: string; body: unknown }> = [];
+    const mockFetch = vi.fn<CloudFetchFn>((input, init) => {
+      const url = urlFromInput(input);
+      const method = init?.method ?? 'GET';
+      const body = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({ url, method, body });
+
+      if (url.endsWith('/v1/status')) {
+        return Promise.resolve(
+          jsonResp({
+            registrationOpen: true,
+            storageWritePaused: false,
+            supportedKdfAlgs: ['pbkdf2-sha256', 'argon2id'],
+            defaultKdf: { kdfAlg: 'pbkdf2-sha256', kdfParams: { iterations: 600_000 } },
+            turnstile: { enabled: true, siteKey: '0x4AAAAAAG2_test' },
+          }),
+        );
+      }
+      if (url.endsWith('/v1/auth/otp/send')) {
+        return Promise.resolve(
+          jsonResp({ sent: true, cooldownSeconds: 60, expiresInSeconds: 600 }),
+        );
+      }
+      if (url.endsWith('/v1/me/vault/clear')) {
+        return Promise.resolve(jsonResp({ ok: true, storageUsedBytes: 0 }));
+      }
+      if (url.endsWith('/v1/me') && method === 'DELETE') {
+        return Promise.resolve(jsonResp({ ok: true, deleted: true }));
+      }
+      return Promise.resolve(jsonResp({}, 404));
+    });
+
+    const client = new CloudApiClient({
+      baseUrl: 'https://api.tsukuyomi.rozx.moe',
+      accessToken: 'acc-1',
+      fetchImpl: mockFetch,
+    });
+
+    const status = await client.getStatus();
+    expect(status.turnstile).toEqual({ enabled: true, siteKey: '0x4AAAAAAG2_test' });
+
+    await client.sendOtp({
+      email: 'user@rozx.moe',
+      purpose: 'register',
+      turnstileToken: 'cf-token-123',
+    });
+    expect(calls.find((c) => c.url.endsWith('/v1/auth/otp/send'))?.body).toMatchObject({
+      email: 'user@rozx.moe',
+      turnstileToken: 'cf-token-123',
+    });
+
+    const cleared = await client.clearRemoteVault('auth-key-b64');
+    expect(cleared.storageUsedBytes).toBe(0);
+    expect(calls.find((c) => c.url.endsWith('/v1/me/vault/clear'))?.body).toEqual({
+      currentAuthKey: 'auth-key-b64',
+    });
+
+    await client.deleteAccount('auth-key-b64');
+    expect(calls.find((c) => c.url.endsWith('/v1/me') && c.method === 'DELETE')?.body).toEqual({
+      currentAuthKey: 'auth-key-b64',
+    });
+  });
 });

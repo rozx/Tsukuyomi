@@ -14,19 +14,25 @@ const SIMPLE_API_ERROR_KEYS: Readonly<Record<string, MessageKey>> = {
   TOKEN_REVOKED: 'syncUi.cloud.errors.tokenRevoked',
   TOKEN_REUSE_DETECTED: 'syncUi.cloud.errors.tokenReuseDetected',
   FORBIDDEN: 'syncUi.cloud.errors.forbidden',
+  FORBIDDEN_ORIGIN: 'syncUi.cloud.errors.forbidden',
   NOT_FOUND: 'syncUi.cloud.errors.notFound',
   CONFLICT: 'syncUi.cloud.errors.conflict',
   EMAIL_ALREADY_REGISTERED: 'syncUi.cloud.errors.emailAlreadyRegistered',
+  DISPOSABLE_EMAIL_NOT_ALLOWED: 'syncUi.cloud.errors.disposableEmailNotAllowed',
   INVALID_CREDENTIALS: 'syncUi.cloud.errors.invalidCredentials',
   INVALID_OTP: 'syncUi.cloud.errors.invalidOtp',
   OTP_EXPIRED: 'syncUi.cloud.errors.otpExpired',
   OTP_TOO_MANY_ATTEMPTS: 'syncUi.cloud.errors.otpTooManyAttempts',
   REGISTRATION_CLOSED: 'syncUi.cloud.errors.registrationClosed',
+  EMAIL_QUOTA_EXCEEDED: 'syncUi.cloud.errors.emailQuotaExceeded',
+  TURNSTILE_REQUIRED: 'syncUi.cloud.turnstileRequired',
+  TURNSTILE_FAILED: 'syncUi.cloud.turnstileFailed',
   DAILY_WRITE_LIMIT_EXCEEDED: 'syncUi.cloud.errors.dailyWriteLimitExceeded',
   ITEM_TOO_LARGE: 'syncUi.cloud.errors.itemTooLarge',
   USER_QUOTA_EXCEEDED: 'syncUi.cloud.errors.userQuotaExceeded',
   GLOBAL_STORAGE_LIMIT_REACHED: 'syncUi.cloud.errors.globalStorageLimitReached',
   STORAGE_FULL: 'syncUi.cloud.errors.storageFull',
+  MAINTENANCE_IN_PROGRESS: 'syncUi.cloud.errors.serviceUnavailable',
   EMAIL_DELIVERY_FAILED: 'syncUi.cloud.errors.emailDeliveryFailed',
   CONFIGURATION_ERROR: 'syncUi.cloud.errors.serviceUnavailable',
   INTERNAL_ERROR: 'syncUi.cloud.errors.serverError',
@@ -80,6 +86,12 @@ function formatCloudApiError(err: CloudApiError, locale: AppLocale): string {
     return seconds !== null
       ? translateText(locale, 'syncUi.cloud.errors.rateLimitedWithSeconds', { seconds })
       : translateText(locale, 'syncUi.cloud.errors.rateLimited');
+  }
+  if (err.code === 'ACCOUNT_LOCKED') {
+    const seconds = readRetryAfterSeconds(err.details);
+    return seconds !== null
+      ? translateText(locale, 'syncUi.cloud.errors.accountLockedWithSeconds', { seconds })
+      : translateText(locale, 'syncUi.cloud.errors.accountLocked');
   }
   const mapped = SIMPLE_API_ERROR_KEYS[err.code];
   if (mapped) {

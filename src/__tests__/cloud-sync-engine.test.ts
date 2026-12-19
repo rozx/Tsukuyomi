@@ -3297,6 +3297,7 @@ describe('CloudSyncEngine (Cloud-Backed Local-First)', () => {
     const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
     const engine = new CloudSyncEngine({ api, adapter: state.adapter, userId, vaultKey });
 
+    vi.spyOn(api, 'getItem').mockResolvedValue({ status: 'not_found' });
     let attempt = 0;
     vi.spyOn(api, 'batchOps').mockImplementation(async (ops) => {
       attempt += 1;

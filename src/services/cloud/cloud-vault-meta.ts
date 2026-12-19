@@ -216,21 +216,36 @@ export class CloudVaultMetaService {
     ]);
   }
 
-  /**
-   * 仅清理账号会话（`account`）、本机保持解锁记录（`device-unlock`）与同步游标条目（`item:*`），
-   * 保留独立存储的本地完整性标记（`incomplete:*`）。
-   */
-  static async clearSessionAndItems(): Promise<void> {
+  private static async deleteMatchingRecords(
+    predicate: (record: CloudSyncMetaRecord) => boolean,
+  ): Promise<void> {
     const db = await getDB();
     const all = await db.getAll('cloud-sync-meta');
     const tx = db.transaction('cloud-sync-meta', 'readwrite');
     const store = tx.objectStore('cloud-sync-meta');
     for (const record of all) {
-      if (isAccountRecord(record) || isItemRecord(record) || record.key === 'device-unlock') {
+      if (predicate(record)) {
         await store.delete(record.key);
       }
     }
     await tx.done;
+  }
+
+  /**
+   * 仅清理同步游标条目（`item:*`），保留账号登录态与本地完整性标记；用于用户清空云端密文库后重置增量游标。
+   */
+  static async clearItemsOnly(): Promise<void> {
+    await this.deleteMatchingRecords(isItemRecord);
+  }
+
+  /**
+   * 仅清理账号会话（`account`）、本机保持解锁记录（`device-unlock`）与同步游标条目（`item:*`），
+   * 保留独立存储的本地完整性标记（`incomplete:*`）。
+   */
+  static async clearSessionAndItems(): Promise<void> {
+    await this.deleteMatchingRecords(
+      (record) => isAccountRecord(record) || isItemRecord(record) || record.key === 'device-unlock',
+    );
   }
 
   static async clearAll(): Promise<void> {

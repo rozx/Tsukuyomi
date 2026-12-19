@@ -165,6 +165,30 @@ export interface CloudConflictErrorBody {
   };
 }
 
+export type CloudTurnstileAction =
+  'otp_send' | 'register' | 'login' | 'recovery_verify' | 'vault_reset';
+
+export interface CloudTurnstileConfig {
+  enabled: boolean;
+  siteKey: string | null;
+}
+
+export interface CloudServerStatusResponse {
+  registrationOpen: boolean;
+  storageWritePaused: boolean;
+  supportedKdfAlgs: CloudKdfAlg[];
+  defaultKdf: {
+    kdfAlg: CloudKdfAlg;
+    kdfParams: CloudKdfParams;
+  };
+  turnstile?: CloudTurnstileConfig;
+}
+
+export interface CloudSyncPolicy {
+  syncApiKeys: boolean;
+  updatedAt: number;
+}
+
 /**
  * Electron 桌面端通过主进程 safeStorage 系统钥匙串保护 32 字节云端 DEK 的桥接接口。
  */
@@ -198,6 +222,10 @@ export interface CloudSyncPersistedAccount {
   storageUsedBytes: number;
   storageDriver: CloudStorageDriver;
   storageWritePaused: boolean;
+  /** 是否在 Cloud Sync 中同步 API Key（默认 true；关闭时仅剥离 AIModel.apiKey、tavilyApiKey、firecrawlApiKey） */
+  syncApiKeys?: boolean;
+  /** `syncApiKeys` 策略的最后修改时间戳（毫秒），用于多设备同步收敛防止旧设备回传 */
+  syncApiKeysUpdatedAt?: number;
   vaultCrypto: CloudVaultCryptoMaterial;
 }
 
