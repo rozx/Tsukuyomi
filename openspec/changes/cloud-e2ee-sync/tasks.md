@@ -41,3 +41,10 @@
 - [x] 8.3 改造 `src/stores/cloud-sync.ts`：`initialize()` 自动恢复本机解锁态（含并发去重与 `sessionGeneration` 防过期覆盖）、登录/注册/恢复/本地解锁自动保存受保护密钥、新增 `setRememberDeviceUnlock`、`changeMasterPassword` 改用当前主密码解包 `wrappedVaultKey`、主动锁定/切换离开/登出立即清除 `device-unlock`，先写失败单测再实现转绿
 - [x] 8.4 在 `CloudSyncAuthForm.vue`、`CloudSyncPanel.vue`、`CloudSyncAccountView.vue` 新增默认开启的「在此设备保持解锁」开关并补齐 `zh-CN` / `zh-TW` / `en-US` 三语词条，更新 UI 测试并通过 OpenSpec 严格校验、`check:i18n`、ESLint、`vue-tsc`、Fallow 与相关测试套件
 
+## 9. 重连冷启动批量对账、批量 409 多冲突收敛与拉取游标检查点（TDD）
+
+- [x] 9.1 后端（`Tsukuyomi-backend`）改造 `POST /v1/vault/batch` 在 `409 CONFLICT` 时按 3.2 MB 内联预算返回全量 `conflicts` 数组（保留单数 `conflict` 向后兼容），并新增只读 `POST /v1/vault/batch-get` 接口（同步覆盖 DO SQLite、外置 BLOB 水合与 `RemoteHttpVaultStore`），补齐 `test/vault.test.ts` 与 `test/storage.test.ts` 测试并通过 `pnpm test && pnpm run type-check`
+- [x] 9.2 前端扩展 `CloudApiClient`（`listBookChapters`、`batchGetItems` 含 404 回退、解析 `conflicts` 数组）与 `CloudSyncEngine`（`bootstrap` 后推云前按书只读对账未追踪本地记忆与章节、`applyRemoteMemory`/`applyRemoteChapter` 跳过等价写盘、单轮收敛全量 `conflicts` 并跳过与远端等价的条目与已删远端删除操作、双向同步 `onPullCompleted` 即时落盘 `lastSyncedSeq`），并在 `CloudSyncAccountView.vue` / `CloudSyncStatusContent.vue` 展示 `lastError` 告警
+- [x] 9.3 补齐 `cloud-api-client.test.ts`、`cloud-sync-engine.test.ts`、`cloud-sync-store.test.ts` 回归测试，运行 OpenSpec 严格校验、ESLint、`vue-tsc`、Fallow 与相关测试套件确认全部通过
+
+

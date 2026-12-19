@@ -133,6 +133,18 @@ describe('SyncStatusBody 多同步方式联动', () => {
 
     expect(host.textContent).toContain('游标 #9');
     expect(host.textContent).not.toContain('强制推送本地数据到远程');
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+
+    cloudStore.lastError = '云端同步版本冲突，请重试同步';
+    await nextTick();
+    const alert = host.querySelector('[role="alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert!.textContent).toContain('云端同步版本冲突，请重试同步');
+
+    cloudStore.lastError = null;
+    await nextTick();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+
     const syncBtn = Array.from(host.querySelectorAll('button')).find((b) =>
       b.textContent?.includes('立即云同步'),
     );

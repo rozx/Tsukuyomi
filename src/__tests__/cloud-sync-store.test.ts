@@ -3711,4 +3711,111 @@ describe('useCloudSyncStore', () => {
     expect(store.account).toBeNull();
     expect(await CloudVaultMetaService.loadAccount()).toBeUndefined();
   });
+
+  it('checkpoints lastSyncedSeq right after pull completes so an interrupted push resumes via delta changes instead of re-bootstrapping', async () => {
+    const store = useCloudSyncStore();
+    const dek = generateVaultKey();
+    const userId = 'u-checkpoint-pull';
+
+    store.account = {
+      key: 'account',
+      email: 'checkpoint@example.com',
+      userId,
+      sessionId: 's-cp',
+      enabled: true,
+      useCookie: false,
+      refreshToken: 'rt-cp',
+      lastSyncedSeq: 0,
+      lastSyncTime: 0,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 0,
+      storageDriver: 'durable-object',
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256',
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    await CloudVaultMetaService.saveAccount(store.account);
+    store.isInitialized = true;
+    store.setUnlockedForTesting(dek, 'acc-cp');
+
+    let bootstrapCount = 0;
+    let changesSinceArg: string | null = null;
+    let failPush = true;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = urlFromInput(input);
+      if (url.endsWith('/v1/vault/bootstrap')) {
+        bootstrapCount += 1;
+        return Promise.resolve(
+          jsonResp({
+            latestSeq: 42,
+            minRetainedSeq: 0,
+            storageUsedBytes: 1024,
+            singletons: [],
+            books: [],
+            bookTombstones: [],
+          }),
+        );
+      }
+      if (url.includes('/v1/vault/changes')) {
+        changesSinceArg = new URL(url).searchParams.get('since');
+        return Promise.resolve(
+          jsonResp({
+            latestSeq: 42,
+            minRetainedSeq: 0,
+            resetRequired: false,
+            hasMore: false,
+            changes: [],
+          }),
+        );
+      }
+      if (url.endsWith('/v1/vault/batch') && init?.method === 'POST') {
+        if (failPush) {
+          return Promise.resolve(
+            jsonResp({ error: { code: 'INTERNAL_ERROR', message: 'transient push error' } }, 503),
+          );
+        }
+        const body = JSON.parse(typeof init.body === 'string' ? init.body : '{}') as {
+          operations: Array<{ key: string }>;
+        };
+        return Promise.resolve(
+          jsonResp({
+            latestSeq: 45,
+            storageUsedBytes: 2048,
+            applied: body.operations.map((o, idx) => ({
+              key: o.key,
+              kind: 'singleton',
+              bookId: null,
+              itemId: o.key.split(':').at(-1) ?? o.key,
+              version: 1,
+              seq: 43 + idx,
+              cipherVersion: 1,
+              ciphertextSha256: `sha-${idx}`,
+              sizeBytes: 64,
+              deleted: false,
+              updatedAt: Date.now(),
+            })),
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({}, 404));
+    });
+
+    await expect(store.syncNow()).rejects.toThrow();
+    expect(bootstrapCount).toBe(1);
+    expect(store.account.lastSyncedSeq).toBe(42);
+    expect((await CloudVaultMetaService.loadAccount())?.lastSyncedSeq).toBe(42);
+
+    // Retry after transient push failure MUST use /v1/vault/changes?since=42 instead of /v1/vault/bootstrap
+    failPush = false;
+    await store.syncNow();
+    expect(bootstrapCount).toBe(1);
+    expect(changesSinceArg).toBe('42');
+  });
 });

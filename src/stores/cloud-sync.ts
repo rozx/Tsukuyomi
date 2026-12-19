@@ -1155,6 +1155,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       this.isUnlocked = false;
       this.isSyncing = false;
       this.isBusy = false;
+      this.lastError = null;
       unbindCloudHooks();
       void CloudDeviceKeyService.clear();
     },
@@ -1414,6 +1415,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       this.pendingRecoveryKey = null;
       this.sessions = [];
       this.lastSyncSummary = null;
+      this.lastError = null;
       const previousUserId = inMemoryUserId ?? (await CloudVaultMetaService.loadAccount())?.userId;
       await CloudDeviceKeyService.clear();
       await snapshotIncompleteBooksBeforeClear(previousUserId);
@@ -1428,7 +1430,32 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
     }> {
       const empty = { latestSeq: 0, pulledCount: 0, invalidatedChapters: 0, pushedCount: 0 };
       return runExclusiveVaultTask(this, empty, async ({ engine, gen, uid }) => {
-        const res = await engine.syncBidirectional(this.account!.lastSyncedSeq);
+        let handledBootstrap = false;
+        const res = await engine.syncBidirectional(this.account!.lastSyncedSeq, {
+          onPullCompleted: async (pull) => {
+            if (!isSameSession(this, gen, uid) || !this.account) return;
+            const nextSeq = Math.max(this.account.lastSyncedSeq, pull.latestSeq);
+            const storageChanged =
+              pull.storageUsedBytes !== undefined &&
+              pull.storageUsedBytes !== this.account.storageUsedBytes;
+            if (nextSeq !== this.account.lastSyncedSeq || storageChanged) {
+              this.account = {
+                ...this.account,
+                lastSyncedSeq: nextSeq,
+                ...(pull.storageUsedBytes !== undefined
+                  ? { storageUsedBytes: pull.storageUsedBytes }
+                  : {}),
+              };
+              await CloudVaultMetaService.saveAccount(this.account);
+              if (!isSameSession(this, gen, uid)) return;
+            }
+            if (pull.bootstrapped) {
+              handledBootstrap = true;
+              resetMemoryHydrationState();
+              this.memoryBootstrapTick += 1;
+            }
+          },
+        });
         if (!isSameSession(this, gen, uid) || !this.account) {
           return empty;
         }
@@ -1444,7 +1471,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         if (!isSameSession(this, gen, uid)) {
           return empty;
         }
-        if (res.bootstrapped) {
+        if (res.bootstrapped && !handledBootstrap) {
           resetMemoryHydrationState();
           this.memoryBootstrapTick += 1;
         }
