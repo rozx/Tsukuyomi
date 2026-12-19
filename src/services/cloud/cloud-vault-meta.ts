@@ -127,11 +127,15 @@ export class CloudVaultMetaService {
     updater: (
       existing: CloudLocalIncompleteBookState,
     ) => { memoriesMissing: boolean; pendingChapterIds: string[] } | null,
+    ownerUserId?: string,
   ): Promise<void> {
     const db = await getDB();
     const key = cloudIncompleteBookKey(bookId);
     const existing = await db.get('cloud-sync-meta', key);
     if (!existing || !isIncompleteRecord(existing)) return;
+    if (existing.ownerUserId && ownerUserId && existing.ownerUserId !== ownerUserId) {
+      return;
+    }
     const next = updater(existing);
     if (!next) return;
     if (!next.memoriesMissing && next.pendingChapterIds.length === 0) {
@@ -149,22 +153,36 @@ export class CloudVaultMetaService {
     );
   }
 
-  static async markIncompleteBookMemoriesHydrated(bookId: string): Promise<void> {
-    await this.updateIncompleteBook(bookId, (existing) =>
-      existing.memoriesMissing || existing.pendingChapterIds.length === 0
-        ? { memoriesMissing: false, pendingChapterIds: existing.pendingChapterIds }
-        : null,
+  static async markIncompleteBookMemoriesHydrated(
+    bookId: string,
+    ownerUserId?: string,
+  ): Promise<void> {
+    await this.updateIncompleteBook(
+      bookId,
+      (existing) =>
+        existing.memoriesMissing || existing.pendingChapterIds.length === 0
+          ? { memoriesMissing: false, pendingChapterIds: existing.pendingChapterIds }
+          : null,
+      ownerUserId,
     );
   }
 
-  static async markIncompleteChapterHydrated(bookId: string, chapterId: string): Promise<void> {
-    await this.updateIncompleteBook(bookId, (existing) => {
-      if (!existing.pendingChapterIds.includes(chapterId)) return null;
-      return {
-        memoriesMissing: existing.memoriesMissing,
-        pendingChapterIds: existing.pendingChapterIds.filter((id) => id !== chapterId),
-      };
-    });
+  static async markIncompleteChapterHydrated(
+    bookId: string,
+    chapterId: string,
+    ownerUserId?: string,
+  ): Promise<void> {
+    await this.updateIncompleteBook(
+      bookId,
+      (existing) => {
+        if (!existing.pendingChapterIds.includes(chapterId)) return null;
+        return {
+          memoriesMissing: existing.memoriesMissing,
+          pendingChapterIds: existing.pendingChapterIds.filter((id) => id !== chapterId),
+        };
+      },
+      ownerUserId,
+    );
   }
 
   static async markItemDeletedLocally(params: {

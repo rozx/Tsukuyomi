@@ -234,6 +234,8 @@ export interface CloudVaultItemSyncState {
 export interface CloudLocalIncompleteBookState {
   key: string; // `incomplete:<bookId>`
   bookId: string;
+  /** 该不完整标记归属的云端账号 userId，防止切换至其他账号时被误清除或拿他账号的 404 当作补齐成功 */
+  ownerUserId?: string;
   /** 该书历史记忆尚未从云端完整预热 */
   memoriesMissing: boolean;
   /** 该书在云端存在但本机尚未缓存或已失效的章节 ID 清单 */

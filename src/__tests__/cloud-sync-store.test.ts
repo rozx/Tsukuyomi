@@ -2763,4 +2763,207 @@ describe('useCloudSyncStore', () => {
       offlineExport.novelsWithContent[0]?.volumes?.[0]?.chapters?.[0]?.content?.[0]?.text,
     ).toBe('重登补齐正文');
   });
+
+  it('keeps incomplete markers and aborts export when switching to another account or when chapter fetch returns 404', async () => {
+    const { useBooksStore } = await import('src/stores/books');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudBookKey, cloudChapterKey, cloudMemoryKey, cloudMetaItemStoreKey } =
+      await import('src/models/cloud-sync');
+    const { loadBooksWithContentAndMemories } = await import('src/composables/useElectronSettings');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const dekA = generateVaultKey();
+    const dekB = generateVaultKey();
+    const userA = 'u-owner-a';
+    const userB = 'u-owner-b';
+    const bookId = 'b-owner-a';
+    const chId = 'c-owner-a';
+    const memId = 'm-owner-a';
+    const bookKey = cloudBookKey(bookId);
+    const chKey = cloudChapterKey(bookId, chId);
+    const memKey = cloudMemoryKey(bookId, memId);
+
+    const makeAccount = (userId: string, email: string) => ({
+      key: 'account' as const,
+      apiEndpoint: 'https://api.tsukuyomi.test',
+      email,
+      userId,
+      sessionId: `sess-${userId}`,
+      enabled: true,
+      useCookie: false,
+      refreshToken: `rt-${userId}`,
+      lastSyncedSeq: 1,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 50_000_000,
+      storageUsedBytes: 1024,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    });
+
+    const accountA = makeAccount(userA, 'a@example.com');
+    const accountB = makeAccount(userB, 'b@example.com');
+    store.account = accountA;
+    await CloudVaultMetaService.saveAccount(accountA);
+    store.setUnlockedForTesting(dekA, 'acc-a');
+
+    const book = {
+      id: bookId,
+      title: '账号A的未缓存书',
+      author: '作者A',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: '第一卷',
+          chapters: [
+            { id: chId, title: '第一章', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    };
+    await booksStore.addBook(book);
+    await CloudVaultMetaService.putItems([
+      {
+        key: cloudMetaItemStoreKey(bookKey),
+        vaultKey: bookKey,
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 1,
+        bookVolumeIds: ['v1'],
+        bookChapterIds: [chId],
+        remoteNeedsFetch: false,
+        memoriesHydrated: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = urlFromInput(input);
+      if (url.endsWith('/v1/auth/logout')) {
+        return Promise.resolve(jsonResp({ ok: true }));
+      }
+      if (url.includes(`/v1/vault/books/${encodeURIComponent(bookId)}/memories`)) {
+        return Promise.resolve(jsonResp({ memories: [] }));
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    // 1. 账号 A 登出：保留归属账号 A 的不完整标记
+    await store.logout(false);
+
+    // 2. 登录不含该书的账号 B 并尝试导出：必须直接拒绝且保留原标记（不得把 B 的 404 当作补齐成功）
+    store.account = accountB;
+    await CloudVaultMetaService.saveAccount(accountB);
+    store.setUnlockedForTesting(dekB, 'acc-b');
+
+    await expect(loadBooksWithContentAndMemories([book])).rejects.toThrow();
+    // 即使账号 B 直接按需拉取章节或记忆，也不得清除账号 A 的不完整标记
+    await store.fetchChapterOnDemand(bookId, chId);
+    await store.ensureBookMemoriesHydrated(bookId);
+    const markersUnderB = await CloudVaultMetaService.listIncompleteBooks();
+    expect(markersUnderB).toHaveLength(1);
+    expect(markersUnderB[0]?.bookId).toBe(bookId);
+    expect(markersUnderB[0]?.ownerUserId).toBe(userA);
+    expect(markersUnderB[0]?.memoriesMissing).toBe(true);
+    expect(markersUnderB[0]?.pendingChapterIds).toContain(chId);
+
+    // 账号 B 登出后原归属标记仍保持账号 A
+    await store.logout(false);
+    const markersAfterBLogout = await CloudVaultMetaService.listIncompleteBooks();
+    expect(markersAfterBLogout[0]?.ownerUserId).toBe(userA);
+
+    // 3. 切回账号 A 但章节在远端返回 404：必须中止导出并保留缺章标记，不得输出空正文
+    store.account = accountA;
+    await CloudVaultMetaService.saveAccount(accountA);
+    store.setUnlockedForTesting(dekA, 'acc-a-2');
+
+    await expect(loadBooksWithContentAndMemories([book])).rejects.toThrow();
+    const markersAfter404 = await CloudVaultMetaService.listIncompleteBooks();
+    expect(markersAfter404).toHaveLength(1);
+    expect(markersAfter404[0]?.pendingChapterIds).toContain(chId);
+
+    // 4. 账号 A 远端正文与记忆均可正常拉取时，导出成功并清除不完整标记
+    const chCipher = await encryptVaultItem(dekA, userA, chKey, 1, {
+      bookId,
+      chapterId: chId,
+      paragraphs: [
+        { id: 'p-a1', text: '账号A完整正文', selectedTranslationId: '', translations: [] },
+      ],
+    });
+    const memCipher = await encryptVaultItem(dekA, userA, memKey, 1, {
+      id: memId,
+      bookId,
+      summary: '账号A记忆',
+      content: '账号A历史记忆',
+      createdAt: 1000,
+      lastAccessedAt: 1000,
+    });
+    fetchSpy.mockImplementation((input) => {
+      const url = urlFromInput(input);
+      if (url.includes(encodeURIComponent(chKey))) {
+        return Promise.resolve(
+          jsonResp({
+            item: {
+              key: chKey,
+              kind: 'chapter',
+              bookId,
+              itemId: chId,
+              version: 1,
+              seq: 2,
+              cipherVersion: 1,
+              ciphertextBase64: chCipher,
+              ciphertextSha256: 'sha-a-ch',
+              sizeBytes: 120,
+              deleted: false,
+              updatedAt: 1000,
+            },
+          }),
+        );
+      }
+      if (url.includes(`/v1/vault/books/${encodeURIComponent(bookId)}/memories`)) {
+        return Promise.resolve(
+          jsonResp({
+            memories: [
+              {
+                key: memKey,
+                kind: 'memory',
+                bookId,
+                itemId: memId,
+                version: 1,
+                seq: 3,
+                cipherVersion: 1,
+                ciphertextBase64: memCipher,
+                ciphertextSha256: 'sha-a-mem',
+                sizeBytes: 120,
+                deleted: false,
+                updatedAt: 1000,
+              },
+            ],
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    const exported = await loadBooksWithContentAndMemories([book]);
+    expect(exported.novelsWithContent[0]?.volumes?.[0]?.chapters?.[0]?.content?.[0]?.text).toBe(
+      '账号A完整正文',
+    );
+    expect(await CloudVaultMetaService.listIncompleteBooks()).toEqual([]);
+  });
 });

@@ -1061,7 +1061,7 @@ export class CloudSyncEngine {
         await this.putMetaItemsChecked([{ ...cleanedMeta, remoteNeedsFetch: false }]);
       }
       if (localCached !== undefined) {
-        await CloudVaultMetaService.markIncompleteChapterHydrated(bookId, chapterId);
+        await CloudVaultMetaService.markIncompleteChapterHydrated(bookId, chapterId, this.userId);
       }
       return localCached;
     }
@@ -1070,7 +1070,6 @@ export class CloudSyncEngine {
         const { remoteVersion: _rv, ...cleanedMeta } = meta;
         await this.putMetaItemsChecked([{ ...cleanedMeta, remoteNeedsFetch: false }]);
       }
-      await CloudVaultMetaService.markIncompleteChapterHydrated(bookId, chapterId);
       return localCached;
     }
 
@@ -1084,7 +1083,7 @@ export class CloudSyncEngine {
         dirty: applied?.dirty ?? false,
       }),
     ]);
-    await CloudVaultMetaService.markIncompleteChapterHydrated(bookId, chapterId);
+    await CloudVaultMetaService.markIncompleteChapterHydrated(bookId, chapterId, this.userId);
     return this.adapter.loadChapterContent(bookId, chapterId);
   }
 
@@ -1144,7 +1143,7 @@ export class CloudSyncEngine {
 
     await this.putMetaItemsChecked(metaUpdates);
     await this.deleteMetaItemsChecked(keysToRemove);
-    await CloudVaultMetaService.markIncompleteBookMemoriesHydrated(bookId);
+    await CloudVaultMetaService.markIncompleteBookMemoriesHydrated(bookId, this.userId);
     return count;
   }
 

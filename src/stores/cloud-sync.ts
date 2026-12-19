@@ -424,30 +424,72 @@ async function collectPendingChaptersForBookLogout(
   return pending;
 }
 
-/**
- * 登出或清理云会话前，把仍停留在本地书库中、但章节正文尚未缓存/已失效或历史记忆尚未预热的书籍
- * 单独快照为 `incomplete:<bookId>`，避免清理 `account` 和 `item:*` 后离线导出/Gist 上传静默产出残缺数据。
- */
-async function snapshotIncompleteBooksBeforeClear(): Promise<void> {
-  const [metaList, existingIncomplete, bookById] = await Promise.all([
-    CloudVaultMetaService.listAllItems(),
-    CloudVaultMetaService.listIncompleteBooks(),
-    loadLocalBooksMapForLogout(),
-  ]);
-  const metaMap = new Map(metaList.map((item) => [item.vaultKey, item]));
-  const merged = new Map<string, { memoriesMissing: boolean; pendingChapterIds: Set<string> }>();
-  const obsoleteBookIds: string[] = [];
+type PendingIncompleteEntry = {
+  ownerUserId?: string;
+  memoriesMissing: boolean;
+  pendingChapterIds: Set<string>;
+};
 
+function seedIncompleteEntriesFromExisting(
+  existingIncomplete: CloudLocalIncompleteBookState[],
+  bookById: ReadonlyMap<string, Novel>,
+): { merged: Map<string, PendingIncompleteEntry>; obsoleteBookIds: string[] } {
+  const merged = new Map<string, PendingIncompleteEntry>();
+  const obsoleteBookIds: string[] = [];
   for (const rec of existingIncomplete) {
     if (!bookById.has(rec.bookId)) {
       obsoleteBookIds.push(rec.bookId);
       continue;
     }
     merged.set(rec.bookId, {
+      ...(rec.ownerUserId ? { ownerUserId: rec.ownerUserId } : {}),
       memoriesMissing: rec.memoriesMissing,
       pendingChapterIds: new Set(rec.pendingChapterIds),
     });
   }
+  return { merged, obsoleteBookIds };
+}
+
+function buildIncompleteRecordsToPersist(
+  merged: ReadonlyMap<string, PendingIncompleteEntry>,
+  obsoleteBookIds: string[],
+): { toPut: CloudLocalIncompleteBookState[]; toDelete: string[] } {
+  const now = Date.now();
+  const toPut: CloudLocalIncompleteBookState[] = [];
+  const toDelete = [...obsoleteBookIds];
+  for (const [bookId, entry] of merged.entries()) {
+    if (!entry.memoriesMissing && entry.pendingChapterIds.size === 0) {
+      toDelete.push(bookId);
+      continue;
+    }
+    toPut.push({
+      key: cloudIncompleteBookKey(bookId),
+      bookId,
+      ...(entry.ownerUserId ? { ownerUserId: entry.ownerUserId } : {}),
+      memoriesMissing: entry.memoriesMissing,
+      pendingChapterIds: [...entry.pendingChapterIds],
+      updatedAt: now,
+    });
+  }
+  return { toPut, toDelete };
+}
+
+/**
+ * 登出或清理云会话前，把仍停留在本地书库中、但章节正文尚未缓存/已失效或历史记忆尚未预热的书籍
+ * 单独快照为 `incomplete:<bookId>`（附带原账号 `ownerUserId`），避免清理 `account` 和 `item:*` 后离线导出、
+ * 切换其他账号或 Gist 上传将缺失数据静默当作空内容输出。
+ */
+async function snapshotIncompleteBooksBeforeClear(ownerUserId?: string): Promise<void> {
+  const [metaList, existingIncomplete, bookById] = await Promise.all([
+    CloudVaultMetaService.listAllItems(),
+    CloudVaultMetaService.listIncompleteBooks(),
+    loadLocalBooksMapForLogout(),
+  ]);
+  const metaMap = new Map(metaList.map((item) => [item.vaultKey, item]));
+  const { merged, obsoleteBookIds } = seedIncompleteEntriesFromExisting(
+    existingIncomplete,
+    bookById,
+  );
 
   for (const item of metaList) {
     if (item.kind !== 'book' || item.version <= 0 || item.deletedLocally) continue;
@@ -457,9 +499,13 @@ async function snapshotIncompleteBooksBeforeClear(): Promise<void> {
     const memoriesMissing = item.memoriesHydrated === false;
     if (!memoriesMissing && pending.length === 0) continue;
     const current = merged.get(item.itemId) ?? {
+      ...(ownerUserId ? { ownerUserId } : {}),
       memoriesMissing: false,
       pendingChapterIds: new Set<string>(),
     };
+    if (!current.ownerUserId && ownerUserId) {
+      current.ownerUserId = ownerUserId;
+    }
     current.memoriesMissing = current.memoriesMissing || memoriesMissing;
     for (const chId of pending) {
       current.pendingChapterIds.add(chId);
@@ -467,23 +513,9 @@ async function snapshotIncompleteBooksBeforeClear(): Promise<void> {
     merged.set(item.itemId, current);
   }
 
-  const now = Date.now();
-  const toPut: CloudLocalIncompleteBookState[] = [];
-  for (const [bookId, entry] of merged.entries()) {
-    if (!entry.memoriesMissing && entry.pendingChapterIds.size === 0) {
-      obsoleteBookIds.push(bookId);
-      continue;
-    }
-    toPut.push({
-      key: cloudIncompleteBookKey(bookId),
-      bookId,
-      memoriesMissing: entry.memoriesMissing,
-      pendingChapterIds: [...entry.pendingChapterIds],
-      updatedAt: now,
-    });
-  }
+  const { toPut, toDelete } = buildIncompleteRecordsToPersist(merged, obsoleteBookIds);
   await CloudVaultMetaService.putIncompleteBooks(toPut);
-  await CloudVaultMetaService.deleteIncompleteBooks(obsoleteBookIds);
+  await CloudVaultMetaService.deleteIncompleteBooks(toDelete);
 }
 
 async function hydrateCloudBookForExport(
@@ -501,6 +533,14 @@ async function hydrateCloudBookForExport(
     }
   };
   assertStillActive();
+
+  const incompleteRec = incompleteMap.get(book.id);
+  if (incompleteRec?.ownerUserId && incompleteRec.ownerUserId !== uid) {
+    throw new Error(
+      `书籍「${book.title}」的未缓存章节或历史记忆属于其他 Tsukuyomi Cloud 账号，当前登录账号无法补齐；请切换回原云同步账号并解锁后再继续导出或同步`,
+    );
+  }
+
   let hydratedMemories = false;
   if (bookNeedsMemoryHydration(book.id, metaMap, incompleteMap)) {
     await engine.fetchBookMemories(book.id);
@@ -514,11 +554,14 @@ async function hydrateCloudBookForExport(
     assertStillActive();
     const fetched = await engine.fetchChapterOnDemand(book.id, chapterId);
     assertStillActive();
-    if (fetched !== undefined) {
-      hydratedChapterIds.push(chapterId);
+    if (fetched === undefined) {
+      throw new Error(
+        `未能从云端获取书籍「${book.title}」的章节正文（${chapterId}），为避免生成残缺备份或覆盖远端数据已中止操作`,
+      );
     }
+    hydratedChapterIds.push(chapterId);
   }
-  if (incompleteMap.has(book.id)) {
+  if (incompleteRec) {
     await CloudVaultMetaService.deleteIncompleteBooks([book.id]);
   }
   return { hydratedChapterIds, hydratedMemories };
@@ -934,6 +977,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
     },
 
     async clearLocalSession(): Promise<void> {
+      const inMemoryUserId = this.account?.userId;
       sessionGeneration += 1;
       resetSharedClient();
       unbindCloudHooks();
@@ -945,7 +989,8 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       this.pendingRecoveryKey = null;
       this.sessions = [];
       this.lastSyncSummary = null;
-      await snapshotIncompleteBooksBeforeClear();
+      const previousUserId = inMemoryUserId ?? (await CloudVaultMetaService.loadAccount())?.userId;
+      await snapshotIncompleteBooksBeforeClear(previousUserId);
       await CloudVaultMetaService.clearSessionAndItems();
     },
 
