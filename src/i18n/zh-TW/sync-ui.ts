@@ -515,6 +515,9 @@ export default {
       actionSucceeded: '操作成功',
       passwordChanged: '主密碼已更新，其餘裝置權杖已失效',
       recoveredSuccess: '已透過恢復金鑰重設主密碼並解鎖密文庫',
+      rememberDeviceLabel: '在此裝置保持解鎖',
+      rememberDeviceHint:
+        '開啟後，重新整理或重啟應用程式時自動恢復解鎖狀態（桌面端透過系統鑰匙圈加密保存，網頁端使用不可匯出金鑰）；主密碼絕不上傳至伺服器，點擊「鎖定」將立即清除。',
     },
   },
 };

@@ -102,6 +102,14 @@
       />
     </SettingsField>
 
+    <SettingsToggleRow
+      v-model="rememberDevice"
+      input-id="cloud-auth-remember-device"
+      :label="t('syncUi.cloud.rememberDeviceLabel')"
+      :hint="t('syncUi.cloud.rememberDeviceHint')"
+      :disabled="cloudStore.isBusy"
+    />
+
     <div class="flex flex-wrap gap-2">
       <Button
         :icon="submitIcon"
@@ -121,6 +129,7 @@ import Password from 'primevue/password';
 import { useI18n } from 'vue-i18n';
 import CloudTurnstileWidget from 'src/components/settings/CloudTurnstileWidget.vue';
 import SettingsField from 'src/components/settings/form/SettingsField.vue';
+import SettingsToggleRow from 'src/components/settings/form/SettingsToggleRow.vue';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { DEFAULT_CLOUD_API_ENDPOINT, type CloudTurnstileAction } from 'src/models/cloud-sync';
 import {
@@ -141,6 +150,7 @@ const emailInput = ref('');
 const otpInput = ref('');
 const passwordInput = ref('');
 const recoveryKeyInput = ref('');
+const rememberDevice = ref(true);
 const sendingOtp = ref(false);
 
 interface TurnstileWidgetHandle {
@@ -265,6 +275,7 @@ async function handleSubmit() {
         email: emailInput.value,
         masterPassword: passwordInput.value,
         ...(token ? { turnstileToken: token } : {}),
+        rememberDeviceUnlock: rememberDevice.value,
       });
       passwordInput.value = '';
       void cloudStore.refreshAccountOverview().catch(() => undefined);
@@ -277,6 +288,7 @@ async function handleSubmit() {
         otpCode: otpInput.value,
         masterPassword: passwordInput.value,
         ...(token ? { turnstileToken: token } : {}),
+        rememberDeviceUnlock: rememberDevice.value,
       });
       passwordInput.value = '';
       otpInput.value = '';
@@ -288,6 +300,7 @@ async function handleSubmit() {
       recoveryKey: recoveryKeyInput.value,
       newMasterPassword: passwordInput.value,
       ...(token ? { turnstileToken: token } : {}),
+      rememberDeviceUnlock: rememberDevice.value,
     });
     passwordInput.value = '';
     recoveryKeyInput.value = '';

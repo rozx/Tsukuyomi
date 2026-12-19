@@ -3609,4 +3609,106 @@ describe('useCloudSyncStore', () => {
       ]),
     );
   });
+
+  it('releases isBusy on lockVault during clearRemoteVault and aborts post-snapshot cleanup on logout', async () => {
+    const { deriveMasterKey, splitMasterKey, wrapVaultKey, bytesToBase64 } =
+      await import('src/services/cloud/cloud-crypto');
+    const { BookService } = await import('src/services/book-service');
+
+    const store = useCloudSyncStore();
+    store.setKdfIterationsForTesting(10_000);
+    const pwd = 'Correct-Password-1234';
+    const dek = generateVaultKey();
+    const saltBytes = new Uint8Array(16).fill(11);
+    const masterKey = await deriveMasterKey(
+      pwd,
+      'pbkdf2-sha256',
+      { iterations: 10_000 },
+      saltBytes,
+    );
+    const { wrappingKey } = await splitMasterKey(masterKey);
+    const wrappedVaultKey = await wrapVaultKey(dek, wrappingKey);
+
+    const makeTestAccount = (userId: string) => ({
+      key: 'account' as const,
+      email: `${userId}@example.com`,
+      userId,
+      sessionId: `s-${userId}`,
+      enabled: true,
+      useCookie: false,
+      refreshToken: `rt-${userId}`,
+      lastSyncedSeq: 5,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 4096,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: bytesToBase64(saltBytes),
+        wrappedVaultKey,
+        keyVersion: 1,
+      },
+    });
+
+    // 1) Locking vault while clearRemoteVault is in flight MUST immediately reset isBusy to false
+    store.account = makeTestAccount('u-lock-busy');
+    store.isInitialized = true;
+    store.setUnlockedForTesting(dek, 'acc-lock-busy');
+
+    let releaseClear!: () => void;
+    const clearReached = new Promise<void>((resolve) => {
+      vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+        const url = urlFromInput(input);
+        if (url.endsWith('/v1/me/vault/clear') && init?.method === 'POST') {
+          resolve();
+          return new Promise<Response>((resolveResp) => {
+            releaseClear = () => {
+              resolveResp(jsonResp({ ok: true, cleared: true, storageUsedBytes: 0 }));
+            };
+          });
+        }
+        return Promise.resolve(
+          jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404),
+        );
+      });
+    });
+
+    const clearWhileLocking = store.clearRemoteVault(pwd);
+    await clearReached;
+    expect(store.isBusy).toBe(true);
+    store.lockVault();
+    expect(store.isUnlocked).toBe(false);
+    expect(store.isBusy).toBe(false);
+    expect(store.isSyncing).toBe(false);
+    releaseClear();
+    await clearWhileLocking;
+    expect(store.isBusy).toBe(false);
+
+    // 2) Logging out while snapshotIncompleteBooksBeforeClear is awaiting MUST NOT recreate account or clear items
+    vi.restoreAllMocks();
+    store.account = makeTestAccount('u-logout-clear');
+    await CloudVaultMetaService.saveAccount(store.account);
+    store.setUnlockedForTesting(dek, 'acc-logout-clear');
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      jsonResp({ ok: true, cleared: true, storageUsedBytes: 0 }),
+    );
+    const origGetAllBooks = BookService.getAllBooks.bind(BookService);
+    let loggedOutDuringSnapshot = false;
+    vi.spyOn(BookService, 'getAllBooks').mockImplementation(async () => {
+      if (!loggedOutDuringSnapshot) {
+        loggedOutDuringSnapshot = true;
+        await store.clearLocalSession();
+      }
+      return origGetAllBooks();
+    });
+
+    await store.clearRemoteVault(pwd);
+    expect(store.account).toBeNull();
+    expect(await CloudVaultMetaService.loadAccount()).toBeUndefined();
+  });
 });

@@ -239,10 +239,13 @@ export class CloudVaultMetaService {
   }
 
   /**
-   * 仅清理账号会话（`account`）与同步游标条目（`item:*`），保留独立存储的本地完整性标记（`incomplete:*`）。
+   * 仅清理账号会话（`account`）、本机保持解锁记录（`device-unlock`）与同步游标条目（`item:*`），
+   * 保留独立存储的本地完整性标记（`incomplete:*`）。
    */
   static async clearSessionAndItems(): Promise<void> {
-    await this.deleteMatchingRecords((record) => isAccountRecord(record) || isItemRecord(record));
+    await this.deleteMatchingRecords(
+      (record) => isAccountRecord(record) || isItemRecord(record) || record.key === 'device-unlock',
+    );
   }
 
   static async clearAll(): Promise<void> {

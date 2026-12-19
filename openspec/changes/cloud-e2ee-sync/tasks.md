@@ -33,3 +33,11 @@
 - [x] 7.3 将 `useAutoSync`、`useSyncPendingChanges` / `useSyncComputations` / `useSyncStatusDisplay`、`useMainLayoutShell`、`SyncStatusBody` 与三端顶栏（`AppHeader` / `TabletSysBar` / `MobileSysBar`）接入 `activeProvider` 联动（含 Cloud 锁定态、快捷解锁、云自动同步与跳转 `/settings?tab=sync`），先写失败测试再实现转绿
 - [x] 7.4 重构 `SyncSettingsTab.vue` 为三选一同步方式卡片选择器并移除 Gist 冗余启用开关，同步更新 `CloudSyncAccountView.vue` 自动同步设置与 `zh-CN` / `zh-TW` / `en-US` 三语词条，补齐 UI 测试
 - [x] 7.5 运行 OpenSpec 严格校验、`bun run check:i18n`、`bun run lint`、`bun run type-check`、`bun run quality-check` 与相关测试套件，确认全部通过
+
+## 8. 在此设备保持解锁（Electron safeStorage + Web 不可导出 CryptoKey，TDD）
+
+- [x] 8.1 新增 Electron `src-electron/safe-storage-ipc.ts`、preload `cloudVaultKey` 桥接、`electron-main.ts` 注册与 `src/types/electron.d.ts` 类型（严格 `trustedDesktopSender` + 32 字节密钥校验 + 排除 Linux `basic_text` 回退），先在 `src/__tests__/electron-security.test.ts` 补失败测试再实现转绿
+- [x] 8.2 扩展 `cloud-crypto.ts`（`CloudVaultKey = Uint8Array | CryptoKey` 与 `importNonExtractableVaultKey`）、`models/cloud-sync.ts`（`CloudDeviceUnlockRecord` 与 `rememberDeviceUnlock`）、`cloud-vault-meta.ts`（`clearSessionAndItems` 同步清理 `device-unlock`）、`cloud-sync-engine.ts` 与新服务 `src/services/cloud/cloud-device-key.ts`（Electron `safeStorage` 优先、Web/降级使用不可导出 `CryptoKey`、串行写队列防竞态），先写 `src/__tests__/cloud-device-key.test.ts` 失败测试再实现转绿
+- [x] 8.3 改造 `src/stores/cloud-sync.ts`：`initialize()` 自动恢复本机解锁态（含并发去重与 `sessionGeneration` 防过期覆盖）、登录/注册/恢复/本地解锁自动保存受保护密钥、新增 `setRememberDeviceUnlock`、`changeMasterPassword` 改用当前主密码解包 `wrappedVaultKey`、主动锁定/切换离开/登出立即清除 `device-unlock`，先写失败单测再实现转绿
+- [x] 8.4 在 `CloudSyncAuthForm.vue`、`CloudSyncPanel.vue`、`CloudSyncAccountView.vue` 新增默认开启的「在此设备保持解锁」开关并补齐 `zh-CN` / `zh-TW` / `en-US` 三语词条，更新 UI 测试并通过 OpenSpec 严格校验、`check:i18n`、ESLint、`vue-tsc`、Fallow 与相关测试套件
+

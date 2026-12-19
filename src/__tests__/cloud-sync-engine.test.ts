@@ -3436,4 +3436,876 @@ describe('CloudSyncEngine (Cloud-Backed Local-First)', () => {
       'tr-remote',
     ]);
   });
+
+  it('applies remote cloud settings cleanly on cold-start without pushing back defaults or overwriting local tab', async () => {
+    const userId = 'u-cold-settings';
+    const vaultKey = generateVaultKey();
+    const settingsKey = cloudSingletonKey('settings');
+
+    // 模拟远端较旧版本设置（缺少若干可选默认字段，importSettings 会用本地默认值补齐）
+    const remoteSettings = {
+      lastEdited: new Date('2026-12-01T00:00:00Z'),
+      scraperConcurrencyLimit: 7,
+      booksSortOption: 'updated-desc',
+      quickStartDismissed: true,
+    } as AppSettings;
+    const remoteCipher = await encryptVaultItem(vaultKey, userId, settingsKey, 1, remoteSettings);
+
+    // 模拟全新无痕设备：关闭快速开始、切换到同步标签页，但 lastEdited 仍为 epoch(0)
+    let localSettings = {
+      lastEdited: new Date(0),
+      scraperConcurrencyLimit: 3,
+      booksSortOption: 'default',
+      lastOpenedSettingsTab: 5,
+      quickStartDismissed: true,
+      proxyEnabled: true,
+    } as AppSettings;
+
+    const state = createMemoryAdapter({ settings: localSettings });
+    // 模拟真实 settingsStore.importSettings：将远端设置合并到本地默认字段上，并保留本地 lastOpenedSettingsTab
+    state.adapter.getSettings = () => localSettings;
+    state.adapter.applySettings = vi.fn((next) => {
+      const { lastOpenedSettingsTab: _tab, ...rest } = next;
+      localSettings = {
+        ...localSettings,
+        ...rest,
+      };
+      return Promise.resolve();
+    });
+
+    const modelsKey = cloudSingletonKey('ai_models');
+    const coversKey = cloudSingletonKey('cover_history');
+    const modelsCipher = await encryptVaultItem(vaultKey, userId, modelsKey, 1, []);
+    const coversCipher = await encryptVaultItem(vaultKey, userId, coversKey, 1, []);
+
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    vi.spyOn(api, 'bootstrap').mockResolvedValueOnce({
+      latestSeq: 10,
+      minRetainedSeq: 0,
+      storageUsedBytes: 512,
+      singletons: [
+        {
+          key: settingsKey,
+          kind: 'singleton',
+          bookId: null,
+          itemId: 'settings',
+          version: 3,
+          seq: 10,
+          cipherVersion: 1,
+          ciphertextBase64: remoteCipher,
+          ciphertextSha256: 'sha-s3',
+          sizeBytes: 200,
+          deleted: false,
+          updatedAt: 1000,
+        },
+        {
+          key: modelsKey,
+          kind: 'singleton',
+          bookId: null,
+          itemId: 'ai_models',
+          version: 1,
+          seq: 8,
+          cipherVersion: 1,
+          ciphertextBase64: modelsCipher,
+          ciphertextSha256: 'sha-m1',
+          sizeBytes: 32,
+          deleted: false,
+          updatedAt: 1000,
+        },
+        {
+          key: coversKey,
+          kind: 'singleton',
+          bookId: null,
+          itemId: 'cover_history',
+          version: 1,
+          seq: 9,
+          cipherVersion: 1,
+          ciphertextBase64: coversCipher,
+          ciphertextSha256: 'sha-c1',
+          sizeBytes: 32,
+          deleted: false,
+          updatedAt: 1000,
+        },
+      ],
+      books: [],
+      bookTombstones: [],
+    });
+    const batchSpy = vi.spyOn(api, 'batchOps');
+
+    const engine = new CloudSyncEngine({ api, adapter: state.adapter, userId, vaultKey });
+    const res = await engine.syncBidirectional(0);
+
+    expect(localSettings.booksSortOption).toBe('updated-desc');
+    expect(localSettings.scraperConcurrencyLimit).toBe(7);
+    expect(localSettings.lastOpenedSettingsTab).toBe(5);
+    expect(localSettings.quickStartDismissed).toBe(true);
+    // 远端设置干净落地后，不应因为 importSettings 补齐默认字段或本地标签页而触发多余回推
+    expect(batchSpy).not.toHaveBeenCalled();
+    expect(res.pushedCount).toBe(0);
+  });
+
+  it('preserves quickStartDismissed monotonically on cold-start and conflict merge without overwriting other remote settings', async () => {
+    const userId = 'u-qs-mono';
+    const vaultKey = generateVaultKey();
+    const settingsKey = cloudSingletonKey('settings');
+
+    const remoteSettings = {
+      lastEdited: new Date('2026-12-01T00:00:00Z'),
+      scraperConcurrencyLimit: 8,
+      booksSortOption: 'title-asc',
+      quickStartDismissed: false,
+    } as AppSettings;
+    const remoteCipher = await encryptVaultItem(vaultKey, userId, settingsKey, 1, remoteSettings);
+
+    const state = createMemoryAdapter({
+      settings: {
+        lastEdited: new Date(0),
+        scraperConcurrencyLimit: 3,
+        booksSortOption: 'default',
+        quickStartDismissed: true,
+      },
+    });
+
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    vi.spyOn(api, 'bootstrap').mockResolvedValueOnce({
+      latestSeq: 5,
+      minRetainedSeq: 0,
+      storageUsedBytes: 256,
+      singletons: [
+        {
+          key: settingsKey,
+          kind: 'singleton',
+          bookId: null,
+          itemId: 'settings',
+          version: 1,
+          seq: 5,
+          cipherVersion: 1,
+          ciphertextBase64: remoteCipher,
+          ciphertextSha256: 'sha-qs',
+          sizeBytes: 150,
+          deleted: false,
+          updatedAt: 1000,
+        },
+      ],
+      books: [],
+      bookTombstones: [],
+    });
+
+    let pushedSettings: AppSettings | undefined;
+    vi.spyOn(api, 'batchOps').mockImplementationOnce(async (ops) => {
+      const putOp = ops.find((o) => o.op === 'put' && o.key === settingsKey);
+      if (putOp?.op === 'put') {
+        pushedSettings = await decryptVaultItem<AppSettings>(
+          vaultKey,
+          userId,
+          settingsKey,
+          1,
+          putOp.ciphertextBase64,
+        );
+      }
+      return {
+        status: 'ok',
+        latestSeq: 6,
+        storageUsedBytes: 260,
+        applied: [
+          {
+            key: settingsKey,
+            kind: 'singleton',
+            bookId: null,
+            itemId: 'settings',
+            version: 2,
+            seq: 6,
+            cipherVersion: 1,
+            ciphertextSha256: 'sha-qs-2',
+            sizeBytes: 160,
+            deleted: false,
+            updatedAt: 2000,
+          },
+        ],
+      };
+    });
+
+    const engine = new CloudSyncEngine({ api, adapter: state.adapter, userId, vaultKey });
+    await engine.syncBidirectional(0);
+
+    expect(state.getSettings().booksSortOption).toBe('title-asc');
+    expect(state.getSettings().scraperConcurrencyLimit).toBe(8);
+    expect(state.getSettings().quickStartDismissed).toBe(true);
+    expect(pushedSettings?.booksSortOption).toBe('title-asc');
+    expect(pushedSettings?.scraperConcurrencyLimit).toBe(8);
+    expect(pushedSettings?.quickStartDismissed).toBe(true);
+  });
+
+  it('reconciles bootstrap bookTombstones on cold-start: deletes stale local books while letting newer local edits recreate book and children', async () => {
+    const userId = 'u-boot-tomb';
+    const vaultKey = generateVaultKey();
+
+    const staleBook: Novel = {
+      id: 'b-stale',
+      title: 'Stale Old Book',
+      createdAt: new Date(500),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v-s',
+          title: 'V',
+          chapters: [
+            { id: 'ch-stale', title: 'C', createdAt: new Date(500), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    };
+    const newerEditBook: Novel = {
+      id: 'b-newer-edit',
+      title: 'Edited After Delete',
+      createdAt: new Date(500),
+      lastEdited: new Date(3000),
+      volumes: [
+        {
+          id: 'v-n',
+          title: 'V',
+          chapters: [
+            { id: 'ch-keep', title: 'C', createdAt: new Date(500), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    };
+    const brandNewBook: Novel = {
+      id: 'b-brand-new',
+      title: 'Never Synced New Book',
+      createdAt: new Date(1500),
+      lastEdited: new Date(1500),
+      volumes: [],
+    };
+    const staleMem: Memory = {
+      id: 'm-stale',
+      bookId: 'b-stale',
+      summary: '旧书记忆',
+      content: '应被墓碑清理',
+      createdAt: 1000,
+      lastAccessedAt: 1000,
+    };
+    const keepMem: Memory = {
+      id: 'm-keep',
+      bookId: 'b-newer-edit',
+      summary: '重建书记忆',
+      content: '应随重建书一起推云',
+      createdAt: 1000,
+      lastAccessedAt: 1000,
+    };
+
+    const state = createMemoryAdapter({
+      books: [staleBook, newerEditBook, brandNewBook],
+      chapters: {
+        'ch-stale': [{ id: 'p1', text: '旧章', selectedTranslationId: '', translations: [] }],
+        'ch-keep': [{ id: 'p2', text: '保留章', selectedTranslationId: '', translations: [] }],
+      },
+      memories: {
+        'b-stale': [staleMem],
+        'b-newer-edit': [keepMem],
+      },
+    });
+
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    vi.spyOn(api, 'bootstrap').mockResolvedValueOnce({
+      latestSeq: 25,
+      minRetainedSeq: 0,
+      storageUsedBytes: 100,
+      singletons: [],
+      books: [],
+      bookTombstones: [
+        {
+          key: cloudBookKey('b-stale'),
+          kind: 'book',
+          bookId: 'b-stale',
+          itemId: 'b-stale',
+          version: 2,
+          seq: 20,
+          cipherVersion: 1,
+          ciphertextSha256: null,
+          sizeBytes: 0,
+          deleted: true,
+          updatedAt: 2000,
+        },
+        {
+          key: cloudBookKey('b-newer-edit'),
+          kind: 'book',
+          bookId: 'b-newer-edit',
+          itemId: 'b-newer-edit',
+          version: 2,
+          seq: 21,
+          cipherVersion: 1,
+          ciphertextSha256: null,
+          sizeBytes: 0,
+          deleted: true,
+          updatedAt: 2000,
+        },
+      ],
+    });
+
+    const chKeepKey = cloudChapterKey('b-newer-edit', 'ch-keep');
+    const memKeepKey = cloudMemoryKey('b-newer-edit', 'm-keep');
+    const pushedOps: CloudBatchOperation[] = [];
+    vi.spyOn(api, 'batchOps').mockImplementation((ops) => {
+      // 模拟重建书的章节与记忆在服务端仍为级联删除墓碑（version 2, updatedAt 2000）
+      const chConflictIdx = ops.findIndex(
+        (o) => o.op === 'put' && o.key === chKeepKey && o.expectedVersion === 0,
+      );
+      if (chConflictIdx >= 0) {
+        return Promise.resolve({
+          status: 'conflict' as const,
+          latestSeq: 25,
+          conflict: {
+            index: chConflictIdx,
+            key: chKeepKey,
+            current: {
+              key: chKeepKey,
+              kind: 'chapter' as const,
+              bookId: 'b-newer-edit',
+              itemId: 'ch-keep',
+              version: 2,
+              seq: 22,
+              cipherVersion: 1,
+              ciphertextBase64: null,
+              ciphertextSha256: null,
+              sizeBytes: 0,
+              deleted: true,
+              updatedAt: 2000,
+            },
+          },
+        });
+      }
+      const memConflictIdx = ops.findIndex(
+        (o) => o.op === 'put' && o.key === memKeepKey && o.expectedVersion === 0,
+      );
+      if (memConflictIdx >= 0) {
+        return Promise.resolve({
+          status: 'conflict' as const,
+          latestSeq: 25,
+          conflict: {
+            index: memConflictIdx,
+            key: memKeepKey,
+            current: {
+              key: memKeepKey,
+              kind: 'memory' as const,
+              bookId: 'b-newer-edit',
+              itemId: 'm-keep',
+              version: 2,
+              seq: 23,
+              cipherVersion: 1,
+              ciphertextBase64: null,
+              ciphertextSha256: null,
+              sizeBytes: 0,
+              deleted: true,
+              updatedAt: 2000,
+            },
+          },
+        });
+      }
+      pushedOps.push(...ops);
+      return Promise.resolve({
+        status: 'ok' as const,
+        latestSeq: 30,
+        storageUsedBytes: 500,
+        applied: ops.map((o, idx) => ({
+          key: o.key,
+          kind: o.key.startsWith('book:')
+            ? 'book'
+            : o.key.startsWith('chapter:')
+              ? 'chapter'
+              : o.key.startsWith('memory:')
+                ? 'memory'
+                : 'singleton',
+          bookId: o.key.startsWith('singleton:') ? null : (o.key.split(':')[1] ?? null),
+          itemId: o.key.split(':').at(-1) ?? o.key,
+          version: (o.expectedVersion ?? 0) + 1,
+          seq: 26 + idx,
+          cipherVersion: 1,
+          ciphertextSha256: `sha-${idx}`,
+          sizeBytes: 100,
+          deleted: false,
+          updatedAt: 3500,
+        })),
+      });
+    });
+
+    const engine = new CloudSyncEngine({ api, adapter: state.adapter, userId, vaultKey });
+    await engine.syncBidirectional(0);
+
+    // 过期旧书及其章节与记忆必须在冷启动时被清理且绝不推送上云
+    expect(state.books.has('b-stale')).toBe(false);
+    expect(state.chapters.has('ch-stale')).toBe(false);
+    expect(state.memories.get('b-stale') ?? []).toHaveLength(0);
+    expect(pushedOps.some((o) => o.key.includes('b-stale'))).toBe(false);
+
+    // 晚于墓碑编辑的书、其子章节与子记忆以及本地新书都应保留并成功推云
+    expect(state.books.has('b-newer-edit')).toBe(true);
+    expect(state.books.has('b-brand-new')).toBe(true);
+    const newerBookPut = pushedOps.find((o) => o.key === cloudBookKey('b-newer-edit'));
+    expect(newerBookPut?.op).toBe('put');
+    expect(newerBookPut?.expectedVersion).toBe(2);
+    expect(pushedOps.find((o) => o.key === chKeepKey)?.expectedVersion).toBe(2);
+    expect(pushedOps.find((o) => o.key === memKeepKey)?.expectedVersion).toBe(2);
+    expect(pushedOps.find((o) => o.key === cloudBookKey('b-brand-new'))?.expectedVersion).toBe(0);
+  });
+
+  it('honors remote deletion tombstones on 409 push conflict instead of resurrecting stale books, chapters, or memories', async () => {
+    const userId = 'u-409-tomb';
+    const vaultKey = generateVaultKey();
+
+    const oldBook: Novel = {
+      id: 'b-old',
+      title: 'Old Deleted Book',
+      createdAt: new Date(500),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            { id: 'c-old', title: 'C1', createdAt: new Date(500), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    };
+    const aliveBook: Novel = {
+      id: 'b-alive',
+      title: 'Alive Book',
+      createdAt: new Date(500),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v2',
+          title: 'V2',
+          chapters: [
+            {
+              id: 'c-del',
+              title: 'Deleted Ch',
+              createdAt: new Date(500),
+              lastEdited: new Date(1000),
+            },
+          ],
+        },
+      ],
+    };
+
+    const state = createMemoryAdapter({
+      books: [oldBook, aliveBook],
+      chapters: {
+        'c-old': [{ id: 'p1', text: '旧书正文', selectedTranslationId: '', translations: [] }],
+        'c-del': [{ id: 'p2', text: '已删章节正文', selectedTranslationId: '', translations: [] }],
+      },
+      memories: {
+        'b-old': [
+          {
+            id: 'm-old',
+            bookId: 'b-old',
+            summary: '旧书记忆',
+            content: '旧内容',
+            createdAt: 1000,
+            lastAccessedAt: 1000,
+          },
+        ],
+        'b-alive': [
+          {
+            id: 'm-del',
+            bookId: 'b-alive',
+            summary: '已删旧记忆',
+            content: '旧记忆',
+            createdAt: 1000,
+            lastAccessedAt: 1000,
+          },
+          {
+            id: 'm-newer',
+            bookId: 'b-alive',
+            summary: '删后改过的新记忆',
+            content: '新记忆',
+            createdAt: 1000,
+            updatedAt: 3000,
+            lastAccessedAt: 3000,
+          },
+        ],
+      },
+    });
+
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    const oldBookKey = cloudBookKey('b-old');
+    const cDelKey = cloudChapterKey('b-alive', 'c-del');
+    const mDelKey = cloudMemoryKey('b-alive', 'm-del');
+    const mNewerKey = cloudMemoryKey('b-alive', 'm-newer');
+
+    const committedOps: CloudBatchOperation[] = [];
+    vi.spyOn(api, 'batchOps').mockImplementation((ops) => {
+      const oldIdx = ops.findIndex(
+        (o) => o.op === 'put' && o.key === oldBookKey && o.expectedVersion === 0,
+      );
+      if (oldIdx >= 0) {
+        return Promise.resolve({
+          status: 'conflict' as const,
+          latestSeq: 40,
+          conflict: {
+            index: oldIdx,
+            key: oldBookKey,
+            current: {
+              key: oldBookKey,
+              kind: 'book' as const,
+              bookId: 'b-old',
+              itemId: 'b-old',
+              version: 2,
+              seq: 30,
+              cipherVersion: 1,
+              ciphertextBase64: null,
+              ciphertextSha256: null,
+              sizeBytes: 0,
+              deleted: true,
+              updatedAt: 2000,
+            },
+          },
+        });
+      }
+      const cDelIdx = ops.findIndex(
+        (o) => o.op === 'put' && o.key === cDelKey && o.expectedVersion === 0,
+      );
+      if (cDelIdx >= 0) {
+        return Promise.resolve({
+          status: 'conflict' as const,
+          latestSeq: 40,
+          conflict: {
+            index: cDelIdx,
+            key: cDelKey,
+            current: {
+              key: cDelKey,
+              kind: 'chapter' as const,
+              bookId: 'b-alive',
+              itemId: 'c-del',
+              version: 2,
+              seq: 31,
+              cipherVersion: 1,
+              ciphertextBase64: null,
+              ciphertextSha256: null,
+              sizeBytes: 0,
+              deleted: true,
+              updatedAt: 2000,
+            },
+          },
+        });
+      }
+      const mDelIdx = ops.findIndex(
+        (o) => o.op === 'put' && o.key === mDelKey && o.expectedVersion === 0,
+      );
+      if (mDelIdx >= 0) {
+        return Promise.resolve({
+          status: 'conflict' as const,
+          latestSeq: 40,
+          conflict: {
+            index: mDelIdx,
+            key: mDelKey,
+            current: {
+              key: mDelKey,
+              kind: 'memory' as const,
+              bookId: 'b-alive',
+              itemId: 'm-del',
+              version: 2,
+              seq: 32,
+              cipherVersion: 1,
+              ciphertextBase64: null,
+              ciphertextSha256: null,
+              sizeBytes: 0,
+              deleted: true,
+              updatedAt: 2000,
+            },
+          },
+        });
+      }
+      const mNewerIdx = ops.findIndex((o) => o.key === mNewerKey && o.expectedVersion === 0);
+      if (mNewerIdx >= 0) {
+        return Promise.resolve({
+          status: 'conflict' as const,
+          latestSeq: 40,
+          conflict: {
+            index: mNewerIdx,
+            key: mNewerKey,
+            current: {
+              key: mNewerKey,
+              kind: 'memory' as const,
+              bookId: 'b-alive',
+              itemId: 'm-newer',
+              version: 2,
+              seq: 33,
+              cipherVersion: 1,
+              ciphertextBase64: null,
+              ciphertextSha256: null,
+              sizeBytes: 0,
+              deleted: true,
+              updatedAt: 2000,
+            },
+          },
+        });
+      }
+
+      committedOps.push(...ops);
+      return Promise.resolve({
+        status: 'ok' as const,
+        latestSeq: 50,
+        storageUsedBytes: 500,
+        applied: ops.map((o, idx) => ({
+          key: o.key,
+          kind: o.key.startsWith('book:')
+            ? 'book'
+            : o.key.startsWith('chapter:')
+              ? 'chapter'
+              : o.key.startsWith('memory:')
+                ? 'memory'
+                : 'singleton',
+          bookId: o.key.startsWith('singleton:') ? null : (o.key.split(':')[1] ?? null),
+          itemId: o.key.split(':').at(-1) ?? o.key,
+          version: (o.expectedVersion ?? 0) + 1,
+          seq: 41 + idx,
+          cipherVersion: 1,
+          ciphertextSha256: `sha-c-${idx}`,
+          sizeBytes: 100,
+          deleted: false,
+          updatedAt: 3500,
+        })),
+      });
+    });
+
+    const engine = new CloudSyncEngine({ api, adapter: state.adapter, userId, vaultKey });
+    await engine.pushLocalSnapshot();
+
+    expect(state.books.has('b-old')).toBe(false);
+    expect(state.chapters.has('c-old')).toBe(false);
+    expect(state.memories.get('b-old') ?? []).toHaveLength(0);
+    expect(committedOps.some((o) => o.key.includes('b-old'))).toBe(false);
+
+    expect(state.books.has('b-alive')).toBe(true);
+    expect(state.chapters.has('c-del')).toBe(false);
+    expect(committedOps.some((o) => o.key === cDelKey)).toBe(false);
+    expect((state.memories.get('b-alive') ?? []).map((m) => m.id)).toEqual(['m-newer']);
+    expect(committedOps.some((o) => o.key === mDelKey)).toBe(false);
+    expect(committedOps.find((o) => o.key === mNewerKey)?.expectedVersion).toBe(2);
+  });
+
+  it('preserves undo-restored (recreatedLocally) book and its children across bootstrap tombstones and multi-batch 409 conflicts', async () => {
+    const userId = 'u-undo-boot';
+    const vaultKey = generateVaultKey();
+    const bookId = 'b-undo-multi';
+    const bookKey = cloudBookKey(bookId);
+
+    // 构造 52 章使书籍与前 49 章在 Batch 1，后 3 章在 Batch 2
+    const chaptersMeta = Array.from({ length: 52 }, (_, i) => ({
+      id: `ch-${i + 1}`,
+      title: `Chapter ${i + 1}`,
+      createdAt: new Date(500),
+      lastEdited: new Date(1000),
+    }));
+    const book: Novel = {
+      id: bookId,
+      title: 'Undo Restored Multi-Batch Book',
+      createdAt: new Date(500),
+      lastEdited: new Date(1000),
+      volumes: [{ id: 'v1', title: 'V1', chapters: chaptersMeta }],
+    };
+    const chapterContents: Record<string, Paragraph[]> = {};
+    for (const ch of chaptersMeta) {
+      chapterContents[ch.id] = [
+        { id: `p-${ch.id}`, text: `正文 ${ch.id}`, selectedTranslationId: '', translations: [] },
+      ];
+    }
+
+    const state = createMemoryAdapter({ books: [book], chapters: chapterContents });
+    await CloudVaultMetaService.putItems([
+      {
+        key: cloudMetaItemStoreKey(bookKey),
+        vaultKey: bookKey,
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 2,
+        seq: 10,
+        confirmedDeleteSeq: 10,
+        recreatedLocally: true,
+        remoteNeedsFetch: false,
+        dirty: true,
+        deletedLocally: false,
+        updatedAt: 6000,
+      },
+    ]);
+
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    vi.spyOn(api, 'bootstrap').mockResolvedValueOnce({
+      latestSeq: 12,
+      minRetainedSeq: 0,
+      storageUsedBytes: 100,
+      singletons: [],
+      books: [],
+      bookTombstones: [
+        {
+          key: bookKey,
+          kind: 'book',
+          bookId,
+          itemId: bookId,
+          version: 2,
+          seq: 10,
+          cipherVersion: 1,
+          ciphertextSha256: null,
+          sizeBytes: 0,
+          deleted: true,
+          updatedAt: 5000,
+        },
+      ],
+    });
+
+    const lastChKey = cloudChapterKey(bookId, 'ch-52');
+    const committedKeys = new Set<string>();
+    vi.spyOn(api, 'batchOps').mockImplementation((ops) => {
+      // Batch 2 的第 52 章碰到服务端旧级联删除墓碑（此时 Batch 1 已提交 book:b-undo-multi）
+      const ch52Idx = ops.findIndex(
+        (o) => o.op === 'put' && o.key === lastChKey && o.expectedVersion === 0,
+      );
+      if (ch52Idx >= 0) {
+        return Promise.resolve({
+          status: 'conflict' as const,
+          latestSeq: 60,
+          conflict: {
+            index: ch52Idx,
+            key: lastChKey,
+            current: {
+              key: lastChKey,
+              kind: 'chapter' as const,
+              bookId,
+              itemId: 'ch-52',
+              version: 2,
+              seq: 11,
+              cipherVersion: 1,
+              ciphertextBase64: null,
+              ciphertextSha256: null,
+              sizeBytes: 0,
+              deleted: true,
+              updatedAt: 5000,
+            },
+          },
+        });
+      }
+      for (const o of ops) committedKeys.add(o.key);
+      return Promise.resolve({
+        status: 'ok' as const,
+        latestSeq: 70,
+        storageUsedBytes: 2048,
+        applied: ops.map((o, idx) => ({
+          key: o.key,
+          kind: o.key.startsWith('book:')
+            ? 'book'
+            : o.key.startsWith('chapter:')
+              ? 'chapter'
+              : 'singleton',
+          bookId: o.key.startsWith('singleton:') ? null : bookId,
+          itemId: o.key.split(':').at(-1) ?? o.key,
+          version: (o.expectedVersion ?? 0) + 1,
+          seq: 13 + idx,
+          cipherVersion: 1,
+          ciphertextSha256: `sha-u-${idx}`,
+          sizeBytes: 80,
+          deleted: false,
+          updatedAt: 7000,
+        })),
+      });
+    });
+
+    const engine = new CloudSyncEngine({ api, adapter: state.adapter, userId, vaultKey });
+    await engine.syncBidirectional(0);
+
+    expect(state.books.has(bookId)).toBe(true);
+    expect(state.chapters.has('ch-52')).toBe(true);
+    expect(committedKeys.has(bookKey)).toBe(true);
+    expect(committedKeys.has(lastChKey)).toBe(true);
+  });
+
+  it('drops remaining batches for a stale book after Batch 1 accepts remote deletion on 409 conflict', async () => {
+    const userId = 'u-409-crossbatch';
+    const vaultKey = generateVaultKey();
+    const bookId = 'b-big-stale';
+    const bookKey = cloudBookKey(bookId);
+
+    const chaptersMeta = Array.from({ length: 55 }, (_, i) => ({
+      id: `ch-${i + 1}`,
+      title: `Chapter ${i + 1}`,
+      createdAt: new Date(500),
+      lastEdited: new Date(1000),
+    }));
+    const book: Novel = {
+      id: bookId,
+      title: 'Big Stale Book',
+      createdAt: new Date(500),
+      lastEdited: new Date(1000),
+      volumes: [{ id: 'v1', title: 'V1', chapters: chaptersMeta }],
+    };
+    const chapterContents: Record<string, Paragraph[]> = {};
+    for (const ch of chaptersMeta) {
+      chapterContents[ch.id] = [
+        { id: `p-${ch.id}`, text: `旧正文 ${ch.id}`, selectedTranslationId: '', translations: [] },
+      ];
+    }
+
+    const state = createMemoryAdapter({ books: [book], chapters: chapterContents });
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    const seenKeys: string[] = [];
+
+    vi.spyOn(api, 'batchOps').mockImplementation((ops) => {
+      const bookIdx = ops.findIndex(
+        (o) => o.op === 'put' && o.key === bookKey && o.expectedVersion === 0,
+      );
+      if (bookIdx >= 0) {
+        return Promise.resolve({
+          status: 'conflict' as const,
+          latestSeq: 90,
+          conflict: {
+            index: bookIdx,
+            key: bookKey,
+            current: {
+              key: bookKey,
+              kind: 'book' as const,
+              bookId,
+              itemId: bookId,
+              version: 2,
+              seq: 80,
+              cipherVersion: 1,
+              ciphertextBase64: null,
+              ciphertextSha256: null,
+              sizeBytes: 0,
+              deleted: true,
+              updatedAt: 5000,
+            },
+          },
+        });
+      }
+      seenKeys.push(...ops.map((o) => o.key));
+      return Promise.resolve({
+        status: 'ok' as const,
+        latestSeq: 95,
+        storageUsedBytes: 200,
+        applied: ops.map((o, idx) => ({
+          key: o.key,
+          kind: 'singleton' as const,
+          bookId: null,
+          itemId: o.key.split(':').at(-1) ?? o.key,
+          version: (o.expectedVersion ?? 0) + 1,
+          seq: 91 + idx,
+          cipherVersion: 1,
+          ciphertextSha256: `sha-cb-${idx}`,
+          sizeBytes: 50,
+          deleted: false,
+          updatedAt: 6000,
+        })),
+      });
+    });
+
+    const engine = new CloudSyncEngine({ api, adapter: state.adapter, userId, vaultKey });
+    await engine.pushLocalSnapshot();
+
+    expect(state.books.has(bookId)).toBe(false);
+    expect(state.chapters.size).toBe(0);
+    // 后续批次（ch-50..ch-55）绝不能继续推向云端
+    expect(seenKeys.some((k) => k.includes(bookId))).toBe(false);
+  });
 });

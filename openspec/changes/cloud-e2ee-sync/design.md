@@ -29,13 +29,20 @@
 
 - **选择**：WebCrypto 原生 `PBKDF2-SHA256 (600,000)` + `HKDF-SHA256`（`info = "tsukuyomi-auth-v1"` / `"tsukuyomi-wrap-v1"`，Recovery Key 对应 `"tsukuyomi-recovery-auth-v1"` / `"tsukuyomi-recovery-wrap-v1"`）+ `fflate.gzipSync` + `AES-256-GCM`（12B 随机 IV + 密文 + 16B Tag，AAD = `${userId}:${key}:v${cipherVersion}`）。
 - **密文二进制布局**：`[12B IV][AES-GCM ciphertext + 16B tag]` 经 Base64 编码上传。`wrappedVaultKey` / `recoveryWrappedVaultKey` 同样采用 `[12B IV][AES-GCM(32B raw vaultKey)]` Base64。
-- **内存边界**：解包后的 `vaultKey` 仅保存在 `useCloudSyncStore` 内存作用域中（锁定/登出/刷新页面/切走同步方式立即释放）；IndexedDB `cloud-sync-meta` 仅存非敏感元数据（`email`、`userId`、`lastSyncedSeq`、`syncInterval`、`vaultCrypto` 密文包与 `refreshToken` 供 Electron / 非 Cookie 模式使用）。
+- **内存边界与本机保持解锁**：
+  - 对服务端始终保持严格零知识：明文主密码与原始 DEK 绝不发给服务端，也不以明文写入 IndexedDB 或 localStorage。
+  - 为避免日常刷新/重启反复索要主密码打断自动同步，账号配置新增 `rememberDeviceUnlock`（默认 `true`），由纯服务模块 `src/services/cloud/cloud-device-key.ts` 以受保护形式在当前设备持久化解锁密钥（IndexedDB `cloud-sync-meta` 下 `key = 'device-unlock'`，直接 Structured Clone 存储，不经过 `JSON.stringify`）：
+    - **Electron 桌面端**：通过主进程受 `trustedDesktopSender` 保护的 `cloud-vault-key:*` IPC 调用 `safeStorage`（排除 Linux `basic_text` 明文回退，且校验 32 字节密钥载荷），将 OS 钥匙串密文写入 `device-unlock`；启动时自动解包并转为不可导出 WebCrypto `CryptoKey` 后清零临时字节。若系统钥匙串不可用则自动降级为 WebCrypto 方案。
+    - **Web 端（及降级路径）**：将解包后的 256-bit DEK 导入为 `extractable: false` 的不可导出 `AES-GCM` `CryptoKey` 并直接写入 IndexedDB `device-unlock`（JS 仅可加解密，无法导出原始密钥字节）。
+  - `CloudVaultKey = Uint8Array | CryptoKey`：`encryptVaultItem`/`decryptVaultItem` 与 `CloudSyncEngine` 直接接受不可导出 `CryptoKey`；高敏感操作 `changeMasterPassword` 始终使用用户输入的当前主密码从 `account.vaultCrypto.wrappedVaultKey` 重新解包原始 DEK 后再重包，不要求内存密钥可导出。
+  - 主动点击「立即锁定」、切换离开 Tsukuyomi Cloud、关闭「在此设备保持解锁」或登出时，立即串行清除 `device-unlock` 记录并清空内存密钥；跨账号 `userId` 不匹配或密钥损坏时自动清理并回退至锁定态。
 - **唯一官方后端**：前端固定使用 `DEFAULT_CLOUD_API_ENDPOINT = 'https://api.tsukuyomi.rozx.moe'`，认证表单不展示后端地址输入框，Store 不维护可变 `apiEndpoint`。
 
 ### 2. IndexedDB v18 增量新增 `cloud-sync-meta` 仓库
 
-- **选择**：在 `src/utils/indexed-db.ts` 将 `DB_VERSION` 从 `17` 升级为 `18`，仅新增单张 `cloud-sync-meta` store（`keyPath: 'key'`），存放三类记录：
-  - `key = 'account'`：`CloudSyncPersistedAccount`（`email`、`userId`、`enabled`、`useCookie`、`refreshToken`、`lastSyncedSeq`、`lastSyncTime`、`syncInterval`、`vaultCrypto`、`planId`、`quotaBytes`、`storageUsedBytes`、`storageDriver`）
+- **选择**：在 `src/utils/indexed-db.ts` 将 `DB_VERSION` 从 `17` 升级为 `18`，仅新增单张 `cloud-sync-meta` store（`keyPath: 'key'`），存放四类记录：
+  - `key = 'account'`：`CloudSyncPersistedAccount`（`email`、`userId`、`enabled`、`useCookie`、`refreshToken`、`lastSyncedSeq`、`lastSyncTime`、`syncInterval`、`rememberDeviceUnlock`、`vaultCrypto`、`planId`、`quotaBytes`、`storageUsedBytes`、`storageDriver`）
+  - `key = 'device-unlock'`：`CloudDeviceUnlockRecord`（`userId`、`backend: 'electron-safe-storage' | 'webcrypto-key'`、`encryptedVaultKey` 或不可导出 `CryptoKey`、`savedAt`；严禁存明文主密码或明文 DEK 字节）
   - `key = 'item:<vaultKey>'`：`CloudVaultItemSyncState`（`vaultKey`、`version`、`seq`、`etag`、`localHash`、`remoteNeedsFetch`、`dirty`、`deletedLocally`、`updatedAt`）
   - `key = 'incomplete:<bookId>'`：`CloudLocalIncompleteBookState`（按 `ownerUserId` 绑定的未缓存章节与未预热记忆保护标记）
 - **原因**：增量建 store 不重写任何既有书籍/章节数据，升级耗时 < 5 ms，且与现有 `sync-configs`（Gist 专用）彻底解耦。

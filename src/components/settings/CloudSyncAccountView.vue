@@ -69,6 +69,14 @@
 
     <div class="space-y-3 pt-2 border-t border-white/10">
       <SettingsToggleRow
+        input-id="cloud-remember-device-unlock"
+        :label="t('syncUi.cloud.rememberDeviceLabel')"
+        :hint="t('syncUi.cloud.rememberDeviceHint')"
+        :model-value="rememberDeviceUnlock"
+        :disabled="cloudStore.isBusy"
+        @update:model-value="handleRememberDeviceToggle"
+      />
+      <SettingsToggleRow
         input-id="cloud-auto-sync-enabled"
         :label="t('syncUi.settings.autoSync')"
         :model-value="autoSyncEnabled"
@@ -318,6 +326,12 @@ const nextPwdInput = ref('');
 const showPurgeApiKeysConfirm = ref(false);
 const activeDangerAction = ref<'clear' | 'delete' | null>(null);
 const dangerPasswordInput = ref('');
+
+const rememberDeviceUnlock = computed(() => cloudStore.account?.rememberDeviceUnlock ?? true);
+
+async function handleRememberDeviceToggle(enabled: boolean) {
+  await cloudStore.setRememberDeviceUnlock(enabled);
+}
 
 const resolveIntervalMinutes = (intervalMs: number | undefined): number =>
   intervalMs && intervalMs > 0 ? Math.max(1, Math.floor(intervalMs / 60_000)) : 5;

@@ -38,6 +38,11 @@ describe('CloudSyncPanel', () => {
     expect(host.textContent).toContain('登录');
     expect(host.textContent).toContain('注册');
     expect(host.textContent).toContain('恢复密钥');
+    expect(host.textContent).toContain('在此设备保持解锁');
+    const rememberAuthToggle = host.querySelector(
+      '#cloud-auth-remember-device',
+    ) as HTMLInputElement | null;
+    expect(rememberAuthToggle?.checked).toBe(true);
     expect(host.textContent).not.toContain('后端服务地址');
     expect(host.textContent).not.toContain('api.tsukuyomi.rozx.moe');
     const inputs = Array.from(host.querySelectorAll('input'));
@@ -57,6 +62,7 @@ describe('CloudSyncPanel', () => {
       lastSyncedSeq: 7,
       lastSyncTime: 1700000000000,
       syncInterval: 300_000,
+      rememberDeviceUnlock: true,
       planId: 'free',
       planName: 'Free',
       quotaBytes: 20_000_000,
@@ -75,9 +81,14 @@ describe('CloudSyncPanel', () => {
 
     const host = mountPanel();
     await nextTick();
-    // Locked state prompts for master password unlock
+    // Locked state prompts for master password unlock and remember-device toggle
     expect(host.textContent).toContain('reader@rozx.moe');
     expect(host.textContent).toContain('解锁密文库');
+    expect(host.textContent).toContain('在此设备保持解锁');
+    const rememberUnlockToggle = host.querySelector(
+      '#cloud-unlock-remember-device',
+    ) as HTMLInputElement | null;
+    expect(rememberUnlockToggle?.checked).toBe(true);
 
     // Simulate unlocked state
     store.setUnlockedForTesting(new Uint8Array(32).fill(1), 'acc-tok');
@@ -85,6 +96,16 @@ describe('CloudSyncPanel', () => {
     expect(host.textContent).toContain('立即云同步');
     expect(host.textContent).toContain('只读保护');
     expect(host.textContent).toContain('启用自动同步');
+    expect(host.textContent).toContain('在此设备保持解锁');
+
+    const rememberSpy = vi.spyOn(store, 'setRememberDeviceUnlock').mockResolvedValue();
+    const accountRememberToggle = host.querySelector(
+      '#cloud-remember-device-unlock',
+    ) as HTMLInputElement | null;
+    expect(accountRememberToggle?.checked).toBe(true);
+    accountRememberToggle?.click();
+    await nextTick();
+    expect(rememberSpy).toHaveBeenCalledWith(false);
   });
 
   it('displays the one-time Recovery Key banner even after registration switches login state and unmounts CloudSyncAuthForm', async () => {

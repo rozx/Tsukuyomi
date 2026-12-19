@@ -29,6 +29,7 @@ import { trustedDesktopSender } from './trusted-sender';
 import { VelopackApp } from 'velopack';
 import { registerDesktopUpdates } from './desktop-update-ipc';
 import { registerElectronMcpIpc } from './mcp-ipc';
+import { registerCloudSafeStorageIpc } from './safe-storage-ipc';
 import { resolveElectronAssetsPath, resolvePublicPath } from '#q-app/electron/main';
 
 // 必须先处理 Velopack 启动钩子，再获取单实例锁或初始化 Puppeteer。
@@ -867,6 +868,7 @@ function updateAboutPanel(): void {
 function startPrimaryInstance(): void {
   const refreshUpdates = registerDesktopUpdates(() => mainWindow);
   mcpIpcController = registerElectronMcpIpc(() => mainWindow);
+  registerCloudSafeStorageIpc(() => mainWindow);
   registerNativeLocale(
     () => mainWindow,
     () => {

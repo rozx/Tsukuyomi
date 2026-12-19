@@ -462,3 +462,65 @@ describe('cleanupOldDeletionRecords (extreme values)', () => {
     expect(settingsStore.syncs).toEqual([]);
   });
 });
+
+describe('冷启动与设备本地 UI 设置不污染 lastEdited', () => {
+  it('setLastOpenedSettingsTab、setQuickStartDismissed 与仅更新 embeddingModelCached 不得推进 lastEdited', async () => {
+    const settingsStore = useSettingsStore();
+    await settingsStore.loadSettings();
+    expect(settingsStore.settings.lastEdited.getTime()).toBe(0);
+
+    await settingsStore.setQuickStartDismissed(true);
+    expect(settingsStore.settings.quickStartDismissed).toBe(true);
+    expect(settingsStore.settings.lastEdited.getTime()).toBe(0);
+
+    await settingsStore.setLastOpenedSettingsTab(3);
+    expect(settingsStore.lastOpenedSettingsTab).toBe(3);
+    expect(settingsStore.settings.lastEdited.getTime()).toBe(0);
+
+    await settingsStore.updateMemoryInjection({ embeddingModelCached: true });
+    expect(settingsStore.settings.memoryInjection?.embeddingModelCached).toBe(true);
+    expect(settingsStore.settings.lastEdited.getTime()).toBe(0);
+
+    // 真实修改可同步字段时仍应推进 lastEdited
+    await settingsStore.updateMemoryInjection({ charBudget: 3000 });
+    expect(settingsStore.settings.memoryInjection?.charBudget).toBe(3000);
+    expect(settingsStore.settings.lastEdited.getTime()).toBeGreaterThan(0);
+
+    const editedTs = settingsStore.settings.lastEdited.getTime();
+    await settingsStore.setLastOpenedSettingsTab(1);
+    await settingsStore.setQuickStartDismissed(false);
+    await settingsStore.updateMemoryInjection({ embeddingModelCached: false });
+    expect(settingsStore.settings.lastEdited.getTime()).toBe(editedTs);
+  });
+
+  it('stripAppSettingsLocalFields 剥离 lastOpenedSettingsTab，同步导入与快照替换保留本机标签页', async () => {
+    const { stripAppSettingsLocalFields } = await import('../utils/sync-strip');
+    const settingsStore = useSettingsStore();
+    await settingsStore.loadSettings();
+    await settingsStore.setLastOpenedSettingsTab(4);
+
+    const stripped = stripAppSettingsLocalFields(
+      settingsStore.getAllSettings(),
+    ) as unknown as Record<string, unknown>;
+    expect('lastOpenedSettingsTab' in stripped).toBe(false);
+
+    await settingsStore.importSettings(
+      {
+        lastEdited: new Date('2026-12-01T00:00:00Z'),
+        lastOpenedSettingsTab: 0,
+        booksSortOption: 'updated-desc',
+      },
+      'sync',
+    );
+    expect(settingsStore.lastOpenedSettingsTab).toBe(4);
+    expect(settingsStore.booksSortOption).toBe('updated-desc');
+
+    await settingsStore.replaceSettingsFromSyncSnapshot({
+      lastEdited: new Date('2026-12-02T00:00:00Z'),
+      lastOpenedSettingsTab: 0,
+      booksSortOption: 'title-asc',
+    });
+    expect(settingsStore.lastOpenedSettingsTab).toBe(4);
+    expect(settingsStore.booksSortOption).toBe('title-asc');
+  });
+});
