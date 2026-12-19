@@ -2125,6 +2125,42 @@ export class CloudSyncEngine {
     );
   }
 
+  private async resanitizePendingItemsForOptOut(items: QueuedBatchItem[]): Promise<void> {
+    const policy = this.getEffectivePolicy();
+    if (policy.syncApiKeys) return;
+    for (const item of items) {
+      if (item.op.op !== 'put' || !item.entry || item.kind !== 'singleton') continue;
+      if (item.itemId !== 'ai_models' && item.itemId !== 'settings') continue;
+      const sanitizedPayload =
+        item.itemId === 'ai_models'
+          ? buildAIModelsWirePayload(item.entry.payload as AIModel[], policy)
+          : buildSettingsWirePayload(
+              extractCloudSyncPolicy(item.entry.payload as CloudSettingsWirePayload).settings,
+              policy,
+            );
+      const nextHash = await sha256HexString(canonicalStringify(sanitizedPayload));
+      const nextCipher = await encryptVaultItem(
+        this.vaultKey,
+        this.userId,
+        item.vaultKey,
+        CURRENT_CIPHER_VERSION,
+        sanitizedPayload,
+      );
+      item.entry = {
+        ...item.entry,
+        payload: sanitizedPayload,
+        localHash: nextHash,
+        ...(item.itemId === 'ai_models'
+          ? { listItemIds: extractListItemIds(sanitizedPayload as AIModel[]) }
+          : {}),
+      };
+      item.op = {
+        ...item.op,
+        ciphertextBase64: nextCipher,
+      };
+    }
+  }
+
   private async pushBatchWithConflictRetry(
     batchItems: QueuedBatchItem[],
     existingMap: ReadonlyMap<string, CloudVaultItemSyncState>,
@@ -2168,6 +2204,7 @@ export class CloudSyncEngine {
         throw new Error(`云端同步版本冲突（${target.vaultKey}），请重试同步`);
       }
 
+      const wasSyncingApiKeys = this.getEffectivePolicy().syncApiKeys;
       const updatedMeta = await this.resolveSingleBatchConflict(
         target,
         res.conflict.current,
@@ -2175,6 +2212,10 @@ export class CloudSyncEngine {
       );
       if (updatedMeta) {
         liveMetaMap.set(target.vaultKey, updatedMeta);
+      }
+      // 若本条冲突（如 settings 冲突）采纳了远端关闭密钥同步策略，立即重新净化同批其余待上传模型/设置
+      if (wasSyncingApiKeys && !this.getEffectivePolicy().syncApiKeys) {
+        await this.resanitizePendingItemsForOptOut(activeItems.filter((item) => item !== target));
       }
     }
 
@@ -2242,13 +2283,20 @@ export class CloudSyncEngine {
     let storageUsedBytes = deletedBooks.storageUsedBytes;
 
     const batches = await this.encryptAndChunkDirtyItems(safeDirtyPuts, dirtyDeletes);
-    for (const batchItems of batches) {
-      const committed = await this.pushBatchWithConflictRetry(batchItems, existingMap);
+    let wasSyncingApiKeys = this.getEffectivePolicy().syncApiKeys;
+    for (let i = 0; i < batches.length; i += 1) {
+      const committed = await this.pushBatchWithConflictRetry(batches[i]!, existingMap);
       latestSeq = Math.max(latestSeq, committed.latestSeq);
       if (committed.storageUsedBytes !== undefined) {
         storageUsedBytes = committed.storageUsedBytes;
       }
       pushedCount += committed.pushedCount;
+      if (wasSyncingApiKeys && !this.getEffectivePolicy().syncApiKeys) {
+        for (const remainingBatch of batches.slice(i + 1)) {
+          await this.resanitizePendingItemsForOptOut(remainingBatch);
+        }
+        wasSyncingApiKeys = false;
+      }
     }
 
     return {

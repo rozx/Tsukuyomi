@@ -766,4 +766,104 @@ describe('CloudSyncEngine API key opt-out & remote purge', () => {
     expect(deviceB.getModels()[0]!.temperature).toBe(0.4);
     expect(deviceB.getModels()[0]!.apiKey).toBe('sk-device-b-keep-me');
   });
+
+  it('re-sanitizes same-batch ai_models when settings conflict adopts syncApiKeys=false and remote has no ai_models yet', async () => {
+    const userId = 'u-same-batch-resanitize';
+    const vaultKey = generateVaultKey();
+    const server = createInMemoryCloudServer();
+
+    // Both devices start synced with settings v1 and ZERO models (no singleton:ai_models on server)
+    const deviceB = createDeviceAdapter({
+      settings: makeSettings({
+        scraperConcurrencyLimit: 3,
+        lastEdited: new Date('2026-12-10T00:00:00Z'),
+      }),
+      models: [],
+    });
+    let policyB: CloudSyncPolicy = { syncApiKeys: true, updatedAt: 0 };
+    const engineB = new CloudSyncEngine({
+      api: server.api,
+      adapter: deviceB.adapter,
+      userId,
+      vaultKey,
+      getSyncPolicy: () => policyB,
+      onSyncPolicyUpdated: (next) => {
+        policyB = next;
+      },
+    });
+    await engineB.pushLocalSnapshot();
+    expect(server.store.get(cloudSingletonKey('ai_models'))?.version).toBe(1);
+
+    // Device A disables API key sync and updates ONLY singleton:settings to v2 (empty ai_models stays at v1)
+    const optOutSettingsCipher = await encryptVaultItem(
+      vaultKey,
+      userId,
+      cloudSingletonKey('settings'),
+      CURRENT_CIPHER_VERSION,
+      {
+        lastEdited: new Date('2026-12-15T00:00:00Z'),
+        scraperConcurrencyLimit: 3,
+        __cloudSyncPolicy: { syncApiKeys: false, updatedAt: 30_000 },
+      },
+    );
+    await server.api.batchOps([
+      {
+        op: 'put',
+        key: cloudSingletonKey('settings'),
+        ciphertextBase64: optOutSettingsCipher,
+        cipherVersion: CURRENT_CIPHER_VERSION,
+        expectedVersion: 1,
+      },
+    ]);
+
+    // Device B edits settings AND adds a brand-new model m-new with an API key, then pushes both in ONE batch.
+    // settings hits 409 (expectedVersion=1 vs remote v2), adopts syncApiKeys=false, while ai_models has expectedVersion=0 (no conflict!).
+    deviceB.setSettings(
+      makeSettings({
+        scraperConcurrencyLimit: 6,
+        tavilyApiKey: 'tvly-b-secret',
+        lastEdited: new Date('2026-12-19T00:00:00Z'),
+      }),
+    );
+    deviceB.setModels([
+      makeModel({
+        id: 'm-new',
+        apiKey: 'sk-b-brand-new-secret',
+        lastEdited: new Date('2026-12-19T00:00:00Z'),
+      }),
+    ]);
+
+    const pushRes = await engineB.pushLocalSnapshot();
+    expect(pushRes.pushedCount).toBe(2);
+    expect(policyB).toEqual({ syncApiKeys: false, updatedAt: 30_000 });
+
+    // Local device B keeps its API keys
+    expect(deviceB.getModels()[0]!.apiKey).toBe('sk-b-brand-new-secret');
+    expect(deviceB.getSettings().tavilyApiKey).toBe('tvly-b-secret');
+
+    // Cloud ai_models MUST have been re-sanitized to apiKey: '' before the batch retry succeeded!
+    const cloudModels = await decryptVaultItem<AIModel[]>(
+      vaultKey,
+      userId,
+      cloudSingletonKey('ai_models'),
+      CURRENT_CIPHER_VERSION,
+      server.store.get(cloudSingletonKey('ai_models'))!.ciphertextBase64!,
+    );
+    expect(cloudModels).toHaveLength(1);
+    expect(cloudModels[0]!.id).toBe('m-new');
+    expect(cloudModels[0]!.apiKey).toBe('');
+
+    const cloudSettings = await decryptVaultItem<
+      AppSettings & { __cloudSyncPolicy?: CloudSyncPolicy }
+    >(
+      vaultKey,
+      userId,
+      cloudSingletonKey('settings'),
+      CURRENT_CIPHER_VERSION,
+      server.store.get(cloudSingletonKey('settings'))!.ciphertextBase64!,
+    );
+    expect(cloudSettings.scraperConcurrencyLimit).toBe(6);
+    expect(cloudSettings.tavilyApiKey).toBeUndefined();
+    expect(cloudSettings.__cloudSyncPolicy).toEqual({ syncApiKeys: false, updatedAt: 30_000 });
+  });
 });

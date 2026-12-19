@@ -657,6 +657,54 @@ async function runExclusiveVaultTask<T>(
   }
 }
 
+type CloudPasswordActionHost = CloudSyncExclusiveHost & {
+  isBusy: boolean;
+};
+
+async function runPasswordConfirmedCloudAction<T>(
+  host: CloudPasswordActionHost,
+  currentMasterPassword: string,
+  abortedResult: T,
+  task: (ctx: {
+    api: CloudApiClient;
+    currentAuthKey: string;
+    gen: number;
+    uid: string;
+  }) => Promise<T>,
+): Promise<T> {
+  if (!host.account) {
+    throw new Error('尚未登录 Tsukuyomi Cloud 账号');
+  }
+  if (host.isSyncing || host.isBusy) {
+    throw new Error('云同步正在进行中');
+  }
+  const gen = sessionGeneration;
+  const uid = host.account.userId;
+  // 与 syncNow / purgeRemoteApiKeys / 自动同步共用 isSyncing 互斥锁，避免密码派生或破坏性操作期间并发回推快照
+  host.isSyncing = true;
+  host.isBusy = true;
+  host.lastError = null;
+  try {
+    const currentAuthKey = await deriveCurrentAuthKey(
+      host.account.vaultCrypto,
+      currentMasterPassword,
+    );
+    if (!isSameSession(host, gen, uid) || !host.account) {
+      return abortedResult;
+    }
+    const api = getOrCreateCloudApiClient(host);
+    return await task({ api, currentAuthKey, gen, uid });
+  } catch (err) {
+    host.lastError = err instanceof Error ? err.message : String(err);
+    throw err;
+  } finally {
+    if (sessionGeneration === gen) {
+      host.isSyncing = false;
+      host.isBusy = false;
+    }
+  }
+}
+
 export const useCloudSyncStore = defineStore('cloud-sync', {
   state: () => ({
     isInitialized: false,
@@ -1137,91 +1185,46 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
     },
 
     async clearRemoteVault(currentMasterPassword: string): Promise<{ storageUsedBytes: number }> {
-      if (!this.account) {
-        throw new Error('尚未登录 Tsukuyomi Cloud 账号');
-      }
-      if (this.isSyncing || this.isBusy) {
-        throw new Error('云同步正在进行中');
-      }
-      const gen = sessionGeneration;
-      const uid = this.account.userId;
-      // 与 syncNow / purgeRemoteApiKeys / 自动同步共用 isSyncing 互斥锁，避免密码派生或清空期间并发回推快照
-      this.isSyncing = true;
-      this.isBusy = true;
-      this.lastError = null;
-      try {
-        const currentAuthKey = await deriveCurrentAuthKey(
-          this.account.vaultCrypto,
-          currentMasterPassword,
-        );
-        if (!isSameSession(this, gen, uid) || !this.account) {
-          return { storageUsedBytes: 0 };
-        }
-        const api = getOrCreateCloudApiClient(this);
-        const res = await api.clearRemoteVault(currentAuthKey);
-        if (!isSameSession(this, gen, uid) || !this.account) {
+      return runPasswordConfirmedCloudAction(
+        this,
+        currentMasterPassword,
+        { storageUsedBytes: 0 },
+        async ({ api, currentAuthKey, gen, uid }) => {
+          const res = await api.clearRemoteVault(currentAuthKey);
+          if (!isSameSession(this, gen, uid) || !this.account) {
+            return res;
+          }
+          // 在清空条目元数据前保留尚未缓存章节与未预热记忆的完整性保护标记
+          await snapshotIncompleteBooksBeforeClear(uid);
+          resetMemoryHydrationState();
+          await CloudVaultMetaService.clearItemsOnly();
+          this.account = {
+            ...this.account,
+            lastSyncedSeq: 0,
+            lastSyncTime: 0,
+            storageUsedBytes: res.storageUsedBytes,
+            storageWritePaused: false,
+          };
+          this.lastSyncSummary = null;
+          await CloudVaultMetaService.saveAccount(this.account);
           return res;
-        }
-        // 在清空条目元数据前保留尚未缓存章节与未预热记忆的完整性保护标记
-        await snapshotIncompleteBooksBeforeClear(uid);
-        resetMemoryHydrationState();
-        await CloudVaultMetaService.clearItemsOnly();
-        this.account = {
-          ...this.account,
-          lastSyncedSeq: 0,
-          lastSyncTime: 0,
-          storageUsedBytes: res.storageUsedBytes,
-          storageWritePaused: false,
-        };
-        this.lastSyncSummary = null;
-        await CloudVaultMetaService.saveAccount(this.account);
-        return res;
-      } catch (err) {
-        this.lastError = err instanceof Error ? err.message : String(err);
-        throw err;
-      } finally {
-        if (sessionGeneration === gen) {
-          this.isSyncing = false;
-          this.isBusy = false;
-        }
-      }
+        },
+      );
     },
 
     async deleteAccount(currentMasterPassword: string): Promise<void> {
-      if (!this.account) {
-        throw new Error('尚未登录 Tsukuyomi Cloud 账号');
-      }
-      if (this.isSyncing || this.isBusy) {
-        throw new Error('云同步正在进行中');
-      }
-      const gen = sessionGeneration;
-      const uid = this.account.userId;
-      this.isSyncing = true;
-      this.isBusy = true;
-      this.lastError = null;
-      try {
-        const currentAuthKey = await deriveCurrentAuthKey(
-          this.account.vaultCrypto,
-          currentMasterPassword,
-        );
-        if (!isSameSession(this, gen, uid) || !this.account) {
-          return;
-        }
-        const api = getOrCreateCloudApiClient(this);
-        await api.deleteAccount(currentAuthKey);
-        if (!isSameSession(this, gen, uid)) {
-          return;
-        }
-        await this.clearLocalSession();
-      } catch (err) {
-        this.lastError = err instanceof Error ? err.message : String(err);
-        throw err;
-      } finally {
-        if (sessionGeneration === gen) {
-          this.isSyncing = false;
-          this.isBusy = false;
-        }
-      }
+      return runPasswordConfirmedCloudAction(
+        this,
+        currentMasterPassword,
+        undefined,
+        async ({ api, currentAuthKey, gen, uid }) => {
+          await api.deleteAccount(currentAuthKey);
+          if (!isSameSession(this, gen, uid)) {
+            return;
+          }
+          await this.clearLocalSession();
+        },
+      );
     },
 
     async refreshAccountOverview(): Promise<void> {
