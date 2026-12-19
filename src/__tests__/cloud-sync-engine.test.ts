@@ -5039,4 +5039,202 @@ describe('CloudSyncEngine (Cloud-Backed Local-First)', () => {
     expect(meta?.version).toBe(2);
     expect(meta?.dirty).toBe(false);
   });
+
+  it('computes clean baseline hash from confirmed resolvedPayload so concurrent chapter edits during matched 409 drop are not lost', async () => {
+    const userId = 'u-race-matched-409';
+    const vaultKey = generateVaultKey();
+    const bookId = 'b-race';
+    const bookKey = cloudBookKey(bookId);
+    const chKey = cloudChapterKey(bookId, 'ch-race');
+
+    const book: Novel = {
+      id: bookId,
+      title: 'Race Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(2000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            {
+              id: 'ch-race',
+              title: 'Ch Race',
+              createdAt: new Date(1000),
+              lastEdited: new Date(2000),
+            },
+          ],
+        },
+      ],
+    };
+    const remoteParas: Paragraph[] = [
+      {
+        id: 'p1',
+        text: '原文',
+        selectedTranslationId: 't1',
+        translations: [{ id: 't1', translation: '远端译文', aiModelId: 'm1' }],
+      },
+    ];
+    const concurrentEditParas: Paragraph[] = [
+      {
+        id: 'p1',
+        text: '原文',
+        selectedTranslationId: 't2',
+        translations: [
+          { id: 't1', translation: '远端译文', aiModelId: 'm1' },
+          { id: 't2', translation: '并发新增译文', aiModelId: 'm1' },
+        ],
+      },
+    ];
+
+    const state = createMemoryAdapter({ books: [book], chapters: { 'ch-race': remoteParas } });
+    // Seed clean book + singletons so only ch-race is pushed in this test
+    const seedApi = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${cloudSingletonKey('settings')}`,
+        vaultKey: cloudSingletonKey('settings'),
+        kind: 'singleton',
+        bookId: null,
+        itemId: 'settings',
+        version: 1,
+        seq: 1,
+        localHash: await sha256HexString(
+          canonicalStringify({ lastEdited: new Date(1000), scraperConcurrencyLimit: 3 }),
+        ),
+        dirty: false,
+        deletedLocally: false,
+        remoteNeedsFetch: false,
+        updatedAt: 1000,
+      },
+      {
+        key: `item:${cloudSingletonKey('ai_models')}`,
+        vaultKey: cloudSingletonKey('ai_models'),
+        kind: 'singleton',
+        bookId: null,
+        itemId: 'ai_models',
+        version: 1,
+        seq: 2,
+        localHash: await sha256HexString(canonicalStringify([])),
+        dirty: false,
+        deletedLocally: false,
+        remoteNeedsFetch: false,
+        updatedAt: 1000,
+      },
+      {
+        key: `item:${cloudSingletonKey('cover_history')}`,
+        vaultKey: cloudSingletonKey('cover_history'),
+        kind: 'singleton',
+        bookId: null,
+        itemId: 'cover_history',
+        version: 1,
+        seq: 3,
+        localHash: await sha256HexString(canonicalStringify([])),
+        dirty: false,
+        deletedLocally: false,
+        remoteNeedsFetch: false,
+        updatedAt: 1000,
+      },
+      {
+        key: `item:${bookKey}`,
+        vaultKey: bookKey,
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 4,
+        localHash: await sha256HexString(canonicalStringify(book)),
+        memoriesHydrated: true,
+        chaptersReconciled: true,
+        dirty: false,
+        deletedLocally: false,
+        remoteNeedsFetch: false,
+        updatedAt: 2000,
+      },
+    ]);
+
+    const remoteCipher = await encryptVaultItem(vaultKey, userId, chKey, 1, {
+      bookId,
+      chapterId: 'ch-race',
+      paragraphs: remoteParas,
+    });
+
+    // Simulate a concurrent local edit landing right after resolveEntityConflictPayload reads liveParagraphs:
+    // call 1 = collectLocalSnapshot, call 2 = resolveEntityConflictPayload (sees remoteParas -> matchesRemote),
+    // immediately mutates local chapter to concurrentEditParas so any subsequent re-read sees the concurrent edit.
+    const originalLoad = state.adapter.loadChapterContent.bind(state.adapter);
+    let loadCalls = 0;
+    state.adapter.loadChapterContent = async (bId, cId) => {
+      loadCalls += 1;
+      const res = await originalLoad(bId, cId);
+      if (loadCalls === 2) {
+        state.chapters.set(cId, concurrentEditParas);
+      }
+      return res;
+    };
+
+    const uploadedOps: CloudBatchOperation[] = [];
+    vi.spyOn(seedApi, 'batchOps')
+      .mockResolvedValueOnce({
+        status: 'conflict',
+        latestSeq: 10,
+        conflict: {
+          index: 0,
+          key: chKey,
+          current: {
+            key: chKey,
+            kind: 'chapter',
+            bookId,
+            itemId: 'ch-race',
+            version: 5,
+            seq: 10,
+            cipherVersion: 1,
+            ciphertextBase64: remoteCipher,
+            ciphertextSha256: 'sha-r',
+            sizeBytes: 100,
+            deleted: false,
+            updatedAt: 2000,
+          },
+        },
+      })
+      .mockImplementationOnce((ops) => {
+        uploadedOps.push(...ops);
+        return Promise.resolve({
+          status: 'ok' as const,
+          latestSeq: 11,
+          storageUsedBytes: 200,
+          applied: ops.map((o) => ({
+            key: o.key,
+            kind: 'chapter' as const,
+            bookId,
+            itemId: 'ch-race',
+            version: (o.expectedVersion ?? 0) + 1,
+            seq: 11,
+            cipherVersion: 1,
+            ciphertextSha256: 'sha-r2',
+            sizeBytes: 150,
+            deleted: false,
+            updatedAt: 3000,
+          })),
+        });
+      });
+
+    const engine = new CloudSyncEngine({ api: seedApi, adapter: state.adapter, userId, vaultKey });
+    const firstPush = await engine.pushLocalSnapshot();
+    expect(firstPush.pushedCount).toBe(0);
+
+    // Clean baseline MUST equal remoteParas hash (NOT concurrentEditParas), so next push syncs the concurrent edit!
+    const expectedRemoteHash = await sha256HexString(
+      canonicalStringify({ bookId, chapterId: 'ch-race', paragraphs: remoteParas }),
+    );
+    const metaAfterDrop = await CloudVaultMetaService.getItem(chKey);
+    expect(metaAfterDrop?.version).toBe(5);
+    expect(metaAfterDrop?.localHash).toBe(expectedRemoteHash);
+
+    const secondPush = await engine.pushLocalSnapshot();
+    expect(secondPush.pushedCount).toBe(1);
+    expect(uploadedOps).toHaveLength(1);
+    expect(uploadedOps[0]?.key).toBe(chKey);
+    expect(uploadedOps[0]?.expectedVersion).toBe(5);
+  });
 });

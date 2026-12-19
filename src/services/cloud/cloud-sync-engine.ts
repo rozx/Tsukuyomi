@@ -2488,38 +2488,6 @@ export class CloudSyncEngine {
     return persistedState;
   }
 
-  private async computeCleanHashAfterConflictMatch(
-    target: QueuedBatchItem,
-    resolvedPayload: unknown,
-  ): Promise<string> {
-    if (target.kind === 'singleton' && target.itemId === 'settings') {
-      return sha256HexString(
-        canonicalStringify(
-          buildSettingsWirePayload(this.adapter.getSettings(), this.getEffectivePolicy()),
-        ),
-      );
-    }
-    if (target.kind === 'book') {
-      const stored = this.adapter.getBooks().find((b) => b.id === target.itemId);
-      if (stored) {
-        return sha256HexString(canonicalStringify(stripChapterBodiesFromBook(stored)));
-      }
-    }
-    if (target.kind === 'chapter' && target.bookId) {
-      const saved = await this.adapter.loadChapterContent(target.bookId, target.itemId);
-      if (saved !== undefined) {
-        return sha256HexString(
-          canonicalStringify({
-            bookId: target.bookId,
-            chapterId: target.itemId,
-            paragraphs: saved,
-          }),
-        );
-      }
-    }
-    return sha256HexString(canonicalStringify(resolvedPayload));
-  }
-
   private async convertConflictTargetToDelete(
     target: QueuedBatchItem,
     remoteCurrent: CloudVaultItemRecord | null,
@@ -2556,7 +2524,6 @@ export class CloudSyncEngine {
   }
 
   private async dropMatchedConflictTarget(
-    target: QueuedBatchItem,
     remoteCurrent: CloudVaultItemRecord,
     resolved: Exclude<
       ResolvedConflictPayload,
@@ -2564,7 +2531,8 @@ export class CloudSyncEngine {
     >,
     existing: CloudVaultItemSyncState | undefined,
   ): Promise<BatchConflictResolution> {
-    const cleanLocalHash = await this.computeCleanHashAfterConflictMatch(target, resolved.payload);
+    // 严格以已确认与远端等价的 resolved.payload 计算干净基线，避免回读本地状态时把合并期间的并发新编辑误标为干净
+    const cleanLocalHash = await sha256HexString(canonicalStringify(resolved.payload));
     const cleanMeta = toSyncState(remoteCurrent, {
       etag: existing?.etag,
       localHash: cleanLocalHash,
@@ -2619,7 +2587,7 @@ export class CloudSyncEngine {
       target.policyGuardOnly && this.getEffectivePolicy().syncApiKeys,
     );
     if (resolved.matchesRemote && remoteCurrent && !keepPolicyGuard) {
-      return this.dropMatchedConflictTarget(target, remoteCurrent, resolved, existing);
+      return this.dropMatchedConflictTarget(remoteCurrent, resolved, existing);
     }
 
     const nextEntry = await this.buildNextEntryAfterConflict(target.entry, resolved.payload);
