@@ -10,6 +10,7 @@ import {
   cloudMetaItemStoreKey,
   cloudSingletonKey,
   type CloudBatchOperation,
+  type CloudSyncPolicy,
   type CloudVaultItemKind,
   type CloudVaultItemMeta,
   type CloudVaultItemRecord,
@@ -32,6 +33,10 @@ import {
   mergeMemoryForCloud,
   mergeNovelMetadataForCloud,
   mergeSettingsForCloud,
+  preserveLocalAIModelApiKeys,
+  preserveLocalSettingsApiKeys,
+  stripAIModelsApiKeys,
+  stripSettingsApiKeys,
   type ChapterStructurePreference,
 } from './cloud-sync-merge';
 import { CloudVaultMetaService } from './cloud-vault-meta';
@@ -82,6 +87,10 @@ export interface CloudSyncEngineOptions {
   vaultKey: Uint8Array;
   /** 检查当前同步引擎所属会话是否仍有效；若已登出/锁定/切换账号返回 false 立即中止读写 */
   isSessionActive?: () => boolean;
+  /** 读取当前云同步策略（如是否同步 API Key），缺省默认开启同步 */
+  getSyncPolicy?: () => CloudSyncPolicy;
+  /** 远端下发了更新的云同步策略或执行清除后回调持久化 */
+  onSyncPolicyUpdated?: (policy: CloudSyncPolicy) => void | Promise<void>;
 }
 
 export interface CloudSyncPullResult {
@@ -326,12 +335,104 @@ function hasLocalDrift(
   return true;
 }
 
+type CloudSettingsWirePayload = AppSettings & { __cloudSyncPolicy?: CloudSyncPolicy };
+
+const DEFAULT_CLOUD_SYNC_POLICY: CloudSyncPolicy = { syncApiKeys: true, updatedAt: 0 };
+
+function extractCloudSyncPolicy(raw: unknown): {
+  policy: CloudSyncPolicy | undefined;
+  settings: AppSettings;
+} {
+  if (!raw || typeof raw !== 'object') {
+    return { policy: undefined, settings: raw as AppSettings };
+  }
+  const { __cloudSyncPolicy: rawPolicy, ...rest } = raw as CloudSettingsWirePayload;
+  let policy: CloudSyncPolicy | undefined;
+  if (
+    rawPolicy &&
+    typeof rawPolicy === 'object' &&
+    typeof rawPolicy.syncApiKeys === 'boolean' &&
+    typeof rawPolicy.updatedAt === 'number' &&
+    Number.isFinite(rawPolicy.updatedAt) &&
+    rawPolicy.updatedAt >= 0
+  ) {
+    policy = {
+      syncApiKeys: rawPolicy.syncApiKeys,
+      updatedAt: rawPolicy.updatedAt,
+    };
+  }
+  return { policy, settings: rest as AppSettings };
+}
+
+function mergeCloudSyncPolicy(
+  local: CloudSyncPolicy,
+  remote: CloudSyncPolicy | undefined,
+): { effective: CloudSyncPolicy; adoptedRemote: boolean; localAhead: boolean } {
+  if (!remote) {
+    const localAhead = local.updatedAt > 0 || !local.syncApiKeys;
+    return { effective: local, adoptedRemote: false, localAhead };
+  }
+  if (remote.updatedAt > local.updatedAt) {
+    return { effective: remote, adoptedRemote: true, localAhead: false };
+  }
+  if (remote.updatedAt === local.updatedAt) {
+    // 同刻冲突时更隐私保守的 syncApiKeys=false 胜出
+    if (!remote.syncApiKeys && local.syncApiKeys) {
+      return { effective: remote, adoptedRemote: true, localAhead: false };
+    }
+    if (!local.syncApiKeys && remote.syncApiKeys) {
+      return { effective: local, adoptedRemote: false, localAhead: true };
+    }
+    return { effective: local, adoptedRemote: false, localAhead: false };
+  }
+  return { effective: local, adoptedRemote: false, localAhead: true };
+}
+
+function buildSettingsWirePayload(
+  settings: AppSettings,
+  policy: CloudSyncPolicy,
+): CloudSettingsWirePayload {
+  const base = stripAppSettingsLocalFields(extractCloudSyncPolicy(settings).settings);
+  const sanitized = policy.syncApiKeys ? base : stripSettingsApiKeys(base);
+  // 仅当策略被显式配置（updatedAt > 0 或已关闭 API Key 同步）时写入策略元数据，保持旧版默认载荷完全一致
+  if (policy.updatedAt > 0 || !policy.syncApiKeys) {
+    return {
+      ...sanitized,
+      __cloudSyncPolicy: {
+        syncApiKeys: policy.syncApiKeys,
+        updatedAt: policy.updatedAt,
+      },
+    };
+  }
+  return sanitized;
+}
+
+function buildAIModelsWirePayload(models: AIModel[], policy: CloudSyncPolicy): AIModel[] {
+  const sorted = sortAIModelsById(models);
+  return policy.syncApiKeys ? sorted : stripAIModelsApiKeys(sorted);
+}
+
+function orderSingletonSettingsFirst<T extends { key: string }>(items: readonly T[]): T[] {
+  const settingsKey = cloudSingletonKey('settings');
+  const first: T[] = [];
+  const rest: T[] = [];
+  for (const item of items) {
+    if (item.key === settingsKey) first.push(item);
+    else rest.push(item);
+  }
+  return [...first, ...rest];
+}
+
 export class CloudSyncEngine {
   private readonly api: CloudApiClient;
   private readonly adapter: CloudLocalDataAdapter;
   private readonly userId: string;
   private readonly vaultKey: Uint8Array;
   private readonly isSessionActive: () => boolean;
+  private readonly getSyncPolicyFn: () => CloudSyncPolicy;
+  private readonly onSyncPolicyUpdatedFn?:
+    ((policy: CloudSyncPolicy) => void | Promise<void>) | undefined;
+  private policyOverride: CloudSyncPolicy | null = null;
 
   constructor(options: CloudSyncEngineOptions) {
     this.api = options.api;
@@ -339,6 +440,19 @@ export class CloudSyncEngine {
     this.userId = options.userId;
     this.vaultKey = options.vaultKey;
     this.isSessionActive = options.isSessionActive ?? (() => true);
+    this.getSyncPolicyFn = options.getSyncPolicy ?? (() => DEFAULT_CLOUD_SYNC_POLICY);
+    this.onSyncPolicyUpdatedFn = options.onSyncPolicyUpdated;
+  }
+
+  private getEffectivePolicy(): CloudSyncPolicy {
+    return this.policyOverride ?? this.getSyncPolicyFn();
+  }
+
+  private async updateEffectivePolicy(policy: CloudSyncPolicy): Promise<void> {
+    this.policyOverride = { ...policy };
+    if (this.onSyncPolicyUpdatedFn) {
+      await this.onSyncPolicyUpdatedFn(this.policyOverride);
+    }
   }
 
   private assertSessionActive(): void {
@@ -389,33 +503,52 @@ export class CloudSyncEngine {
     record: CloudVaultItemRecord,
     existing: CloudVaultItemSyncState | undefined,
   ): Promise<{ localHash: string; dirty: boolean }> {
-    const remoteRaw = await this.decryptRecordPayload<AppSettings>(record);
-    const remoteNorm = stripAppSettingsLocalFields(remoteRaw);
+    const remoteDecrypted = await this.decryptRecordPayload<CloudSettingsWirePayload>(record);
+    const { policy: remotePolicy, settings: remoteCleanRaw } =
+      extractCloudSyncPolicy(remoteDecrypted);
+    const policyOutcome = mergeCloudSyncPolicy(this.getEffectivePolicy(), remotePolicy);
+    if (policyOutcome.adoptedRemote) {
+      await this.updateEffectivePolicy(policyOutcome.effective);
+    }
+    const effectivePolicy = policyOutcome.effective;
+
+    const remoteNorm = stripAppSettingsLocalFields(remoteCleanRaw);
     const remoteRevived: AppSettings = {
       ...remoteNorm,
       lastEdited: new Date(remoteNorm.lastEdited),
     };
-    const remoteHash = await sha256HexString(canonicalStringify(remoteNorm));
+    const remoteWire = buildSettingsWirePayload(remoteNorm, effectivePolicy);
+    const remoteHash = await sha256HexString(canonicalStringify(remoteWire));
 
-    const localNorm = stripAppSettingsLocalFields(this.adapter.getSettings());
-    const localHash = await sha256HexString(canonicalStringify(localNorm));
+    const localRaw = this.adapter.getSettings();
+    const localNorm = stripAppSettingsLocalFields(localRaw);
+    const localWire = buildSettingsWirePayload(localNorm, effectivePolicy);
+    const localHash = await sha256HexString(canonicalStringify(localWire));
     const localHasTimestamp =
       localNorm.lastEdited instanceof Date
         ? localNorm.lastEdited.getTime() > 0
         : Date.parse(String(localNorm.lastEdited ?? '')) > 0;
 
+    const preserveLocalApiKeys = !effectivePolicy.syncApiKeys;
+
     if (hasLocalDrift(existing, localHash, remoteHash, localHasTimestamp)) {
-      const merged = mergeSettingsForCloud(localNorm, remoteRevived);
-      const mergedNorm = stripAppSettingsLocalFields(merged);
-      const mergedHash = await sha256HexString(canonicalStringify(mergedNorm));
+      const merged = mergeSettingsForCloud(localNorm, remoteRevived, { preserveLocalApiKeys });
+      const mergedWire = buildSettingsWirePayload(merged, effectivePolicy);
+      const mergedHash = await sha256HexString(canonicalStringify(mergedWire));
       this.assertSessionActive();
       await this.adapter.applySettings(merged);
-      return { localHash: remoteHash, dirty: mergedHash !== remoteHash };
+      return {
+        localHash: remoteHash,
+        dirty: mergedHash !== remoteHash || policyOutcome.localAhead,
+      };
     }
 
+    const toApply = preserveLocalApiKeys
+      ? preserveLocalSettingsApiKeys(remoteRevived, localRaw)
+      : remoteRevived;
     this.assertSessionActive();
-    await this.adapter.applySettings(remoteRevived);
-    return { localHash: remoteHash, dirty: false };
+    await this.adapter.applySettings(toApply);
+    return { localHash: remoteHash, dirty: policyOutcome.localAhead };
   }
 
   private async applyRemoteListSingleton<T extends { id: string }>(
@@ -446,15 +579,44 @@ export class CloudSyncEngine {
     record: CloudVaultItemRecord,
     existing: CloudVaultItemSyncState | undefined,
   ): Promise<{ localHash: string; listItemIds: string[]; dirty: boolean }> {
+    const policy = this.getEffectivePolicy();
     const remoteSorted = sortAIModelsById(await this.decryptRecordPayload<AIModel[]>(record));
     const localSorted = sortAIModelsById(this.adapter.getAIModels());
-    return this.applyRemoteListSingleton(
-      remoteSorted,
-      localSorted,
-      existing,
-      mergeAIModelsForCloud,
-      (items) => this.adapter.applyAIModels(items),
-    );
+
+    if (policy.syncApiKeys) {
+      return this.applyRemoteListSingleton(
+        remoteSorted,
+        localSorted,
+        existing,
+        mergeAIModelsForCloud,
+        (items) => this.adapter.applyAIModels(items),
+      );
+    }
+
+    // 关闭 API Key 同步时：用剥离 apiKey 后的规范视图比较哈希，应用到本地时强制保留本机同 ID 模型的 apiKey
+    const remoteComparable = stripAIModelsApiKeys(remoteSorted);
+    const localComparable = stripAIModelsApiKeys(localSorted);
+    const remoteHash = await sha256HexString(canonicalStringify(remoteComparable));
+    const remoteIds = extractListItemIds(remoteComparable);
+    const localHash = await sha256HexString(canonicalStringify(localComparable));
+    const hasLocalState =
+      localSorted.length > 0 || (existing?.version ?? 0) > 0 || Boolean(existing?.dirty);
+
+    if (hasLocalDrift(existing, localHash, remoteHash, hasLocalState)) {
+      const merged = mergeAIModelsForCloud(localSorted, remoteComparable, {
+        ...resolveListBaselineIds(existing),
+        preserveLocalApiKeys: true,
+      });
+      const mergedHash = await sha256HexString(canonicalStringify(stripAIModelsApiKeys(merged)));
+      this.assertSessionActive();
+      await this.adapter.applyAIModels(merged);
+      return { localHash: remoteHash, listItemIds: remoteIds, dirty: mergedHash !== remoteHash };
+    }
+
+    const appliedModels = preserveLocalAIModelApiKeys(remoteComparable, localSorted);
+    this.assertSessionActive();
+    await this.adapter.applyAIModels(appliedModels);
+    return { localHash: remoteHash, listItemIds: remoteIds, dirty: false };
   }
 
   private async applyRemoteCoverHistory(
@@ -788,7 +950,7 @@ export class CloudSyncEngine {
       if (!rec.deleted) remoteBookIds.add(rec.bookId ?? rec.itemId);
     }
 
-    for (const rec of [...data.singletons, ...data.books]) {
+    for (const rec of [...orderSingletonSettingsFirst(data.singletons), ...data.books]) {
       const bookOverride = rec.kind === 'book' ? { memoriesHydrated: false } : undefined;
       if (
         await this.applyRecordIfActive(rec, existingMap.get(rec.key), metaUpdates, bookOverride)
@@ -1017,7 +1179,7 @@ export class CloudSyncEngine {
       const metaUpdates: CloudVaultItemSyncState[] = [];
       const keysToRemove: string[] = [];
       const chaptersToInvalidate: Array<{ bookId: string; chapterId: string }> = [];
-      for (const change of page.changes) {
+      for (const change of orderSingletonSettingsFirst(page.changes)) {
         cursor = Math.max(cursor, change.seq);
         const outcome = await this.applyRemoteChange(change);
         if (outcome.meta) metaUpdates.push(outcome.meta);
@@ -1156,7 +1318,8 @@ export class CloudSyncEngine {
     const bookIds = new Set<string>();
     const bookChapterKeys = new Set<string>();
 
-    const cleanSettings = stripAppSettingsLocalFields(this.adapter.getSettings());
+    const policy = this.getEffectivePolicy();
+    const cleanSettings = buildSettingsWirePayload(this.adapter.getSettings(), policy);
     entries.push({
       vaultKey: cloudSingletonKey('settings'),
       kind: 'singleton',
@@ -1166,7 +1329,7 @@ export class CloudSyncEngine {
       localHash: await sha256HexString(canonicalStringify(cleanSettings)),
     });
 
-    const sortedModels = sortAIModelsById(this.adapter.getAIModels());
+    const sortedModels = buildAIModelsWirePayload(this.adapter.getAIModels(), policy);
     entries.push({
       vaultKey: cloudSingletonKey('ai_models'),
       kind: 'singleton',
@@ -1247,14 +1410,18 @@ export class CloudSyncEngine {
     entry: PendingSnapshotEntry,
   ): Promise<ResolvedConflictPayload> {
     if (entry.kind === 'singleton') {
+      const policy = this.getEffectivePolicy();
       if (entry.itemId === 'ai_models') {
-        return { payload: sortAIModelsById(this.adapter.getAIModels()), remoteListItemIds: [] };
+        return {
+          payload: buildAIModelsWirePayload(this.adapter.getAIModels(), policy),
+          remoteListItemIds: [],
+        };
       }
       if (entry.itemId === 'cover_history') {
         return { payload: sortCoversById(this.adapter.getCoverHistory()), remoteListItemIds: [] };
       }
       if (entry.itemId === 'settings') {
-        return { payload: stripAppSettingsLocalFields(this.adapter.getSettings()) };
+        return { payload: buildSettingsWirePayload(this.adapter.getSettings(), policy) };
       }
       return { payload: entry.payload };
     }
@@ -1304,18 +1471,21 @@ export class CloudSyncEngine {
     existing: CloudVaultItemSyncState | undefined,
   ): Promise<ResolvedConflictPayload> {
     if (entry.itemId === 'ai_models') {
+      const policy = this.getEffectivePolicy();
       const remoteModels = sortAIModelsById(
         await this.decryptRecordPayload<AIModel[]>(remoteRecord),
       );
       this.assertSessionActive();
       const liveModels = sortAIModelsById(this.adapter.getAIModels());
-      const merged = mergeAIModelsForCloud(
-        liveModels,
-        remoteModels,
-        resolveListBaselineIds(existing),
-      );
+      const merged = mergeAIModelsForCloud(liveModels, remoteModels, {
+        ...resolveListBaselineIds(existing),
+        preserveLocalApiKeys: !policy.syncApiKeys,
+      });
       await this.adapter.applyAIModels(merged);
-      return { payload: merged, remoteListItemIds: extractListItemIds(remoteModels) };
+      return {
+        payload: buildAIModelsWirePayload(merged, policy),
+        remoteListItemIds: extractListItemIds(remoteModels),
+      };
     }
     if (entry.itemId === 'cover_history') {
       const remoteRaw = await this.decryptRecordPayload<CoverHistoryItem[]>(remoteRecord);
@@ -1336,12 +1506,22 @@ export class CloudSyncEngine {
       return { payload: merged, remoteListItemIds: extractListItemIds(remoteCovers) };
     }
     if (entry.itemId === 'settings') {
-      const remoteSettings = await this.decryptRecordPayload<AppSettings>(remoteRecord);
+      const remoteDecrypted =
+        await this.decryptRecordPayload<CloudSettingsWirePayload>(remoteRecord);
+      const { policy: remotePolicy, settings: remoteSettings } =
+        extractCloudSyncPolicy(remoteDecrypted);
+      const policyOutcome = mergeCloudSyncPolicy(this.getEffectivePolicy(), remotePolicy);
+      if (policyOutcome.adoptedRemote) {
+        await this.updateEffectivePolicy(policyOutcome.effective);
+      }
+      const effectivePolicy = policyOutcome.effective;
       this.assertSessionActive();
       const liveSettings = stripAppSettingsLocalFields(this.adapter.getSettings());
-      const merged = mergeSettingsForCloud(liveSettings, remoteSettings);
+      const merged = mergeSettingsForCloud(liveSettings, remoteSettings, {
+        preserveLocalApiKeys: !effectivePolicy.syncApiKeys,
+      });
       await this.adapter.applySettings(merged);
-      return { payload: stripAppSettingsLocalFields(merged) };
+      return { payload: buildSettingsWirePayload(merged, effectivePolicy) };
     }
     return { payload: entry.payload };
   }
@@ -2078,6 +2258,139 @@ export class CloudSyncEngine {
       ]);
     }
     return { latestSeq: res.latestSeq, storageUsedBytes: res.storageUsedBytes };
+  }
+
+  /**
+   * 关闭云端 API Key 同步并原地净化重写远端 `singleton:settings` 与 `singleton:ai_models`：
+   * - 保留全部模型配置（含 `customHeaders`）与普通应用设置，仅抹除 `AIModel.apiKey`、`tavilyApiKey`、`firecrawlApiKey` 与 `apiKeysUpdatedAt`；
+   * - 在 `singleton:settings` 写入 `__cloudSyncPolicy: { syncApiKeys: false, updatedAt }` 阻止其他设备后续回传；
+   * - 本机所有 API Key 原样保留不受任何影响。
+   */
+  async purgeRemoteApiKeys(updatedAt = Date.now()): Promise<{
+    purged: boolean;
+    latestSeq: number;
+    storageUsedBytes?: number;
+  }> {
+    this.assertSessionActive();
+    const nextPolicy: CloudSyncPolicy = { syncApiKeys: false, updatedAt };
+
+    const settingsKey = cloudSingletonKey('settings');
+    const modelsKey = cloudSingletonKey('ai_models');
+
+    for (let attempt = 0; attempt < MAX_CONFLICT_RETRIES; attempt++) {
+      this.assertSessionActive();
+      const [remoteSettingsRes, remoteModelsRes, existingSettingsMeta, existingModelsMeta] =
+        await Promise.all([
+          this.api.getItem(settingsKey),
+          this.api.getItem(modelsKey),
+          CloudVaultMetaService.getItem(settingsKey),
+          CloudVaultMetaService.getItem(modelsKey),
+        ]);
+      this.assertSessionActive();
+
+      const ops: CloudBatchOperation[] = [];
+      const preparedMeta = new Map<string, { localHash: string; listItemIds?: string[] }>();
+
+      // 1. 始终净化并推送 singleton:settings（同时向其他设备广播 syncApiKeys=false 策略）
+      let settingsSource = stripAppSettingsLocalFields(this.adapter.getSettings());
+      let settingsExpectedVersion = 0;
+      if (remoteSettingsRes.status === 'ok' && remoteSettingsRes.item.ciphertextBase64) {
+        settingsExpectedVersion = remoteSettingsRes.item.version;
+        const decrypted = await this.decryptRecordPayload<CloudSettingsWirePayload>(
+          remoteSettingsRes.item,
+        );
+        const { settings: remoteClean } = extractCloudSyncPolicy(decrypted);
+        settingsSource = mergeSettingsForCloud(settingsSource, remoteClean, {
+          preserveLocalApiKeys: true,
+        });
+      }
+      const settingsWire = buildSettingsWirePayload(settingsSource, nextPolicy);
+      const settingsCipher = await encryptVaultItem(
+        this.vaultKey,
+        this.userId,
+        settingsKey,
+        CURRENT_CIPHER_VERSION,
+        settingsWire,
+      );
+      ops.push({
+        op: 'put',
+        key: settingsKey,
+        ciphertextBase64: settingsCipher,
+        cipherVersion: CURRENT_CIPHER_VERSION,
+        expectedVersion: settingsExpectedVersion,
+      });
+      preparedMeta.set(settingsKey, {
+        localHash: await sha256HexString(canonicalStringify(settingsWire)),
+      });
+
+      // 2. 若云端已有 singleton:ai_models 或本地有模型，剥离 apiKey 后覆盖（保留 customHeaders）
+      const localModels = sortAIModelsById(this.adapter.getAIModels());
+      let modelsSource: AIModel[] | null = null;
+      let modelsExpectedVersion = 0;
+      if (remoteModelsRes.status === 'ok' && remoteModelsRes.item.ciphertextBase64) {
+        modelsExpectedVersion = remoteModelsRes.item.version;
+        const remoteModels = sortAIModelsById(
+          await this.decryptRecordPayload<AIModel[]>(remoteModelsRes.item),
+        );
+        modelsSource = mergeAIModelsForCloud(localModels, remoteModels, {
+          ...resolveListBaselineIds(existingModelsMeta),
+          preserveLocalApiKeys: true,
+        });
+      } else if (localModels.length > 0) {
+        modelsSource = localModels;
+      }
+
+      if (modelsSource !== null) {
+        const modelsWire = buildAIModelsWirePayload(modelsSource, nextPolicy);
+        const modelsCipher = await encryptVaultItem(
+          this.vaultKey,
+          this.userId,
+          modelsKey,
+          CURRENT_CIPHER_VERSION,
+          modelsWire,
+        );
+        ops.push({
+          op: 'put',
+          key: modelsKey,
+          ciphertextBase64: modelsCipher,
+          cipherVersion: CURRENT_CIPHER_VERSION,
+          expectedVersion: modelsExpectedVersion,
+        });
+        preparedMeta.set(modelsKey, {
+          localHash: await sha256HexString(canonicalStringify(modelsWire)),
+          listItemIds: extractListItemIds(modelsWire),
+        });
+      }
+
+      const res = await this.api.batchOps(ops);
+      if (res.status === 'conflict') {
+        continue;
+      }
+
+      const metaUpdates: CloudVaultItemSyncState[] = [];
+      for (const applied of res.applied) {
+        const info = preparedMeta.get(applied.key);
+        const prev = applied.key === settingsKey ? existingSettingsMeta : existingModelsMeta;
+        metaUpdates.push(
+          toSyncState(applied, {
+            etag: prev?.etag,
+            localHash: info?.localHash,
+            listItemIds: info?.listItemIds,
+            dirty: false,
+          }),
+        );
+      }
+      await this.putMetaItemsChecked(metaUpdates);
+      await this.updateEffectivePolicy(nextPolicy);
+
+      return {
+        purged: true,
+        latestSeq: res.latestSeq,
+        storageUsedBytes: res.storageUsedBytes,
+      };
+    }
+
+    throw new Error('清除云端 API 密钥时遇到并发冲突，请重试');
   }
 
   /**

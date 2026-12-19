@@ -2966,4 +2966,505 @@ describe('useCloudSyncStore', () => {
     );
     expect(await CloudVaultMetaService.listIncompleteBooks()).toEqual([]);
   });
+
+  it('enforces master password strength on register, changeMasterPassword, and recoverWithRecoveryKey without blocking legacy login/unlock', async () => {
+    const store = useCloudSyncStore();
+    store.setKdfIterationsForTesting(10_000);
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+
+    // 1. Weak passwords on register must fail BEFORE any network call
+    await expect(
+      store.register({
+        email: 'weak@example.com',
+        otpCode: '123456',
+        masterPassword: 'short',
+      }),
+    ).rejects.toThrow(/至少/);
+    await expect(
+      store.register({
+        email: 'weak@example.com',
+        otpCode: '123456',
+        masterPassword: 'password123',
+      }),
+    ).rejects.toThrow();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // 2. Weak password on recoverWithRecoveryKey must fail BEFORE any network call
+    const rec = generateRecoveryKey();
+    await expect(
+      store.recoverWithRecoveryKey({
+        email: 'weak@example.com',
+        recoveryKey: rec.formatted,
+        newMasterPassword: 'abcdefghij',
+      }),
+    ).rejects.toThrow();
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // 3. Legacy short password MUST still be allowed for login and local unlock
+    const dek = generateVaultKey();
+    const salt = new Uint8Array(16).fill(7);
+    const legacyMaster = await deriveMasterKey(
+      'oldpass1',
+      'pbkdf2-sha256',
+      { iterations: 10_000 },
+      salt,
+    );
+    const { wrappingKey } = await splitMasterKey(legacyMaster);
+    const wrappedDek = await wrapVaultKey(dek, wrappingKey);
+    const kdfSalt = bytesToBase64(salt);
+
+    fetchSpy.mockImplementation((input) => {
+      const url = urlFromInput(input);
+      if (url.endsWith('/v1/auth/kdf-params')) {
+        return Promise.resolve(
+          jsonResp({
+            kdfAlg: 'pbkdf2-sha256',
+            kdfParams: { iterations: 10_000 },
+            kdfSalt,
+          }),
+        );
+      }
+      if (url.endsWith('/v1/auth/login')) {
+        return Promise.resolve(
+          jsonResp({
+            accessToken: 'acc-legacy',
+            accessTokenExpiresIn: 900,
+            refreshToken: 'ref-legacy',
+            refreshTokenExpiresAt: Date.now() + 86400_000,
+            sessionId: 'sess-legacy',
+            user: {
+              id: 'u-legacy',
+              email: 'legacy@example.com',
+              role: 'user',
+              planId: 'free',
+              quotaBytes: 20_000_000,
+              storageUsedBytes: 0,
+            },
+            vaultCrypto: {
+              kdfAlg: 'pbkdf2-sha256',
+              kdfParams: { iterations: 10_000 },
+              kdfSalt,
+              wrappedVaultKey: wrappedDek,
+              keyVersion: 1,
+            },
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    await store.login({ email: 'legacy@example.com', masterPassword: 'oldpass1' });
+    expect(store.isUnlocked).toBe(true);
+    store.lockVault();
+    await store.unlockLocally('oldpass1');
+    expect(store.isUnlocked).toBe(true);
+
+    // 4. Weak newMasterPassword on changeMasterPassword fails BEFORE calling API
+    const callsBeforeChange = fetchSpy.mock.calls.length;
+    await expect(
+      store.changeMasterPassword({
+        currentMasterPassword: 'oldpass1',
+        newMasterPassword: '1234567890',
+      }),
+    ).rejects.toThrow();
+    expect(fetchSpy.mock.calls.length).toBe(callsBeforeChange);
+  });
+
+  it('fetches and caches Turnstile config from /v1/status and forwards turnstileToken on auth requests', async () => {
+    const store = useCloudSyncStore();
+    store.setKdfIterationsForTesting(10_000);
+
+    const capturedBodies: Record<string, Record<string, unknown>> = {};
+    let statusCalls = 0;
+
+    const dek = generateVaultKey();
+    const salt = new Uint8Array(16).fill(3);
+    const loginMaster = await deriveMasterKey(
+      'StrongPass1!',
+      'pbkdf2-sha256',
+      { iterations: 10_000 },
+      salt,
+    );
+    const { wrappingKey } = await splitMasterKey(loginMaster);
+    const wrappedDek = await wrapVaultKey(dek, wrappingKey);
+    const kdfSalt = bytesToBase64(salt);
+
+    const rec = generateRecoveryKey();
+    const recSplit = await splitRecoveryKey(rec.rawBytes);
+    const recWrappedDek = await wrapVaultKey(dek, recSplit.recoveryWrappingKey);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = urlFromInput(input);
+      if (url.endsWith('/v1/status')) {
+        statusCalls += 1;
+        return Promise.resolve(
+          jsonResp({
+            ok: true,
+            service: 'tsukuyomi-backend',
+            turnstile: { enabled: true, siteKey: '0x4AAAAAAG2_qOvh7ZP-m0dm' },
+          }),
+        );
+      }
+      if (url.endsWith('/v1/auth/otp/send')) {
+        capturedBodies.otp = JSON.parse(bodyToString(init?.body)) as Record<string, unknown>;
+        return Promise.resolve(
+          jsonResp({ sent: true, cooldownSeconds: 60, expiresInSeconds: 600 }),
+        );
+      }
+      if (url.endsWith('/v1/auth/register')) {
+        const body = JSON.parse(bodyToString(init?.body)) as Record<string, unknown>;
+        capturedBodies.register = body;
+        return Promise.resolve(
+          jsonResp(
+            {
+              accessToken: 'acc-ts',
+              accessTokenExpiresIn: 900,
+              refreshToken: 'ref-ts',
+              refreshTokenExpiresAt: Date.now() + 86400_000,
+              sessionId: 'sess-ts',
+              user: {
+                id: 'u-ts',
+                email: 'ts@example.com',
+                role: 'user',
+                planId: 'free',
+                quotaBytes: 20_000_000,
+                storageUsedBytes: 0,
+              },
+              vaultCrypto: {
+                kdfAlg: body.kdfAlg,
+                kdfParams: body.kdfParams,
+                kdfSalt: body.kdfSalt,
+                wrappedVaultKey: body.wrappedVaultKey,
+                keyVersion: 1,
+              },
+            },
+            201,
+          ),
+        );
+      }
+      if (url.endsWith('/v1/auth/kdf-params')) {
+        return Promise.resolve(
+          jsonResp({ kdfAlg: 'pbkdf2-sha256', kdfParams: { iterations: 10_000 }, kdfSalt }),
+        );
+      }
+      if (url.endsWith('/v1/auth/login')) {
+        capturedBodies.login = JSON.parse(bodyToString(init?.body)) as Record<string, unknown>;
+        return Promise.resolve(
+          jsonResp({
+            accessToken: 'acc-ts-2',
+            accessTokenExpiresIn: 900,
+            refreshToken: 'ref-ts-2',
+            refreshTokenExpiresAt: Date.now() + 86400_000,
+            sessionId: 'sess-ts-2',
+            user: {
+              id: 'u-ts',
+              email: 'ts@example.com',
+              role: 'user',
+              planId: 'free',
+              quotaBytes: 20_000_000,
+              storageUsedBytes: 0,
+            },
+            vaultCrypto: {
+              kdfAlg: 'pbkdf2-sha256',
+              kdfParams: { iterations: 10_000 },
+              kdfSalt,
+              wrappedVaultKey: wrappedDek,
+              keyVersion: 1,
+            },
+          }),
+        );
+      }
+      if (url.endsWith('/v1/auth/recovery/verify')) {
+        capturedBodies.recoveryVerify = JSON.parse(bodyToString(init?.body)) as Record<
+          string,
+          unknown
+        >;
+        return Promise.resolve(
+          jsonResp({
+            recoveryToken: 'rtok-ts',
+            expiresInSeconds: 300,
+            recoveryWrappedVaultKey: recWrappedDek,
+            keyVersion: 1,
+          }),
+        );
+      }
+      if (url.endsWith('/v1/auth/recovery/complete')) {
+        const body = JSON.parse(bodyToString(init?.body)) as Record<string, unknown>;
+        return Promise.resolve(
+          jsonResp({
+            accessToken: 'acc-ts-3',
+            accessTokenExpiresIn: 900,
+            refreshToken: 'ref-ts-3',
+            refreshTokenExpiresAt: Date.now() + 86400_000,
+            sessionId: 'sess-ts-3',
+            user: {
+              id: 'u-ts',
+              email: 'ts@example.com',
+              role: 'user',
+              planId: 'free',
+              quotaBytes: 20_000_000,
+              storageUsedBytes: 0,
+            },
+            vaultCrypto: {
+              kdfAlg: body.kdfAlg,
+              kdfParams: body.kdfParams,
+              kdfSalt: body.newKdfSalt,
+              wrappedVaultKey: body.newWrappedVaultKey,
+              keyVersion: 2,
+            },
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    const cfg1 = await store.fetchServerStatus();
+    expect(cfg1).toEqual({ enabled: true, siteKey: '0x4AAAAAAG2_qOvh7ZP-m0dm' });
+    // Second call uses cache for same endpoint
+    await store.fetchServerStatus();
+    expect(statusCalls).toBe(1);
+
+    // Changing endpoint invalidates cache
+    store.setApiEndpoint('https://custom.example.com');
+    expect(store.turnstileConfig).toEqual({ enabled: false, siteKey: null });
+    await store.fetchServerStatus();
+    expect(statusCalls).toBe(2);
+
+    await store.sendOtp('ts@example.com', 'register', 'zh-CN', 'tok-otp');
+    expect(capturedBodies.otp?.turnstileToken).toBe('tok-otp');
+
+    await store.register({
+      email: 'ts@example.com',
+      otpCode: '123456',
+      masterPassword: 'StrongPassword1!',
+      turnstileToken: 'tok-register',
+    });
+    expect(capturedBodies.register?.turnstileToken).toBe('tok-register');
+
+    await store.login({
+      email: 'ts@example.com',
+      masterPassword: 'StrongPass1!',
+      turnstileToken: 'tok-login',
+    });
+    expect(capturedBodies.login?.turnstileToken).toBe('tok-login');
+
+    await store.recoverWithRecoveryKey({
+      email: 'ts@example.com',
+      recoveryKey: rec.formatted,
+      newMasterPassword: 'RecoveredPass2!',
+      turnstileToken: 'tok-recovery',
+    });
+    expect(capturedBodies.recoveryVerify?.turnstileToken).toBe('tok-recovery');
+  });
+
+  it('defaults syncApiKeys to true, persists opt-out, purges remote API keys while keeping local keys, and supports clearRemoteVault & deleteAccount', async () => {
+    const { useAIModelsStore } = await import('src/stores/ai-models');
+    const { useSettingsStore } = await import('src/stores/settings');
+    const { useBooksStore } = await import('src/stores/books');
+    const { decryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudBookKey, cloudMetaItemStoreKey, cloudSingletonKey } =
+      await import('src/models/cloud-sync');
+
+    const store = useCloudSyncStore();
+    const aiModelsStore = useAIModelsStore();
+    const settingsStore = useSettingsStore();
+    const booksStore = useBooksStore();
+    store.setKdfIterationsForTesting(10_000);
+
+    const dek = generateVaultKey();
+    const userId = 'u-privacy';
+    const salt = new Uint8Array(16).fill(9);
+    const pwd = 'MyPrivacyPassword1!';
+    const masterKey = await deriveMasterKey(pwd, 'pbkdf2-sha256', { iterations: 10_000 }, salt);
+    const { authKeyBase64, wrappingKey } = await splitMasterKey(masterKey);
+    const wrappedVaultKey = await wrapVaultKey(dek, wrappingKey);
+
+    const account = {
+      key: 'account' as const,
+      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+      email: 'privacy@example.com',
+      userId,
+      sessionId: 's-priv',
+      enabled: true,
+      useCookie: false,
+      lastSyncedSeq: 5,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 4096,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: bytesToBase64(salt),
+        wrappedVaultKey,
+        keyVersion: 1,
+      },
+    };
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+    store.setUnlockedForTesting(dek, 'acc-priv');
+
+    // Seed local API keys + customHeaders + book
+    await aiModelsStore.addModel({
+      id: 'm-priv',
+      name: 'OpenAI',
+      provider: 'openai',
+      model: 'gpt-4o',
+      temperature: 0.7,
+      maxInputTokens: 128000,
+      maxOutputTokens: 4096,
+      apiKey: 'sk-local-secret',
+      baseUrl: 'https://api.openai.com/v1',
+      customHeaders: { Authorization: 'Bearer gateway-keep' },
+      enabled: true,
+      isDefault: {
+        translation: { enabled: true, temperature: 0.7 },
+        proofreading: { enabled: false, temperature: 0.7 },
+        termsTranslation: { enabled: false, temperature: 0.7 },
+        assistant: { enabled: false, temperature: 0.7 },
+      },
+      lastEdited: new Date(2000),
+    });
+    await settingsStore.importSettings({
+      ...settingsStore.settings,
+      tavilyApiKey: 'tvly-secret',
+      firecrawlApiKey: 'fc-secret',
+      apiKeysUpdatedAt: { tavilyApiKey: 2000, firecrawlApiKey: 2000 },
+    });
+    await booksStore.addBook({
+      id: 'b-keep',
+      title: 'Local Book Kept',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [],
+    });
+    await CloudVaultMetaService.putItems([
+      {
+        key: cloudMetaItemStoreKey(cloudBookKey('b-keep')),
+        vaultKey: cloudBookKey('b-keep'),
+        kind: 'book',
+        bookId: 'b-keep',
+        itemId: 'b-keep',
+        version: 1,
+        seq: 5,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    // Default syncApiKeys is true
+    expect(store.syncApiKeys).toBe(true);
+    await store.setSyncApiKeys(false);
+    expect(store.syncApiKeys).toBe(false);
+    expect((await CloudVaultMetaService.loadAccount())?.syncApiKeys).toBe(false);
+    await store.setSyncApiKeys(true);
+    expect(store.syncApiKeys).toBe(true);
+
+    const purgedOps: Array<{ key: string; ciphertextBase64?: string }> = [];
+    let clearAuthKeyReceived = '';
+    let deleteAuthKeyReceived = '';
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = urlFromInput(input);
+      if (url.includes('/v1/vault/items/') && init?.method === 'GET') {
+        return Promise.resolve(
+          jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404),
+        );
+      }
+      if (url.endsWith('/v1/vault/batch') && init?.method === 'POST') {
+        const body = JSON.parse(bodyToString(init.body)) as {
+          operations: Array<{ key: string; ciphertextBase64?: string }>;
+        };
+        purgedOps.push(...body.operations);
+        return Promise.resolve(
+          jsonResp({
+            latestSeq: 12,
+            storageUsedBytes: 2048,
+            applied: body.operations.map((op, i) => ({
+              key: op.key,
+              kind: 'singleton',
+              bookId: null,
+              itemId: op.key.split(':').at(-1)!,
+              version: 1,
+              seq: 11 + i,
+              cipherVersion: 1,
+              ciphertextSha256: `sha-${i}`,
+              sizeBytes: 100,
+              deleted: false,
+              updatedAt: 5000,
+            })),
+          }),
+        );
+      }
+      if (url.endsWith('/v1/me/vault/clear') && init?.method === 'POST') {
+        const body = JSON.parse(bodyToString(init.body)) as { currentAuthKey: string };
+        clearAuthKeyReceived = body.currentAuthKey;
+        return Promise.resolve(jsonResp({ ok: true, cleared: true, storageUsedBytes: 0 }));
+      }
+      if (url.endsWith('/v1/me') && init?.method === 'DELETE') {
+        const body = JSON.parse(bodyToString(init.body)) as { currentAuthKey: string };
+        deleteAuthKeyReceived = body.currentAuthKey;
+        return Promise.resolve(jsonResp({ ok: true, deleted: true }));
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    // 1. purgeRemoteApiKeys strips remote secrets, disables syncApiKeys, keeps lastSyncedSeq=5 & local keys intact
+    const purgeRes = await store.purgeRemoteApiKeys();
+    expect(purgeRes.purged).toBe(true);
+    expect(store.syncApiKeys).toBe(false);
+    expect(store.account?.storageUsedBytes).toBe(2048);
+    expect(store.account?.lastSyncedSeq).toBe(5);
+
+    const settingsOp = purgedOps.find((o) => o.key === cloudSingletonKey('settings'));
+    const modelsOp = purgedOps.find((o) => o.key === cloudSingletonKey('ai_models'));
+    expect(settingsOp?.ciphertextBase64).toBeTruthy();
+    expect(modelsOp?.ciphertextBase64).toBeTruthy();
+
+    const remoteSettings = await decryptVaultItem<Record<string, unknown>>(
+      dek,
+      userId,
+      cloudSingletonKey('settings'),
+      1,
+      settingsOp!.ciphertextBase64!,
+    );
+    expect(remoteSettings.tavilyApiKey).toBeUndefined();
+    expect(remoteSettings.firecrawlApiKey).toBeUndefined();
+    expect(remoteSettings.apiKeysUpdatedAt).toBeUndefined();
+    expect((remoteSettings.__cloudSyncPolicy as { syncApiKeys: boolean }).syncApiKeys).toBe(false);
+
+    const remoteModels = await decryptVaultItem<
+      Array<{ apiKey: string; customHeaders?: Record<string, string> }>
+    >(dek, userId, cloudSingletonKey('ai_models'), 1, modelsOp!.ciphertextBase64!);
+    expect(remoteModels[0]?.apiKey).toBe('');
+    expect(remoteModels[0]?.customHeaders).toEqual({ Authorization: 'Bearer gateway-keep' });
+
+    // Local keys MUST remain intact
+    expect(aiModelsStore.models.find((m) => m.id === 'm-priv')?.apiKey).toBe('sk-local-secret');
+    expect(settingsStore.settings.tavilyApiKey).toBe('tvly-secret');
+    expect(settingsStore.settings.firecrawlApiKey).toBe('fc-secret');
+
+    // 2. clearRemoteVault verifies password, clears item meta, keeps session & local book
+    await store.clearRemoteVault(pwd);
+    expect(clearAuthKeyReceived).toBe(authKeyBase64);
+    expect(store.isLoggedIn).toBe(true);
+    expect(store.isUnlocked).toBe(true);
+    expect(store.account?.lastSyncedSeq).toBe(0);
+    expect(store.account?.storageUsedBytes).toBe(0);
+    expect(await CloudVaultMetaService.listAllItems()).toEqual([]);
+    expect(booksStore.getBookById('b-keep')?.title).toBe('Local Book Kept');
+
+    // 3. deleteAccount verifies password, logs out cleanly, preserves local book
+    await store.deleteAccount(pwd);
+    expect(deleteAuthKeyReceived).toBe(authKeyBase64);
+    expect(store.isLoggedIn).toBe(false);
+    expect(store.isUnlocked).toBe(false);
+    expect(await CloudVaultMetaService.loadAccount()).toBeUndefined();
+    expect(booksStore.getBookById('b-keep')?.title).toBe('Local Book Kept');
+  });
 });

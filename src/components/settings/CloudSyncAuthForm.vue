@@ -35,18 +35,34 @@
     </SettingsField>
 
     <SettingsField v-if="authMode === 'register'" :label="t('syncUi.cloud.otpLabel')">
-      <div class="flex gap-2">
-        <InputText
-          v-model="otpInput"
-          class="flex-1"
-          :placeholder="t('syncUi.cloud.otpPlaceholder')"
-        />
-        <Button
-          severity="secondary"
-          :loading="sendingOtp"
-          :label="t('syncUi.cloud.sendOtp')"
-          @click="handleSendOtp"
-        />
+      <div class="space-y-2">
+        <div class="flex gap-2">
+          <InputText
+            v-model="otpInput"
+            class="flex-1"
+            :placeholder="t('syncUi.cloud.otpPlaceholder')"
+          />
+          <Button
+            severity="secondary"
+            :loading="sendingOtp"
+            :label="t('syncUi.cloud.sendOtp')"
+            @click="handleSendOtp"
+          />
+        </div>
+        <div v-if="showTurnstile && turnstileSiteKey" class="pt-1">
+          <div class="mb-1 text-xs text-surface-400">
+            {{ t('syncUi.cloud.turnstileOtpLabel') }}
+          </div>
+          <CloudTurnstileWidget
+            ref="otpTurnstileRef"
+            :site-key="turnstileSiteKey"
+            action="otp_send"
+            :api-endpoint="cloudStore.apiEndpoint"
+            @token="otpTurnstileToken = $event"
+            @expired="otpTurnstileToken = ''"
+            @error="otpTurnstileToken = ''"
+          />
+        </div>
       </div>
     </SettingsField>
 
@@ -58,7 +74,10 @@
       />
     </SettingsField>
 
-    <SettingsField :label="passwordFieldLabel">
+    <SettingsField
+      :label="passwordFieldLabel"
+      :hint="authMode !== 'login' ? t('syncUi.cloud.passwordRuleHint') : undefined"
+    >
       <Password
         v-model="passwordInput"
         class="w-full"
@@ -66,6 +85,24 @@
         :feedback="authMode !== 'login'"
         toggle-mask
         :placeholder="t('syncUi.cloud.passwordPlaceholder')"
+      />
+      <p v-if="passwordValidationError" class="mt-1 text-xs text-amber-400">
+        {{ passwordValidationError }}
+      </p>
+    </SettingsField>
+
+    <SettingsField
+      v-if="showTurnstile && turnstileSiteKey"
+      :label="t('syncUi.cloud.turnstileLabel')"
+    >
+      <CloudTurnstileWidget
+        ref="submitTurnstileRef"
+        :site-key="turnstileSiteKey"
+        :action="submitTurnstileAction"
+        :api-endpoint="cloudStore.apiEndpoint"
+        @token="submitTurnstileToken = $event"
+        @expired="submitTurnstileToken = ''"
+        @error="submitTurnstileToken = ''"
       />
     </SettingsField>
 
@@ -81,13 +118,19 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import Button from 'primevue/button';
 import InputText from 'primevue/inputtext';
 import Password from 'primevue/password';
 import { useI18n } from 'vue-i18n';
+import CloudTurnstileWidget from 'src/components/settings/CloudTurnstileWidget.vue';
 import SettingsField from 'src/components/settings/form/SettingsField.vue';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
+import type { CloudTurnstileAction } from 'src/models/cloud-sync';
+import {
+  getMasterPasswordReasonI18nKey,
+  validateMasterPassword,
+} from 'src/services/cloud/cloud-password';
 import { useCloudSyncStore } from 'src/stores/cloud-sync';
 import { useSettingsStore } from 'src/stores/settings';
 
@@ -104,12 +147,47 @@ const passwordInput = ref('');
 const recoveryKeyInput = ref('');
 const sendingOtp = ref(false);
 
+interface TurnstileWidgetHandle {
+  reset: () => void;
+}
+
+const otpTurnstileToken = ref('');
+const submitTurnstileToken = ref('');
+const otpTurnstileRef = ref<TurnstileWidgetHandle | null>(null);
+const submitTurnstileRef = ref<TurnstileWidgetHandle | null>(null);
+
 watch(
   () => cloudStore.apiEndpoint,
   (next) => {
     endpointInput.value = next;
   },
 );
+
+watch(authMode, () => {
+  otpTurnstileToken.value = '';
+  submitTurnstileToken.value = '';
+});
+
+onMounted(() => {
+  void cloudStore.fetchServerStatus();
+});
+
+const showTurnstile = computed(
+  () => cloudStore.turnstileConfig.enabled && Boolean(cloudStore.turnstileConfig.siteKey),
+);
+const turnstileSiteKey = computed(() => cloudStore.turnstileConfig.siteKey ?? '');
+
+const submitTurnstileAction = computed<CloudTurnstileAction>(() => {
+  if (authMode.value === 'register') return 'register';
+  if (authMode.value === 'recovery') return 'recovery_verify';
+  return 'login';
+});
+
+const passwordValidationError = computed(() => {
+  if (authMode.value === 'login' || !passwordInput.value) return '';
+  const check = validateMasterPassword(passwordInput.value);
+  return check.valid ? '' : t(getMasterPasswordReasonI18nKey(check.reason));
+});
 
 const passwordFieldLabel = computed(() =>
   authMode.value === 'recovery'
@@ -130,7 +208,13 @@ const submitLabel = computed(() => {
 });
 
 function applyEndpoint() {
+  const prev = cloudStore.apiEndpoint;
   cloudStore.setApiEndpoint(endpointInput.value);
+  if (cloudStore.apiEndpoint !== prev) {
+    otpTurnstileToken.value = '';
+    submitTurnstileToken.value = '';
+    void cloudStore.fetchServerStatus(true);
+  }
 }
 
 function showError(err: unknown) {
@@ -145,9 +229,14 @@ function showError(err: unknown) {
 async function handleSendOtp() {
   if (!emailInput.value.trim()) return;
   applyEndpoint();
+  if (showTurnstile.value && !otpTurnstileToken.value) {
+    showError(new Error(t('syncUi.cloud.turnstileRequired')));
+    return;
+  }
+  const token = otpTurnstileToken.value || undefined;
   sendingOtp.value = true;
   try {
-    await cloudStore.sendOtp(emailInput.value, 'register', settingsStore.uiLocale);
+    await cloudStore.sendOtp(emailInput.value, 'register', settingsStore.uiLocale, token);
     toast.add({
       severity: 'success',
       summary: t('syncUi.cloud.actionSucceeded'),
@@ -158,16 +247,31 @@ async function handleSendOtp() {
     showError(err);
   } finally {
     sendingOtp.value = false;
+    otpTurnstileToken.value = '';
+    otpTurnstileRef.value?.reset();
   }
 }
 
 async function handleSubmit() {
   applyEndpoint();
+  if (authMode.value !== 'login') {
+    const check = validateMasterPassword(passwordInput.value);
+    if (!check.valid) {
+      showError(new Error(t(getMasterPasswordReasonI18nKey(check.reason))));
+      return;
+    }
+  }
+  if (showTurnstile.value && !submitTurnstileToken.value) {
+    showError(new Error(t('syncUi.cloud.turnstileRequired')));
+    return;
+  }
+  const token = submitTurnstileToken.value || undefined;
   try {
     if (authMode.value === 'login') {
       await cloudStore.login({
         email: emailInput.value,
         masterPassword: passwordInput.value,
+        ...(token ? { turnstileToken: token } : {}),
       });
       passwordInput.value = '';
       void cloudStore.refreshAccountOverview().catch(() => undefined);
@@ -179,6 +283,7 @@ async function handleSubmit() {
         email: emailInput.value,
         otpCode: otpInput.value,
         masterPassword: passwordInput.value,
+        ...(token ? { turnstileToken: token } : {}),
       });
       passwordInput.value = '';
       otpInput.value = '';
@@ -189,6 +294,7 @@ async function handleSubmit() {
       email: emailInput.value,
       recoveryKey: recoveryKeyInput.value,
       newMasterPassword: passwordInput.value,
+      ...(token ? { turnstileToken: token } : {}),
     });
     passwordInput.value = '';
     recoveryKeyInput.value = '';
@@ -200,6 +306,9 @@ async function handleSubmit() {
     });
   } catch (err) {
     showError(err);
+  } finally {
+    submitTurnstileToken.value = '';
+    submitTurnstileRef.value?.reset();
   }
 }
 </script>

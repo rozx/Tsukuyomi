@@ -10,6 +10,7 @@ import {
   type CloudPlatform,
   type CloudSessionInfo,
   type CloudSyncPersistedAccount,
+  type CloudTurnstileConfig,
 } from 'src/models/cloud-sync';
 import type { AppLocale } from 'src/models/locale';
 import type { Novel, Paragraph } from 'src/models/novel';
@@ -29,6 +30,7 @@ import {
   wrapVaultKey,
 } from 'src/services/cloud/cloud-crypto';
 import { registerCloudBookDeleteHook } from 'src/services/cloud/cloud-delete-hook';
+import { assertStrongMasterPassword } from 'src/services/cloud/cloud-password';
 import {
   CloudSyncEngine,
   CloudSyncSessionInvalidatedError,
@@ -250,6 +252,19 @@ function createCloudSyncEngine(host: CloudStoreHost): CloudSyncEngine {
     userId: uid,
     vaultKey: memoryVaultKey,
     isSessionActive: () => isSameSession(host, gen, uid) && memoryVaultKey !== null,
+    getSyncPolicy: () => ({
+      syncApiKeys: host.account?.syncApiKeys !== false,
+      updatedAt: host.account?.syncApiKeysUpdatedAt ?? 0,
+    }),
+    onSyncPolicyUpdated: async (policy) => {
+      if (!isSameSession(host, gen, uid) || !host.account) return;
+      host.account = {
+        ...host.account,
+        syncApiKeys: policy.syncApiKeys,
+        syncApiKeysUpdatedAt: policy.updatedAt,
+      };
+      await CloudVaultMetaService.saveAccount(host.account);
+    },
   });
 }
 
@@ -567,6 +582,74 @@ async function hydrateCloudBookForExport(
   return { hydratedChapterIds, hydratedMemories };
 }
 
+async function deriveCurrentAuthKey(
+  vaultCrypto: CloudSyncPersistedAccount['vaultCrypto'],
+  currentMasterPassword: string,
+): Promise<string> {
+  const { kdfAlg, kdfParams, kdfSalt } = vaultCrypto;
+  const masterKey = await deriveMasterKey(
+    currentMasterPassword,
+    kdfAlg,
+    kdfParams,
+    base64ToBytes(kdfSalt),
+  );
+  const { authKeyBase64 } = await splitMasterKey(masterKey);
+  return authKeyBase64;
+}
+
+function resolveActiveCloudEndpoint(host: Pick<CloudStoreHost, 'account' | 'apiEndpoint'>): string {
+  return host.account?.apiEndpoint || host.apiEndpoint || DEFAULT_CLOUD_API_ENDPOINT;
+}
+
+function parseTurnstileConfig(turnstile: CloudTurnstileConfig | undefined): CloudTurnstileConfig {
+  const siteKey = turnstile?.siteKey ?? null;
+  return { enabled: Boolean(turnstile?.enabled && siteKey), siteKey };
+}
+
+type CloudSyncExclusiveHost = CloudStoreHost & {
+  isSyncing: boolean;
+  lastError: string | null;
+};
+
+async function runExclusiveVaultTask<T>(
+  host: CloudSyncExclusiveHost,
+  emptyResult: T,
+  task: (ctx: { engine: CloudSyncEngine; gen: number; uid: string }) => Promise<T>,
+): Promise<T> {
+  if (!host.account || !memoryVaultKey) {
+    throw new Error('请先登录并解锁 Tsukuyomi Cloud');
+  }
+  if (host.isSyncing) {
+    throw new Error('云同步正在进行中');
+  }
+  const gen = sessionGeneration;
+  const uid = host.account.userId;
+  host.isSyncing = true;
+  host.lastError = null;
+  try {
+    const engine = createCloudSyncEngine(host);
+    return await task({ engine, gen, uid });
+  } catch (err) {
+    if (err instanceof CloudSyncSessionInvalidatedError || !isSameSession(host, gen, uid)) {
+      return emptyResult;
+    }
+    if (
+      err instanceof CloudApiError &&
+      err.code === 'GLOBAL_STORAGE_LIMIT_REACHED' &&
+      host.account
+    ) {
+      host.account = { ...host.account, storageWritePaused: true };
+      await CloudVaultMetaService.saveAccount(host.account);
+    }
+    host.lastError = err instanceof Error ? err.message : String(err);
+    throw err;
+  } finally {
+    if (sessionGeneration === gen) {
+      host.isSyncing = false;
+    }
+  }
+}
+
 export const useCloudSyncStore = defineStore('cloud-sync', {
   state: () => ({
     isInitialized: false,
@@ -575,6 +658,9 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
     isUnlocked: false,
     isBusy: false,
     isSyncing: false,
+    /** 后端 /v1/status 下发的 Turnstile 公开配置（按当前 apiEndpoint 缓存） */
+    turnstileConfig: { enabled: false, siteKey: null } as CloudTurnstileConfig,
+    turnstileStatusEndpoint: null as string | null,
     /** 注册成功后仅驻留内存的一次性 Recovery Key，父组件横幅展示后由用户手动确认清除 */
     pendingRecoveryKey: null as string | null,
     /** 章节热缓存被远端增量同步失效时的响应式信号，驱动已打开章节重新按需加载 */
@@ -593,6 +679,8 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
 
   getters: {
     isLoggedIn: (state) => state.account !== null,
+    /** 是否将 API Key 随云同步上传（默认开启，仅影响 Cloud Sync，不影响 Gist Sync） */
+    syncApiKeys: (state) => state.account?.syncApiKeys !== false,
     storageUsagePercent: (state) => {
       if (!state.account || state.account.quotaBytes <= 0) return 0;
       return Math.min(
@@ -642,8 +730,29 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       const normalized = endpoint.trim().replace(/\/+$/, '') || DEFAULT_CLOUD_API_ENDPOINT;
       if (this.apiEndpoint !== normalized) {
         this.apiEndpoint = normalized;
+        this.turnstileConfig = { enabled: false, siteKey: null };
+        this.turnstileStatusEndpoint = null;
         resetSharedClient();
       }
+    },
+
+    async fetchServerStatus(force = false): Promise<CloudTurnstileConfig> {
+      const endpoint = resolveActiveCloudEndpoint(this);
+      if (!force && this.turnstileStatusEndpoint === endpoint) {
+        return this.turnstileConfig;
+      }
+      let next: CloudTurnstileConfig = { enabled: false, siteKey: null };
+      try {
+        const status = await getOrCreateCloudApiClient(this).getStatus();
+        next = parseTurnstileConfig(status.turnstile);
+      } catch {
+        // 离线或旧版节点无 /v1/status 时降级关闭 Turnstile
+      }
+      if (resolveActiveCloudEndpoint(this) === endpoint) {
+        this.turnstileConfig = next;
+        this.turnstileStatusEndpoint = endpoint;
+      }
+      return next;
     },
 
     async applyAuthSession(
@@ -655,6 +764,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       resetSharedClient();
       memoryVaultKey = vaultKey;
       memoryAccessToken = session.accessToken;
+      const sameUser = this.account !== null && this.account.userId === session.user.id;
       const nextAccount: CloudSyncPersistedAccount = {
         key: 'account',
         apiEndpoint: this.apiEndpoint || DEFAULT_CLOUD_API_ENDPOINT,
@@ -664,10 +774,14 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         enabled: true,
         useCookie,
         ...(session.refreshToken ? { refreshToken: session.refreshToken } : {}),
-        lastSyncedSeq:
-          this.account && this.account.userId === session.user.id ? this.account.lastSyncedSeq : 0,
-        lastSyncTime:
-          this.account && this.account.userId === session.user.id ? this.account.lastSyncTime : 0,
+        lastSyncedSeq: sameUser && this.account ? this.account.lastSyncedSeq : 0,
+        lastSyncTime: sameUser && this.account ? this.account.lastSyncTime : 0,
+        ...(sameUser && this.account?.syncApiKeys !== undefined
+          ? { syncApiKeys: this.account.syncApiKeys }
+          : {}),
+        ...(sameUser && this.account?.syncApiKeysUpdatedAt !== undefined
+          ? { syncApiKeysUpdatedAt: this.account.syncApiKeysUpdatedAt }
+          : {}),
         planId: session.user.planId,
         planName: session.user.planId,
         quotaBytes: session.user.quotaBytes,
@@ -683,12 +797,18 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       await CloudVaultMetaService.saveAccount(nextAccount);
     },
 
-    async sendOtp(email: string, purpose: 'register' | 'vault_reset', locale?: AppLocale) {
+    async sendOtp(
+      email: string,
+      purpose: 'register' | 'vault_reset',
+      locale?: AppLocale,
+      turnstileToken?: string,
+    ) {
       const api = getOrCreateCloudApiClient(this);
       return api.sendOtp({
         email: email.trim(),
         purpose,
         ...(locale ? { locale } : {}),
+        ...(turnstileToken ? { turnstileToken } : {}),
       });
     },
 
@@ -696,12 +816,14 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       email: string;
       otpCode: string;
       masterPassword: string;
+      turnstileToken?: string;
       deviceName?: string;
       useCookie?: boolean;
     }): Promise<{ recoveryKey: string }> {
       this.isBusy = true;
       this.lastError = null;
       try {
+        assertStrongMasterPassword(params.masterPassword);
         const vaultKey = generateVaultKey();
         const wrapped = await deriveAndWrapMasterKey(params.masterPassword, vaultKey);
 
@@ -723,6 +845,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
           wrappedVaultKey: wrapped.wrappedVaultKey,
           recoveryAuthKey: recoveryAuthKeyBase64,
           recoveryWrappedVaultKey,
+          ...(params.turnstileToken ? { turnstileToken: params.turnstileToken } : {}),
           ...(params.deviceName ? { deviceName: params.deviceName } : {}),
           platform: detectPlatform(),
           useCookie,
@@ -743,6 +866,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
     async login(params: {
       email: string;
       masterPassword: string;
+      turnstileToken?: string;
       deviceName?: string;
       useCookie?: boolean;
     }): Promise<void> {
@@ -763,6 +887,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         const session = await api.login({
           email: params.email.trim(),
           authKey: authKeyBase64,
+          ...(params.turnstileToken ? { turnstileToken: params.turnstileToken } : {}),
           ...(params.deviceName ? { deviceName: params.deviceName } : {}),
           platform: detectPlatform(),
           useCookie,
@@ -831,14 +956,11 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       this.isBusy = true;
       this.lastError = null;
       try {
-        const { kdfAlg, kdfParams, kdfSalt } = this.account.vaultCrypto;
-        const oldMaster = await deriveMasterKey(
+        assertStrongMasterPassword(params.newMasterPassword);
+        const currentAuthKey = await deriveCurrentAuthKey(
+          this.account.vaultCrypto,
           params.currentMasterPassword,
-          kdfAlg,
-          kdfParams,
-          base64ToBytes(kdfSalt),
         );
-        const { authKeyBase64: currentAuthKey } = await splitMasterKey(oldMaster);
         const wrapped = await deriveAndWrapMasterKey(params.newMasterPassword, memoryVaultKey);
 
         const api = getOrCreateCloudApiClient(this);
@@ -878,12 +1000,14 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       email: string;
       recoveryKey: string;
       newMasterPassword: string;
+      turnstileToken?: string;
       deviceName?: string;
       useCookie?: boolean;
     }): Promise<void> {
       this.isBusy = true;
       this.lastError = null;
       try {
+        assertStrongMasterPassword(params.newMasterPassword);
         const recBytes = parseRecoveryKey(params.recoveryKey);
         const { recoveryAuthKeyBase64, recoveryWrappingKey } = await splitRecoveryKey(recBytes);
 
@@ -891,6 +1015,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         const challenge = await api.verifyRecoveryKey({
           email: params.email.trim(),
           recoveryAuthKey: recoveryAuthKeyBase64,
+          ...(params.turnstileToken ? { turnstileToken: params.turnstileToken } : {}),
         });
 
         const vaultKey = await unwrapVaultKey(
@@ -918,6 +1043,106 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         throw err;
       } finally {
         this.isBusy = false;
+      }
+    },
+
+    async setSyncApiKeys(enabled: boolean): Promise<void> {
+      if (!this.account) return;
+      this.account = {
+        ...this.account,
+        syncApiKeys: enabled,
+        syncApiKeysUpdatedAt: Date.now(),
+      };
+      await CloudVaultMetaService.saveAccount(this.account);
+    },
+
+    async purgeRemoteApiKeys(): Promise<{
+      purged: boolean;
+      latestSeq: number;
+      storageUsedBytes?: number;
+    }> {
+      const empty = { purged: false, latestSeq: 0 };
+      return runExclusiveVaultTask(this, empty, async ({ engine, gen, uid }) => {
+        const res = await engine.purgeRemoteApiKeys();
+        if (!isSameSession(this, gen, uid) || !this.account) {
+          return empty;
+        }
+        const now = Date.now();
+        this.account = {
+          ...this.account,
+          syncApiKeys: false,
+          syncApiKeysUpdatedAt: this.account.syncApiKeysUpdatedAt ?? now,
+          lastSyncTime: now,
+          ...(res.storageUsedBytes !== undefined ? { storageUsedBytes: res.storageUsedBytes } : {}),
+          storageWritePaused: false,
+        };
+        await CloudVaultMetaService.saveAccount(this.account);
+        return res;
+      });
+    },
+
+    async clearRemoteVault(currentMasterPassword: string): Promise<{ storageUsedBytes: number }> {
+      if (!this.account) {
+        throw new Error('尚未登录 Tsukuyomi Cloud 账号');
+      }
+      const gen = sessionGeneration;
+      const uid = this.account.userId;
+      this.isBusy = true;
+      this.lastError = null;
+      try {
+        const currentAuthKey = await deriveCurrentAuthKey(
+          this.account.vaultCrypto,
+          currentMasterPassword,
+        );
+        const api = getOrCreateCloudApiClient(this);
+        const res = await api.clearRemoteVault(currentAuthKey);
+        if (!isSameSession(this, gen, uid) || !this.account) {
+          return res;
+        }
+        resetMemoryHydrationState();
+        await CloudVaultMetaService.clearItemsOnly();
+        this.account = {
+          ...this.account,
+          lastSyncedSeq: 0,
+          lastSyncTime: 0,
+          storageUsedBytes: res.storageUsedBytes,
+          storageWritePaused: false,
+        };
+        this.lastSyncSummary = null;
+        await CloudVaultMetaService.saveAccount(this.account);
+        return res;
+      } catch (err) {
+        this.lastError = err instanceof Error ? err.message : String(err);
+        throw err;
+      } finally {
+        if (sessionGeneration === gen) {
+          this.isBusy = false;
+        }
+      }
+    },
+
+    async deleteAccount(currentMasterPassword: string): Promise<void> {
+      if (!this.account) {
+        throw new Error('尚未登录 Tsukuyomi Cloud 账号');
+      }
+      const gen = sessionGeneration;
+      this.isBusy = true;
+      this.lastError = null;
+      try {
+        const currentAuthKey = await deriveCurrentAuthKey(
+          this.account.vaultCrypto,
+          currentMasterPassword,
+        );
+        const api = getOrCreateCloudApiClient(this);
+        await api.deleteAccount(currentAuthKey);
+        await this.clearLocalSession();
+      } catch (err) {
+        this.lastError = err instanceof Error ? err.message : String(err);
+        throw err;
+      } finally {
+        if (sessionGeneration === gen) {
+          this.isBusy = false;
+        }
       }
     },
 
@@ -1000,21 +1225,11 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       invalidatedChapters: number;
       pushedCount: number;
     }> {
-      if (!this.account || !memoryVaultKey) {
-        throw new Error('请先登录并解锁 Tsukuyomi Cloud');
-      }
-      if (this.isSyncing) {
-        throw new Error('云同步正在进行中');
-      }
-      const gen = sessionGeneration;
-      const uid = this.account.userId;
-      this.isSyncing = true;
-      this.lastError = null;
-      try {
-        const engine = createCloudSyncEngine(this);
-        const res = await engine.syncBidirectional(this.account.lastSyncedSeq);
+      const empty = { latestSeq: 0, pulledCount: 0, invalidatedChapters: 0, pushedCount: 0 };
+      return runExclusiveVaultTask(this, empty, async ({ engine, gen, uid }) => {
+        const res = await engine.syncBidirectional(this.account!.lastSyncedSeq);
         if (!isSameSession(this, gen, uid) || !this.account) {
-          return { latestSeq: 0, pulledCount: 0, invalidatedChapters: 0, pushedCount: 0 };
+          return empty;
         }
         const now = Date.now();
         this.account = {
@@ -1026,7 +1241,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         };
         await CloudVaultMetaService.saveAccount(this.account);
         if (!isSameSession(this, gen, uid)) {
-          return { latestSeq: 0, pulledCount: 0, invalidatedChapters: 0, pushedCount: 0 };
+          return empty;
         }
         if (res.bootstrapped) {
           resetMemoryHydrationState();
@@ -1039,25 +1254,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
           syncedAt: now,
         };
         return res;
-      } catch (err) {
-        if (err instanceof CloudSyncSessionInvalidatedError || !isSameSession(this, gen, uid)) {
-          return { latestSeq: 0, pulledCount: 0, invalidatedChapters: 0, pushedCount: 0 };
-        }
-        if (
-          err instanceof CloudApiError &&
-          err.code === 'GLOBAL_STORAGE_LIMIT_REACHED' &&
-          this.account
-        ) {
-          this.account = { ...this.account, storageWritePaused: true };
-          await CloudVaultMetaService.saveAccount(this.account);
-        }
-        this.lastError = err instanceof Error ? err.message : String(err);
-        throw err;
-      } finally {
-        if (sessionGeneration === gen) {
-          this.isSyncing = false;
-        }
-      }
+      });
     },
 
     async isChapterRemotePending(bookId: string, chapterId: string): Promise<boolean> {

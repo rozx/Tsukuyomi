@@ -1,0 +1,466 @@
+import { describe, expect, it, vi } from 'vitest';
+import type { Memory } from 'src/models/memory';
+import type { CoverHistoryItem, Novel, Paragraph } from 'src/models/novel';
+import type { AppSettings } from 'src/models/settings';
+import type { AIModel } from 'src/services/ai/types/ai-model';
+import {
+  CURRENT_CIPHER_VERSION,
+  cloudSingletonKey,
+  type CloudBatchOperation,
+  type CloudSyncPolicy,
+  type CloudVaultItemMeta,
+  type CloudVaultItemRecord,
+} from 'src/models/cloud-sync';
+import {
+  decryptVaultItem,
+  encryptVaultItem,
+  generateVaultKey,
+} from 'src/services/cloud/cloud-crypto';
+import type { CloudApiClient } from 'src/services/cloud/cloud-api-client';
+import { CloudVaultMetaService } from 'src/services/cloud/cloud-vault-meta';
+import { CloudSyncEngine, type CloudLocalDataAdapter } from 'src/services/cloud/cloud-sync-engine';
+
+function makeModel(overrides: Partial<AIModel> = {}): AIModel {
+  return {
+    id: 'm1',
+    name: 'Claude',
+    provider: 'anthropic',
+    model: 'claude-sonnet-4-5',
+    temperature: 0.7,
+    maxInputTokens: 200_000,
+    maxOutputTokens: 8192,
+    apiKey: 'sk-ant-local-secret-123456',
+    baseUrl: 'https://api.anthropic.com',
+    customHeaders: {
+      Authorization: 'Bearer gateway-header-keep-me',
+      'X-Title': 'Tsukuyomi',
+    },
+    isDefault: {
+      translation: { enabled: true, temperature: 0.7 },
+      proofreading: { enabled: false, temperature: 0.5 },
+      termsTranslation: { enabled: false, temperature: 0.3 },
+      assistant: { enabled: true, temperature: 0.7 },
+    },
+    enabled: true,
+    lastEdited: new Date('2026-12-10T00:00:00Z'),
+    ...overrides,
+  };
+}
+
+function makeSettings(overrides: Partial<AppSettings> = {}): AppSettings {
+  return {
+    lastEdited: new Date('2026-12-10T00:00:00Z'),
+    scraperConcurrencyLimit: 3,
+    tavilyApiKey: 'tvly-local-secret-key',
+    firecrawlApiKey: 'fc-local-secret-key',
+    apiKeysUpdatedAt: {
+      tavilyApiKey: 1700000000000,
+      firecrawlApiKey: 1700000000000,
+    },
+    ...overrides,
+  };
+}
+
+function createInMemoryCloudServer() {
+  const store = new Map<string, CloudVaultItemRecord>();
+  let seq = 0;
+
+  const api = {
+    bootstrap: vi.fn(() => {
+      // Intentionally return ai_models BEFORE settings (alphabetical SQL ORDER BY key ASC)
+      const singletons = Array.from(store.values())
+        .filter((r) => !r.deleted && r.kind === 'singleton')
+        .sort((a, b) => a.key.localeCompare(b.key));
+      const books = Array.from(store.values()).filter((r) => !r.deleted && r.kind === 'book');
+      return Promise.resolve({
+        latestSeq: seq,
+        minRetainedSeq: 0,
+        storageUsedBytes: 2048,
+        singletons,
+        books,
+      });
+    }),
+    getChanges: vi.fn((since: number) => {
+      const changes: CloudVaultItemMeta[] = Array.from(store.values())
+        .filter((r) => r.seq > since)
+        .sort((a, b) => a.seq - b.seq)
+        .map(({ ciphertextBase64: _c, ...meta }) => meta);
+      return Promise.resolve({
+        latestSeq: seq,
+        minRetainedSeq: 0,
+        resetRequired: false,
+        hasMore: false,
+        changes,
+      });
+    }),
+    getItem: vi.fn((key: string) => {
+      const rec = store.get(key);
+      if (!rec || rec.deleted) return Promise.resolve({ status: 'not_found' as const });
+      return Promise.resolve({ status: 'ok' as const, item: rec, etag: `"v${rec.version}"` });
+    }),
+    batchOps: vi.fn((ops: CloudBatchOperation[]) => {
+      const applied: CloudVaultItemMeta[] = [];
+      for (let i = 0; i < ops.length; i++) {
+        const op = ops[i]!;
+        const existing = store.get(op.key);
+        const curVer = existing?.version ?? 0;
+        if (op.op === 'put' && curVer !== op.expectedVersion) {
+          return Promise.resolve({
+            status: 'conflict' as const,
+            latestSeq: seq,
+            conflict: { index: i, key: op.key, current: existing ?? null },
+          });
+        }
+      }
+      for (const op of ops) {
+        const existing = store.get(op.key);
+        const nextVersion = (existing?.version ?? 0) + 1;
+        seq += 1;
+        const [kind, ...rest] = op.key.split(':');
+        const itemId = rest.join(':');
+        if (op.op === 'put') {
+          const rec: CloudVaultItemRecord = {
+            key: op.key,
+            kind: kind as CloudVaultItemRecord['kind'],
+            bookId: null,
+            itemId,
+            version: nextVersion,
+            seq,
+            cipherVersion: op.cipherVersion,
+            ciphertextSha256: `sha-${nextVersion}`,
+            sizeBytes: op.ciphertextBase64.length,
+            deleted: false,
+            updatedAt: Date.now(),
+            ciphertextBase64: op.ciphertextBase64,
+          };
+          store.set(op.key, rec);
+          const { ciphertextBase64: _c, ...meta } = rec;
+          applied.push(meta);
+        }
+      }
+      return Promise.resolve({
+        status: 'ok' as const,
+        latestSeq: seq,
+        applied,
+        storageUsedBytes: 4096,
+      });
+    }),
+  };
+
+  return { api: api as unknown as CloudApiClient, store, getSeq: () => seq };
+}
+
+function createDeviceAdapter(initial: { settings: AppSettings; models: AIModel[] }) {
+  let settings = initial.settings;
+  let models = initial.models;
+  const covers: CoverHistoryItem[] = [];
+  const books: Novel[] = [];
+  const chapters = new Map<string, Paragraph[]>();
+  const memories = new Map<string, Memory[]>();
+
+  const adapter: CloudLocalDataAdapter = {
+    getSettings: () => settings,
+    applySettings: vi.fn((next: AppSettings) => {
+      settings = next;
+      return Promise.resolve();
+    }),
+    getAIModels: () => models,
+    applyAIModels: vi.fn((next: AIModel[]) => {
+      models = next;
+      return Promise.resolve();
+    }),
+    getCoverHistory: () => covers,
+    applyCoverHistory: vi.fn(() => Promise.resolve()),
+    getBooks: () => books,
+    upsertBook: vi.fn(() => Promise.resolve()),
+    deleteBook: vi.fn(() => Promise.resolve()),
+    loadChapterContent: vi.fn((_b: string, c: string) => Promise.resolve(chapters.get(c))),
+    saveChapterContent: vi.fn((_b: string, c: string, p: Paragraph[]) => {
+      chapters.set(c, p);
+      return Promise.resolve();
+    }),
+    deleteChapterContent: vi.fn((_b: string, c: string) => {
+      chapters.delete(c);
+      return Promise.resolve();
+    }),
+    getBookMemories: vi.fn((b: string) => Promise.resolve(memories.get(b) ?? [])),
+    upsertMemory: vi.fn(() => Promise.resolve()),
+    deleteMemory: vi.fn(() => Promise.resolve()),
+  };
+
+  return {
+    adapter,
+    getSettings: () => settings,
+    setSettings: (next: AppSettings) => {
+      settings = next;
+    },
+    getModels: () => models,
+    setModels: (next: AIModel[]) => {
+      models = next;
+    },
+  };
+}
+
+describe('CloudSyncEngine API key opt-out & remote purge', () => {
+  it('strips AIModel.apiKey, tavilyApiKey, firecrawlApiKey and apiKeysUpdatedAt on push when syncApiKeys=false, keeps customHeaders intact, and avoids dirty loops', async () => {
+    const userId = 'u-optout';
+    const vaultKey = generateVaultKey();
+    const server = createInMemoryCloudServer();
+    const device = createDeviceAdapter({
+      settings: makeSettings(),
+      models: [makeModel()],
+    });
+
+    const policy: CloudSyncPolicy = { syncApiKeys: false, updatedAt: 2000 };
+    const engine = new CloudSyncEngine({
+      api: server.api,
+      adapter: device.adapter,
+      userId,
+      vaultKey,
+      getSyncPolicy: () => policy,
+    });
+
+    const firstPush = await engine.pushLocalSnapshot();
+    expect(firstPush.pushedCount).toBeGreaterThanOrEqual(2);
+
+    const remoteModelsRec = server.store.get(cloudSingletonKey('ai_models'))!;
+    const remoteModels = await decryptVaultItem<AIModel[]>(
+      vaultKey,
+      userId,
+      remoteModelsRec.key,
+      CURRENT_CIPHER_VERSION,
+      remoteModelsRec.ciphertextBase64!,
+    );
+    expect(remoteModels).toHaveLength(1);
+    expect(remoteModels[0]!.apiKey).toBe('');
+    // customHeaders MUST remain untouched per user preference
+    expect(remoteModels[0]!.customHeaders).toEqual({
+      Authorization: 'Bearer gateway-header-keep-me',
+      'X-Title': 'Tsukuyomi',
+    });
+
+    const remoteSettingsRec = server.store.get(cloudSingletonKey('settings'))!;
+    const remoteSettings = await decryptVaultItem<
+      AppSettings & { __cloudSyncPolicy?: CloudSyncPolicy }
+    >(
+      vaultKey,
+      userId,
+      remoteSettingsRec.key,
+      CURRENT_CIPHER_VERSION,
+      remoteSettingsRec.ciphertextBase64!,
+    );
+    expect(remoteSettings.tavilyApiKey).toBeUndefined();
+    expect(remoteSettings.firecrawlApiKey).toBeUndefined();
+    expect(remoteSettings.apiKeysUpdatedAt).toBeUndefined();
+    expect(remoteSettings.__cloudSyncPolicy).toEqual({ syncApiKeys: false, updatedAt: 2000 });
+
+    // Local API keys remain untouched
+    expect(device.getModels()[0]!.apiKey).toBe('sk-ant-local-secret-123456');
+    expect(device.getSettings().tavilyApiKey).toBe('tvly-local-secret-key');
+
+    // Rotating local API keys while opted out MUST NOT trigger a dirty push
+    device.setModels([makeModel({ apiKey: 'sk-ant-rotated-locally' })]);
+    device.setSettings(makeSettings({ tavilyApiKey: 'tvly-rotated-locally' }));
+    const secondPush = await engine.pushLocalSnapshot();
+    expect(secondPush.pushedCount).toBe(0);
+  });
+
+  it('preserves local API keys when pulling remote updates while syncApiKeys=false', async () => {
+    const userId = 'u-pull-preserve';
+    const vaultKey = generateVaultKey();
+    const server = createInMemoryCloudServer();
+
+    const remoteModelPayload = [
+      makeModel({
+        apiKey: '',
+        temperature: 0.3,
+        lastEdited: new Date('2026-12-18T00:00:00Z'),
+      }),
+      makeModel({
+        id: 'm2',
+        name: 'GPT',
+        provider: 'openai',
+        apiKey: 'sk-should-not-import',
+        lastEdited: new Date('2026-12-18T00:00:00Z'),
+      }),
+    ];
+    const {
+      tavilyApiKey: _t,
+      firecrawlApiKey: _f,
+      apiKeysUpdatedAt: _a,
+      ...remoteSettingsBase
+    } = makeSettings({
+      lastEdited: new Date('2026-12-18T00:00:00Z'),
+      scraperConcurrencyLimit: 5,
+    });
+    const remoteSettingsPayload = {
+      ...remoteSettingsBase,
+      __cloudSyncPolicy: { syncApiKeys: false, updatedAt: 5000 },
+    };
+
+    const modelsCipher = await encryptVaultItem(
+      vaultKey,
+      userId,
+      cloudSingletonKey('ai_models'),
+      CURRENT_CIPHER_VERSION,
+      remoteModelPayload,
+    );
+    const settingsCipher = await encryptVaultItem(
+      vaultKey,
+      userId,
+      cloudSingletonKey('settings'),
+      CURRENT_CIPHER_VERSION,
+      remoteSettingsPayload,
+    );
+    await server.api.batchOps([
+      {
+        op: 'put',
+        key: cloudSingletonKey('ai_models'),
+        ciphertextBase64: modelsCipher,
+        cipherVersion: CURRENT_CIPHER_VERSION,
+        expectedVersion: 0,
+      },
+      {
+        op: 'put',
+        key: cloudSingletonKey('settings'),
+        ciphertextBase64: settingsCipher,
+        cipherVersion: CURRENT_CIPHER_VERSION,
+        expectedVersion: 0,
+      },
+    ]);
+
+    const device = createDeviceAdapter({
+      settings: makeSettings(),
+      models: [makeModel({ apiKey: 'sk-my-precious-local-key' })],
+    });
+    let activePolicy: CloudSyncPolicy = { syncApiKeys: false, updatedAt: 5000 };
+
+    const engine = new CloudSyncEngine({
+      api: server.api,
+      adapter: device.adapter,
+      userId,
+      vaultKey,
+      getSyncPolicy: () => activePolicy,
+      onSyncPolicyUpdated: (next) => {
+        activePolicy = next;
+      },
+    });
+
+    await engine.bootstrapFromCloud();
+
+    const m1 = device.getModels().find((m) => m.id === 'm1')!;
+    const m2 = device.getModels().find((m) => m.id === 'm2')!;
+    expect(m1.temperature).toBe(0.3);
+    expect(m1.apiKey).toBe('sk-my-precious-local-key');
+    expect(m2.apiKey).toBe('');
+
+    expect(device.getSettings().scraperConcurrencyLimit).toBe(5);
+    expect(device.getSettings().tavilyApiKey).toBe('tvly-local-secret-key');
+    expect(device.getSettings().firecrawlApiKey).toBe('fc-local-secret-key');
+    expect(
+      (device.getSettings() as AppSettings & { __cloudSyncPolicy?: unknown }).__cloudSyncPolicy,
+    ).toBeUndefined();
+  });
+
+  it('purgeRemoteApiKeys overwrites remote singletons without keys and prevents Device B from re-uploading keys', async () => {
+    const userId = 'u-multi-device';
+    const vaultKey = generateVaultKey();
+    const server = createInMemoryCloudServer();
+
+    // Device A initially synced WITH API keys enabled
+    const deviceA = createDeviceAdapter({
+      settings: makeSettings(),
+      models: [makeModel()],
+    });
+    let policyA: CloudSyncPolicy = { syncApiKeys: true, updatedAt: 0 };
+    const engineA = new CloudSyncEngine({
+      api: server.api,
+      adapter: deviceA.adapter,
+      userId,
+      vaultKey,
+      getSyncPolicy: () => policyA,
+      onSyncPolicyUpdated: (next) => {
+        policyA = next;
+      },
+    });
+    await engineA.pushLocalSnapshot();
+
+    // Verify keys exist in cloud before purge
+    const preModels = await decryptVaultItem<AIModel[]>(
+      vaultKey,
+      userId,
+      cloudSingletonKey('ai_models'),
+      CURRENT_CIPHER_VERSION,
+      server.store.get(cloudSingletonKey('ai_models'))!.ciphertextBase64!,
+    );
+    expect(preModels[0]!.apiKey).toBe('sk-ant-local-secret-123456');
+
+    // Device A purges remote API keys
+    const purgeRes = await engineA.purgeRemoteApiKeys(9000);
+    expect(purgeRes.purged).toBe(true);
+    expect(policyA).toEqual({ syncApiKeys: false, updatedAt: 9000 });
+
+    // Cloud singletons now contain zero API keys, while customHeaders & local keys survive
+    const postModels = await decryptVaultItem<AIModel[]>(
+      vaultKey,
+      userId,
+      cloudSingletonKey('ai_models'),
+      CURRENT_CIPHER_VERSION,
+      server.store.get(cloudSingletonKey('ai_models'))!.ciphertextBase64!,
+    );
+    expect(postModels[0]!.apiKey).toBe('');
+    expect(postModels[0]!.customHeaders).toEqual({
+      Authorization: 'Bearer gateway-header-keep-me',
+      'X-Title': 'Tsukuyomi',
+    });
+    expect(deviceA.getModels()[0]!.apiKey).toBe('sk-ant-local-secret-123456');
+
+    const postSettings = await decryptVaultItem<
+      AppSettings & { __cloudSyncPolicy?: CloudSyncPolicy }
+    >(
+      vaultKey,
+      userId,
+      cloudSingletonKey('settings'),
+      CURRENT_CIPHER_VERSION,
+      server.store.get(cloudSingletonKey('settings'))!.ciphertextBase64!,
+    );
+    expect(postSettings.tavilyApiKey).toBeUndefined();
+    expect(postSettings.firecrawlApiKey).toBeUndefined();
+    expect(postSettings.__cloudSyncPolicy).toEqual({ syncApiKeys: false, updatedAt: 9000 });
+    expect(deviceA.getSettings().tavilyApiKey).toBe('tvly-local-secret-key');
+
+    // Device B (fresh device with syncApiKeys=true locally + its own local API keys) syncs bidirectionally
+    // Even though bootstrap returns singleton:ai_models before singleton:settings alphabetically,
+    // Device B MUST adopt syncApiKeys=false first, keep its own local keys, and NEVER re-upload them!
+    await CloudVaultMetaService.clearSessionAndItems();
+    const deviceB = createDeviceAdapter({
+      settings: makeSettings({ tavilyApiKey: 'tvly-device-b', firecrawlApiKey: 'fc-device-b' }),
+      models: [makeModel({ apiKey: 'sk-device-b-secret' })],
+    });
+    let policyB: CloudSyncPolicy = { syncApiKeys: true, updatedAt: 0 };
+    const engineB = new CloudSyncEngine({
+      api: server.api,
+      adapter: deviceB.adapter,
+      userId,
+      vaultKey,
+      getSyncPolicy: () => policyB,
+      onSyncPolicyUpdated: (next) => {
+        policyB = next;
+      },
+    });
+    await engineB.syncBidirectional(0);
+
+    expect(policyB).toEqual({ syncApiKeys: false, updatedAt: 9000 });
+    expect(deviceB.getModels()[0]!.apiKey).toBe('sk-device-b-secret');
+    expect(deviceB.getSettings().tavilyApiKey).toBe('tvly-device-b');
+
+    const cloudModelsAfterB = await decryptVaultItem<AIModel[]>(
+      vaultKey,
+      userId,
+      cloudSingletonKey('ai_models'),
+      CURRENT_CIPHER_VERSION,
+      server.store.get(cloudSingletonKey('ai_models'))!.ciphertextBase64!,
+    );
+    expect(cloudModelsAfterB[0]!.apiKey).toBe('');
+  });
+});
