@@ -38,6 +38,7 @@ export interface CloudApiClientOptions {
   accessToken?: string | null;
   refreshToken?: string | null;
   useCookie?: boolean;
+  signal?: AbortSignal;
   fetchImpl?: CloudFetchFn;
   onSessionRefreshed?: (session: CloudAuthSessionResponse) => void | Promise<void>;
   onAuthInvalidated?: (error: CloudApiError) => void | Promise<void>;
@@ -67,6 +68,7 @@ export class CloudApiClient {
   private accessToken: string | null;
   private refreshToken: string | null;
   private readonly useCookie: boolean;
+  private readonly signal: AbortSignal | undefined;
   private readonly fetchImpl: CloudFetchFn;
   private readonly onSessionRefreshed?:
     ((session: CloudAuthSessionResponse) => void | Promise<void>) | undefined;
@@ -78,6 +80,7 @@ export class CloudApiClient {
     this.accessToken = options.accessToken ?? null;
     this.refreshToken = options.refreshToken ?? null;
     this.useCookie = options.useCookie ?? false;
+    this.signal = options.signal;
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
     this.onSessionRefreshed = options.onSessionRefreshed;
     this.onAuthInvalidated = options.onAuthInvalidated;
@@ -119,6 +122,7 @@ export class CloudApiClient {
 
   private canAutoRefresh(err: CloudApiError, init: CloudFetchInit, isRetry: boolean): boolean {
     return (
+      !this.signal?.aborted &&
       Boolean(init.auth) &&
       !isRetry &&
       err.status === 401 &&
@@ -129,6 +133,7 @@ export class CloudApiClient {
 
   private isSessionRevokedError(err: CloudApiError, init: CloudFetchInit): boolean {
     return (
+      !this.signal?.aborted &&
       Boolean(init.auth) &&
       err.status === 401 &&
       (err.code === 'TOKEN_REVOKED' || err.code === 'TOKEN_REUSE_DETECTED')
@@ -139,7 +144,7 @@ export class CloudApiClient {
     try {
       await this.refreshSessionSingleFlight();
     } catch (refreshErr) {
-      if (refreshErr instanceof CloudApiError && this.onAuthInvalidated) {
+      if (!this.signal?.aborted && refreshErr instanceof CloudApiError && this.onAuthInvalidated) {
         await this.onAuthInvalidated(refreshErr);
       }
       throw refreshErr;
@@ -151,13 +156,21 @@ export class CloudApiClient {
     init: CloudFetchInit = {},
     isRetry = false,
   ): Promise<Response> {
-    if (init.auth && !isRetry && !this.accessToken && (this.refreshToken || this.useCookie)) {
+    if (
+      !this.signal?.aborted &&
+      init.auth &&
+      !isRetry &&
+      !this.accessToken &&
+      (this.refreshToken || this.useCookie)
+    ) {
       await this.refreshOrInvalidate();
     }
 
+    const effectiveSignal = init.signal ?? this.signal;
     const resp = await this.fetchImpl(`${this.baseUrl}${path}`, {
       ...init,
       headers: this.buildRequestHeaders(init),
+      ...(effectiveSignal ? { signal: effectiveSignal } : {}),
       ...(this.useCookie ? { credentials: 'include' as const } : {}),
     });
 

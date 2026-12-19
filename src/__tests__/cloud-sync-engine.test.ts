@@ -1301,4 +1301,62 @@ describe('CloudSyncEngine (Cloud-Backed Local-First)', () => {
     expect(pushedKeys).not.toContain(delBookKey);
     expect(pushedKeys).toContain(cloudBookKey('b-local-new'));
   });
+
+  it('aborts in-flight pull and push before mutating local data or cloud-sync-meta when session becomes inactive', async () => {
+    const userId = 'u-cancel';
+    const vaultKey = generateVaultKey();
+    const bookKey = cloudBookKey('b-stale');
+    const staleBook: Novel = {
+      id: 'b-stale',
+      title: 'Old Account Book',
+      createdAt: new Date('2026-11-01T00:00:00Z'),
+      lastEdited: new Date('2026-12-01T00:00:00Z'),
+      volumes: [],
+    };
+    const staleCipher = await encryptVaultItem(vaultKey, userId, bookKey, 1, staleBook);
+
+    let sessionActive = true;
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    vi.spyOn(api, 'bootstrap').mockImplementation(async () => {
+      // Simulate user logging out while bootstrap HTTP request is in flight
+      sessionActive = false;
+      return Promise.resolve({
+        latestSeq: 5,
+        minRetainedSeq: 0,
+        storageUsedBytes: 512,
+        singletons: [],
+        books: [
+          {
+            key: bookKey,
+            kind: 'book',
+            bookId: 'b-stale',
+            itemId: 'b-stale',
+            version: 1,
+            seq: 5,
+            cipherVersion: 1,
+            ciphertextBase64: staleCipher,
+            ciphertextSha256: 'sha-stale',
+            sizeBytes: 120,
+            deleted: false,
+            updatedAt: 2000,
+          },
+        ],
+      });
+    });
+
+    const batchSpy = vi.spyOn(api, 'batchOps');
+    const { adapter } = createMemoryAdapter();
+    const engine = new CloudSyncEngine({
+      api,
+      adapter,
+      userId,
+      vaultKey,
+      isSessionActive: () => sessionActive,
+    });
+
+    await expect(engine.syncBidirectional(0)).rejects.toThrow(/会话已失效/);
+    expect(adapter.getBooks()).toEqual([]);
+    expect(await CloudVaultMetaService.listAllItems()).toEqual([]);
+    expect(batchSpy).not.toHaveBeenCalled();
+  });
 });

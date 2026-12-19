@@ -67,11 +67,20 @@ export interface CloudLocalDataAdapter {
   deleteMemory(bookId: string, memoryId: string): Promise<void>;
 }
 
+export class CloudSyncSessionInvalidatedError extends Error {
+  constructor() {
+    super('云端同步会话已失效，已中止在途操作');
+    this.name = 'CloudSyncSessionInvalidatedError';
+  }
+}
+
 export interface CloudSyncEngineOptions {
   api: CloudApiClient;
   adapter: CloudLocalDataAdapter;
   userId: string;
   vaultKey: Uint8Array;
+  /** 检查当前同步引擎所属会话是否仍有效；若已登出/锁定/切换账号返回 false 立即中止读写 */
+  isSessionActive?: () => boolean;
 }
 
 export interface CloudSyncPullResult {
@@ -208,22 +217,58 @@ export class CloudSyncEngine {
   private readonly adapter: CloudLocalDataAdapter;
   private readonly userId: string;
   private readonly vaultKey: Uint8Array;
+  private readonly isSessionActive: () => boolean;
 
   constructor(options: CloudSyncEngineOptions) {
     this.api = options.api;
     this.adapter = options.adapter;
     this.userId = options.userId;
     this.vaultKey = options.vaultKey;
+    this.isSessionActive = options.isSessionActive ?? (() => true);
+  }
+
+  private assertSessionActive(): void {
+    if (!this.isSessionActive()) {
+      throw new CloudSyncSessionInvalidatedError();
+    }
+  }
+
+  private async putMetaItemsChecked(items: CloudVaultItemSyncState[]): Promise<void> {
+    if (items.length === 0) return;
+    this.assertSessionActive();
+    await CloudVaultMetaService.putItems(items);
+  }
+
+  private async deleteMetaItemsChecked(keys: string[]): Promise<void> {
+    if (keys.length === 0) return;
+    this.assertSessionActive();
+    await CloudVaultMetaService.deleteItems(keys);
+  }
+
+  private async loadMetaSnapshot(): Promise<{
+    existingList: CloudVaultItemSyncState[];
+    existingMap: Map<string, CloudVaultItemSyncState>;
+  }> {
+    this.assertSessionActive();
+    const existingList = await CloudVaultMetaService.listAllItems();
+    this.assertSessionActive();
+    return {
+      existingList,
+      existingMap: new Map(existingList.map((item) => [item.vaultKey, item])),
+    };
   }
 
   private async decryptRecordPayload<T>(record: CloudVaultItemRecord): Promise<T> {
-    return decryptVaultItem<T>(
+    this.assertSessionActive();
+    const payload = await decryptVaultItem<T>(
       this.vaultKey,
       this.userId,
       record.key,
       record.cipherVersion,
       record.ciphertextBase64!,
     );
+    this.assertSessionActive();
+    return payload;
   }
 
   private async applyRemoteSettings(
@@ -249,10 +294,12 @@ export class CloudSyncEngine {
       const merged = mergeSettingsForCloud(localNorm, remoteRevived);
       const mergedNorm = stripAppSettingsLocalFields(merged);
       const mergedHash = await sha256HexString(canonicalStringify(mergedNorm));
+      this.assertSessionActive();
       await this.adapter.applySettings(merged);
       return { localHash: remoteHash, dirty: mergedHash !== remoteHash };
     }
 
+    this.assertSessionActive();
     await this.adapter.applySettings(remoteRevived);
     return { localHash: remoteHash, dirty: false };
   }
@@ -269,10 +316,12 @@ export class CloudSyncEngine {
     if (hasLocalDrift(existing, localHash, remoteHash, localSorted.length > 0)) {
       const merged = mergeAIModelsForCloud(localSorted, remoteSorted);
       const mergedHash = await sha256HexString(canonicalStringify(merged));
+      this.assertSessionActive();
       await this.adapter.applyAIModels(merged);
       return { localHash: remoteHash, dirty: mergedHash !== remoteHash };
     }
 
+    this.assertSessionActive();
     await this.adapter.applyAIModels(remoteSorted);
     return { localHash: remoteHash, dirty: false };
   }
@@ -295,10 +344,12 @@ export class CloudSyncEngine {
     if (hasLocalDrift(existing, localHash, remoteHash, localSorted.length > 0)) {
       const merged = mergeCoverHistoryForCloud(localSorted, remoteSorted);
       const mergedHash = await sha256HexString(canonicalStringify(merged));
+      this.assertSessionActive();
       await this.adapter.applyCoverHistory(merged);
       return { localHash: remoteHash, dirty: mergedHash !== remoteHash };
     }
 
+    this.assertSessionActive();
     await this.adapter.applyCoverHistory(remoteSorted);
     return { localHash: remoteHash, dirty: false };
   }
@@ -320,11 +371,13 @@ export class CloudSyncEngine {
         const mergedHash = await sha256HexString(
           canonicalStringify(stripChapterBodiesFromBook(merged)),
         );
+        this.assertSessionActive();
         await this.adapter.upsertBook(merged);
         return { localHash: remoteHash, dirty: mergedHash !== remoteHash };
       }
     }
 
+    this.assertSessionActive();
     await this.adapter.upsertBook(remoteRevived);
     return { localHash: remoteHash, dirty: false };
   }
@@ -349,11 +402,13 @@ export class CloudSyncEngine {
       if (hasLocalDrift(existing, localHash, remoteHash, true)) {
         const merged = mergeMemoryForCloud(localNorm, remoteNorm);
         const mergedHash = await sha256HexString(canonicalStringify(merged));
+        this.assertSessionActive();
         await this.adapter.upsertMemory(merged);
         return { localHash: remoteHash, dirty: mergedHash !== remoteHash };
       }
     }
 
+    this.assertSessionActive();
     await this.adapter.upsertMemory(remoteMem);
     return { localHash: remoteHash, dirty: false };
   }
@@ -382,11 +437,13 @@ export class CloudSyncEngine {
           paragraphs: mergedParagraphs,
         };
         const mergedHash = await sha256HexString(canonicalStringify(mergedPayload));
+        this.assertSessionActive();
         await this.adapter.saveChapterContent(record.bookId, record.itemId, mergedParagraphs);
         return { localHash: remoteHash, dirty: mergedHash !== remoteHash };
       }
     }
 
+    this.assertSessionActive();
     await this.adapter.saveChapterContent(record.bookId, record.itemId, remote.paragraphs);
     return { localHash: remoteHash, dirty: false };
   }
@@ -479,13 +536,17 @@ export class CloudSyncEngine {
     }
 
     for (const bookId of deletedBookIds) {
+      this.assertSessionActive();
       const localMemories = await this.adapter.getBookMemories(bookId);
+      this.assertSessionActive();
       await this.adapter.deleteBook(bookId);
       for (const mem of localMemories) {
+        this.assertSessionActive();
         await this.adapter.deleteMemory(bookId, mem.id);
       }
       for (const item of existingList) {
         if (item.kind === 'chapter' && item.bookId === bookId) {
+          this.assertSessionActive();
           await this.adapter.deleteChapterContent(bookId, item.itemId);
         }
       }
@@ -502,6 +563,7 @@ export class CloudSyncEngine {
     targets: ReadonlyArray<{ bookId: string; chapterId: string }>,
   ): Promise<void> {
     for (const target of targets) {
+      this.assertSessionActive();
       await this.adapter.invalidateChapterCache?.(target.bookId, target.chapterId);
     }
   }
@@ -512,6 +574,7 @@ export class CloudSyncEngine {
     metaUpdates: CloudVaultItemSyncState[],
     extraOverrides?: { memoriesHydrated?: boolean },
   ): Promise<boolean> {
+    this.assertSessionActive();
     if (existing?.deletedLocally) return false;
     const applied = await this.decryptAndApplyRecord(rec, existing);
     if (!applied) return false;
@@ -534,9 +597,9 @@ export class CloudSyncEngine {
    * - 对已有设备的既有章节热缓存统一标记 `remoteNeedsFetch = true`，并在状态落盘后再通知页面重载
    */
   async bootstrapFromCloud(): Promise<CloudSyncPullResult> {
+    this.assertSessionActive();
     const data = await this.api.bootstrap();
-    const existingList = await CloudVaultMetaService.listAllItems();
-    const existingMap = new Map(existingList.map((item) => [item.vaultKey, item]));
+    const { existingList, existingMap } = await this.loadMetaSnapshot();
     const metaUpdates: CloudVaultItemSyncState[] = [];
     let appliedCount = 0;
 
@@ -566,10 +629,8 @@ export class CloudSyncEngine {
     );
     metaUpdates.push(...revalidated.updates);
 
-    if (metaUpdates.length > 0) await CloudVaultMetaService.putItems(metaUpdates);
-    if (reconciledDeletes.keysToRemove.length > 0) {
-      await CloudVaultMetaService.deleteItems(reconciledDeletes.keysToRemove);
-    }
+    await this.putMetaItemsChecked(metaUpdates);
+    await this.deleteMetaItemsChecked(reconciledDeletes.keysToRemove);
     // 必须在 remoteNeedsFetch = true 持久化提交之后再通知页面重载，避免读到旧状态
     await this.notifyInvalidatedChapters(revalidated.chaptersToInvalidate);
 
@@ -583,6 +644,7 @@ export class CloudSyncEngine {
   }
 
   private async applyRemoteDeletion(change: CloudVaultItemMeta): Promise<void> {
+    this.assertSessionActive();
     if (!change.bookId) return;
     if (change.kind === 'book') {
       await this.adapter.deleteBook(change.bookId);
@@ -602,6 +664,7 @@ export class CloudSyncEngine {
     applied: number;
     invalidated: number;
   }> {
+    this.assertSessionActive();
     const dirty = change.bookId
       ? await this.isLocalChapterDirty(change.bookId, change.itemId, existing)
       : (existing?.dirty ?? false);
@@ -628,7 +691,9 @@ export class CloudSyncEngine {
     change: CloudVaultItemMeta,
     existing: CloudVaultItemSyncState | undefined,
   ): Promise<{ meta: CloudVaultItemSyncState | null; applied: number; invalidated: number }> {
+    this.assertSessionActive();
     const fetched = await this.api.getItem(change.key, existing?.etag);
+    this.assertSessionActive();
     if (fetched.status === 'ok') {
       const applied = await this.decryptAndApplyRecord(fetched.item, existing);
       return {
@@ -659,7 +724,9 @@ export class CloudSyncEngine {
     applied: number;
     invalidated: number;
   }> {
+    this.assertSessionActive();
     const existing = await CloudVaultMetaService.getItem(change.key);
+    this.assertSessionActive();
 
     if (change.deleted) {
       await this.applyRemoteDeletion(change);
@@ -701,7 +768,9 @@ export class CloudSyncEngine {
     let invalidatedChapters = 0;
 
     while (true) {
+      this.assertSessionActive();
       const page = await this.api.getChanges(cursor, 500);
+      this.assertSessionActive();
       if (page.resetRequired) {
         return this.bootstrapFromCloud();
       }
@@ -720,8 +789,8 @@ export class CloudSyncEngine {
         invalidatedChapters += outcome.invalidated;
       }
 
-      if (metaUpdates.length > 0) await CloudVaultMetaService.putItems(metaUpdates);
-      if (keysToRemove.length > 0) await CloudVaultMetaService.deleteItems(keysToRemove);
+      await this.putMetaItemsChecked(metaUpdates);
+      await this.deleteMetaItemsChecked(keysToRemove);
       // 必须在 remoteNeedsFetch = true 提交至 IndexedDB 后再通知页面重载
       await this.notifyInvalidatedChapters(chaptersToInvalidate);
       if (!page.hasMore || page.changes.length === 0) {
@@ -736,6 +805,7 @@ export class CloudSyncEngine {
    * 按章按需懒加载：若本地热缓存缺失或已被标记 `remoteNeedsFetch`，从远端拉取（附带 ETag）并合并写入本地缓存。
    */
   async fetchChapterOnDemand(bookId: string, chapterId: string): Promise<Paragraph[] | undefined> {
+    this.assertSessionActive();
     const key = cloudChapterKey(bookId, chapterId);
     const meta = await CloudVaultMetaService.getItem(key);
     const localCached = await this.adapter.loadChapterContent(bookId, chapterId);
@@ -744,24 +814,26 @@ export class CloudSyncEngine {
       return localCached;
     }
 
+    this.assertSessionActive();
     const res = await this.api.getItem(key, meta?.etag);
+    this.assertSessionActive();
     if (res.status === 'not_modified') {
       if (meta) {
         const { remoteVersion: _rv, ...cleanedMeta } = meta;
-        await CloudVaultMetaService.putItems([{ ...cleanedMeta, remoteNeedsFetch: false }]);
+        await this.putMetaItemsChecked([{ ...cleanedMeta, remoteNeedsFetch: false }]);
       }
       return localCached;
     }
     if (res.status === 'not_found') {
       if (meta) {
         const { remoteVersion: _rv, ...cleanedMeta } = meta;
-        await CloudVaultMetaService.putItems([{ ...cleanedMeta, remoteNeedsFetch: false }]);
+        await this.putMetaItemsChecked([{ ...cleanedMeta, remoteNeedsFetch: false }]);
       }
       return localCached;
     }
 
     const applied = await this.decryptAndApplyRecord(res.item, meta);
-    await CloudVaultMetaService.putItems([
+    await this.putMetaItemsChecked([
       toSyncState(res.item, {
         etag: res.etag,
         localHash: applied?.localHash,
@@ -786,6 +858,7 @@ export class CloudSyncEngine {
         !item.deletedLocally &&
         !remoteMemoryKeys.has(item.vaultKey)
       ) {
+        this.assertSessionActive();
         await this.adapter.deleteMemory(bookId, item.itemId);
         keysToRemove.push(item.vaultKey);
       }
@@ -800,9 +873,9 @@ export class CloudSyncEngine {
    * - 持久化该书 `memoriesHydrated = true`，避免重复拉取
    */
   async fetchBookMemories(bookId: string): Promise<number> {
+    this.assertSessionActive();
     const records = await this.api.getBookMemories(bookId);
-    const existingList = await CloudVaultMetaService.listAllItems();
-    const existingMap = new Map(existingList.map((item) => [item.vaultKey, item]));
+    const { existingList, existingMap } = await this.loadMetaSnapshot();
     const metaUpdates: CloudVaultItemSyncState[] = [];
     const remoteMemoryKeys = new Set<string>();
     let count = 0;
@@ -825,8 +898,8 @@ export class CloudSyncEngine {
       metaUpdates.push({ ...bookMeta, memoriesHydrated: true });
     }
 
-    if (metaUpdates.length > 0) await CloudVaultMetaService.putItems(metaUpdates);
-    if (keysToRemove.length > 0) await CloudVaultMetaService.deleteItems(keysToRemove);
+    await this.putMetaItemsChecked(metaUpdates);
+    await this.deleteMetaItemsChecked(keysToRemove);
     return count;
   }
 
@@ -1174,6 +1247,7 @@ export class CloudSyncEngine {
     target: QueuedBatchItem,
     remoteCurrent: CloudVaultItemRecord | null,
   ): Promise<void> {
+    this.assertSessionActive();
     const remoteVersion = remoteCurrent?.version ?? 0;
 
     if (target.op.op === 'delete' || !target.entry) {
@@ -1183,7 +1257,7 @@ export class CloudSyncEngine {
         expectedVersion: remoteVersion,
       };
       if (remoteCurrent) {
-        await CloudVaultMetaService.putItems([
+        await this.putMetaItemsChecked([
           toSyncState(remoteCurrent, { dirty: true, deletedLocally: true }),
         ]);
       }
@@ -1193,6 +1267,7 @@ export class CloudSyncEngine {
     const mergedPayload = remoteCurrent
       ? await this.resolveConflictPayload(target.entry, remoteCurrent)
       : target.entry.payload;
+    this.assertSessionActive();
     const mergedHash = await sha256HexString(canonicalStringify(mergedPayload));
     const mergedCipher = await encryptVaultItem(
       this.vaultKey,
@@ -1201,6 +1276,7 @@ export class CloudSyncEngine {
       CURRENT_CIPHER_VERSION,
       mergedPayload,
     );
+    this.assertSessionActive();
     target.entry = { ...target.entry, payload: mergedPayload, localHash: mergedHash };
     target.op = {
       op: 'put',
@@ -1212,7 +1288,7 @@ export class CloudSyncEngine {
 
     // 立即持久化已解决的远端基准版本号，避免同批次后续冲突或中断丢失前序进度
     if (remoteCurrent) {
-      await CloudVaultMetaService.putItems([
+      await this.putMetaItemsChecked([
         toSyncState(remoteCurrent, { dirty: true, deletedLocally: false }),
       ]);
     }
@@ -1223,6 +1299,7 @@ export class CloudSyncEngine {
     applied: CloudVaultItemMeta[],
     existingMap: ReadonlyMap<string, CloudVaultItemSyncState>,
   ): Promise<void> {
+    this.assertSessionActive();
     const itemByKey = new Map(batchItems.map((b) => [b.vaultKey, b]));
     const putStates: CloudVaultItemSyncState[] = [];
     const deletedKeys: string[] = [];
@@ -1249,8 +1326,8 @@ export class CloudSyncEngine {
       }
     }
 
-    if (putStates.length > 0) await CloudVaultMetaService.putItems(putStates);
-    if (deletedKeys.length > 0) await CloudVaultMetaService.deleteItems(deletedKeys);
+    await this.putMetaItemsChecked(putStates);
+    await this.deleteMetaItemsChecked(deletedKeys);
   }
 
   private async pushBatchWithConflictRetry(
@@ -1261,7 +1338,9 @@ export class CloudSyncEngine {
     const maxLoopCount = batchItems.length * (MAX_CONFLICT_RETRIES + 1);
 
     for (let step = 0; step < maxLoopCount; step += 1) {
+      this.assertSessionActive();
       const res = await this.api.batchOps(batchItems.map((b) => b.op));
+      this.assertSessionActive();
       if (res.status === 'ok') {
         await this.commitAppliedBatch(batchItems, res.applied, existingMap);
         return {
@@ -1297,9 +1376,9 @@ export class CloudSyncEngine {
    * 推送前先持久化 dirty / deletedLocally 标记；若触发 507 配额或全站 5 GB 熔断，本地脏队列原样保留不丢失。
    */
   async pushLocalSnapshot(): Promise<CloudSyncPushResult> {
+    this.assertSessionActive();
     const snapshot = await this.collectLocalSnapshot();
-    const existingList = await CloudVaultMetaService.listAllItems();
-    const existingMap = new Map(existingList.map((item) => [item.vaultKey, item]));
+    const { existingMap } = await this.loadMetaSnapshot();
 
     const deletedBooks = await this.flushDeletedBooks(snapshot.bookIds, existingMap);
     const { dirtyPuts, dirtyDeletes, dirtyMetaToPersist } = this.buildDirtyQueue(
@@ -1320,7 +1399,7 @@ export class CloudSyncEngine {
     }
 
     // 先落盘 dirty / deletedLocally 状态，确保网络中断或 507 熔断时脏队列不丢失
-    await CloudVaultMetaService.putItems(dirtyMetaToPersist);
+    await this.putMetaItemsChecked(dirtyMetaToPersist);
 
     let latestSeq = 0;
     let pushedCount = deletedBooks.pushedCount;
@@ -1342,7 +1421,9 @@ export class CloudSyncEngine {
   }
 
   async deleteBookRemote(bookId: string): Promise<{ latestSeq: number; storageUsedBytes: number }> {
+    this.assertSessionActive();
     const res = await this.api.deleteBookCascade(bookId);
+    this.assertSessionActive();
     await CloudVaultMetaService.deleteItemsForBook(bookId);
     return { latestSeq: res.latestSeq, storageUsedBytes: res.storageUsedBytes };
   }
@@ -1359,9 +1440,12 @@ export class CloudSyncEngine {
     storageUsedBytes?: number;
     bootstrapped?: boolean;
   }> {
+    this.assertSessionActive();
     const pull =
       lastSyncedSeq === 0 ? await this.bootstrapFromCloud() : await this.pullChanges(lastSyncedSeq);
+    this.assertSessionActive();
     const push = await this.pushLocalSnapshot();
+    this.assertSessionActive();
     const mergedStorageBytes = push.storageUsedBytes ?? pull.storageUsedBytes;
     return {
       latestSeq: pull.latestSeq,

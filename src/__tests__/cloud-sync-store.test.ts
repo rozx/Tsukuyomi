@@ -7,10 +7,18 @@ import {
   deriveMasterKey,
   generateRecoveryKey,
   generateVaultKey,
+  sha256HexString,
   splitMasterKey,
   splitRecoveryKey,
   wrapVaultKey,
 } from 'src/services/cloud/cloud-crypto';
+import { canonicalStringify } from 'src/utils/canonical-json';
+import {
+  loadBookChapterParagraphs,
+  loadChapterParagraphs,
+} from 'src/services/agent-base/library/book-access';
+import { runQueueItemWithStores } from 'src/stores/task-queue-runner';
+import { TranslationService } from 'src/services/ai';
 
 function jsonResp(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -309,7 +317,7 @@ describe('useCloudSyncStore', () => {
             accessTokenExpiresIn: 900,
             refreshToken: 'rt-rotated',
             refreshTokenExpiresAt: Date.now() + 86400_000,
-            sessionId: 's-conc',
+            sessionId: 's-conc-rotated',
             user: {
               id: 'u-conc',
               email: 'reader@example.com',
@@ -389,10 +397,12 @@ describe('useCloudSyncStore', () => {
       return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
     });
 
-    // Concurrent syncNow + refreshAccountOverview share ONE refresh call
+    // Concurrent syncNow + refreshAccountOverview share ONE refresh call even when refresh rotates sessionId
     await Promise.all([store.syncNow(), store.refreshAccountOverview()]);
     expect(refreshCalls).toBe(1);
+    expect(store.account?.sessionId).toBe('s-conc-rotated');
     expect(store.account?.storageUsedBytes).toBe(2500);
+    expect(store.lastSyncSummary).not.toBeNull();
 
     // Trigger overview, then log out BEFORE overview resolves -> stale overview MUST be discarded
     delayMe = true;
@@ -874,5 +884,328 @@ describe('useCloudSyncStore', () => {
     const secondCount = await preloadBookMemoriesFromCloud(bookId);
     expect(secondCount).toBe(0);
     expect(memoryFetchCalls).toBe(2);
+  });
+
+  it('fetches uncached and invalidated cloud chapters via shared book-access and background task-queue-runner', async () => {
+    const { useBooksStore } = await import('src/stores/books');
+    const { useAIModelsStore } = await import('src/stores/ai-models');
+    const { ChapterContentService } = await import('src/services/chapter-content-service');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudChapterKey } = await import('src/models/cloud-sync');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const aiModelsStore = useAIModelsStore();
+    const dek = generateVaultKey();
+    const userId = 'u-bg-task';
+    const bookId = 'book-bg';
+    const ch1Id = 'ch-bg-1';
+    const ch2Id = 'ch-bg-2';
+
+    const account = {
+      key: 'account' as const,
+      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+      email: 'bgtask@example.com',
+      userId,
+      sessionId: 's-bg',
+      enabled: true,
+      useCookie: false,
+      lastSyncedSeq: 10,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 2048,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+    store.setUnlockedForTesting(dek, 'acc-bg');
+
+    await booksStore.addBook({
+      id: bookId,
+      title: 'Bootstrap Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            { id: ch1Id, title: 'Ch 1', createdAt: new Date(1000), lastEdited: new Date(1000) },
+            { id: ch2Id, title: 'Ch 2', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    });
+    await aiModelsStore.addModel({
+      id: 'm-bg',
+      name: 'Test Model',
+      provider: 'openai',
+      model: 'gpt-test',
+      temperature: 0.3,
+      maxInputTokens: 32_000,
+      maxOutputTokens: 4096,
+      apiKey: 'sk-test',
+      baseUrl: 'https://example.com',
+      enabled: true,
+      lastEdited: new Date(1000),
+      isDefault: {
+        translation: { enabled: true, temperature: 0.3 },
+        proofreading: { enabled: true, temperature: 0.3 },
+        termsTranslation: { enabled: false, temperature: 0.3 },
+        assistant: { enabled: false, temperature: 0.3 },
+      },
+    });
+
+    const ch1Key = cloudChapterKey(bookId, ch1Id);
+    const ch2Key = cloudChapterKey(bookId, ch2Id);
+    const ch1Cipher = await encryptVaultItem(dek, userId, ch1Key, 1, {
+      bookId,
+      chapterId: ch1Id,
+      paragraphs: [
+        { id: 'p-bg-1', text: '云端后台正文一', selectedTranslationId: '', translations: [] },
+      ],
+    });
+    const ch2Cipher = await encryptVaultItem(dek, userId, ch2Key, 1, {
+      bookId,
+      chapterId: ch2Id,
+      paragraphs: [
+        { id: 'p-bg-2', text: '云端批量翻译正文二', selectedTranslationId: '', translations: [] },
+      ],
+    });
+
+    // Seed stale previously-synced cached content for ch1 and mark remoteNeedsFetch = true
+    const staleCh1Paragraphs = [
+      { id: 'p-bg-1', text: '过时本地缓存', selectedTranslationId: '', translations: [] },
+    ];
+    await ChapterContentService.saveChapterContent(ch1Id, staleCh1Paragraphs, { bookId });
+    const storedStaleCh1 = (await ChapterContentService.loadChapterContent(ch1Id)) ?? [];
+    const staleCh1Hash = await sha256HexString(
+      canonicalStringify({ bookId, chapterId: ch1Id, paragraphs: storedStaleCh1 }),
+    );
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${ch1Key}`,
+        vaultKey: ch1Key,
+        kind: 'chapter',
+        bookId,
+        itemId: ch1Id,
+        version: 1,
+        remoteVersion: 2,
+        seq: 10,
+        localHash: staleCh1Hash,
+        remoteNeedsFetch: true,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = urlFromInput(input);
+      if (url.includes(encodeURIComponent(ch1Key)) && init?.method === 'GET') {
+        return Promise.resolve(
+          jsonResp({
+            item: {
+              key: ch1Key,
+              kind: 'chapter',
+              bookId,
+              itemId: ch1Id,
+              version: 2,
+              seq: 11,
+              cipherVersion: 1,
+              ciphertextBase64: ch1Cipher,
+              ciphertextSha256: 'sha-bg-1',
+              sizeBytes: 120,
+              deleted: false,
+              updatedAt: 2000,
+            },
+          }),
+        );
+      }
+      if (url.includes(encodeURIComponent(ch2Key)) && init?.method === 'GET') {
+        return Promise.resolve(
+          jsonResp({
+            item: {
+              key: ch2Key,
+              kind: 'chapter',
+              bookId,
+              itemId: ch2Id,
+              version: 1,
+              seq: 12,
+              cipherVersion: 1,
+              ciphertextBase64: ch2Cipher,
+              ciphertextSha256: 'sha-bg-2',
+              sizeBytes: 120,
+              deleted: false,
+              updatedAt: 2000,
+            },
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    // 1. Shared loader refreshes invalidated chapter and resolves bookId automatically in loadChapterParagraphs
+    const refreshed = await loadBookChapterParagraphs(bookId, ch1Id);
+    expect(refreshed?.[0]?.text).toBe('云端后台正文一');
+    const viaChapter = await loadChapterParagraphs({
+      id: ch2Id,
+      title: 'Ch 2',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+    });
+    expect(viaChapter[0]?.text).toBe('云端批量翻译正文二');
+
+    // Clear ch2 local cache so task-queue-runner must fetch it on demand from cloud
+    await ChapterContentService.deleteChapterContent(ch2Id, { bookId });
+
+    const seenTexts: string[] = [];
+    vi.spyOn(TranslationService, 'translate').mockImplementation((paragraphs) => {
+      seenTexts.push(...paragraphs.map((p) => p.text));
+      return Promise.resolve({
+        text: '',
+        paragraphTranslations: paragraphs.map((p) => ({
+          id: p.id,
+          translation: `译:${p.text}`,
+        })),
+        actions: [],
+      });
+    });
+
+    await runQueueItemWithStores(
+      {
+        id: 'q-bg-1',
+        kind: 'translation',
+        mode: 'continue',
+        origin: 'batch',
+        order: 0,
+        bookId,
+        chapterId: ch2Id,
+        status: 'running',
+        targetParagraphIds: [],
+        completedParagraphIds: [],
+        aiTaskIds: [],
+        enqueuedAt: 1000,
+      },
+      new AbortController().signal,
+      { persistItem: () => Promise.resolve() },
+    );
+
+    expect(seenTexts).toEqual(['云端批量翻译正文二']);
+  });
+
+  it('cancels in-flight syncNow on logout so delayed bootstrap response never imports old books or recreates cloud-sync-meta', async () => {
+    const { useBooksStore } = await import('src/stores/books');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudBookKey } = await import('src/models/cloud-sync');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const dek = generateVaultKey();
+    const userId = 'u-logout-race';
+    const leakedBookKey = cloudBookKey('book-leaked');
+
+    const account = {
+      key: 'account' as const,
+      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+      email: 'race@example.com',
+      userId,
+      sessionId: 's-race',
+      enabled: true,
+      useCookie: false,
+      lastSyncedSeq: 0,
+      lastSyncTime: 0,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 0,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+    store.setUnlockedForTesting(dek, 'acc-race');
+
+    const leakedCipher = await encryptVaultItem(dek, userId, leakedBookKey, 1, {
+      id: 'book-leaked',
+      title: 'Old Account Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [],
+    });
+
+    let resolveBootstrap!: (resp: Response) => void;
+    let batchCalled = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = urlFromInput(input);
+      if (url.endsWith('/v1/vault/bootstrap') && init?.method === 'GET') {
+        return new Promise<Response>((resolve) => {
+          resolveBootstrap = resolve;
+        });
+      }
+      if (url.endsWith('/v1/auth/logout') && init?.method === 'POST') {
+        return Promise.resolve(jsonResp({ ok: true }));
+      }
+      if (url.endsWith('/v1/vault/batch')) {
+        batchCalled = true;
+        return Promise.resolve(jsonResp({ latestSeq: 1, applied: [], storageUsedBytes: 0 }));
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    const inflightSync = store.syncNow();
+    await Promise.resolve();
+    await store.logout();
+
+    // Delayed bootstrap response arrives AFTER logout wiped local session & cloud-sync-meta
+    resolveBootstrap(
+      jsonResp({
+        latestSeq: 10,
+        minRetainedSeq: 0,
+        storageUsedBytes: 512,
+        singletons: [],
+        books: [
+          {
+            key: leakedBookKey,
+            kind: 'book',
+            bookId: 'book-leaked',
+            itemId: 'book-leaked',
+            version: 1,
+            seq: 10,
+            cipherVersion: 1,
+            ciphertextBase64: leakedCipher,
+            ciphertextSha256: 'sha-leak',
+            sizeBytes: 120,
+            deleted: false,
+            updatedAt: 2000,
+          },
+        ],
+      }),
+    );
+
+    await inflightSync;
+    expect(booksStore.getBookById('book-leaked')).toBeUndefined();
+    expect(await CloudVaultMetaService.listAllItems()).toEqual([]);
+    expect(await CloudVaultMetaService.loadAccount()).toBeUndefined();
+    expect(batchCalled).toBe(false);
+    expect(store.isSyncing).toBe(false);
+    expect(store.lastError).toBeNull();
   });
 });

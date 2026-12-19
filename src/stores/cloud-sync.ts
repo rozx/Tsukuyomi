@@ -26,7 +26,11 @@ import {
   wrapVaultKey,
 } from 'src/services/cloud/cloud-crypto';
 import { registerCloudBookDeleteHook } from 'src/services/cloud/cloud-delete-hook';
-import { CloudSyncEngine, type CloudLocalDataAdapter } from 'src/services/cloud/cloud-sync-engine';
+import {
+  CloudSyncEngine,
+  CloudSyncSessionInvalidatedError,
+  type CloudLocalDataAdapter,
+} from 'src/services/cloud/cloud-sync-engine';
 import { CloudVaultMetaService } from 'src/services/cloud/cloud-vault-meta';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { MemoryService } from 'src/services/memory-service';
@@ -41,6 +45,7 @@ let memoryAccessToken: string | null = null;
 let kdfIterationsOverride: number | null = null;
 let sessionGeneration = 0;
 let sharedSessionClient: { key: string; client: CloudApiClient } | null = null;
+let sessionAbortController = new AbortController();
 const hydratedMemoryBookIds = new Set<string>();
 const inFlightMemoryHydrations = new Map<string, Promise<number>>();
 
@@ -50,6 +55,8 @@ function resetMemoryHydrationState(): void {
 }
 
 function resetSharedClient(): void {
+  sessionAbortController.abort();
+  sessionAbortController = new AbortController();
   sharedSessionClient = null;
   resetMemoryHydrationState();
 }
@@ -103,12 +110,12 @@ interface CloudStoreHost {
 function isSameSession(
   host: CloudStoreHost,
   expectedGen: number,
-  expectedSessionId: string | undefined,
+  expectedUserId: string | undefined,
 ): boolean {
   return (
     sessionGeneration === expectedGen &&
     host.account !== null &&
-    host.account.sessionId === expectedSessionId
+    host.account.userId === expectedUserId
   );
 }
 
@@ -184,9 +191,9 @@ function buildLocalDataAdapter(host: CloudStoreHost): CloudLocalDataAdapter {
  */
 function getOrCreateCloudApiClient(host: CloudStoreHost): CloudApiClient {
   const baseUrl = host.account?.apiEndpoint || host.apiEndpoint || DEFAULT_CLOUD_API_ENDPOINT;
-  const sessionId = host.account?.sessionId ?? 'anon';
+  const userId = host.account?.userId ?? 'anon';
   const gen = sessionGeneration;
-  const clientKey = `${gen}:${sessionId}:${baseUrl}`;
+  const clientKey = `${gen}:${userId}:${baseUrl}`;
 
   if (sharedSessionClient && sharedSessionClient.key === clientKey) {
     return sharedSessionClient.client;
@@ -197,8 +204,9 @@ function getOrCreateCloudApiClient(host: CloudStoreHost): CloudApiClient {
     accessToken: memoryAccessToken,
     refreshToken: host.account?.refreshToken ?? null,
     useCookie: host.account?.useCookie ?? false,
+    signal: sessionAbortController.signal,
     onSessionRefreshed: async (session) => {
-      if (!isSameSession(host, gen, host.account?.sessionId)) return;
+      if (!isSameSession(host, gen, host.account?.userId)) return;
       memoryAccessToken = session.accessToken;
       if (host.account) {
         host.account = {
@@ -227,12 +235,35 @@ function createCloudSyncEngine(host: CloudStoreHost): CloudSyncEngine {
   if (!host.account || !memoryVaultKey) {
     throw new Error('云端密文库未解锁');
   }
+  const gen = sessionGeneration;
+  const uid = host.account.userId;
   return new CloudSyncEngine({
     api: getOrCreateCloudApiClient(host),
     adapter: buildLocalDataAdapter(host),
-    userId: host.account.userId,
+    userId: uid,
     vaultKey: memoryVaultKey,
+    isSessionActive: () => isSameSession(host, gen, uid) && memoryVaultKey !== null,
   });
+}
+
+async function fetchAndTrackBookMemories(
+  host: CloudStoreHost,
+  bookId: string,
+  gen: number,
+  uid: string,
+): Promise<number> {
+  try {
+    const count = await createCloudSyncEngine(host).fetchBookMemories(bookId);
+    if (isSameSession(host, gen, uid)) {
+      hydratedMemoryBookIds.add(bookId);
+    }
+    return count;
+  } catch (err) {
+    if (err instanceof CloudSyncSessionInvalidatedError || !isSameSession(host, gen, uid)) {
+      return 0;
+    }
+    throw err;
+  }
 }
 
 function bindDeleteHookForHost(host: CloudStoreHost): void {
@@ -485,8 +516,11 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
     },
 
     lockVault(): void {
+      sessionGeneration += 1;
+      resetSharedClient();
       memoryVaultKey = null;
       this.isUnlocked = false;
+      this.isSyncing = false;
       registerCloudBookDeleteHook(null);
     },
 
@@ -499,7 +533,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         throw new Error('请先解锁云端密文库后再修改主密码');
       }
       const gen = sessionGeneration;
-      const sid = this.account.sessionId;
+      const uid = this.account.userId;
       this.isBusy = true;
       this.lastError = null;
       try {
@@ -524,7 +558,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
           revokeOtherSessions: params.revokeOtherSessions ?? true,
         });
 
-        if (!isSameSession(this, gen, sid) || !this.account) return;
+        if (!isSameSession(this, gen, uid) || !this.account) return;
         memoryAccessToken = res.accessToken;
         resetSharedClient();
         this.account = {
@@ -596,11 +630,11 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
     async refreshAccountOverview(): Promise<void> {
       if (!this.account) return;
       const gen = sessionGeneration;
-      const sid = this.account.sessionId;
+      const uid = this.account.userId;
       const api = getOrCreateCloudApiClient(this);
       const [overview, sessions] = await Promise.all([api.getMe(), api.listSessions()]);
       // 若期间发生登出或账号切换，丢弃过期响应，绝不把已清空的 account 写回
-      if (!isSameSession(this, gen, sid) || !this.account) return;
+      if (!isSameSession(this, gen, uid) || !this.account) return;
       this.sessions = sessions;
       this.account = {
         ...this.account,
@@ -616,26 +650,35 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
 
     async revokeSession(sessionId: string): Promise<void> {
       const gen = sessionGeneration;
-      const sid = this.account?.sessionId;
+      const uid = this.account?.userId;
       const api = getOrCreateCloudApiClient(this);
       await api.revokeSession(sessionId);
-      if (!isSameSession(this, gen, sid)) return;
+      if (!isSameSession(this, gen, uid)) return;
       this.sessions = this.sessions.filter((s) => s.id !== sessionId);
     },
 
     async logout(all = false): Promise<void> {
+      const outgoing = this.account
+        ? {
+            baseUrl: this.account.apiEndpoint || this.apiEndpoint || DEFAULT_CLOUD_API_ENDPOINT,
+            accessToken: memoryAccessToken,
+            refreshToken: this.account.refreshToken ?? null,
+            useCookie: this.account.useCookie,
+          }
+        : null;
+
+      // 先立即递增会话代际、取消在途请求并清空本地会话与同步元数据，避免登出过程中延迟回包泄漏旧账号数据
+      await this.clearLocalSession();
+
+      if (!outgoing) return;
       try {
-        if (this.account) {
-          const api = getOrCreateCloudApiClient(this);
-          await api.logout({
-            ...(this.account.refreshToken ? { refreshToken: this.account.refreshToken } : {}),
-            all,
-          });
-        }
+        const logoutClient = new CloudApiClient(outgoing);
+        await logoutClient.logout({
+          ...(outgoing.refreshToken ? { refreshToken: outgoing.refreshToken } : {}),
+          all,
+        });
       } catch {
-        // 即使网络不可达也必须彻底清理本机登录态与内存密钥
-      } finally {
-        await this.clearLocalSession();
+        // 即使网络不可达也已完成本机登录态与内存密钥清理
       }
     },
 
@@ -647,6 +690,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       memoryAccessToken = null;
       this.account = null;
       this.isUnlocked = false;
+      this.isSyncing = false;
       this.pendingRecoveryKey = null;
       this.sessions = [];
       this.lastSyncSummary = null;
@@ -666,13 +710,15 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         throw new Error('云同步正在进行中');
       }
       const gen = sessionGeneration;
-      const sid = this.account.sessionId;
+      const uid = this.account.userId;
       this.isSyncing = true;
       this.lastError = null;
       try {
         const engine = createCloudSyncEngine(this);
         const res = await engine.syncBidirectional(this.account.lastSyncedSeq);
-        if (!isSameSession(this, gen, sid) || !this.account) return res;
+        if (!isSameSession(this, gen, uid) || !this.account) {
+          return { latestSeq: 0, pulledCount: 0, invalidatedChapters: 0, pushedCount: 0 };
+        }
         const now = Date.now();
         this.account = {
           ...this.account,
@@ -682,6 +728,9 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
           storageWritePaused: false,
         };
         await CloudVaultMetaService.saveAccount(this.account);
+        if (!isSameSession(this, gen, uid)) {
+          return { latestSeq: 0, pulledCount: 0, invalidatedChapters: 0, pushedCount: 0 };
+        }
         if (res.bootstrapped) {
           resetMemoryHydrationState();
           this.memoryBootstrapTick += 1;
@@ -694,10 +743,12 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         };
         return res;
       } catch (err) {
+        if (err instanceof CloudSyncSessionInvalidatedError || !isSameSession(this, gen, uid)) {
+          return { latestSeq: 0, pulledCount: 0, invalidatedChapters: 0, pushedCount: 0 };
+        }
         if (
           err instanceof CloudApiError &&
           err.code === 'GLOBAL_STORAGE_LIMIT_REACHED' &&
-          isSameSession(this, gen, sid) &&
           this.account
         ) {
           this.account = { ...this.account, storageWritePaused: true };
@@ -706,7 +757,9 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         this.lastError = err instanceof Error ? err.message : String(err);
         throw err;
       } finally {
-        this.isSyncing = false;
+        if (sessionGeneration === gen) {
+          this.isSyncing = false;
+        }
       }
     },
 
@@ -720,18 +773,21 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       chapterId: string,
     ): Promise<Paragraph[] | undefined> {
       if (!this.account || !memoryVaultKey) return undefined;
-      return createCloudSyncEngine(this).fetchChapterOnDemand(bookId, chapterId);
+      const gen = sessionGeneration;
+      const uid = this.account.userId;
+      try {
+        return await createCloudSyncEngine(this).fetchChapterOnDemand(bookId, chapterId);
+      } catch (err) {
+        if (err instanceof CloudSyncSessionInvalidatedError || !isSameSession(this, gen, uid)) {
+          return undefined;
+        }
+        throw err;
+      }
     },
 
     async fetchBookMemories(bookId: string): Promise<number> {
       if (!this.account || !memoryVaultKey) return 0;
-      const gen = sessionGeneration;
-      const sid = this.account.sessionId;
-      const count = await createCloudSyncEngine(this).fetchBookMemories(bookId);
-      if (isSameSession(this, gen, sid)) {
-        hydratedMemoryBookIds.add(bookId);
-      }
-      return count;
+      return fetchAndTrackBookMemories(this, bookId, sessionGeneration, this.account.userId);
     },
 
     /**
@@ -747,21 +803,17 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       if (existingTask) return existingTask;
 
       const gen = sessionGeneration;
-      const sid = this.account.sessionId;
+      const uid = this.account.userId;
       let task: Promise<number> | null = null;
       task = (async () => {
         try {
           const bookMeta = await CloudVaultMetaService.getItem(cloudBookKey(bookId));
-          if (!isSameSession(this, gen, sid) || !memoryVaultKey) return 0;
+          if (!isSameSession(this, gen, uid) || !memoryVaultKey) return 0;
           if (bookMeta?.memoriesHydrated) {
             hydratedMemoryBookIds.add(bookId);
             return 0;
           }
-          const count = await createCloudSyncEngine(this).fetchBookMemories(bookId);
-          if (isSameSession(this, gen, sid)) {
-            hydratedMemoryBookIds.add(bookId);
-          }
-          return count;
+          return await fetchAndTrackBookMemories(this, bookId, gen, uid);
         } catch (err) {
           console.warn('[cloud-sync] 预热书籍记忆失败，降级使用本地记忆:', err);
           return 0;
@@ -780,15 +832,22 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       if (!this.account || !memoryVaultKey) return;
       hydratedMemoryBookIds.delete(bookId);
       const gen = sessionGeneration;
-      const sid = this.account.sessionId;
-      const res = await createCloudSyncEngine(this).deleteBookRemote(bookId);
-      if (!isSameSession(this, gen, sid) || !this.account) return;
-      // 仅更新存储占用，不快进拉取游标 lastSyncedSeq，避免跳过他端并发写入
-      this.account = {
-        ...this.account,
-        storageUsedBytes: res.storageUsedBytes,
-      };
-      await CloudVaultMetaService.saveAccount(this.account);
+      const uid = this.account.userId;
+      try {
+        const res = await createCloudSyncEngine(this).deleteBookRemote(bookId);
+        if (!isSameSession(this, gen, uid) || !this.account) return;
+        // 仅更新存储占用，不快进拉取游标 lastSyncedSeq，避免跳过他端并发写入
+        this.account = {
+          ...this.account,
+          storageUsedBytes: res.storageUsedBytes,
+        };
+        await CloudVaultMetaService.saveAccount(this.account);
+      } catch (err) {
+        if (err instanceof CloudSyncSessionInvalidatedError || !isSameSession(this, gen, uid)) {
+          return;
+        }
+        throw err;
+      }
     },
   },
 });

@@ -22,35 +22,13 @@ export async function shouldReloadChapterFromCloud(
 }
 
 /**
- * Cloud-Backed Local-First 章节加载入口：
- * - 若云同步已解锁且本地正文缺失或已被增量游标标记 `remoteNeedsFetch`，优先按需从云端拉取并写入本地热缓存；
- * - 若离线或远端暂不可达，优雅降级读取本地 IndexedDB 缓存，保证离线阅读可用。
+ * Cloud-Backed Local-First 章节加载入口：复用 agent-base 共享加载函数（阅读页与后台任务管线一致）。
  */
-export async function loadChapterWithCloudSync(
+export function loadChapterWithCloudSync(
   bookId: string | undefined,
   chapter: Chapter,
 ): Promise<Chapter> {
-  const cloudStore = useCloudSyncStore();
-  if (cloudStore.isUnlocked && bookId) {
-    const needsCloud =
-      chapter.content === undefined ||
-      (await cloudStore.isChapterRemotePending(bookId, chapter.id));
-    if (needsCloud) {
-      try {
-        const paragraphs = await cloudStore.fetchChapterOnDemand(bookId, chapter.id);
-        if (paragraphs !== undefined) {
-          return {
-            ...chapter,
-            content: paragraphs,
-            contentLoaded: true,
-          };
-        }
-      } catch (err) {
-        console.warn('[cloud-sync] 按需拉取章节失败，降级使用本地缓存:', err);
-      }
-    }
-  }
-  return loadChapterWithContent(chapter);
+  return loadChapterWithContent(chapter, bookId);
 }
 
 /**
