@@ -635,9 +635,44 @@ export const useBooksStore = defineStore('books', {
     },
 
     /**
+     * 将已持久化的章节正文同步回书库内存副本（云同步冲突合并/拉取写入后调用）：
+     * - 当该章节已在书库内存加载或为当前打开章节时，以新引用替换卷与章节，触发阅读页响应更新；
+     * - 同步更新 `chapter-content-loader` 内存缓存，避免冷章节膨胀书库内存的同时杜绝旧缓存读回。
+     */
+    syncChapterContentInMemory(
+      bookId: string,
+      chapterId: string,
+      paragraphs: Paragraph[],
+      options?: { forceAttach?: boolean },
+    ): void {
+      setCacheEntry(chapterId, paragraphs);
+      const bookIndex = this.books.findIndex((b) => b.id === bookId);
+      const book = bookIndex >= 0 ? this.books[bookIndex] : undefined;
+      if (!book?.volumes) return;
+      let changed = false;
+      const nextVolumes = book.volumes.map((vol) => {
+        if (!vol.chapters?.some((ch) => ch.id === chapterId)) return vol;
+        return {
+          ...vol,
+          chapters: vol.chapters.map((ch) => {
+            if (ch.id !== chapterId) return ch;
+            if (!options?.forceAttach && ch.content === undefined && !ch.contentLoaded) return ch;
+            changed = true;
+            return { ...ch, content: paragraphs, contentLoaded: true };
+          }),
+        };
+      });
+      if (changed) {
+        delete this.lastRefreshMeta[bookId];
+        this.books[bookIndex] = { ...book, volumes: nextVolumes };
+      }
+    },
+
+    /**
      * 清除指定章节在书库内存中的缓存正文（不删除 IndexedDB 副本，供云同步标记失效后按需重载）
      */
     invalidateChapterContentInMemory(bookId: string, chapterId: string): void {
+      deleteCacheEntry(chapterId);
       const book = this.books.find((b) => b.id === bookId);
       if (!book?.volumes) return;
       for (const vol of book.volumes) {

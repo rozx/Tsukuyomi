@@ -205,6 +205,8 @@ export interface CloudVaultItemSyncState {
   localHash?: string;
   /** 仅用于 chapter 条目：上次已同步基线的正文结构指纹（仅段落 ID + 原文文本，不含译文），用于合并前裁决正文结构 */
   chapterSourceHash?: string;
+  /** 仅用于 book 条目：上次已同步基线的卷 ID 清单，用于目录合并时区分新建空卷与已删旧卷 */
+  bookVolumeIds?: string[];
   /** 仅用于 book 条目：上次已同步基线的章节 ID 清单，用于目录合并时区分删章与新增 */
   bookChapterIds?: string[];
   /** 远端已有新版本，但该章节尚未下载到本地热缓存（打开时按需拉取） */

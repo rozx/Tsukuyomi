@@ -37,6 +37,7 @@ import { ChapterContentService } from 'src/services/chapter-content-service';
 import { MemoryService } from 'src/services/memory-service';
 import { useAIModelsStore } from 'src/stores/ai-models';
 import { useBooksStore } from 'src/stores/books';
+import { useContextStore } from 'src/stores/context';
 import { useCoverHistoryStore } from 'src/stores/cover-history';
 import { useSettingsStore } from 'src/stores/settings';
 
@@ -127,6 +128,7 @@ function buildLocalDataAdapter(host: CloudStoreHost): CloudLocalDataAdapter {
   const aiModelsStore = useAIModelsStore();
   const coverHistoryStore = useCoverHistoryStore();
   const booksStore = useBooksStore();
+  const contextStore = useContextStore();
 
   return {
     getSettings: () => settingsStore.settings,
@@ -162,9 +164,13 @@ function buildLocalDataAdapter(host: CloudStoreHost): CloudLocalDataAdapter {
     loadChapterContent: (_bookId, chapterId) => ChapterContentService.loadChapterContent(chapterId),
     saveChapterContent: async (bookId, chapterId, paragraphs) => {
       await ChapterContentService.saveChapterContent(chapterId, paragraphs, { bookId });
+      const forceAttach =
+        contextStore.currentBookId === bookId && contextStore.currentChapterId === chapterId;
+      booksStore.syncChapterContentInMemory(bookId, chapterId, paragraphs, { forceAttach });
     },
     deleteChapterContent: async (bookId, chapterId) => {
       await ChapterContentService.deleteChapterContent(chapterId, { bookId });
+      booksStore.invalidateChapterContentInMemory(bookId, chapterId);
     },
     invalidateChapterCache: (bookId, chapterId) => {
       ChapterContentService.clearCache(chapterId);

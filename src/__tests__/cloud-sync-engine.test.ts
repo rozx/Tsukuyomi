@@ -2522,4 +2522,226 @@ describe('CloudSyncEngine (Cloud-Backed Local-First)', () => {
       expect(mergedChTitle.translationsByLanguage?.['en-US']?.value?.translation).toBe('Chapter 1');
     }
   });
+
+  it('merges entity tombstones and lists via mergeBookEntityState so deleting a term or character is not resurrected when the other device edits an unrelated field later', async () => {
+    const { mergeNovelMetadataForCloud } = await import('src/services/cloud/cloud-sync-merge');
+    const { entityKey } = await import('src/services/localization/entity-identity');
+
+    const termDel = {
+      id: 'term-del',
+      name: '魔導書',
+      translation: { id: 'tt1', translation: '魔导书', aiModelId: 'm1' },
+    };
+    const termKeep = {
+      id: 'term-keep',
+      name: '王都',
+      translation: { id: 'tt2', translation: '王都', aiModelId: 'm1' },
+    };
+    const charDel = {
+      id: 'char-del',
+      name: '旧反派',
+      sex: 'male' as const,
+      translation: { id: 'ct1', translation: '旧反派', aiModelId: 'm1' },
+      aliases: [],
+    };
+    const termTombKey = entityKey('term', 'term-del');
+    const charTombKey = entityKey('character', 'char-del');
+
+    // Device A deleted term-del & char-del earlier (lastEdited: 2000)
+    const deviceA: Novel = {
+      id: 'b-entity',
+      title: 'Original Title',
+      createdAt: new Date(1000),
+      lastEdited: new Date(2000),
+      entitySyncVersion: 1,
+      terminologies: [termKeep],
+      characterSettings: [],
+      entityTombstones: {
+        [termTombKey]: {
+          kind: 'term',
+          id: 'term-del',
+          deletedAt: 2000,
+          revision: { counter: 2, actorId: 'device-a' },
+        },
+        [charTombKey]: {
+          kind: 'character',
+          id: 'char-del',
+          deletedAt: 2000,
+          revision: { counter: 2, actorId: 'device-a' },
+        },
+      },
+      volumes: [],
+    };
+
+    // Device B later edited book title (lastEdited: 3000) and still has undeleted term-del & char-del
+    const deviceB: Novel = {
+      id: 'b-entity',
+      title: 'Renamed Title',
+      createdAt: new Date(1000),
+      lastEdited: new Date(3000),
+      entitySyncVersion: 1,
+      terminologies: [termDel, termKeep],
+      characterSettings: [charDel],
+      entityTombstones: {},
+      volumes: [],
+    };
+
+    const mergedAB = mergeNovelMetadataForCloud(deviceA, deviceB);
+    expect(mergedAB.title).toBe('Renamed Title');
+    expect(mergedAB.terminologies?.map((t) => t.id)).toEqual(['term-keep']);
+    expect(mergedAB.characterSettings?.map((c) => c.id)).toEqual([]);
+    expect(mergedAB.entityTombstones?.[termTombKey]).toBeDefined();
+    expect(mergedAB.entityTombstones?.[charTombKey]).toBeDefined();
+
+    // Symmetric direction: Device B pulls Device A's deletion
+    const mergedBA = mergeNovelMetadataForCloud(deviceB, deviceA);
+    expect(mergedBA.terminologies?.map((t) => t.id)).toEqual(['term-keep']);
+    expect(mergedBA.characterSettings?.map((c) => c.id)).toEqual([]);
+    expect(mergedBA.entityTombstones?.[termTombKey]).toBeDefined();
+    expect(mergedBA.entityTombstones?.[charTombKey]).toBeDefined();
+  });
+
+  it('preserves newly created empty volumes on the secondary side while honoring deleted baseline volumes', async () => {
+    const userId = 'u-vol-empty';
+    const vaultKey = generateVaultKey();
+    const bookId = 'b-vol-empty';
+    const bookKey = cloudBookKey(bookId);
+
+    const baseBook: Novel = {
+      id: bookId,
+      title: 'Volume Test Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'Vol 1',
+          chapters: [
+            { id: 'ch1', title: 'Ch 1', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+        {
+          id: 'v-del',
+          title: 'Old Empty Vol',
+          chapters: [],
+        },
+      ],
+    };
+    const baseCipher = await encryptVaultItem(vaultKey, userId, bookKey, 1, baseBook);
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    const { adapter, books } = createMemoryAdapter({ books: [] });
+    const engine = new CloudSyncEngine({ api, adapter, userId, vaultKey });
+
+    vi.spyOn(api, 'bootstrap').mockResolvedValueOnce({
+      latestSeq: 1,
+      minRetainedSeq: 0,
+      storageUsedBytes: 200,
+      singletons: [],
+      books: [
+        {
+          key: bookKey,
+          kind: 'book',
+          bookId,
+          itemId: bookId,
+          version: 1,
+          seq: 1,
+          cipherVersion: 1,
+          ciphertextBase64: baseCipher,
+          ciphertextSha256: 'sha-v1',
+          sizeBytes: 120,
+          deleted: false,
+          updatedAt: 1000,
+        },
+      ],
+    });
+    await engine.bootstrapFromCloud();
+
+    // Local creates a brand-new empty volume v-new AND deletes old empty volume v-del (older lastEdited: 2000)
+    books.set(bookId, {
+      ...baseBook,
+      lastEdited: new Date(2000),
+      volumes: [
+        baseBook.volumes![0]!,
+        {
+          id: 'v-new',
+          title: 'New Empty Vol',
+          chapters: [],
+        },
+      ],
+    });
+
+    // Remote only renames book title (newer lastEdited: 3000), still holding v1 and v-del
+    const remoteRenamed: Novel = {
+      ...baseBook,
+      title: 'Volume Test Book (Renamed)',
+      lastEdited: new Date(3000),
+    };
+    const remoteCipher = await encryptVaultItem(vaultKey, userId, bookKey, 1, remoteRenamed);
+
+    vi.spyOn(api, 'getChanges').mockResolvedValueOnce({
+      latestSeq: 2,
+      minRetainedSeq: 0,
+      resetRequired: false,
+      hasMore: false,
+      changes: [
+        {
+          key: bookKey,
+          kind: 'book',
+          bookId,
+          itemId: bookId,
+          version: 2,
+          seq: 2,
+          cipherVersion: 1,
+          ciphertextSha256: 'sha-v2',
+          sizeBytes: 140,
+          deleted: false,
+          updatedAt: 3000,
+        },
+      ],
+    });
+    vi.spyOn(api, 'getItem').mockResolvedValueOnce({
+      status: 'ok',
+      etag: '"e-v2"',
+      item: {
+        key: bookKey,
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 2,
+        seq: 2,
+        cipherVersion: 1,
+        ciphertextBase64: remoteCipher,
+        ciphertextSha256: 'sha-v2',
+        sizeBytes: 140,
+        deleted: false,
+        updatedAt: 3000,
+      },
+    });
+    vi.spyOn(api, 'batchOps').mockImplementation((ops) =>
+      Promise.resolve({
+        status: 'ok' as const,
+        latestSeq: 3,
+        storageUsedBytes: 260,
+        applied: ops.map((o, idx) => ({
+          key: o.key,
+          kind: o.key.startsWith('book:') ? 'book' : 'singleton',
+          bookId: o.key.startsWith('book:') ? bookId : null,
+          itemId: o.key.split(':').at(-1) ?? o.key,
+          version: (o.expectedVersion ?? 0) + 1,
+          seq: 3 + idx,
+          cipherVersion: 1,
+          ciphertextSha256: `sha-p-${idx}`,
+          sizeBytes: 100,
+          deleted: false,
+          updatedAt: 4000,
+        })),
+      }),
+    );
+
+    await engine.syncBidirectional(1);
+
+    const mergedVolIds = books.get(bookId)?.volumes?.map((v) => v.id);
+    expect(books.get(bookId)?.title).toBe('Volume Test Book (Renamed)');
+    expect(mergedVolIds).toEqual(['v1', 'v-new']);
+  });
 });
