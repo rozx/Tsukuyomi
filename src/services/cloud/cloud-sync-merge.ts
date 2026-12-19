@@ -101,19 +101,82 @@ function mergeNamedListById<T extends { id: string }>(
   return Array.from(byId.values());
 }
 
-function mergeChaptersMeta(
-  localChapters: Chapter[] | undefined,
-  remoteChapters: Chapter[] | undefined,
-): Chapter[] | undefined {
-  if (!localChapters && !remoteChapters) return undefined;
-  const byId = new Map<string, Chapter>((remoteChapters ?? []).map((c) => [c.id, c]));
-  for (const lc of localChapters ?? []) {
-    const rc = byId.get(lc.id);
-    if (!rc || toEpochMs(lc.lastEdited) >= toEpochMs(rc.lastEdited)) {
-      byId.set(lc.id, lc);
+function indexBookChapters(
+  volumes: Volume[] | undefined,
+): Map<string, { volumeId: string; chapter: Chapter }> {
+  const map = new Map<string, { volumeId: string; chapter: Chapter }>();
+  for (const vol of volumes ?? []) {
+    for (const ch of vol.chapters ?? []) {
+      if (!map.has(ch.id)) {
+        map.set(ch.id, { volumeId: vol.id, chapter: ch });
+      }
     }
   }
-  return Array.from(byId.values());
+  return map;
+}
+
+function buildBookWideChapterAssignments(
+  localVolumes: Volume[] | undefined,
+  remoteVolumes: Volume[] | undefined,
+  preferLocal: boolean,
+): {
+  mergedChapterById: Map<string, Chapter>;
+  ownerVolumeById: Map<string, string>;
+} {
+  const localIndex = indexBookChapters(localVolumes);
+  const remoteIndex = indexBookChapters(remoteVolumes);
+  const allIds = new Set<string>([...localIndex.keys(), ...remoteIndex.keys()]);
+  const mergedChapterById = new Map<string, Chapter>();
+  const ownerVolumeById = new Map<string, string>();
+
+  for (const chId of allIds) {
+    const localEntry = localIndex.get(chId);
+    const remoteEntry = remoteIndex.get(chId);
+    if (localEntry && remoteEntry) {
+      mergedChapterById.set(
+        chId,
+        toEpochMs(localEntry.chapter.lastEdited) >= toEpochMs(remoteEntry.chapter.lastEdited)
+          ? localEntry.chapter
+          : remoteEntry.chapter,
+      );
+      ownerVolumeById.set(chId, preferLocal ? localEntry.volumeId : remoteEntry.volumeId);
+    } else if (localEntry) {
+      mergedChapterById.set(chId, localEntry.chapter);
+      ownerVolumeById.set(chId, localEntry.volumeId);
+    } else if (remoteEntry) {
+      mergedChapterById.set(chId, remoteEntry.chapter);
+      ownerVolumeById.set(chId, remoteEntry.volumeId);
+    }
+  }
+
+  return { mergedChapterById, ownerVolumeById };
+}
+
+function buildMergedVolume(
+  primaryVol: Volume,
+  secondaryVol: Volume | undefined,
+  mergedChapterById: ReadonlyMap<string, Chapter>,
+  ownerVolumeById: ReadonlyMap<string, string>,
+): Volume {
+  const chapterIds: string[] = [];
+  const seen = new Set<string>();
+  const appendOwned = (list: Chapter[] | undefined) => {
+    for (const ch of list ?? []) {
+      if (!seen.has(ch.id) && ownerVolumeById.get(ch.id) === primaryVol.id) {
+        seen.add(ch.id);
+        chapterIds.push(ch.id);
+      }
+    }
+  };
+  appendOwned(primaryVol.chapters);
+  appendOwned(secondaryVol?.chapters);
+  const hasChaptersField =
+    primaryVol.chapters !== undefined || secondaryVol?.chapters !== undefined;
+  const base = secondaryVol ? { ...secondaryVol, ...primaryVol } : { ...primaryVol };
+  return {
+    ...base,
+    ...(hasChaptersField ? { chapters: chapterIds.map((id) => mergedChapterById.get(id)!) } : {}),
+  };
 }
 
 function mergeVolumesMeta(
@@ -122,20 +185,30 @@ function mergeVolumesMeta(
   preferLocal: boolean,
 ): Volume[] | undefined {
   if (!localVolumes && !remoteVolumes) return undefined;
-  const byId = new Map<string, Volume>((remoteVolumes ?? []).map((v) => [v.id, v]));
-  for (const lv of localVolumes ?? []) {
-    const rv = byId.get(lv.id);
-    if (!rv) {
-      byId.set(lv.id, lv);
-      continue;
-    }
-    const mergedChapters = mergeChaptersMeta(lv.chapters, rv.chapters);
-    byId.set(lv.id, {
-      ...(preferLocal ? { ...rv, ...lv } : { ...lv, ...rv }),
-      ...(mergedChapters !== undefined ? { chapters: mergedChapters } : {}),
-    });
+  const { mergedChapterById, ownerVolumeById } = buildBookWideChapterAssignments(
+    localVolumes,
+    remoteVolumes,
+    preferLocal,
+  );
+  const primary = preferLocal ? (localVolumes ?? []) : (remoteVolumes ?? []);
+  const secondary = preferLocal ? (remoteVolumes ?? []) : (localVolumes ?? []);
+  const secondaryById = new Map(secondary.map((v) => [v.id, v]));
+  const result: Volume[] = [];
+  const placed = new Set<string>();
+
+  for (const pv of primary) {
+    placed.add(pv.id);
+    result.push(
+      buildMergedVolume(pv, secondaryById.get(pv.id), mergedChapterById, ownerVolumeById),
+    );
   }
-  return Array.from(byId.values());
+  for (const sv of secondary) {
+    if (!placed.has(sv.id)) {
+      placed.add(sv.id);
+      result.push(buildMergedVolume(sv, undefined, mergedChapterById, ownerVolumeById));
+    }
+  }
+  return result;
 }
 
 export function mergeNovelMetadataForCloud(local: Novel, remote: Novel): Novel {

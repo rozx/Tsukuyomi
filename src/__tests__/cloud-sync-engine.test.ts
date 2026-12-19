@@ -1792,4 +1792,376 @@ describe('CloudSyncEngine (Cloud-Backed Local-First)', () => {
     await engine.pullChanges(12);
     expect(books.has(bookId)).toBe(false);
   });
+
+  it('preserves chapterSourceHash across pullChanges invalidation so local structural edits survive subsequent 409 push conflict', async () => {
+    const userId = 'u-pull-hash';
+    const vaultKey = generateVaultKey();
+    const bookId = 'b-pull-hash';
+    const chId = 'ch-pull-hash';
+    const chKey = cloudChapterKey(bookId, chId);
+
+    const baselineParas = [
+      { id: 'p1', text: '保留段落一', selectedTranslationId: '', translations: [] },
+      { id: 'p2', text: '本地将删除段落二', selectedTranslationId: '', translations: [] },
+    ];
+    const baseCipher = await encryptVaultItem(vaultKey, userId, chKey, 1, {
+      bookId,
+      chapterId: chId,
+      paragraphs: baselineParas,
+    });
+
+    const book: Novel = {
+      id: bookId,
+      title: 'Pull Hash Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            { id: chId, title: 'Ch 1', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    };
+    const { adapter, chapters } = createMemoryAdapter({ books: [book] });
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    const engine = new CloudSyncEngine({ api, adapter, userId, vaultKey });
+
+    // 1. Sync baseline v1 so chapterSourceHash is recorded
+    vi.spyOn(api, 'getItem').mockResolvedValueOnce({
+      status: 'ok',
+      etag: '"e-1"',
+      item: {
+        key: chKey,
+        kind: 'chapter',
+        bookId,
+        itemId: chId,
+        version: 1,
+        seq: 1,
+        cipherVersion: 1,
+        ciphertextBase64: baseCipher,
+        ciphertextSha256: 'sha-1',
+        sizeBytes: 150,
+        deleted: false,
+        updatedAt: 1000,
+      },
+    });
+    await engine.fetchChapterOnDemand(bookId, chId);
+    const metaBeforePull = await CloudVaultMetaService.getItem(chKey);
+    expect(metaBeforePull?.chapterSourceHash).toBeTruthy();
+
+    // 2. Local deletes p2 and adds p3 (structural edit!)
+    chapters.set(chId, [
+      { id: 'p1', text: '保留段落一', selectedTranslationId: '', translations: [] },
+      { id: 'p3', text: '本地新增段落三', selectedTranslationId: '', translations: [] },
+    ]);
+
+    // 3. Remote device only added a translation to p1 (same source structure as v1) at v2
+    const remoteV2Cipher = await encryptVaultItem(vaultKey, userId, chKey, 1, {
+      bookId,
+      chapterId: chId,
+      paragraphs: [
+        {
+          id: 'p1',
+          text: '保留段落一',
+          selectedTranslationId: 'tr-r1',
+          translations: [{ id: 'tr-r1', translation: '远端译文一', aiModelId: 'm1' }],
+        },
+        { id: 'p2', text: '本地将删除段落二', selectedTranslationId: '', translations: [] },
+      ],
+    });
+
+    vi.spyOn(api, 'getChanges').mockResolvedValueOnce({
+      latestSeq: 2,
+      minRetainedSeq: 0,
+      resetRequired: false,
+      hasMore: false,
+      changes: [
+        {
+          key: chKey,
+          kind: 'chapter',
+          bookId,
+          itemId: chId,
+          version: 2,
+          seq: 2,
+          cipherVersion: 1,
+          ciphertextSha256: 'sha-2',
+          sizeBytes: 180,
+          deleted: false,
+          updatedAt: 2000,
+        },
+      ],
+    });
+
+    let batchCalls = 0;
+    let uploadedIds: string[] = [];
+    vi.spyOn(api, 'batchOps').mockImplementation(async (ops) => {
+      batchCalls += 1;
+      const chIdx = ops.findIndex((o) => o.key === chKey);
+      if (batchCalls === 1 && chIdx >= 0) {
+        return {
+          status: 'conflict',
+          latestSeq: 2,
+          conflict: {
+            index: chIdx,
+            key: chKey,
+            current: {
+              key: chKey,
+              kind: 'chapter',
+              bookId,
+              itemId: chId,
+              version: 2,
+              seq: 2,
+              cipherVersion: 1,
+              ciphertextBase64: remoteV2Cipher,
+              ciphertextSha256: 'sha-2',
+              sizeBytes: 180,
+              deleted: false,
+              updatedAt: 2000,
+            },
+          },
+        };
+      }
+      const chOp = ops.find((o) => o.key === chKey);
+      if (chOp && chOp.op === 'put') {
+        const decoded = await decryptVaultItem<{ paragraphs: Paragraph[] }>(
+          vaultKey,
+          userId,
+          chKey,
+          1,
+          chOp.ciphertextBase64,
+        );
+        uploadedIds = decoded.paragraphs.map((p) => p.id);
+      }
+      return {
+        status: 'ok' as const,
+        latestSeq: 3,
+        storageUsedBytes: 400,
+        applied: ops.map((o, idx) => ({
+          key: o.key,
+          kind: (o.key.startsWith('chapter:')
+            ? 'chapter'
+            : o.key.startsWith('book:')
+              ? 'book'
+              : 'singleton') as 'chapter' | 'book' | 'singleton',
+          bookId: o.key.startsWith('singleton:') ? null : bookId,
+          itemId: o.key.split(':').at(-1) ?? o.key,
+          version: (o.expectedVersion ?? 0) + 1,
+          seq: 3 + idx,
+          cipherVersion: 1,
+          ciphertextSha256: `sha-ok-${idx}`,
+          sizeBytes: 120,
+          deleted: false,
+          updatedAt: 3000,
+        })),
+      };
+    });
+
+    // Normal bidirectional sync: pullChanges invalidates chKey, then pushLocalSnapshot hits 409 and merges
+    await engine.syncBidirectional(1);
+
+    const finalParas = chapters.get(chId) ?? [];
+    expect(finalParas.map((p) => p.id)).toEqual(['p1', 'p3']);
+    expect(finalParas[0]?.translations.map((t) => t.id)).toContain('tr-r1');
+    expect(uploadedIds).toEqual(['p1', 'p3']);
+  });
+
+  it('arbitrates unique book-wide chapter ownership across volumes when a chapter is moved between volumes', async () => {
+    const { mergeNovelMetadataForCloud } = await import('src/services/cloud/cloud-sync-merge');
+
+    // Case 1: Local moved ch-moved from v1 -> v2 (newer book lastEdited), remote only updated author (still has ch-moved in v1)
+    const localBook: Novel = {
+      id: 'b-move',
+      title: 'Move Novel',
+      createdAt: new Date(1000),
+      lastEdited: new Date(3000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'Vol 1',
+          chapters: [
+            { id: 'ch-stay', title: 'Stay', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+        {
+          id: 'v2',
+          title: 'Vol 2',
+          chapters: [
+            {
+              id: 'ch-moved',
+              title: 'Moved Ch',
+              createdAt: new Date(1000),
+              lastEdited: new Date(1500),
+            },
+          ],
+        },
+      ],
+    };
+    const remoteBook: Novel = {
+      id: 'b-move',
+      title: 'Move Novel',
+      author: 'Remote Author',
+      createdAt: new Date(1000),
+      lastEdited: new Date(2000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'Vol 1',
+          chapters: [
+            { id: 'ch-stay', title: 'Stay', createdAt: new Date(1000), lastEdited: new Date(1000) },
+            {
+              id: 'ch-moved',
+              title: 'Moved Ch (Edited Title)',
+              createdAt: new Date(1000),
+              lastEdited: new Date(2500),
+            },
+          ],
+        },
+        {
+          id: 'v2',
+          title: 'Vol 2',
+          chapters: [],
+        },
+      ],
+    };
+
+    const mergedPreferLocal = mergeNovelMetadataForCloud(localBook, remoteBook);
+    const v1Ids = mergedPreferLocal.volumes?.find((v) => v.id === 'v1')?.chapters?.map((c) => c.id);
+    const v2Ids = mergedPreferLocal.volumes?.find((v) => v.id === 'v2')?.chapters?.map((c) => c.id);
+    expect(v1Ids).toEqual(['ch-stay']);
+    expect(v2Ids).toEqual(['ch-moved']);
+    // Newer chapter metadata from remote is still preserved in its winning volume!
+    expect(mergedPreferLocal.volumes?.find((v) => v.id === 'v2')?.chapters?.[0]?.title).toBe(
+      'Moved Ch (Edited Title)',
+    );
+
+    // Case 2: Remote moved ch-moved from v1 -> v2 (newer book lastEdited), local still has ch-moved in v1
+    const mergedPreferRemote = mergeNovelMetadataForCloud(
+      { ...remoteBook, lastEdited: new Date(2000) },
+      { ...localBook, lastEdited: new Date(4000) },
+    );
+    expect(
+      mergedPreferRemote.volumes?.find((v) => v.id === 'v1')?.chapters?.map((c) => c.id),
+    ).toEqual(['ch-stay']);
+    expect(
+      mergedPreferRemote.volumes?.find((v) => v.id === 'v2')?.chapters?.map((c) => c.id),
+    ).toEqual(['ch-moved']);
+  });
+
+  it('excludes concurrently deleted books from stale snapshot pushes so sync never re-uploads a deleted book', async () => {
+    const userId = 'u-conc-del';
+    const vaultKey = generateVaultKey();
+    const bookId = 'b-conc-del';
+    const chId = 'ch-conc-del';
+    const memId = 'm-conc-del';
+    const bookKey = cloudBookKey(bookId);
+    const chKey = cloudChapterKey(bookId, chId);
+    const memKey = cloudMemoryKey(bookId, memId);
+
+    const book: Novel = {
+      id: bookId,
+      title: 'Concurrent Delete Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            { id: chId, title: 'Ch 1', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    };
+    const paras = [
+      { id: 'p1', text: '即将被删除的正文', selectedTranslationId: '', translations: [] },
+    ];
+    const mem: Memory = {
+      id: memId,
+      bookId,
+      summary: '即将被删除的记忆',
+      content: '正文',
+      createdAt: 1000,
+      lastAccessedAt: 1000,
+    };
+
+    const { adapter, books, chapters, memories } = createMemoryAdapter({
+      books: [book],
+      chapters: { [chId]: paras },
+      memories: { [bookId]: [mem] },
+    });
+
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${bookKey}`,
+        vaultKey: bookKey,
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 1,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    // Simulate user deleting the book DURING collectLocalSnapshot (right when getBookMemories resolves, before loadMetaSnapshot)
+    adapter.getBookMemories = vi.fn(async (id) => {
+      const result = [...(memories.get(id) ?? [])];
+      if (id === bookId) {
+        books.delete(bookId);
+        chapters.delete(chId);
+        memories.delete(bookId);
+        await CloudVaultMetaService.markItemDeletedLocally({
+          vaultKey: bookKey,
+          kind: 'book',
+          bookId,
+          itemId: bookId,
+        });
+      }
+      return result;
+    });
+
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    const deleteSpy = vi.spyOn(api, 'deleteBookCascade').mockResolvedValue({
+      bookId,
+      deletedCount: 3,
+      latestSeq: 5,
+      storageUsedBytes: 0,
+    });
+    const pushedPutKeys: string[] = [];
+    vi.spyOn(api, 'batchOps').mockImplementation((ops) => {
+      pushedPutKeys.push(...ops.filter((o) => o.op === 'put').map((o) => o.key));
+      return Promise.resolve({
+        status: 'ok' as const,
+        latestSeq: 6,
+        storageUsedBytes: 100,
+        applied: ops.map((o, idx) => ({
+          key: o.key,
+          kind: 'singleton' as const,
+          bookId: null,
+          itemId: o.key.split(':').at(-1) ?? o.key,
+          version: (o.expectedVersion ?? 0) + 1,
+          seq: 6 + idx,
+          cipherVersion: 1,
+          ciphertextSha256: `sha-s-${idx}`,
+          sizeBytes: 50,
+          deleted: false,
+          updatedAt: 2000,
+        })),
+      });
+    });
+
+    const engine = new CloudSyncEngine({ api, adapter, userId, vaultKey });
+    await engine.pushLocalSnapshot();
+
+    expect(deleteSpy).toHaveBeenCalledWith(bookId);
+    expect(pushedPutKeys).not.toContain(bookKey);
+    expect(pushedPutKeys).not.toContain(chKey);
+    expect(pushedPutKeys).not.toContain(memKey);
+  });
 });

@@ -730,13 +730,14 @@ export class CloudSyncEngine {
       ? await this.isLocalChapterDirty(change.bookId, change.itemId, existing)
       : (existing?.dirty ?? false);
 
-    // 保留已应用本地基线 `version`，远端新版本号写入 `remoteVersion`，防止未合并直接覆盖
+    // 保留已应用本地基线 `version` 与正文结构指纹 `chapterSourceHash`，远端新版本号写入 `remoteVersion`
     return {
       meta: toSyncState(change, {
         version: existing?.version ?? 0,
         remoteVersion: change.version,
         etag: existing?.etag,
         localHash: existing?.localHash,
+        chapterSourceHash: existing?.chapterSourceHash,
         remoteNeedsFetch: true,
         dirty,
       }),
@@ -1175,9 +1176,10 @@ export class CloudSyncEngine {
   private async flushDeletedBooks(
     currentBookIds: Set<string>,
     existingMap: Map<string, CloudVaultItemSyncState>,
-  ): Promise<{ pushedCount: number; storageUsedBytes?: number }> {
+  ): Promise<{ pushedCount: number; storageUsedBytes?: number; deletedBookIds: Set<string> }> {
     let pushedCount = 0;
     let storageUsedBytes: number | undefined;
+    const deletedBookIds = new Set<string>();
 
     for (const item of existingMap.values()) {
       if (item.kind !== 'book') continue;
@@ -1195,10 +1197,19 @@ export class CloudSyncEngine {
       for (const [k, v] of existingMap.entries()) {
         if (v.bookId === item.itemId) existingMap.delete(k);
       }
+      // 若删云期间未发生本地撤销恢复，把该书加入已删排除集合，避免同轮旧快照把该书当作新书重推
+      const latestMeta = await CloudVaultMetaService.getItem(cloudBookKey(item.itemId));
+      this.assertSessionActive();
+      if (!latestMeta?.recreatedLocally) {
+        deletedBookIds.add(item.itemId);
+      } else {
+        existingMap.set(latestMeta.vaultKey, latestMeta);
+      }
     }
 
     return {
       pushedCount,
+      deletedBookIds,
       ...(storageUsedBytes !== undefined ? { storageUsedBytes } : {}),
     };
   }
@@ -1499,19 +1510,58 @@ export class CloudSyncEngine {
     await this.deleteMetaItemsChecked(deletedKeys);
   }
 
+  private async collectActiveDeletedBookIds(bookIds: Iterable<string>): Promise<Set<string>> {
+    const deleted = new Set<string>();
+    const checked = new Set<string>();
+    for (const bookId of bookIds) {
+      if (checked.has(bookId)) continue;
+      checked.add(bookId);
+      const meta = await CloudVaultMetaService.getItem(cloudBookKey(bookId));
+      this.assertSessionActive();
+      if (
+        meta &&
+        (meta.deletedLocally || (meta.confirmedDeleteSeq !== undefined && !meta.recreatedLocally))
+      ) {
+        deleted.add(bookId);
+      }
+    }
+    return deleted;
+  }
+
+  private async filterBatchAgainstDeletedBooks(
+    batchItems: QueuedBatchItem[],
+  ): Promise<QueuedBatchItem[]> {
+    const putBookIds = batchItems
+      .filter((b) => b.op.op === 'put' && b.bookId !== null)
+      .map((b) => b.bookId!);
+    if (putBookIds.length === 0) return batchItems;
+    const deleted = await this.collectActiveDeletedBookIds(putBookIds);
+    if (deleted.size === 0) return batchItems;
+    return batchItems.filter(
+      (b) => b.op.op !== 'put' || b.bookId === null || !deleted.has(b.bookId),
+    );
+  }
+
   private async pushBatchWithConflictRetry(
     batchItems: QueuedBatchItem[],
     existingMap: ReadonlyMap<string, CloudVaultItemSyncState>,
-  ): Promise<{ latestSeq: number; pushedCount: number; storageUsedBytes: number }> {
+  ): Promise<{ latestSeq: number; pushedCount: number; storageUsedBytes?: number }> {
     const retriesByKey = new Map<string, number>();
+    let activeItems = batchItems;
     const maxLoopCount = batchItems.length * (MAX_CONFLICT_RETRIES + 1);
 
     for (let step = 0; step < maxLoopCount; step += 1) {
       this.assertSessionActive();
-      const res = await this.api.batchOps(batchItems.map((b) => b.op));
+      // 每次提交前复核书籍删除意图，避免并发删书后旧快照把已删书籍重新推回云端
+      activeItems = await this.filterBatchAgainstDeletedBooks(activeItems);
+      if (activeItems.length === 0) {
+        return { latestSeq: 0, pushedCount: 0 };
+      }
+
+      const res = await this.api.batchOps(activeItems.map((b) => b.op));
       this.assertSessionActive();
       if (res.status === 'ok') {
-        await this.commitAppliedBatch(batchItems, res.applied, existingMap);
+        await this.commitAppliedBatch(activeItems, res.applied, existingMap);
         return {
           latestSeq: res.latestSeq,
           pushedCount: res.applied.length,
@@ -1522,7 +1572,7 @@ export class CloudSyncEngine {
       if (!res.conflict) {
         throw new Error('云端同步返回版本冲突但缺少冲突详情，请重试同步');
       }
-      const target = batchItems[res.conflict.index];
+      const target = activeItems[res.conflict.index];
       if (!target) {
         throw new Error('云端批量同步返回了未知冲突索引');
       }
@@ -1554,11 +1604,24 @@ export class CloudSyncEngine {
     const { existingMap } = await this.loadMetaSnapshot();
 
     const deletedBooks = await this.flushDeletedBooks(snapshot.bookIds, existingMap);
+    const activeEntries = snapshot.entries.filter(
+      (entry) => entry.bookId === null || !deletedBooks.deletedBookIds.has(entry.bookId),
+    );
+    const activeBookIds = new Set(
+      [...snapshot.bookIds].filter((id) => !deletedBooks.deletedBookIds.has(id)),
+    );
+    const activeBookChapterKeys = new Set(
+      [...snapshot.bookChapterKeys].filter((key) => {
+        const bookId = key.split(':')[1];
+        return !bookId || !deletedBooks.deletedBookIds.has(bookId);
+      }),
+    );
+
     const { dirtyPuts, dirtyDeletes, dirtyMetaToPersist } = this.buildDirtyQueue(
-      snapshot.entries,
+      activeEntries,
       existingMap,
-      snapshot.bookIds,
-      snapshot.bookChapterKeys,
+      activeBookIds,
+      activeBookChapterKeys,
     );
 
     if (dirtyPuts.length === 0 && dirtyDeletes.length === 0) {
@@ -1571,18 +1634,33 @@ export class CloudSyncEngine {
       };
     }
 
+    // 落盘前再核对一次是否出现并发删书，避免覆盖刚写入的 deletedLocally / confirmedDeleteSeq 状态
+    const newlyDeleted = await this.collectActiveDeletedBookIds(
+      dirtyMetaToPersist
+        .filter((m) => !m.deletedLocally && m.bookId !== null)
+        .map((m) => m.bookId!),
+    );
+    const safeMetaToPersist = dirtyMetaToPersist.filter(
+      (m) => m.deletedLocally || m.bookId === null || !newlyDeleted.has(m.bookId),
+    );
+    const safeDirtyPuts = dirtyPuts.filter(
+      (p) => p.entry.bookId === null || !newlyDeleted.has(p.entry.bookId),
+    );
+
     // 先落盘 dirty / deletedLocally 状态，确保网络中断或 507 熔断时脏队列不丢失
-    await this.putMetaItemsChecked(dirtyMetaToPersist);
+    await this.putMetaItemsChecked(safeMetaToPersist);
 
     let latestSeq = 0;
     let pushedCount = deletedBooks.pushedCount;
     let storageUsedBytes = deletedBooks.storageUsedBytes;
 
-    const batches = await this.encryptAndChunkDirtyItems(dirtyPuts, dirtyDeletes);
+    const batches = await this.encryptAndChunkDirtyItems(safeDirtyPuts, dirtyDeletes);
     for (const batchItems of batches) {
       const committed = await this.pushBatchWithConflictRetry(batchItems, existingMap);
       latestSeq = Math.max(latestSeq, committed.latestSeq);
-      storageUsedBytes = committed.storageUsedBytes;
+      if (committed.storageUsedBytes !== undefined) {
+        storageUsedBytes = committed.storageUsedBytes;
+      }
       pushedCount += committed.pushedCount;
     }
 
