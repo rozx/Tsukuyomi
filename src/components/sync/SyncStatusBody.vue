@@ -6,8 +6,10 @@
  * 由父面板通过 slot 引用，这样就不需要把 props / emits 链到顶层。
  */
 import { computed, inject, onMounted, onUnmounted, ref, watch } from 'vue';
+import { useRouter } from 'vue-router';
 import Button from 'primevue/button';
 import ProgressBar from 'primevue/progressbar';
+import CloudSyncStatusContent from 'src/components/sync/CloudSyncStatusContent.vue';
 import ForceSyncToggle from 'src/components/sync/ForceSyncToggle.vue';
 import SyncNextTime from 'src/components/sync/SyncNextTime.vue';
 import SyncPendingList from 'src/components/sync/SyncPendingList.vue';
@@ -26,6 +28,7 @@ import type { RestorableItem } from 'src/services/sync-data-service';
 import { useI18n } from 'vue-i18n';
 
 const { t } = useI18n();
+const router = useRouter();
 
 const settingsStore = useSettingsStore();
 const aiModelsStore = useAIModelsStore();
@@ -60,7 +63,7 @@ onUnmounted(() => {
   }
 });
 
-// SyncStatusBody 需要可写的 isSyncing（以便内部触发/取消同步）, 因此单独保留。
+// SyncStatusBody 需要可写的 isSyncing（以便内部触发/取消 Gist 同步）, 因此单独保留。
 // 只读的同步状态指示器、nextSyncTime、pendingItems 走共享 composable。
 const isSyncing = computed({
   get: () => settingsStore.isSyncing,
@@ -68,14 +71,21 @@ const isSyncing = computed({
 });
 const isRestoringRevision = computed(() => settingsStore.isRestoringSyncSnapshot);
 
-const { gistSync, pendingCount, hasPendingChanges, pendingItems, syncStatus, nextSyncTime } =
-  useSyncStatusDisplay({
-    disabled: 'text-moon/50',
-    syncing: 'text-primary',
-    pending: 'text-amber-300',
-    synced: 'text-green-500',
-    unsynced: 'text-moon/70',
-  });
+const {
+  activeProvider,
+  gistSync,
+  pendingCount,
+  hasPendingChanges,
+  pendingItems,
+  syncStatus,
+  nextSyncTime,
+} = useSyncStatusDisplay({
+  disabled: 'text-moon/50',
+  syncing: 'text-primary',
+  pending: 'text-amber-300',
+  synced: 'text-green-500',
+  unsynced: 'text-moon/70',
+});
 
 const MAX_DETAIL_ITEMS = 8;
 const visiblePendingItems = computed(() => pendingItems.value.slice(0, MAX_DETAIL_ITEMS));
@@ -95,8 +105,13 @@ const { confirmAndForceSync } = useForceSync();
 const forceMode = computed(() => settingsStore.forceSyncMode.active);
 
 // 父 SyncStatusPanel 通过 provide 注入的关闭回调；
-// 弹确认对话框前调用，避免 Popover/BottomSheet 挡住 ConfirmDialog 的操作链路
+// 弹确认对话框或跳转路由前调用，避免 Popover/BottomSheet 挡住交互链路
 const closePanel = inject(SyncPanelCloseKey, undefined);
+
+const openSyncSettings = () => {
+  closePanel?.();
+  void router.push({ path: '/settings', query: { tab: 'sync' } });
+};
 
 const triggerForceSync = () => {
   if (isRestoringRevision.value) {
@@ -240,85 +255,115 @@ const onSyncButtonClick = () => {
       <span class="hp-spacer" />
       <i :class="[syncStatus.icon, syncStatus.color]" aria-hidden="true" />
     </div>
+    <div v-else class="flex items-center justify-between pb-2 border-b border-white/10">
+      <span class="text-xs text-moon/60">{{ t('syncUi.panel.currentStatus') }}</span>
+      <span class="flex items-center gap-2 text-xs text-moon/90">
+        <i :class="[syncStatus.icon, syncStatus.color]" />
+        <span>{{ syncStatus.label }}</span>
+      </span>
+    </div>
 
-    <div :class="layout.scroll">
-      <div v-if="isPhone" class="flex items-center justify-between pb-2 border-b border-white/10">
-        <span class="text-xs text-moon/60">{{ t('syncUi.panel.currentStatus') }}</span>
-        <span class="flex items-center gap-2 text-xs text-moon/90">
-          <i :class="[syncStatus.icon, syncStatus.color]" />
-          <span>{{ syncStatus.label }}</span>
-        </span>
-      </div>
-
-      <div>
-        <label class="text-xs text-moon/60">{{ t('syncUi.panel.lastSync') }}</label>
-        <p class="text-sm text-moon/90 mt-1">
-          {{ formatRelativeTime(gistSync.lastSyncTime, nowMs, settingsStore.uiLocale) }}
-        </p>
-      </div>
-
-      <SyncNextTime :enabled="gistSync.enabled" :next-sync-time="nextSyncTime" :now-ms="nowMs" />
-
-      <div v-if="!gistSync.enabled">
-        <p class="text-sm text-moon/60">{{ t('syncUi.panel.disabled') }}</p>
-        <p class="text-xs text-moon/50 mt-1">{{ t('syncUi.panel.enableHint') }}</p>
-      </div>
-
-      <div v-if="showProgress" class="pt-2 border-t border-white/10">
-        <div class="flex items-center justify-between mb-2">
-          <span class="text-xs text-moon/70">{{ t('syncUi.panel.overallProgress') }}</span>
-          <span class="text-xs text-moon/50 tabular-nums">{{ syncProgress.percentage }}%</span>
+    <!-- 未启用同步 -->
+    <template v-if="activeProvider === 'none'">
+      <div :class="layout.scroll">
+        <div>
+          <p class="text-sm text-moon/80">{{ t('syncUi.panel.disabled') }}</p>
+          <p class="text-xs text-moon/50 mt-1">{{ t('syncUi.panel.enableHint') }}</p>
         </div>
-        <ProgressBar
-          :value="syncProgress.percentage"
-          :show-value="false"
-          style="height: 6px"
-          class="sync-progress-bar"
-          :aria-label="t('syncUi.panel.overallProgress')"
+      </div>
+
+      <div :class="layout.foot">
+        <Button
+          :label="t('syncUi.panel.openSettings')"
+          icon="pi pi-cog"
+          severity="secondary"
+          class="w-full"
+          @click="openSyncSettings"
         />
-        <p class="text-xs text-moon/70 mt-2">{{ syncStageLabel }}</p>
-        <p class="text-xs text-moon/50 mt-1 break-words" :title="syncProgress.message">
-          {{ syncProgress.message }}
-        </p>
+      </div>
+    </template>
+
+    <!-- Tsukuyomi Cloud 模式 -->
+    <CloudSyncStatusContent
+      v-else-if="activeProvider === 'cloud'"
+      :now-ms="nowMs"
+      :pending-count="pendingCount"
+      :has-pending-changes="hasPendingChanges"
+      :visible-pending-items="visiblePendingItems"
+      :hidden-pending-count="hiddenPendingCount"
+      :next-sync-time="nextSyncTime"
+      :layout="layout"
+      @open-settings="openSyncSettings"
+    />
+
+    <!-- GitHub Gist 模式 -->
+    <template v-else>
+      <div :class="layout.scroll">
+        <div>
+          <label class="text-xs text-moon/60">{{ t('syncUi.panel.lastSync') }}</label>
+          <p class="text-sm text-moon/90 mt-1">
+            {{ formatRelativeTime(gistSync.lastSyncTime, nowMs, settingsStore.uiLocale) }}
+          </p>
+        </div>
+
+        <SyncNextTime :enabled="gistSync.enabled" :next-sync-time="nextSyncTime" :now-ms="nowMs" />
+
+        <div v-if="showProgress" class="pt-2 border-t border-white/10">
+          <div class="flex items-center justify-between mb-2">
+            <span class="text-xs text-moon/70">{{ t('syncUi.panel.overallProgress') }}</span>
+            <span class="text-xs text-moon/50 tabular-nums">{{ syncProgress.percentage }}%</span>
+          </div>
+          <ProgressBar
+            :value="syncProgress.percentage"
+            :show-value="false"
+            style="height: 6px"
+            class="sync-progress-bar"
+            :aria-label="t('syncUi.panel.overallProgress')"
+          />
+          <p class="text-xs text-moon/70 mt-2">{{ syncStageLabel }}</p>
+          <p class="text-xs text-moon/50 mt-1 break-words" :title="syncProgress.message">
+            {{ syncProgress.message }}
+          </p>
+        </div>
+
+        <SyncPendingList
+          :enabled="gistSync.enabled"
+          :has-pending-changes="hasPendingChanges"
+          :pending-count="pendingCount"
+          :visible-pending-items="visiblePendingItems"
+          :hidden-pending-count="hiddenPendingCount"
+        />
+
+        <div v-if="showRemote" class="pt-2 border-t border-white/10 space-y-2">
+          <label class="text-xs text-moon/60">{{ t('syncUi.panel.remoteData') }}</label>
+          <div class="flex items-center gap-2">
+            <i class="pi pi-book text-sm text-moon/70" />
+            <span class="text-sm text-moon/90">
+              {{ t('syncUi.panel.books', { count: remoteStats!.booksCount }) }}
+            </span>
+          </div>
+          <div class="flex items-center gap-2">
+            <i class="pi pi-cog text-sm text-moon/70" />
+            <span class="text-sm text-moon/90">
+              {{ t('syncUi.panel.aiModels', { count: remoteStats!.aiModelsCount }) }}
+            </span>
+          </div>
+        </div>
       </div>
 
-      <SyncPendingList
-        :enabled="gistSync.enabled"
-        :has-pending-changes="hasPendingChanges"
-        :pending-count="pendingCount"
-        :visible-pending-items="visiblePendingItems"
-        :hidden-pending-count="hiddenPendingCount"
-      />
-
-      <div v-if="showRemote" class="pt-2 border-t border-white/10 space-y-2">
-        <label class="text-xs text-moon/60">{{ t('syncUi.panel.remoteData') }}</label>
-        <div class="flex items-center gap-2">
-          <i class="pi pi-book text-sm text-moon/70" />
-          <span class="text-sm text-moon/90">
-            {{ t('syncUi.panel.books', { count: remoteStats!.booksCount }) }}
-          </span>
-        </div>
-        <div class="flex items-center gap-2">
-          <i class="pi pi-cog text-sm text-moon/70" />
-          <span class="text-sm text-moon/90">
-            {{ t('syncUi.panel.aiModels', { count: remoteStats!.aiModelsCount }) }}
-          </span>
-        </div>
+      <div :class="layout.foot">
+        <ForceSyncToggle :disabled="syncButtonDisabled" />
+        <Button
+          :label="syncButtonLabel"
+          icon="pi pi-sync"
+          :severity="syncButtonSeverity"
+          class="w-full"
+          :disabled="syncButtonDisabled"
+          :loading="isSyncing"
+          @click="onSyncButtonClick"
+        />
       </div>
-    </div>
-
-    <div :class="layout.foot">
-      <ForceSyncToggle :disabled="syncButtonDisabled" />
-      <Button
-        :label="syncButtonLabel"
-        icon="pi pi-sync"
-        :severity="syncButtonSeverity"
-        class="w-full"
-        :disabled="syncButtonDisabled"
-        :loading="isSyncing"
-        @click="onSyncButtonClick"
-      />
-    </div>
+    </template>
   </div>
 
   <SyncRestoreDialog

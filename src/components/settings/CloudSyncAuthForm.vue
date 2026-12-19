@@ -1,9 +1,5 @@
 <template>
   <div class="space-y-4">
-    <SettingsField :label="t('syncUi.cloud.endpointLabel')" :hint="t('syncUi.cloud.endpointHint')">
-      <InputText v-model="endpointInput" class="w-full" @blur="applyEndpoint" />
-    </SettingsField>
-
     <div class="flex flex-wrap gap-2">
       <Button
         size="small"
@@ -81,7 +77,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, ref } from 'vue';
 import Button from 'primevue/button';
 import InputText from 'primevue/inputtext';
 import Password from 'primevue/password';
@@ -97,19 +93,11 @@ const settingsStore = useSettingsStore();
 const toast = useToastWithHistory();
 
 const authMode = ref<'login' | 'register' | 'recovery'>('login');
-const endpointInput = ref(cloudStore.apiEndpoint);
 const emailInput = ref('');
 const otpInput = ref('');
 const passwordInput = ref('');
 const recoveryKeyInput = ref('');
 const sendingOtp = ref(false);
-
-watch(
-  () => cloudStore.apiEndpoint,
-  (next) => {
-    endpointInput.value = next;
-  },
-);
 
 const passwordFieldLabel = computed(() =>
   authMode.value === 'recovery'
@@ -129,10 +117,6 @@ const submitLabel = computed(() => {
   return t('syncUi.cloud.loginBtn');
 });
 
-function applyEndpoint() {
-  cloudStore.setApiEndpoint(endpointInput.value);
-}
-
 function showError(err: unknown) {
   toast.add({
     severity: 'error',
@@ -144,7 +128,6 @@ function showError(err: unknown) {
 
 async function handleSendOtp() {
   if (!emailInput.value.trim()) return;
-  applyEndpoint();
   sendingOtp.value = true;
   try {
     await cloudStore.sendOtp(emailInput.value, 'register', settingsStore.uiLocale);
@@ -162,7 +145,6 @@ async function handleSendOtp() {
 }
 
 async function handleSubmit() {
-  applyEndpoint();
   try {
     if (authMode.value === 'login') {
       await cloudStore.login({

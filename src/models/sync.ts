@@ -76,3 +76,27 @@ export interface SyncConfig {
 export enum SyncType {
   Gist = 'gist',
 }
+
+const SYNC_PROVIDERS = ['none', 'cloud', 'gist'] as const;
+export type SyncProvider = (typeof SYNC_PROVIDERS)[number];
+
+export function isSyncProvider(value: unknown): value is SyncProvider {
+  return typeof value === 'string' && (SYNC_PROVIDERS as readonly string[]).includes(value);
+}
+
+/**
+ * 解析当前设备唯一生效的同步方式（N 选 1）：
+ * 优先采用显式持久化的 `configured`；旧版本尚未保存该字段时按已启用状态推断（Cloud 优先于 Gist）。
+ */
+export function resolveActiveSyncProvider(params: {
+  configured?: SyncProvider | undefined;
+  cloudEnabled: boolean;
+  gistEnabled: boolean;
+}): SyncProvider {
+  if (isSyncProvider(params.configured)) {
+    return params.configured;
+  }
+  if (params.cloudEnabled) return 'cloud';
+  if (params.gistEnabled) return 'gist';
+  return 'none';
+}

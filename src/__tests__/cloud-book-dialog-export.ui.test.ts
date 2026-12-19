@@ -105,7 +105,6 @@ describe('BookDialog 单书 JSON 导出与云端数据补齐', () => {
 
     cloudStore.account = {
       key: 'account',
-      apiEndpoint: 'https://api.tsukuyomi.test',
       email: 'dialog-export@example.com',
       userId,
       sessionId: 'sess-dialog-export',

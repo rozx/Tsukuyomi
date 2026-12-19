@@ -211,8 +211,10 @@ export function useMainLayoutShell() {
   });
 
   onMounted(async () => {
-    setupAutoSync();
     if (!settingsStore.isLoaded) await settingsStore.loadSettings();
+    const { useCloudSyncStore } = await import('src/stores/cloud-sync');
+    await useCloudSyncStore().initialize();
+    setupAutoSync();
     void taskQueue.ensureStarted();
 
     // 语义检索启用且模型已被缓存时，应用启动后自动预热（复用浏览器已缓存的模型文件，无需重新下载）

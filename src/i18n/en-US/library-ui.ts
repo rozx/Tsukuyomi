@@ -186,6 +186,7 @@ export default {
     syncing: 'Syncing',
     synced: 'Synced',
     unsynced: 'Not synced',
+    syncLocked: 'Locked',
     sync: 'Sync',
     syncStatus: 'Sync status',
     changes: '{count} change | {count} changes',

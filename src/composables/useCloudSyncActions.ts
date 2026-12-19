@@ -1,0 +1,68 @@
+import { computed } from 'vue';
+import { useI18n } from 'vue-i18n';
+import { useToastWithHistory } from 'src/composables/useToastHistory';
+import { useCloudSyncStore } from 'src/stores/cloud-sync';
+import { formatFileSize } from 'src/utils/format';
+
+/**
+ * Tsukuyomi Cloud 共享界面操作与格式化（供设置页与顶栏同步状态弹窗复用）。
+ */
+export function useCloudSyncActions() {
+  const { t } = useI18n();
+  const cloudStore = useCloudSyncStore();
+  const toast = useToastWithHistory();
+
+  const storageSummaryText = computed(() =>
+    t('syncUi.cloud.storageSummary', {
+      used: formatFileSize(cloudStore.account?.storageUsedBytes ?? 0),
+      quota: formatFileSize(cloudStore.account?.quotaBytes ?? 0),
+      percent: cloudStore.storageUsagePercent,
+    }),
+  );
+
+  function showCloudError(err: unknown): void {
+    toast.add({
+      severity: 'error',
+      summary: t('syncUi.cloud.actionFailed'),
+      detail: err instanceof Error ? err.message : String(err),
+      life: 5000,
+    });
+  }
+
+  async function syncNowWithToast(): Promise<void> {
+    try {
+      const res = await cloudStore.syncNow();
+      toast.add({
+        severity: 'success',
+        summary: t('syncUi.cloud.syncSucceeded'),
+        detail: t('syncUi.cloud.syncSummary', {
+          pulled: res.pulledCount,
+          chapters: res.invalidatedChapters,
+          pushed: res.pushedCount,
+        }),
+        life: 4000,
+      });
+    } catch (err) {
+      showCloudError(err);
+    }
+  }
+
+  async function unlockVaultWithToast(password: string): Promise<boolean> {
+    try {
+      await cloudStore.unlockLocally(password);
+      void cloudStore.refreshAccountOverview().catch(() => undefined);
+      return true;
+    } catch (err) {
+      showCloudError(err);
+      return false;
+    }
+  }
+
+  return {
+    toast,
+    storageSummaryText,
+    showCloudError,
+    syncNowWithToast,
+    unlockVaultWithToast,
+  };
+}
