@@ -33,6 +33,7 @@ import {
 } from 'src/services/cloud/cloud-crypto';
 import { CloudDeviceKeyService } from 'src/services/cloud/cloud-device-key';
 import { registerCloudBookDeleteHook } from 'src/services/cloud/cloud-delete-hook';
+import { formatCloudError, type CloudErrorContext } from 'src/services/cloud/cloud-error-format';
 import {
   CloudSyncEngine,
   CloudSyncSessionInvalidatedError,
@@ -47,6 +48,12 @@ import { useBooksStore } from 'src/stores/books';
 import { useContextStore } from 'src/stores/context';
 import { useCoverHistoryStore } from 'src/stores/cover-history';
 import { useSettingsStore } from 'src/stores/settings';
+import { LocalizedError } from 'src/utils/localized-error';
+
+function formatStoreError(err: unknown, context: CloudErrorContext): string {
+  const locale = useSettingsStore().uiLocale;
+  return formatCloudError(err, locale, context);
+}
 
 // 解包后的 DEK（常规会话以不可导出 CryptoKey 持有）、短期 Access Token、会话代际与共享 API 客户端存于模块内存闭包中
 let memoryVaultKey: CloudVaultKey | null = null;
@@ -120,13 +127,14 @@ async function withZeroedBytes<T>(bytes: Uint8Array, task: () => Promise<T>): Pr
 async function runBusyCloudAction<T>(
   state: { isBusy: boolean; lastError: string | null },
   task: () => Promise<T>,
+  errorContext: CloudErrorContext = 'auth',
 ): Promise<T> {
   state.isBusy = true;
   state.lastError = null;
   try {
     return await task();
   } catch (err) {
-    state.lastError = err instanceof Error ? err.message : String(err);
+    state.lastError = formatStoreError(err, errorContext);
     throw err;
   } finally {
     state.isBusy = false;
@@ -268,7 +276,7 @@ function getOrCreateCloudApiClient(host: CloudStoreHost): CloudApiClient {
 
 function createCloudSyncEngine(host: CloudStoreHost): CloudSyncEngine {
   if (!host.account || !memoryVaultKey) {
-    throw new Error('云端密文库未解锁');
+    throw new LocalizedError('CLOUD_VAULT_LOCKED', 'syncUi.cloud.errors.vaultLocked');
   }
   const gen = sessionGeneration;
   const uid = host.account.userId;
@@ -922,41 +930,45 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
      */
     async unlockLocally(masterPassword: string, rememberDeviceUnlock?: boolean): Promise<void> {
       if (!this.account) {
-        throw new Error('尚未登录 Tsukuyomi Cloud 账号');
+        throw new LocalizedError('CLOUD_NOT_LOGGED_IN', 'syncUi.cloud.errors.notLoggedIn');
       }
       const gen = sessionGeneration;
       const uid = this.account.userId;
       const { kdfAlg, kdfParams, kdfSalt, wrappedVaultKey } = this.account.vaultCrypto;
-      return runBusyCloudAction(this, async () => {
-        const masterKey = await deriveMasterKey(
-          masterPassword,
-          kdfAlg,
-          kdfParams,
-          base64ToBytes(kdfSalt),
-        );
-        const { wrappingKey } = await splitMasterKey(masterKey);
-        const rawVaultKey = await unwrapVaultKey(wrappedVaultKey, wrappingKey);
-        await withZeroedBytes(rawVaultKey, async () => {
-          const nonExtractableKey = await importNonExtractableVaultKey(rawVaultKey);
-          if (!isSameSession(this, gen, uid) || !this.account) return;
-          const remember = rememberDeviceUnlock ?? this.account.rememberDeviceUnlock ?? true;
-          memoryVaultKey = nonExtractableKey;
-          if (!this.account.enabled || this.account.rememberDeviceUnlock !== remember) {
-            this.account = { ...this.account, enabled: true, rememberDeviceUnlock: remember };
-            await CloudVaultMetaService.saveAccount(this.account);
-          }
-          if (!isSameSession(this, gen, uid) || !this.account) return;
-          if (remember) {
-            await CloudDeviceKeyService.save(this.account.userId, rawVaultKey);
-          } else {
-            await CloudDeviceKeyService.clear();
-          }
-          if (!isSameSession(this, gen, uid) || !this.account) return;
-          this.isUnlocked = true;
-          bindCloudHooksForHost(this);
-          await activateCloudProviderInSettings();
-        });
-      });
+      return runBusyCloudAction(
+        this,
+        async () => {
+          const masterKey = await deriveMasterKey(
+            masterPassword,
+            kdfAlg,
+            kdfParams,
+            base64ToBytes(kdfSalt),
+          );
+          const { wrappingKey } = await splitMasterKey(masterKey);
+          const rawVaultKey = await unwrapVaultKey(wrappedVaultKey, wrappingKey);
+          await withZeroedBytes(rawVaultKey, async () => {
+            const nonExtractableKey = await importNonExtractableVaultKey(rawVaultKey);
+            if (!isSameSession(this, gen, uid) || !this.account) return;
+            const remember = rememberDeviceUnlock ?? this.account.rememberDeviceUnlock ?? true;
+            memoryVaultKey = nonExtractableKey;
+            if (!this.account.enabled || this.account.rememberDeviceUnlock !== remember) {
+              this.account = { ...this.account, enabled: true, rememberDeviceUnlock: remember };
+              await CloudVaultMetaService.saveAccount(this.account);
+            }
+            if (!isSameSession(this, gen, uid) || !this.account) return;
+            if (remember) {
+              await CloudDeviceKeyService.save(this.account.userId, rawVaultKey);
+            } else {
+              await CloudDeviceKeyService.clear();
+            }
+            if (!isSameSession(this, gen, uid) || !this.account) return;
+            this.isUnlocked = true;
+            bindCloudHooksForHost(this);
+            await activateCloudProviderInSettings();
+          });
+        },
+        'unlock',
+      );
     },
 
     lockVault(): void {
@@ -976,7 +988,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       revokeOtherSessions?: boolean;
     }): Promise<void> {
       if (!this.account || !memoryVaultKey) {
-        throw new Error('请先解锁云端密文库后再修改主密码');
+        throw new LocalizedError('CLOUD_VAULT_LOCKED', 'syncUi.cloud.errors.vaultLocked');
       }
       const gen = sessionGeneration;
       const uid = this.account.userId;
@@ -1148,10 +1160,10 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       pushedCount: number;
     }> {
       if (!this.account || !memoryVaultKey) {
-        throw new Error('请先登录并解锁 Tsukuyomi Cloud');
+        throw new LocalizedError('CLOUD_VAULT_LOCKED', 'syncUi.cloud.errors.vaultLocked');
       }
       if (this.isSyncing) {
-        throw new Error('云同步正在进行中');
+        throw new LocalizedError('CLOUD_SYNC_IN_PROGRESS', 'syncUi.cloud.errors.syncInProgress');
       }
       const gen = sessionGeneration;
       const uid = this.account.userId;
@@ -1198,7 +1210,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
           this.account = { ...this.account, storageWritePaused: true };
           await CloudVaultMetaService.saveAccount(this.account);
         }
-        this.lastError = err instanceof Error ? err.message : String(err);
+        this.lastError = formatStoreError(err, 'sync');
         throw err;
       } finally {
         if (sessionGeneration === gen) {

@@ -170,4 +170,60 @@ describe('CloudSyncPanel', () => {
     await nextTick();
     expect(host.textContent).not.toContain(recoveryKey);
   });
+
+  it('shows localized error message in toast history instead of raw backend error.message when OTP delivery fails', async () => {
+    const { useToastHistoryStore } = await import('../stores/toast-history');
+    const toastHistoryStore = useToastHistoryStore();
+    toastHistoryStore.historyItems = [];
+
+    const store = useCloudSyncStore();
+    store.isInitialized = true;
+
+    vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 'EMAIL_DELIVERY_FAILED',
+            message: 'SMTP AUTH PLAIN failed: internal server detail should never show',
+          },
+          requestId: 'req-123',
+        }),
+        { status: 502, headers: { 'Content-Type': 'application/json' } },
+      ),
+    );
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+
+    const host = mountPanel();
+    await nextTick();
+
+    // Switch to Register mode
+    const buttons = Array.from(host.querySelectorAll('button'));
+    const registerTab = buttons.find((b) => b.textContent?.trim() === '注册');
+    expect(registerTab).toBeTruthy();
+    registerTab!.click();
+    await nextTick();
+
+    // Fill email input
+    const emailInput = host.querySelector<HTMLInputElement>('input[type="email"]');
+    expect(emailInput).toBeTruthy();
+    emailInput!.value = 'reader@example.com';
+    emailInput!.dispatchEvent(new Event('input', { bubbles: true }));
+    await nextTick();
+
+    // Click Send OTP
+    const sendBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('发送验证码'),
+    );
+    expect(sendBtn).toBeTruthy();
+    sendBtn!.click();
+    await vi.waitFor(() => {
+      expect(toastHistoryStore.historyItems.length).toBeGreaterThan(0);
+    });
+
+    const latest = toastHistoryStore.historyItems[0]!;
+    expect(latest.severity).toBe('error');
+    expect(latest.detail).not.toContain('SMTP AUTH PLAIN');
+    expect(latest.detail).not.toContain('internal server detail');
+    expect(latest.detail).toMatch(/验证码邮件|邮件发送/);
+  });
 });

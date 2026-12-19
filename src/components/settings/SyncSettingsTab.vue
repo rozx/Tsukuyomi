@@ -29,6 +29,8 @@ import SettingsToggleRow from 'src/components/settings/form/SettingsToggleRow.vu
 import { isRevisionRestoreBlocked } from 'src/utils/sync-revision-guards';
 import co from 'co';
 import { useI18n } from 'vue-i18n';
+import { resolveAppLocale } from 'src/models/locale';
+import { formatCloudError } from 'src/services/cloud/cloud-error-format';
 import { localizedErrorMessage } from 'src/utils/localized-error';
 
 const { t, locale } = useI18n();
@@ -565,10 +567,11 @@ const handleSelectProvider = async (next: SyncProvider) => {
       });
     }
   } catch (error) {
+    console.error('[cloud-sync] provider switch failed:', error);
     toast.add({
       severity: 'error',
       summary: t('syncUi.cloud.actionFailed'),
-      detail: error instanceof Error ? error.message : String(error),
+      detail: formatCloudError(error, resolveAppLocale(locale.value), 'general'),
       life: 5000,
     });
   }

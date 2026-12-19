@@ -1,6 +1,8 @@
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
+import { resolveAppLocale } from 'src/models/locale';
+import { formatCloudError, type CloudErrorContext } from 'src/services/cloud/cloud-error-format';
 import { useCloudSyncStore } from 'src/stores/cloud-sync';
 import { formatFileSize } from 'src/utils/format';
 
@@ -8,7 +10,7 @@ import { formatFileSize } from 'src/utils/format';
  * Tsukuyomi Cloud 共享界面操作与格式化（供设置页与顶栏同步状态弹窗复用）。
  */
 export function useCloudSyncActions() {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const cloudStore = useCloudSyncStore();
   const toast = useToastWithHistory();
 
@@ -20,11 +22,12 @@ export function useCloudSyncActions() {
     }),
   );
 
-  function showCloudError(err: unknown): void {
+  function showCloudError(err: unknown, context: CloudErrorContext = 'sync'): void {
+    console.error(`[cloud-sync] ${context} action failed:`, err);
     toast.add({
       severity: 'error',
       summary: t('syncUi.cloud.actionFailed'),
-      detail: err instanceof Error ? err.message : String(err),
+      detail: formatCloudError(err, resolveAppLocale(locale.value), context),
       life: 5000,
     });
   }
@@ -43,7 +46,7 @@ export function useCloudSyncActions() {
         life: 4000,
       });
     } catch (err) {
-      showCloudError(err);
+      showCloudError(err, 'sync');
     }
   }
 
@@ -56,7 +59,7 @@ export function useCloudSyncActions() {
       void cloudStore.refreshAccountOverview().catch(() => undefined);
       return true;
     } catch (err) {
-      showCloudError(err);
+      showCloudError(err, 'unlock');
       return false;
     }
   }
