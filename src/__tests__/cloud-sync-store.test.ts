@@ -2474,4 +2474,293 @@ describe('useCloudSyncStore', () => {
     const exported = await loadBooksWithContentAndMemories([book]);
     expect(exported.memories.map((m) => m.id)).toContain(memId);
   });
+
+  it('preserves local incompleteness markers across logout so export and Gist upload abort for uncached books until re-logged-in and hydrated', async () => {
+    const { useBooksStore } = await import('src/stores/books');
+    const { useSettingsStore } = await import('src/stores/settings');
+    const { ChapterContentService } = await import('src/services/chapter-content-service');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudBookKey, cloudChapterKey, cloudMemoryKey, cloudMetaItemStoreKey } =
+      await import('src/models/cloud-sync');
+    const { loadBooksWithContentAndMemories } = await import('src/composables/useElectronSettings');
+    const { loadHydratedNovelForSnapshot } =
+      await import('src/composables/useCloudSnapshotHydration');
+    const { useSyncExecutor } = await import('src/composables/useSyncExecutor');
+    const { GistSyncService } = await import('src/services/gist-sync-service');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const settingsStore = useSettingsStore();
+    const dek = generateVaultKey();
+    const userId = 'u-logout-incomplete';
+    const incompleteBookId = 'b-logout-incomplete';
+    const completeBookId = 'b-logout-complete';
+    const chIncompleteId = 'c-logout-incomplete';
+    const chCompleteId = 'c-logout-complete';
+    const memId = 'm-logout-incomplete';
+
+    const incompleteBookKey = cloudBookKey(incompleteBookId);
+    const completeBookKey = cloudBookKey(completeBookId);
+    const chIncompleteKey = cloudChapterKey(incompleteBookId, chIncompleteId);
+    const chCompleteKey = cloudChapterKey(completeBookId, chCompleteId);
+    const memKey = cloudMemoryKey(incompleteBookId, memId);
+
+    const account = {
+      key: 'account' as const,
+      apiEndpoint: 'https://api.tsukuyomi.test',
+      email: 'logout-incomplete@example.com',
+      userId,
+      sessionId: 'sess-logout-inc',
+      enabled: true,
+      useCookie: false,
+      refreshToken: 'rt-logout-inc',
+      lastSyncedSeq: 2,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 50_000_000,
+      storageUsedBytes: 1024,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+    store.setUnlockedForTesting(dek, 'acc-logout-inc');
+
+    const incompleteBook = {
+      id: incompleteBookId,
+      title: '未缓存完整书',
+      author: '作者A',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: '第一卷',
+          chapters: [
+            {
+              id: chIncompleteId,
+              title: '未缓存章',
+              createdAt: new Date(1000),
+              lastEdited: new Date(1000),
+            },
+          ],
+        },
+      ],
+    };
+    const completeBook = {
+      id: completeBookId,
+      title: '已完整缓存书',
+      author: '作者B',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v2',
+          title: '第一卷',
+          chapters: [
+            {
+              id: chCompleteId,
+              title: '已缓存章',
+              createdAt: new Date(1000),
+              lastEdited: new Date(1000),
+            },
+          ],
+        },
+      ],
+    };
+    await booksStore.addBook(incompleteBook);
+    await booksStore.addBook(completeBook);
+    await ChapterContentService.saveChapterContent(
+      chCompleteId,
+      [{ id: 'p-complete', text: '完整本地正文', selectedTranslationId: '', translations: [] }],
+      { bookId: completeBookId },
+    );
+
+    await CloudVaultMetaService.putItems([
+      {
+        key: cloudMetaItemStoreKey(incompleteBookKey),
+        vaultKey: incompleteBookKey,
+        kind: 'book',
+        bookId: incompleteBookId,
+        itemId: incompleteBookId,
+        version: 1,
+        seq: 1,
+        bookVolumeIds: ['v1'],
+        bookChapterIds: [chIncompleteId],
+        remoteNeedsFetch: false,
+        memoriesHydrated: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+      {
+        key: cloudMetaItemStoreKey(completeBookKey),
+        vaultKey: completeBookKey,
+        kind: 'book',
+        bookId: completeBookId,
+        itemId: completeBookId,
+        version: 1,
+        seq: 1,
+        bookVolumeIds: ['v2'],
+        bookChapterIds: [chCompleteId],
+        remoteNeedsFetch: false,
+        memoriesHydrated: true,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+      {
+        key: cloudMetaItemStoreKey(chCompleteKey),
+        vaultKey: chCompleteKey,
+        kind: 'chapter',
+        bookId: completeBookId,
+        itemId: chCompleteId,
+        version: 1,
+        seq: 1,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = urlFromInput(input);
+      if (url.endsWith('/v1/auth/logout')) {
+        return Promise.resolve(jsonResp({ ok: true }));
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    // 1. 登出云同步：账号与条目游标应被清空，但未缓存书籍的本地完整性标记必须保留
+    await store.logout(false);
+    expect(await CloudVaultMetaService.loadAccount()).toBeUndefined();
+    expect(await CloudVaultMetaService.listAllItems()).toEqual([]);
+
+    // 2. 登出后对未缓存书籍执行完整备份、单书导出、Gist 上传均必须明确中止
+    await expect(loadBooksWithContentAndMemories([incompleteBook])).rejects.toThrow();
+    await expect(loadHydratedNovelForSnapshot(incompleteBook)).rejects.toThrow();
+
+    const uploadSpy = vi
+      .spyOn(GistSyncService.prototype, 'uploadToGist')
+      .mockResolvedValue({ success: true, gistId: 'g1' });
+    await settingsStore.updateGistSync({
+      enabled: true,
+      secret: 'ghp_test',
+      syncParams: {},
+    });
+    const executor = useSyncExecutor();
+    const gistErrors: string[] = [];
+    const gistRes = await executor.executeSync({
+      messagePrefix: '',
+      isManualRetrieval: false,
+      configOverride: settingsStore.gistSync,
+      onError: (_t, detail) => {
+        gistErrors.push(detail);
+      },
+    });
+    expect(gistRes.success).toBe(false);
+    expect(uploadSpy).not.toHaveBeenCalled();
+    expect(gistErrors.length).toBeGreaterThan(0);
+
+    // 3. 已完整缓存的书单独导出不受影响
+    const completeSnapshot = await loadHydratedNovelForSnapshot(completeBook);
+    expect(completeSnapshot.volumes?.[0]?.chapters?.[0]?.content?.[0]?.text).toBe('完整本地正文');
+
+    // 4. 重新登录并解锁后（即使尚未再次 syncNow），快照补齐可拉齐缺章与历史记忆并清除标记
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+    store.setUnlockedForTesting(dek, 'acc-logout-relogin');
+
+    const chCipher = await encryptVaultItem(dek, userId, chIncompleteKey, 1, {
+      bookId: incompleteBookId,
+      chapterId: chIncompleteId,
+      paragraphs: [
+        {
+          id: 'p-relogin',
+          text: '重登补齐正文',
+          selectedTranslationId: '',
+          translations: [],
+        },
+      ],
+    });
+    const memCipher = await encryptVaultItem(dek, userId, memKey, 1, {
+      id: memId,
+      bookId: incompleteBookId,
+      summary: '重登补齐记忆',
+      content: '重登补齐记忆正文',
+      createdAt: 1000,
+      lastAccessedAt: 1000,
+    });
+    fetchSpy.mockImplementation((input) => {
+      const url = urlFromInput(input);
+      if (url.includes(encodeURIComponent(chIncompleteKey))) {
+        return Promise.resolve(
+          jsonResp({
+            item: {
+              key: chIncompleteKey,
+              kind: 'chapter',
+              bookId: incompleteBookId,
+              itemId: chIncompleteId,
+              version: 1,
+              seq: 2,
+              cipherVersion: 1,
+              ciphertextBase64: chCipher,
+              ciphertextSha256: 'sha-relogin-ch',
+              sizeBytes: 120,
+              deleted: false,
+              updatedAt: 1000,
+            },
+          }),
+        );
+      }
+      if (url.includes(`/v1/vault/books/${encodeURIComponent(incompleteBookId)}/memories`)) {
+        return Promise.resolve(
+          jsonResp({
+            memories: [
+              {
+                key: memKey,
+                kind: 'memory',
+                bookId: incompleteBookId,
+                itemId: memId,
+                version: 1,
+                seq: 3,
+                cipherVersion: 1,
+                ciphertextBase64: memCipher,
+                ciphertextSha256: 'sha-relogin-mem',
+                sizeBytes: 120,
+                deleted: false,
+                updatedAt: 1000,
+              },
+            ],
+          }),
+        );
+      }
+      if (url.endsWith('/v1/auth/logout')) {
+        return Promise.resolve(jsonResp({ ok: true }));
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    const hydratedExport = await loadBooksWithContentAndMemories([incompleteBook]);
+    expect(
+      hydratedExport.novelsWithContent[0]?.volumes?.[0]?.chapters?.[0]?.content?.[0]?.text,
+    ).toBe('重登补齐正文');
+    expect(hydratedExport.memories.map((m) => m.id)).toContain(memId);
+
+    // 5. 补齐完成后再次登出，因全部章节与记忆均已落地，导出应当放行
+    await store.logout(false);
+    const offlineExport = await loadBooksWithContentAndMemories([incompleteBook]);
+    expect(
+      offlineExport.novelsWithContent[0]?.volumes?.[0]?.chapters?.[0]?.content?.[0]?.text,
+    ).toBe('重登补齐正文');
+  });
 });

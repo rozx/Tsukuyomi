@@ -4,7 +4,9 @@ import {
   DEFAULT_PBKDF2_ITERATIONS,
   cloudBookKey,
   cloudChapterKey,
+  cloudIncompleteBookKey,
   type CloudAuthSessionResponse,
+  type CloudLocalIncompleteBookState,
   type CloudPlatform,
   type CloudSessionInfo,
   type CloudSyncPersistedAccount,
@@ -33,6 +35,7 @@ import {
   type CloudLocalDataAdapter,
 } from 'src/services/cloud/cloud-sync-engine';
 import { CloudVaultMetaService } from 'src/services/cloud/cloud-vault-meta';
+import { BookService } from 'src/services/book-service';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { MemoryService } from 'src/services/memory-service';
 import { useAIModelsStore } from 'src/stores/ai-models';
@@ -293,10 +296,14 @@ type ExportMetaSnapshot = {
   remoteNeedsFetch: boolean;
 };
 
+type IncompleteBookMap = ReadonlyMap<string, CloudLocalIncompleteBookState>;
+
 function bookNeedsMemoryHydration(
   bookId: string,
   metaMap: ReadonlyMap<string, ExportMetaSnapshot>,
+  incompleteMap: IncompleteBookMap,
 ): boolean {
+  if (incompleteMap.get(bookId)?.memoriesMissing) return true;
   const bookMeta = metaMap.get(cloudBookKey(bookId));
   return Boolean(bookMeta && !bookMeta.deletedLocally && bookMeta.memoriesHydrated === false);
 }
@@ -304,15 +311,17 @@ function bookNeedsMemoryHydration(
 async function collectChaptersNeedingCloudFetch(
   book: Novel,
   metaMap: ReadonlyMap<string, ExportMetaSnapshot>,
+  incompleteMap: IncompleteBookMap,
   stopAtFirst = false,
 ): Promise<string[]> {
   const bookMeta = metaMap.get(cloudBookKey(book.id));
   const bookSyncedFromCloud = Boolean(bookMeta && bookMeta.version > 0 && !bookMeta.deletedLocally);
+  const incompletePending = new Set(incompleteMap.get(book.id)?.pendingChapterIds ?? []);
   const chapterIds: string[] = [];
   for (const vol of book.volumes ?? []) {
     for (const ch of vol.chapters ?? []) {
       const chMeta = metaMap.get(cloudChapterKey(book.id, ch.id));
-      if (chMeta?.remoteNeedsFetch) {
+      if (chMeta?.remoteNeedsFetch || incompletePending.has(ch.id)) {
         chapterIds.push(ch.id);
         if (stopAtFirst) return chapterIds;
         continue;
@@ -328,15 +337,153 @@ async function collectChaptersNeedingCloudFetch(
   return chapterIds;
 }
 
-async function hasUncachedCloudDataForExport(books: Novel[]): Promise<boolean> {
-  const metaList = await CloudVaultMetaService.listAllItems();
-  const metaMap = new Map(metaList.map((item) => [item.vaultKey, item]));
+async function loadExportCompletenessMaps(): Promise<{
+  metaMap: Map<string, ExportMetaSnapshot>;
+  incompleteMap: Map<string, CloudLocalIncompleteBookState>;
+}> {
+  const [metaList, incompleteList] = await Promise.all([
+    CloudVaultMetaService.listAllItems(),
+    CloudVaultMetaService.listIncompleteBooks(),
+  ]);
+  return {
+    metaMap: new Map(metaList.map((item) => [item.vaultKey, item])),
+    incompleteMap: new Map(incompleteList.map((rec) => [rec.bookId, rec])),
+  };
+}
+
+async function hasUncachedCloudDataForExport(
+  books: Novel[],
+  onlyIncompleteMarkers = false,
+): Promise<boolean> {
+  const { metaMap, incompleteMap } = await loadExportCompletenessMaps();
+  const effectiveMetaMap = onlyIncompleteMarkers ? new Map<string, ExportMetaSnapshot>() : metaMap;
   for (const book of books) {
-    if (bookNeedsMemoryHydration(book.id, metaMap)) return true;
-    const missing = await collectChaptersNeedingCloudFetch(book, metaMap, true);
+    if (bookNeedsMemoryHydration(book.id, effectiveMetaMap, incompleteMap)) return true;
+    const missing = await collectChaptersNeedingCloudFetch(
+      book,
+      effectiveMetaMap,
+      incompleteMap,
+      true,
+    );
     if (missing.length > 0) return true;
   }
   return false;
+}
+
+async function loadLocalBooksMapForLogout(): Promise<Map<string, Novel>> {
+  const bookById = new Map<string, Novel>();
+  try {
+    const persisted = await BookService.getAllBooks();
+    for (const book of persisted) {
+      bookById.set(book.id, book);
+    }
+  } catch {
+    // 忽略读取异常，回退到 Pinia 内存列表
+  }
+  try {
+    const booksStore = useBooksStore();
+    for (const book of booksStore.books) {
+      bookById.set(book.id, book);
+    }
+  } catch {
+    // Pinia 未就绪时忽略
+  }
+  return bookById;
+}
+
+async function collectPendingChaptersForBookLogout(
+  bookId: string,
+  book: Novel,
+  bookMeta: { bookChapterIds?: string[] },
+  metaMap: ReadonlyMap<
+    string,
+    { remoteNeedsFetch: boolean; kind: string; bookId: string | null; itemId: string }
+  >,
+): Promise<string[]> {
+  const candidateIds = new Set<string>(bookMeta.bookChapterIds ?? []);
+  for (const vol of book.volumes ?? []) {
+    for (const ch of vol.chapters ?? []) {
+      candidateIds.add(ch.id);
+    }
+  }
+  for (const item of metaMap.values()) {
+    if (item.kind === 'chapter' && item.bookId === bookId && item.remoteNeedsFetch) {
+      candidateIds.add(item.itemId);
+    }
+  }
+  const pending: string[] = [];
+  for (const chId of candidateIds) {
+    const chMeta = metaMap.get(cloudChapterKey(bookId, chId));
+    if (
+      chMeta?.remoteNeedsFetch ||
+      (await ChapterContentService.loadChapterContent(chId)) === undefined
+    ) {
+      pending.push(chId);
+    }
+  }
+  return pending;
+}
+
+/**
+ * 登出或清理云会话前，把仍停留在本地书库中、但章节正文尚未缓存/已失效或历史记忆尚未预热的书籍
+ * 单独快照为 `incomplete:<bookId>`，避免清理 `account` 和 `item:*` 后离线导出/Gist 上传静默产出残缺数据。
+ */
+async function snapshotIncompleteBooksBeforeClear(): Promise<void> {
+  const [metaList, existingIncomplete, bookById] = await Promise.all([
+    CloudVaultMetaService.listAllItems(),
+    CloudVaultMetaService.listIncompleteBooks(),
+    loadLocalBooksMapForLogout(),
+  ]);
+  const metaMap = new Map(metaList.map((item) => [item.vaultKey, item]));
+  const merged = new Map<string, { memoriesMissing: boolean; pendingChapterIds: Set<string> }>();
+  const obsoleteBookIds: string[] = [];
+
+  for (const rec of existingIncomplete) {
+    if (!bookById.has(rec.bookId)) {
+      obsoleteBookIds.push(rec.bookId);
+      continue;
+    }
+    merged.set(rec.bookId, {
+      memoriesMissing: rec.memoriesMissing,
+      pendingChapterIds: new Set(rec.pendingChapterIds),
+    });
+  }
+
+  for (const item of metaList) {
+    if (item.kind !== 'book' || item.version <= 0 || item.deletedLocally) continue;
+    const book = bookById.get(item.itemId);
+    if (!book) continue;
+    const pending = await collectPendingChaptersForBookLogout(item.itemId, book, item, metaMap);
+    const memoriesMissing = item.memoriesHydrated === false;
+    if (!memoriesMissing && pending.length === 0) continue;
+    const current = merged.get(item.itemId) ?? {
+      memoriesMissing: false,
+      pendingChapterIds: new Set<string>(),
+    };
+    current.memoriesMissing = current.memoriesMissing || memoriesMissing;
+    for (const chId of pending) {
+      current.pendingChapterIds.add(chId);
+    }
+    merged.set(item.itemId, current);
+  }
+
+  const now = Date.now();
+  const toPut: CloudLocalIncompleteBookState[] = [];
+  for (const [bookId, entry] of merged.entries()) {
+    if (!entry.memoriesMissing && entry.pendingChapterIds.size === 0) {
+      obsoleteBookIds.push(bookId);
+      continue;
+    }
+    toPut.push({
+      key: cloudIncompleteBookKey(bookId),
+      bookId,
+      memoriesMissing: entry.memoriesMissing,
+      pendingChapterIds: [...entry.pendingChapterIds],
+      updatedAt: now,
+    });
+  }
+  await CloudVaultMetaService.putIncompleteBooks(toPut);
+  await CloudVaultMetaService.deleteIncompleteBooks(obsoleteBookIds);
 }
 
 async function hydrateCloudBookForExport(
@@ -344,6 +491,7 @@ async function hydrateCloudBookForExport(
   engine: CloudSyncEngine,
   book: Novel,
   metaMap: ReadonlyMap<string, ExportMetaSnapshot>,
+  incompleteMap: IncompleteBookMap,
   gen: number,
   uid: string,
 ): Promise<{ hydratedChapterIds: string[]; hydratedMemories: boolean }> {
@@ -354,13 +502,13 @@ async function hydrateCloudBookForExport(
   };
   assertStillActive();
   let hydratedMemories = false;
-  if (bookNeedsMemoryHydration(book.id, metaMap)) {
+  if (bookNeedsMemoryHydration(book.id, metaMap, incompleteMap)) {
     await engine.fetchBookMemories(book.id);
     assertStillActive();
     hydratedMemoryBookIds.add(book.id);
     hydratedMemories = true;
   }
-  const chapterIds = await collectChaptersNeedingCloudFetch(book, metaMap);
+  const chapterIds = await collectChaptersNeedingCloudFetch(book, metaMap, incompleteMap);
   const hydratedChapterIds: string[] = [];
   for (const chapterId of chapterIds) {
     assertStillActive();
@@ -369,6 +517,9 @@ async function hydrateCloudBookForExport(
     if (fetched !== undefined) {
       hydratedChapterIds.push(chapterId);
     }
+  }
+  if (incompleteMap.has(book.id)) {
+    await CloudVaultMetaService.deleteIncompleteBooks([book.id]);
   }
   return { hydratedChapterIds, hydratedMemories };
 }
@@ -794,7 +945,8 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       this.pendingRecoveryKey = null;
       this.sessions = [];
       this.lastSyncSummary = null;
-      await CloudVaultMetaService.clearAll();
+      await snapshotIncompleteBooksBeforeClear();
+      await CloudVaultMetaService.clearSessionAndItems();
     },
 
     async syncNow(): Promise<{
@@ -952,9 +1104,9 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
 
     /**
      * 导出完整备份或构建 Gist 上传快照前校验并补齐云端尚未缓存或已失效的章节正文与历史记忆：
-     * - 未启用云同步时直接返回空集放行；
+     * - 未启用/已登出云同步时，仍核对独立保留的本地完整性标记（`incomplete:*`），存在缺章/失效/未预热记忆则明确中止；
      * - 已启用但未解锁且存在缺章/失效/未预热记忆时明确中止，避免生成残缺备份或覆盖远端 Gist；
-     * - 已解锁时按需从云端拉齐所有缺失/失效章节与未预热记忆，返回本次补齐过的章节 ID 集合，任何网络或会话错误均明确抛出中止。
+     * - 已解锁时按需从云端拉齐所有缺失/失效章节与未预热记忆并清理完整性标记，任何网络或会话错误均明确抛出中止。
      */
     async ensureFullLocalDataForExport(
       books: Novel[],
@@ -963,7 +1115,14 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       const hydratedMemoryBookIds = new Set<string>();
       if (books.length === 0) return { hydratedChapterIds, hydratedMemoryBookIds };
       const persisted = this.account ?? (await CloudVaultMetaService.loadAccount()) ?? null;
-      if (!persisted?.enabled) return { hydratedChapterIds, hydratedMemoryBookIds };
+      if (!persisted?.enabled) {
+        if (await hasUncachedCloudDataForExport(books, true)) {
+          throw new Error(
+            '部分书籍仍有尚未从云端缓存到本机的章节正文或历史记忆，当前未登录 Tsukuyomi Cloud；请重新登录并解锁云同步补齐后再继续导出或同步',
+          );
+        }
+        return { hydratedChapterIds, hydratedMemoryBookIds };
+      }
 
       if (!this.isUnlocked || !memoryVaultKey || !this.account) {
         if (await hasUncachedCloudDataForExport(books)) {
@@ -977,12 +1136,11 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       const gen = sessionGeneration;
       const uid = this.account.userId;
       const engine = createCloudSyncEngine(this);
-      const metaList = await CloudVaultMetaService.listAllItems();
-      const metaMap = new Map(metaList.map((item) => [item.vaultKey, item]));
+      const { metaMap, incompleteMap } = await loadExportCompletenessMaps();
 
       for (const book of books) {
         const { hydratedChapterIds: fetchedIds, hydratedMemories } =
-          await hydrateCloudBookForExport(this, engine, book, metaMap, gen, uid);
+          await hydrateCloudBookForExport(this, engine, book, metaMap, incompleteMap, gen, uid);
         if (hydratedMemories) {
           hydratedMemoryBookIds.add(book.id);
         }

@@ -226,7 +226,23 @@ export interface CloudVaultItemSyncState {
   updatedAt: number;
 }
 
-export type CloudSyncMetaRecord = CloudSyncPersistedAccount | CloudVaultItemSyncState;
+/**
+ * 持久化到 IndexedDB `cloud-sync-meta`（key = `incomplete:<bookId>`）的本地数据完整性标记。
+ * 与认证会话（`account`）和条目同步游标（`item:*`）分离：即使登出云同步，仍保留尚未缓存章节或未预热记忆的标记，
+ * 避免离线导出或 Gist 上传将云端缺失数据静默当作空内容输出。
+ */
+export interface CloudLocalIncompleteBookState {
+  key: string; // `incomplete:<bookId>`
+  bookId: string;
+  /** 该书历史记忆尚未从云端完整预热 */
+  memoriesMissing: boolean;
+  /** 该书在云端存在但本机尚未缓存或已失效的章节 ID 清单 */
+  pendingChapterIds: string[];
+  updatedAt: number;
+}
+
+export type CloudSyncMetaRecord =
+  CloudSyncPersistedAccount | CloudVaultItemSyncState | CloudLocalIncompleteBookState;
 
 export function cloudSingletonKey(name: CloudSingletonName): string {
   return `singleton:${name}`;
@@ -246,4 +262,8 @@ export function cloudMemoryKey(bookId: string, memoryId: string): string {
 
 export function cloudMetaItemStoreKey(vaultKey: string): string {
   return `item:${vaultKey}`;
+}
+
+export function cloudIncompleteBookKey(bookId: string): string {
+  return `incomplete:${bookId}`;
 }

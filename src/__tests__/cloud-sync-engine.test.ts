@@ -8,6 +8,7 @@ import {
   cloudBookKey,
   cloudChapterKey,
   cloudMemoryKey,
+  cloudMetaItemStoreKey,
   cloudSingletonKey,
   type CloudBatchOperation,
   type CloudVaultItemMeta,
@@ -3136,5 +3137,302 @@ describe('CloudSyncEngine (Cloud-Backed Local-First)', () => {
     // Both synthetic delete meta entries must be cleaned up after batch commit (even when omitted from applied)
     expect(await CloudVaultMetaService.getItem(uncachedKey)).toBeUndefined();
     expect(await CloudVaultMetaService.getItem(invalidatedKey)).toBeUndefined();
+  });
+
+  it('re-reads latest local AI models, book metadata, and chapter content on 409 push conflict so in-flight local edits are never overwritten', async () => {
+    const userId = 'u-inflight-409';
+    const vaultKey = generateVaultKey();
+    const modelsKey = cloudSingletonKey('ai_models');
+    const bookId = 'b-inflight-409';
+    const chId = 'c-inflight-409';
+    const bookKey = cloudBookKey(bookId);
+    const chKey = cloudChapterKey(bookId, chId);
+
+    const baseModel: AIModel = {
+      id: 'm-base',
+      name: 'Base Model',
+      provider: 'openai',
+      model: 'gpt-4o-mini',
+      temperature: 0.7,
+      maxInputTokens: 128000,
+      maxOutputTokens: 4096,
+      apiKey: 'k1',
+      baseUrl: 'https://api.openai.com/v1',
+      enabled: true,
+      isDefault: {
+        translation: { enabled: false, temperature: 0.7 },
+        proofreading: { enabled: false, temperature: 0.7 },
+        termsTranslation: { enabled: false, temperature: 0.7 },
+        assistant: { enabled: false, temperature: 0.7 },
+      },
+      lastEdited: new Date(1000),
+    };
+    const scannedModel: AIModel = {
+      ...baseModel,
+      id: 'm-scanned',
+      name: 'Added Before Sync',
+      lastEdited: new Date(2000),
+    };
+    const inflightModel: AIModel = {
+      ...baseModel,
+      id: 'm-inflight',
+      name: 'Added While Push In-Flight',
+      lastEdited: new Date(3000),
+    };
+    const remoteModel: AIModel = {
+      ...baseModel,
+      id: 'm-remote',
+      name: 'Added On Remote Device',
+      lastEdited: new Date(2500),
+    };
+
+    const baseBook: Novel = {
+      id: bookId,
+      title: 'Original Title',
+      description: 'Original Desc',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'Vol 1',
+          chapters: [
+            { id: chId, title: 'Ch 1', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    };
+
+    const state = createMemoryAdapter();
+    await state.adapter.applyAIModels([baseModel, scannedModel]);
+    await state.adapter.upsertBook({
+      ...baseBook,
+      description: 'Edited Before Sync',
+      lastEdited: new Date(2000),
+    });
+    await state.adapter.saveChapterContent(bookId, chId, [
+      {
+        id: 'p1',
+        text: '原文段落',
+        selectedTranslationId: 'tr-local-1',
+        translations: [{ id: 'tr-local-1', translation: '扫描前译文', aiModelId: 'm-base' }],
+      },
+    ]);
+
+    const baseChapterSourceHash = await sha256HexString(
+      canonicalStringify([{ id: 'p1', text: '原文段落' }]),
+    );
+    await CloudVaultMetaService.putItems([
+      {
+        key: cloudMetaItemStoreKey(modelsKey),
+        vaultKey: modelsKey,
+        kind: 'singleton',
+        bookId: null,
+        itemId: 'ai_models',
+        version: 1,
+        seq: 1,
+        localHash: 'stale-models-hash',
+        listItemIds: ['m-base'],
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+      {
+        key: cloudMetaItemStoreKey(bookKey),
+        vaultKey: bookKey,
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 1,
+        localHash: 'stale-book-hash',
+        bookVolumeIds: ['v1'],
+        bookChapterIds: [chId],
+        remoteNeedsFetch: false,
+        memoriesHydrated: true,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+      {
+        key: cloudMetaItemStoreKey(chKey),
+        vaultKey: chKey,
+        kind: 'chapter',
+        bookId,
+        itemId: chId,
+        version: 1,
+        seq: 1,
+        localHash: 'stale-ch-hash',
+        chapterSourceHash: baseChapterSourceHash,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    const remoteModelsCipher = await encryptVaultItem(vaultKey, userId, modelsKey, 1, [
+      baseModel,
+      remoteModel,
+    ]);
+    const remoteBookCipher = await encryptVaultItem(vaultKey, userId, bookKey, 1, {
+      ...baseBook,
+      title: 'Remote Updated Title',
+      lastEdited: new Date(2500),
+    });
+    const remoteChCipher = await encryptVaultItem(vaultKey, userId, chKey, 1, {
+      bookId,
+      chapterId: chId,
+      paragraphs: [
+        {
+          id: 'p1',
+          text: '原文段落',
+          selectedTranslationId: 'tr-remote',
+          translations: [{ id: 'tr-remote', translation: '远端译文', aiModelId: 'm-remote' }],
+        },
+      ],
+    });
+
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    const engine = new CloudSyncEngine({ api, adapter: state.adapter, userId, vaultKey });
+
+    let attempt = 0;
+    vi.spyOn(api, 'batchOps').mockImplementation(async (ops) => {
+      attempt += 1;
+      if (attempt === 1) {
+        // 模拟批量上传请求在途期间，用户在本地新增了 AI 模型、改了书简介、新增了译文
+        await state.adapter.applyAIModels([baseModel, scannedModel, inflightModel]);
+        await state.adapter.upsertBook({
+          ...baseBook,
+          description: 'Edited While Push In-Flight',
+          lastEdited: new Date(3000),
+        });
+        await state.adapter.saveChapterContent(bookId, chId, [
+          {
+            id: 'p1',
+            text: '原文段落',
+            selectedTranslationId: 'tr-inflight',
+            translations: [
+              { id: 'tr-local-1', translation: '扫描前译文', aiModelId: 'm-base' },
+              { id: 'tr-inflight', translation: '在途新增译文', aiModelId: 'm-inflight' },
+            ],
+          },
+        ]);
+        const idx = ops.findIndex((o) => o.key === modelsKey);
+        return {
+          status: 'conflict' as const,
+          latestSeq: 2,
+          conflict: {
+            index: idx,
+            key: modelsKey,
+            current: {
+              key: modelsKey,
+              kind: 'singleton' as const,
+              bookId: null,
+              itemId: 'ai_models',
+              version: 2,
+              seq: 2,
+              cipherVersion: 1,
+              ciphertextBase64: remoteModelsCipher,
+              ciphertextSha256: 'sha-rm',
+              sizeBytes: 120,
+              deleted: false,
+              updatedAt: 2500,
+            },
+          },
+        };
+      }
+      if (attempt === 2) {
+        const idx = ops.findIndex((o) => o.key === bookKey);
+        return {
+          status: 'conflict' as const,
+          latestSeq: 3,
+          conflict: {
+            index: idx,
+            key: bookKey,
+            current: {
+              key: bookKey,
+              kind: 'book' as const,
+              bookId,
+              itemId: bookId,
+              version: 2,
+              seq: 3,
+              cipherVersion: 1,
+              ciphertextBase64: remoteBookCipher,
+              ciphertextSha256: 'sha-rb',
+              sizeBytes: 120,
+              deleted: false,
+              updatedAt: 2500,
+            },
+          },
+        };
+      }
+      if (attempt === 3) {
+        const idx = ops.findIndex((o) => o.key === chKey);
+        return {
+          status: 'conflict' as const,
+          latestSeq: 4,
+          conflict: {
+            index: idx,
+            key: chKey,
+            current: {
+              key: chKey,
+              kind: 'chapter' as const,
+              bookId,
+              itemId: chId,
+              version: 2,
+              seq: 4,
+              cipherVersion: 1,
+              ciphertextBase64: remoteChCipher,
+              ciphertextSha256: 'sha-rc',
+              sizeBytes: 120,
+              deleted: false,
+              updatedAt: 2500,
+            },
+          },
+        };
+      }
+      return {
+        status: 'ok' as const,
+        latestSeq: 5,
+        storageUsedBytes: 1024,
+        applied: ops.map((o, i) => ({
+          key: o.key,
+          kind: o.key.startsWith('singleton:')
+            ? ('singleton' as const)
+            : o.key.startsWith('book:')
+              ? ('book' as const)
+              : ('chapter' as const),
+          bookId: o.key.startsWith('singleton:') ? null : bookId,
+          itemId: o.key.split(':').at(-1) ?? o.key,
+          version: (o.expectedVersion ?? 0) + 1,
+          seq: 5 + i,
+          cipherVersion: 1,
+          ciphertextSha256: `sha-final-${i}`,
+          sizeBytes: 120,
+          deleted: false,
+          updatedAt: 3500,
+        })),
+      };
+    });
+
+    await engine.pushLocalSnapshot();
+
+    // 在途新增的 AI 模型、书简介修改与章节译文都必须在冲突合并后完整保留
+    expect(
+      state.adapter
+        .getAIModels()
+        .map((m) => m.id)
+        .sort(),
+    ).toEqual(['m-base', 'm-inflight', 'm-remote', 'm-scanned']);
+    const finalBook = state.adapter.getBooks().find((b) => b.id === bookId);
+    expect(finalBook?.description).toBe('Edited While Push In-Flight');
+    const finalParas = (await state.adapter.loadChapterContent(bookId, chId)) ?? [];
+    expect(finalParas[0]?.translations.map((tr) => tr.id).sort()).toEqual([
+      'tr-inflight',
+      'tr-local-1',
+      'tr-remote',
+    ]);
   });
 });

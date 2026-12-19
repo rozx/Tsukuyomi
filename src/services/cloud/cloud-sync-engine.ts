@@ -219,13 +219,16 @@ interface PendingSnapshotEntry {
   listItemIds?: string[];
 }
 
-interface ResolvedConflictPayload {
-  payload: unknown;
-  remoteChapterSourceHash?: string;
-  remoteBookVolumeIds?: string[];
-  remoteBookChapterIds?: string[];
-  remoteListItemIds?: string[];
-}
+type ResolvedConflictPayload =
+  | { deletedLocally: true }
+  | {
+      deletedLocally?: false;
+      payload: unknown;
+      remoteChapterSourceHash?: string;
+      remoteBookVolumeIds?: string[];
+      remoteBookChapterIds?: string[];
+      remoteListItemIds?: string[];
+    };
 
 interface QueuedBatchItem {
   vaultKey: string;
@@ -1057,6 +1060,9 @@ export class CloudSyncEngine {
         const { remoteVersion: _rv, ...cleanedMeta } = meta;
         await this.putMetaItemsChecked([{ ...cleanedMeta, remoteNeedsFetch: false }]);
       }
+      if (localCached !== undefined) {
+        await CloudVaultMetaService.markIncompleteChapterHydrated(bookId, chapterId);
+      }
       return localCached;
     }
     if (res.status === 'not_found') {
@@ -1064,6 +1070,7 @@ export class CloudSyncEngine {
         const { remoteVersion: _rv, ...cleanedMeta } = meta;
         await this.putMetaItemsChecked([{ ...cleanedMeta, remoteNeedsFetch: false }]);
       }
+      await CloudVaultMetaService.markIncompleteChapterHydrated(bookId, chapterId);
       return localCached;
     }
 
@@ -1077,6 +1084,7 @@ export class CloudSyncEngine {
         dirty: applied?.dirty ?? false,
       }),
     ]);
+    await CloudVaultMetaService.markIncompleteChapterHydrated(bookId, chapterId);
     return this.adapter.loadChapterContent(bookId, chapterId);
   }
 
@@ -1136,6 +1144,7 @@ export class CloudSyncEngine {
 
     await this.putMetaItemsChecked(metaUpdates);
     await this.deleteMetaItemsChecked(keysToRemove);
+    await CloudVaultMetaService.markIncompleteBookMemoriesHydrated(bookId);
     return count;
   }
 
@@ -1235,6 +1244,61 @@ export class CloudSyncEngine {
     return { entries, bookIds, bookChapterKeys };
   }
 
+  private async readLiveLocalForDeletedRemote(
+    entry: PendingSnapshotEntry,
+  ): Promise<ResolvedConflictPayload> {
+    if (entry.kind === 'singleton') {
+      if (entry.itemId === 'ai_models') {
+        return { payload: sortAIModelsById(this.adapter.getAIModels()), remoteListItemIds: [] };
+      }
+      if (entry.itemId === 'cover_history') {
+        return { payload: sortCoversById(this.adapter.getCoverHistory()), remoteListItemIds: [] };
+      }
+      if (entry.itemId === 'settings') {
+        return { payload: stripAppSettingsLocalFields(this.adapter.getSettings()) };
+      }
+      return { payload: entry.payload };
+    }
+    if (entry.kind === 'book') {
+      const liveBook = this.adapter.getBooks().find((b) => b.id === entry.itemId);
+      if (!liveBook) return { deletedLocally: true };
+      return {
+        payload: stripChapterBodiesFromBook(liveBook),
+        remoteBookVolumeIds: [],
+        remoteBookChapterIds: [],
+      };
+    }
+    if (entry.kind === 'chapter') {
+      const liveParagraphs = entry.bookId
+        ? await this.adapter.loadChapterContent(entry.bookId, entry.itemId)
+        : undefined;
+      if (liveParagraphs === undefined) return { deletedLocally: true };
+      return {
+        payload: {
+          bookId: entry.bookId ?? (entry.payload as CloudChapterPayload).bookId,
+          chapterId: entry.itemId,
+          paragraphs: liveParagraphs,
+        },
+      };
+    }
+    if (entry.kind === 'memory') {
+      const liveMem = await this.readLiveLocalMemory(entry.bookId, entry.itemId);
+      if (!liveMem) return { deletedLocally: true };
+      return { payload: liveMem };
+    }
+    return { payload: entry.payload };
+  }
+
+  private async readLiveLocalMemory(
+    bookId: string | null,
+    memoryId: string,
+  ): Promise<Memory | undefined> {
+    if (!bookId) return undefined;
+    const rawMemories = await this.adapter.getBookMemories(bookId);
+    const normalized = normalizeMemoriesForSync({ [bookId]: rawMemories })[bookId] ?? [];
+    return normalized.find((m) => m.id === memoryId);
+  }
+
   private async resolveSingletonConflictPayload(
     entry: PendingSnapshotEntry,
     remoteRecord: CloudVaultItemRecord,
@@ -1244,8 +1308,10 @@ export class CloudSyncEngine {
       const remoteModels = sortAIModelsById(
         await this.decryptRecordPayload<AIModel[]>(remoteRecord),
       );
+      this.assertSessionActive();
+      const liveModels = sortAIModelsById(this.adapter.getAIModels());
       const merged = mergeAIModelsForCloud(
-        entry.payload as AIModel[],
+        liveModels,
         remoteModels,
         resolveListBaselineIds(existing),
       );
@@ -1254,14 +1320,16 @@ export class CloudSyncEngine {
     }
     if (entry.itemId === 'cover_history') {
       const remoteRaw = await this.decryptRecordPayload<CoverHistoryItem[]>(remoteRecord);
+      this.assertSessionActive();
       const remoteCovers = sortCoversById(
         remoteRaw.map((c) => ({
           ...c,
           addedAt: c.addedAt instanceof Date ? c.addedAt : new Date(c.addedAt),
         })),
       );
+      const liveCovers = sortCoversById(this.adapter.getCoverHistory());
       const merged = mergeCoverHistoryForCloud(
-        entry.payload as CoverHistoryItem[],
+        liveCovers,
         remoteCovers,
         resolveListBaselineIds(existing),
       );
@@ -1270,43 +1338,32 @@ export class CloudSyncEngine {
     }
     if (entry.itemId === 'settings') {
       const remoteSettings = await this.decryptRecordPayload<AppSettings>(remoteRecord);
-      const merged = mergeSettingsForCloud(entry.payload as AppSettings, remoteSettings);
+      this.assertSessionActive();
+      const liveSettings = stripAppSettingsLocalFields(this.adapter.getSettings());
+      const merged = mergeSettingsForCloud(liveSettings, remoteSettings);
       await this.adapter.applySettings(merged);
       return { payload: stripAppSettingsLocalFields(merged) };
     }
     return { payload: entry.payload };
   }
 
-  private async resolveConflictPayload(
+  private async resolveEntityConflictPayload(
     entry: PendingSnapshotEntry,
     remoteRecord: CloudVaultItemRecord,
     existing: CloudVaultItemSyncState | undefined,
   ): Promise<ResolvedConflictPayload> {
-    if (remoteRecord.deleted || !remoteRecord.ciphertextBase64) {
-      if (!remoteRecord.deleted) return { payload: entry.payload };
-      if (entry.kind === 'book') {
-        return { payload: entry.payload, remoteBookVolumeIds: [], remoteBookChapterIds: [] };
-      }
-      if (
-        entry.kind === 'singleton' &&
-        (entry.itemId === 'ai_models' || entry.itemId === 'cover_history')
-      ) {
-        return { payload: entry.payload, remoteListItemIds: [] };
-      }
-      return { payload: entry.payload };
-    }
-    if (entry.kind === 'singleton') {
-      return this.resolveSingletonConflictPayload(entry, remoteRecord, existing);
-    }
     if (entry.kind === 'chapter') {
-      const localChapter = entry.payload as CloudChapterPayload;
       const remoteChapter = await this.decryptRecordPayload<CloudChapterPayload>(remoteRecord);
-      const localSourceHash =
-        entry.chapterSourceHash ?? (await computeChapterSourceHash(localChapter.paragraphs));
+      this.assertSessionActive();
+      const liveParagraphs = entry.bookId
+        ? await this.adapter.loadChapterContent(entry.bookId, entry.itemId)
+        : undefined;
+      if (liveParagraphs === undefined) return { deletedLocally: true };
+      const localSourceHash = await computeChapterSourceHash(liveParagraphs);
       const remoteSourceHash = await computeChapterSourceHash(remoteChapter.paragraphs);
       const pref = decideChapterStructurePreference(localSourceHash, remoteSourceHash, existing);
       const mergedParagraphs = mergeChapterParagraphs(
-        localChapter.paragraphs,
+        liveParagraphs,
         remoteChapter.paragraphs,
         pref,
       );
@@ -1315,8 +1372,8 @@ export class CloudSyncEngine {
       }
       return {
         payload: {
-          bookId: localChapter.bookId,
-          chapterId: localChapter.chapterId,
+          bookId: entry.bookId ?? (entry.payload as CloudChapterPayload).bookId,
+          chapterId: entry.itemId,
           paragraphs: mergedParagraphs,
         },
         remoteChapterSourceHash: remoteSourceHash,
@@ -1324,8 +1381,11 @@ export class CloudSyncEngine {
     }
     if (entry.kind === 'book') {
       const remoteBook = reviveNovelDates(await this.decryptRecordPayload<Novel>(remoteRecord));
+      this.assertSessionActive();
+      const liveBookRaw = this.adapter.getBooks().find((b) => b.id === entry.itemId);
+      if (!liveBookRaw) return { deletedLocally: true };
       const merged = mergeNovelMetadataForCloud(
-        entry.payload as Novel,
+        stripChapterBodiesFromBook(liveBookRaw),
         remoteBook,
         resolveBookDirectoryBaselines(existing),
       );
@@ -1338,11 +1398,28 @@ export class CloudSyncEngine {
     }
     if (entry.kind === 'memory') {
       const remoteMem = await this.decryptRecordPayload<Memory>(remoteRecord);
-      const merged = mergeMemoryForCloud(entry.payload as Memory, remoteMem);
+      this.assertSessionActive();
+      const liveMem = await this.readLiveLocalMemory(entry.bookId, entry.itemId);
+      if (!liveMem) return { deletedLocally: true };
+      const merged = mergeMemoryForCloud(liveMem, remoteMem);
       await this.adapter.upsertMemory(merged);
       return { payload: merged };
     }
     return { payload: entry.payload };
+  }
+
+  private async resolveConflictPayload(
+    entry: PendingSnapshotEntry,
+    remoteRecord: CloudVaultItemRecord,
+    existing: CloudVaultItemSyncState | undefined,
+  ): Promise<ResolvedConflictPayload> {
+    if (remoteRecord.deleted || !remoteRecord.ciphertextBase64) {
+      return this.readLiveLocalForDeletedRemote(entry);
+    }
+    if (entry.kind === 'singleton') {
+      return this.resolveSingletonConflictPayload(entry, remoteRecord, existing);
+    }
+    return this.resolveEntityConflictPayload(entry, remoteRecord, existing);
   }
 
   private async flushDeletedBooks(
@@ -1674,7 +1751,7 @@ export class CloudSyncEngine {
 
   private async persistConflictRemoteState(
     remoteCurrent: CloudVaultItemRecord | null,
-    resolved: ResolvedConflictPayload,
+    resolved: Exclude<ResolvedConflictPayload, { deletedLocally: true }>,
     existing: CloudVaultItemSyncState | undefined,
   ): Promise<CloudVaultItemSyncState | undefined> {
     if (!remoteCurrent) return undefined;
@@ -1693,6 +1770,23 @@ export class CloudSyncEngine {
     return persistedState;
   }
 
+  private async convertConflictTargetToDelete(
+    target: QueuedBatchItem,
+    remoteCurrent: CloudVaultItemRecord | null,
+    remoteVersion: number,
+  ): Promise<CloudVaultItemSyncState | undefined> {
+    delete target.entry;
+    target.op = {
+      op: 'delete',
+      key: target.vaultKey,
+      ...(remoteVersion > 0 ? { expectedVersion: remoteVersion } : {}),
+    };
+    if (!remoteCurrent) return undefined;
+    const persistedDelete = toSyncState(remoteCurrent, { dirty: true, deletedLocally: true });
+    await this.putMetaItemsChecked([persistedDelete]);
+    return persistedDelete;
+  }
+
   private async resolveSingleBatchConflict(
     target: QueuedBatchItem,
     remoteCurrent: CloudVaultItemRecord | null,
@@ -1702,17 +1796,17 @@ export class CloudSyncEngine {
     const remoteVersion = remoteCurrent?.version ?? 0;
 
     if (target.op.op === 'delete' || !target.entry) {
-      target.op = { op: 'delete', key: target.vaultKey, expectedVersion: remoteVersion };
-      if (!remoteCurrent) return undefined;
-      const persistedDelete = toSyncState(remoteCurrent, { dirty: true, deletedLocally: true });
-      await this.putMetaItemsChecked([persistedDelete]);
-      return persistedDelete;
+      return this.convertConflictTargetToDelete(target, remoteCurrent, remoteVersion);
     }
 
     const resolved: ResolvedConflictPayload = remoteCurrent
       ? await this.resolveConflictPayload(target.entry, remoteCurrent, existing)
-      : { payload: target.entry.payload };
+      : await this.readLiveLocalForDeletedRemote(target.entry);
     this.assertSessionActive();
+    if (resolved.deletedLocally) {
+      return this.convertConflictTargetToDelete(target, remoteCurrent, remoteVersion);
+    }
+
     const nextEntry = await this.buildNextEntryAfterConflict(target.entry, resolved.payload);
     const mergedCipher = await encryptVaultItem(
       this.vaultKey,
