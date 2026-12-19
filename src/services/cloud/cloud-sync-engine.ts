@@ -158,6 +158,7 @@ function toSyncState(
     chapterSourceHash?: string | undefined;
     bookVolumeIds?: string[] | undefined;
     bookChapterIds?: string[] | undefined;
+    listItemIds?: string[] | undefined;
     remoteNeedsFetch?: boolean;
     memoriesHydrated?: boolean | undefined;
     confirmedDeleteSeq?: number | undefined;
@@ -172,6 +173,7 @@ function toSyncState(
     chapterSourceHash,
     bookVolumeIds,
     bookChapterIds,
+    listItemIds,
     remoteVersion,
     memoriesHydrated,
     confirmedDeleteSeq,
@@ -197,6 +199,7 @@ function toSyncState(
     ...(chapterSourceHash !== undefined ? { chapterSourceHash } : {}),
     ...(bookVolumeIds !== undefined ? { bookVolumeIds } : {}),
     ...(bookChapterIds !== undefined ? { bookChapterIds } : {}),
+    ...(listItemIds !== undefined ? { listItemIds } : {}),
     ...(memoriesHydrated !== undefined ? { memoriesHydrated } : {}),
     ...(confirmedDeleteSeq !== undefined ? { confirmedDeleteSeq } : {}),
     ...(recreatedLocally !== undefined ? { recreatedLocally } : {}),
@@ -213,6 +216,7 @@ interface PendingSnapshotEntry {
   chapterSourceHash?: string;
   bookVolumeIds?: string[];
   bookChapterIds?: string[];
+  listItemIds?: string[];
 }
 
 interface ResolvedConflictPayload {
@@ -220,6 +224,7 @@ interface ResolvedConflictPayload {
   remoteChapterSourceHash?: string;
   remoteBookVolumeIds?: string[];
   remoteBookChapterIds?: string[];
+  remoteListItemIds?: string[];
 }
 
 interface QueuedBatchItem {
@@ -231,16 +236,26 @@ interface QueuedBatchItem {
   op: CloudBatchOperation;
 }
 
-function extractBookVolumeIds(novel: Novel): string[] {
+function extractListItemIds(items: ReadonlyArray<{ id: string }>): string[] {
   const ids: string[] = [];
   const seen = new Set<string>();
-  for (const vol of novel.volumes ?? []) {
-    if (!seen.has(vol.id)) {
-      seen.add(vol.id);
-      ids.push(vol.id);
+  for (const item of items) {
+    if (!seen.has(item.id)) {
+      seen.add(item.id);
+      ids.push(item.id);
     }
   }
   return ids;
+}
+
+function resolveListBaselineIds(existing: CloudVaultItemSyncState | undefined): {
+  baselineIds?: readonly string[];
+} {
+  return existing?.listItemIds !== undefined ? { baselineIds: existing.listItemIds } : {};
+}
+
+function extractBookVolumeIds(novel: Novel): string[] {
+  return extractListItemIds(novel.volumes ?? []);
 }
 
 function extractBookChapterIds(novel: Novel): string[] {
@@ -400,32 +415,49 @@ export class CloudSyncEngine {
     return { localHash: remoteHash, dirty: false };
   }
 
+  private async applyRemoteListSingleton<T extends { id: string }>(
+    remoteSorted: T[],
+    localSorted: T[],
+    existing: CloudVaultItemSyncState | undefined,
+    mergeList: (local: T[], remote: T[], options?: { baselineIds?: readonly string[] }) => T[],
+    applyList: (items: T[]) => Promise<void>,
+  ): Promise<{ localHash: string; listItemIds: string[]; dirty: boolean }> {
+    const remoteHash = await sha256HexString(canonicalStringify(remoteSorted));
+    const remoteIds = extractListItemIds(remoteSorted);
+    const localHash = await sha256HexString(canonicalStringify(localSorted));
+    const hasLocalState =
+      localSorted.length > 0 || (existing?.version ?? 0) > 0 || Boolean(existing?.dirty);
+    if (hasLocalDrift(existing, localHash, remoteHash, hasLocalState)) {
+      const merged = mergeList(localSorted, remoteSorted, resolveListBaselineIds(existing));
+      const mergedHash = await sha256HexString(canonicalStringify(merged));
+      this.assertSessionActive();
+      await applyList(merged);
+      return { localHash: remoteHash, listItemIds: remoteIds, dirty: mergedHash !== remoteHash };
+    }
+    this.assertSessionActive();
+    await applyList(remoteSorted);
+    return { localHash: remoteHash, listItemIds: remoteIds, dirty: false };
+  }
+
   private async applyRemoteAIModels(
     record: CloudVaultItemRecord,
     existing: CloudVaultItemSyncState | undefined,
-  ): Promise<{ localHash: string; dirty: boolean }> {
+  ): Promise<{ localHash: string; listItemIds: string[]; dirty: boolean }> {
     const remoteSorted = sortAIModelsById(await this.decryptRecordPayload<AIModel[]>(record));
-    const remoteHash = await sha256HexString(canonicalStringify(remoteSorted));
-
     const localSorted = sortAIModelsById(this.adapter.getAIModels());
-    const localHash = await sha256HexString(canonicalStringify(localSorted));
-    if (hasLocalDrift(existing, localHash, remoteHash, localSorted.length > 0)) {
-      const merged = mergeAIModelsForCloud(localSorted, remoteSorted);
-      const mergedHash = await sha256HexString(canonicalStringify(merged));
-      this.assertSessionActive();
-      await this.adapter.applyAIModels(merged);
-      return { localHash: remoteHash, dirty: mergedHash !== remoteHash };
-    }
-
-    this.assertSessionActive();
-    await this.adapter.applyAIModels(remoteSorted);
-    return { localHash: remoteHash, dirty: false };
+    return this.applyRemoteListSingleton(
+      remoteSorted,
+      localSorted,
+      existing,
+      mergeAIModelsForCloud,
+      (items) => this.adapter.applyAIModels(items),
+    );
   }
 
   private async applyRemoteCoverHistory(
     record: CloudVaultItemRecord,
     existing: CloudVaultItemSyncState | undefined,
-  ): Promise<{ localHash: string; dirty: boolean }> {
+  ): Promise<{ localHash: string; listItemIds: string[]; dirty: boolean }> {
     const remoteRaw = await this.decryptRecordPayload<CoverHistoryItem[]>(record);
     const remoteSorted = sortCoversById(
       remoteRaw.map((c) => ({
@@ -433,21 +465,14 @@ export class CloudSyncEngine {
         addedAt: c.addedAt instanceof Date ? c.addedAt : new Date(c.addedAt),
       })),
     );
-    const remoteHash = await sha256HexString(canonicalStringify(remoteSorted));
-
     const localSorted = sortCoversById(this.adapter.getCoverHistory());
-    const localHash = await sha256HexString(canonicalStringify(localSorted));
-    if (hasLocalDrift(existing, localHash, remoteHash, localSorted.length > 0)) {
-      const merged = mergeCoverHistoryForCloud(localSorted, remoteSorted);
-      const mergedHash = await sha256HexString(canonicalStringify(merged));
-      this.assertSessionActive();
-      await this.adapter.applyCoverHistory(merged);
-      return { localHash: remoteHash, dirty: mergedHash !== remoteHash };
-    }
-
-    this.assertSessionActive();
-    await this.adapter.applyCoverHistory(remoteSorted);
-    return { localHash: remoteHash, dirty: false };
+    return this.applyRemoteListSingleton(
+      remoteSorted,
+      localSorted,
+      existing,
+      mergeCoverHistoryForCloud,
+      (items) => this.adapter.applyCoverHistory(items),
+    );
   }
 
   private async applyRemoteBook(
@@ -594,6 +619,7 @@ export class CloudSyncEngine {
         chapterSourceHash?: string;
         bookVolumeIds?: string[];
         bookChapterIds?: string[];
+        listItemIds?: string[];
         dirty: boolean;
       }
     | undefined
@@ -731,6 +757,7 @@ export class CloudSyncEngine {
         chapterSourceHash: applied.chapterSourceHash,
         bookVolumeIds: applied.bookVolumeIds,
         bookChapterIds: applied.bookChapterIds,
+        listItemIds: applied.listItemIds,
         dirty: applied.dirty,
         ...(extraOverrides?.memoriesHydrated !== undefined
           ? { memoriesHydrated: extraOverrides.memoriesHydrated }
@@ -854,6 +881,7 @@ export class CloudSyncEngine {
           chapterSourceHash: applied?.chapterSourceHash,
           bookVolumeIds: applied?.bookVolumeIds,
           bookChapterIds: applied?.bookChapterIds,
+          listItemIds: applied?.listItemIds,
           dirty: applied?.dirty ?? false,
           memoriesHydrated: existing?.memoriesHydrated,
         }),
@@ -1138,6 +1166,7 @@ export class CloudSyncEngine {
       itemId: 'ai_models',
       payload: sortedModels,
       localHash: await sha256HexString(canonicalStringify(sortedModels)),
+      listItemIds: extractListItemIds(sortedModels),
     });
 
     const sortedCovers = sortCoversById(this.adapter.getCoverHistory());
@@ -1148,6 +1177,7 @@ export class CloudSyncEngine {
       itemId: 'cover_history',
       payload: sortedCovers,
       localHash: await sha256HexString(canonicalStringify(sortedCovers)),
+      listItemIds: extractListItemIds(sortedCovers),
     });
 
     for (const book of this.adapter.getBooks()) {
@@ -1205,18 +1235,68 @@ export class CloudSyncEngine {
     return { entries, bookIds, bookChapterKeys };
   }
 
+  private async resolveSingletonConflictPayload(
+    entry: PendingSnapshotEntry,
+    remoteRecord: CloudVaultItemRecord,
+    existing: CloudVaultItemSyncState | undefined,
+  ): Promise<ResolvedConflictPayload> {
+    if (entry.itemId === 'ai_models') {
+      const remoteModels = sortAIModelsById(
+        await this.decryptRecordPayload<AIModel[]>(remoteRecord),
+      );
+      const merged = mergeAIModelsForCloud(
+        entry.payload as AIModel[],
+        remoteModels,
+        resolveListBaselineIds(existing),
+      );
+      await this.adapter.applyAIModels(merged);
+      return { payload: merged, remoteListItemIds: extractListItemIds(remoteModels) };
+    }
+    if (entry.itemId === 'cover_history') {
+      const remoteRaw = await this.decryptRecordPayload<CoverHistoryItem[]>(remoteRecord);
+      const remoteCovers = sortCoversById(
+        remoteRaw.map((c) => ({
+          ...c,
+          addedAt: c.addedAt instanceof Date ? c.addedAt : new Date(c.addedAt),
+        })),
+      );
+      const merged = mergeCoverHistoryForCloud(
+        entry.payload as CoverHistoryItem[],
+        remoteCovers,
+        resolveListBaselineIds(existing),
+      );
+      await this.adapter.applyCoverHistory(merged);
+      return { payload: merged, remoteListItemIds: extractListItemIds(remoteCovers) };
+    }
+    if (entry.itemId === 'settings') {
+      const remoteSettings = await this.decryptRecordPayload<AppSettings>(remoteRecord);
+      const merged = mergeSettingsForCloud(entry.payload as AppSettings, remoteSettings);
+      await this.adapter.applySettings(merged);
+      return { payload: stripAppSettingsLocalFields(merged) };
+    }
+    return { payload: entry.payload };
+  }
+
   private async resolveConflictPayload(
     entry: PendingSnapshotEntry,
     remoteRecord: CloudVaultItemRecord,
     existing: CloudVaultItemSyncState | undefined,
   ): Promise<ResolvedConflictPayload> {
     if (remoteRecord.deleted || !remoteRecord.ciphertextBase64) {
-      return {
-        payload: entry.payload,
-        ...(entry.kind === 'book' && remoteRecord.deleted
-          ? { remoteBookVolumeIds: [], remoteBookChapterIds: [] }
-          : {}),
-      };
+      if (!remoteRecord.deleted) return { payload: entry.payload };
+      if (entry.kind === 'book') {
+        return { payload: entry.payload, remoteBookVolumeIds: [], remoteBookChapterIds: [] };
+      }
+      if (
+        entry.kind === 'singleton' &&
+        (entry.itemId === 'ai_models' || entry.itemId === 'cover_history')
+      ) {
+        return { payload: entry.payload, remoteListItemIds: [] };
+      }
+      return { payload: entry.payload };
+    }
+    if (entry.kind === 'singleton') {
+      return this.resolveSingletonConflictPayload(entry, remoteRecord, existing);
     }
     if (entry.kind === 'chapter') {
       const localChapter = entry.payload as CloudChapterPayload;
@@ -1241,24 +1321,6 @@ export class CloudSyncEngine {
         },
         remoteChapterSourceHash: remoteSourceHash,
       };
-    }
-    if (entry.kind === 'singleton' && entry.itemId === 'ai_models') {
-      const remoteModels = await this.decryptRecordPayload<AIModel[]>(remoteRecord);
-      const merged = mergeAIModelsForCloud(entry.payload as AIModel[], remoteModels);
-      await this.adapter.applyAIModels(merged);
-      return { payload: merged };
-    }
-    if (entry.kind === 'singleton' && entry.itemId === 'cover_history') {
-      const remoteCovers = await this.decryptRecordPayload<CoverHistoryItem[]>(remoteRecord);
-      const merged = mergeCoverHistoryForCloud(entry.payload as CoverHistoryItem[], remoteCovers);
-      await this.adapter.applyCoverHistory(merged);
-      return { payload: merged };
-    }
-    if (entry.kind === 'singleton' && entry.itemId === 'settings') {
-      const remoteSettings = await this.decryptRecordPayload<AppSettings>(remoteRecord);
-      const merged = mergeSettingsForCloud(entry.payload as AppSettings, remoteSettings);
-      await this.adapter.applySettings(merged);
-      return { payload: stripAppSettingsLocalFields(merged) };
     }
     if (entry.kind === 'book') {
       const remoteBook = reviveNovelDates(await this.decryptRecordPayload<Novel>(remoteRecord));
@@ -1355,6 +1417,9 @@ export class CloudSyncEngine {
     if (existing.bookChapterIds !== undefined) {
       base.bookChapterIds = existing.bookChapterIds;
     }
+    if (existing.listItemIds !== undefined) {
+      base.listItemIds = existing.listItemIds;
+    }
     if (existing.confirmedDeleteSeq !== undefined) {
       base.confirmedDeleteSeq = existing.confirmedDeleteSeq;
     }
@@ -1392,6 +1457,49 @@ export class CloudSyncEngine {
     return { dirtyPuts, dirtyMetaToPersist, presentKeys };
   }
 
+  private collectUncachedRemovedChapterDeletes(
+    presentKeys: Set<string>,
+    existingMap: Map<string, CloudVaultItemSyncState>,
+    currentBookIds: Set<string>,
+    currentBookChapterKeys: Set<string>,
+    queuedDeleteKeys: Set<string>,
+    now: number,
+  ): CloudVaultItemSyncState[] {
+    const extraDeletes: CloudVaultItemSyncState[] = [];
+    // 未打开/未缓存过的章节在 bootstrap 后无独立 chapter 记录；对照已同步书籍的 bookChapterIds 基线
+    // 生成删除操作，避免删除未缓存章节或整卷后云端残留孤立正文占用配额。
+    for (const existing of existingMap.values()) {
+      if (existing.kind !== 'book' || existing.version <= 0 || existing.deletedLocally) continue;
+      if (!currentBookIds.has(existing.itemId)) continue;
+      for (const chId of existing.bookChapterIds ?? []) {
+        const chKey = cloudChapterKey(existing.itemId, chId);
+        if (
+          presentKeys.has(chKey) ||
+          currentBookChapterKeys.has(chKey) ||
+          queuedDeleteKeys.has(chKey)
+        ) {
+          continue;
+        }
+        const tracked = existingMap.get(chKey);
+        queuedDeleteKeys.add(chKey);
+        extraDeletes.push({
+          key: cloudMetaItemStoreKey(chKey),
+          vaultKey: chKey,
+          kind: 'chapter',
+          bookId: existing.itemId,
+          itemId: chId,
+          version: tracked?.version ?? 0,
+          seq: tracked?.seq ?? 0,
+          remoteNeedsFetch: false,
+          dirty: true,
+          deletedLocally: true,
+          updatedAt: now,
+        });
+      }
+    }
+    return extraDeletes;
+  }
+
   private collectDirtyDeletes(
     presentKeys: Set<string>,
     existingMap: Map<string, CloudVaultItemSyncState>,
@@ -1399,6 +1507,8 @@ export class CloudSyncEngine {
     currentBookChapterKeys: Set<string>,
   ): CloudVaultItemSyncState[] {
     const dirtyDeletes: CloudVaultItemSyncState[] = [];
+    const queuedDeleteKeys = new Set<string>();
+    const now = Date.now();
 
     for (const existing of existingMap.values()) {
       if (presentKeys.has(existing.vaultKey)) continue;
@@ -1407,22 +1517,34 @@ export class CloudSyncEngine {
 
       const isRemovedMemory =
         existing.kind === 'memory' && (existing.deletedLocally || existing.version > 0);
+      const hasKnownRemoteChapter = existing.version > 0 || (existing.remoteVersion ?? 0) > 0;
       const isRemovedChapter =
         existing.kind === 'chapter' &&
         (existing.deletedLocally ||
-          (existing.version > 0 && !currentBookChapterKeys.has(existing.vaultKey)));
+          (hasKnownRemoteChapter && !currentBookChapterKeys.has(existing.vaultKey)));
 
       if (!isRemovedMemory && !isRemovedChapter) continue;
 
+      queuedDeleteKeys.add(existing.vaultKey);
       dirtyDeletes.push({
         ...existing,
         dirty: true,
         deletedLocally: true,
         remoteNeedsFetch: false,
-        updatedAt: Date.now(),
+        updatedAt: now,
       });
     }
 
+    dirtyDeletes.push(
+      ...this.collectUncachedRemovedChapterDeletes(
+        presentKeys,
+        existingMap,
+        currentBookIds,
+        currentBookChapterKeys,
+        queuedDeleteKeys,
+        now,
+      ),
+    );
     return dirtyDeletes;
   }
 
@@ -1492,7 +1614,7 @@ export class CloudSyncEngine {
         op: {
           op: 'delete',
           key: del.vaultKey,
-          expectedVersion: del.version,
+          ...(del.version > 0 ? { expectedVersion: del.version } : {}),
         },
       });
     }
@@ -1530,6 +1652,12 @@ export class CloudSyncEngine {
       entry.kind === 'book' ? extractBookVolumeIds(mergedPayload as Novel) : entry.bookVolumeIds;
     const nextBookChapterIds =
       entry.kind === 'book' ? extractBookChapterIds(mergedPayload as Novel) : entry.bookChapterIds;
+    const isListSingleton =
+      entry.kind === 'singleton' &&
+      (entry.itemId === 'ai_models' || entry.itemId === 'cover_history');
+    const nextListItemIds = isListSingleton
+      ? extractListItemIds(mergedPayload as ReadonlyArray<{ id: string }>)
+      : entry.listItemIds;
     return {
       ...entry,
       payload: mergedPayload,
@@ -1537,6 +1665,7 @@ export class CloudSyncEngine {
       ...(nextChapterSourceHash !== undefined ? { chapterSourceHash: nextChapterSourceHash } : {}),
       ...(nextBookVolumeIds !== undefined ? { bookVolumeIds: nextBookVolumeIds } : {}),
       ...(nextBookChapterIds !== undefined ? { bookChapterIds: nextBookChapterIds } : {}),
+      ...(nextListItemIds !== undefined ? { listItemIds: nextListItemIds } : {}),
     };
   }
 
@@ -1550,6 +1679,7 @@ export class CloudSyncEngine {
       chapterSourceHash: resolved.remoteChapterSourceHash ?? existing?.chapterSourceHash,
       bookVolumeIds: resolved.remoteBookVolumeIds ?? existing?.bookVolumeIds,
       bookChapterIds: resolved.remoteBookChapterIds ?? existing?.bookChapterIds,
+      listItemIds: resolved.remoteListItemIds ?? existing?.listItemIds,
       memoriesHydrated: existing?.memoriesHydrated,
       confirmedDeleteSeq: existing?.confirmedDeleteSeq,
       recreatedLocally: existing?.recreatedLocally ? true : undefined,
@@ -1609,12 +1739,20 @@ export class CloudSyncEngine {
     this.assertSessionActive();
     const itemByKey = new Map(batchItems.map((b) => [b.vaultKey, b]));
     const putStates: CloudVaultItemSyncState[] = [];
-    const deletedKeys: string[] = [];
+    const deletedKeys = new Set<string>();
+
+    // 若待删条目（例如从未上传过正文的空章）在云端本就不存在，服务端 applied 会略过它；
+    // 批次整体提交成功后仍须清理对应的本地 deletedLocally 元数据，避免后续同步反复重发删除。
+    for (const queued of batchItems) {
+      if (queued.op.op === 'delete') {
+        deletedKeys.add(queued.vaultKey);
+      }
+    }
 
     for (const meta of applied) {
       const queued = itemByKey.get(meta.key);
       if (meta.deleted || queued?.op.op === 'delete') {
-        deletedKeys.push(meta.key);
+        deletedKeys.add(meta.key);
       } else {
         const prev = existingMap.get(meta.key);
         const memoriesHydrated =
@@ -1630,6 +1768,7 @@ export class CloudSyncEngine {
             chapterSourceHash: queued?.entry?.chapterSourceHash,
             bookVolumeIds: queued?.entry?.bookVolumeIds,
             bookChapterIds: queued?.entry?.bookChapterIds,
+            listItemIds: queued?.entry?.listItemIds,
             memoriesHydrated,
             dirty: false,
             deletedLocally: false,
@@ -1639,7 +1778,7 @@ export class CloudSyncEngine {
     }
 
     await this.putMetaItemsChecked(putStates);
-    await this.deleteMetaItemsChecked(deletedKeys);
+    await this.deleteMetaItemsChecked([...deletedKeys]);
   }
 
   private async collectActiveDeletedBookIds(bookIds: Iterable<string>): Promise<Set<string>> {

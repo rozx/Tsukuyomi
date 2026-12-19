@@ -209,6 +209,8 @@ export interface CloudVaultItemSyncState {
   bookVolumeIds?: string[];
   /** 仅用于 book 条目：上次已同步基线的章节 ID 清单，用于目录合并时区分删章与新增 */
   bookChapterIds?: string[];
+  /** 仅用于列表型 singleton（ai_models / cover_history）：上次已同步基线的条目 ID 清单，用于合并时保留删除意图 */
+  listItemIds?: string[];
   /** 远端已有新版本，但该章节尚未下载到本地热缓存（打开时按需拉取） */
   remoteNeedsFetch: boolean;
   /** 仅用于 book 条目：标记本设备在最近一次 bootstrap 后是否已完成该书历史记忆预热 */

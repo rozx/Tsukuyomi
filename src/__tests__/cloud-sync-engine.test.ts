@@ -2744,4 +2744,397 @@ describe('CloudSyncEngine (Cloud-Backed Local-First)', () => {
     expect(books.get(bookId)?.title).toBe('Volume Test Book (Renamed)');
     expect(mergedVolIds).toEqual(['v1', 'v-new']);
   });
+
+  it('preserves deleted AI models and cover history items during concurrent edits using synced listItemIds baseline', async () => {
+    const userId = 'u-model-del';
+    const vaultKey = generateVaultKey();
+    const modelsKey = cloudSingletonKey('ai_models');
+
+    const modelDel: AIModel = {
+      id: 'm-del',
+      name: 'Old Model',
+      provider: 'openai',
+      model: 'gpt-4o-mini',
+      temperature: 0.7,
+      maxInputTokens: 128000,
+      maxOutputTokens: 4096,
+      apiKey: 'k1',
+      baseUrl: 'https://api.openai.com/v1',
+      enabled: true,
+      isDefault: {
+        translation: { enabled: false, temperature: 0.7 },
+        proofreading: { enabled: false, temperature: 0.7 },
+        termsTranslation: { enabled: false, temperature: 0.7 },
+        assistant: { enabled: false, temperature: 0.7 },
+      },
+      lastEdited: new Date(1000),
+    };
+    const modelKeep: AIModel = {
+      ...modelDel,
+      id: 'm-keep',
+      name: 'Keep Model',
+      lastEdited: new Date(1000),
+    };
+
+    const baseCipher = await encryptVaultItem(vaultKey, userId, modelsKey, 1, [
+      modelDel,
+      modelKeep,
+    ]);
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    const state = createMemoryAdapter();
+    const engine = new CloudSyncEngine({ api, adapter: state.adapter, userId, vaultKey });
+
+    vi.spyOn(api, 'bootstrap').mockResolvedValueOnce({
+      latestSeq: 1,
+      minRetainedSeq: 0,
+      storageUsedBytes: 200,
+      singletons: [
+        {
+          key: modelsKey,
+          kind: 'singleton',
+          bookId: null,
+          itemId: 'ai_models',
+          version: 1,
+          seq: 1,
+          cipherVersion: 1,
+          ciphertextBase64: baseCipher,
+          ciphertextSha256: 'sha-m1',
+          sizeBytes: 120,
+          deleted: false,
+          updatedAt: 1000,
+        },
+      ],
+      books: [],
+    });
+    await engine.bootstrapFromCloud();
+
+    // Device B (local) modifies m-keep AND adds m-local-new while still holding m-del locally
+    const modelKeepEdited: AIModel = {
+      ...modelKeep,
+      name: 'Keep Model (Edited B)',
+      lastEdited: new Date(2500),
+    };
+    const modelLocalNew: AIModel = {
+      ...modelKeep,
+      id: 'm-local-new',
+      name: 'Brand New Model',
+      lastEdited: new Date(2600),
+    };
+    await state.adapter.applyAIModels([modelDel, modelKeepEdited, modelLocalNew]);
+
+    // Device A (remote) deleted m-del and pushed v2 with only [modelKeep]
+    const remoteV2Cipher = await encryptVaultItem(vaultKey, userId, modelsKey, 1, [modelKeep]);
+    vi.spyOn(api, 'getChanges').mockResolvedValueOnce({
+      latestSeq: 2,
+      minRetainedSeq: 0,
+      resetRequired: false,
+      hasMore: false,
+      changes: [
+        {
+          key: modelsKey,
+          kind: 'singleton',
+          bookId: null,
+          itemId: 'ai_models',
+          version: 2,
+          seq: 2,
+          cipherVersion: 1,
+          ciphertextSha256: 'sha-m2',
+          sizeBytes: 100,
+          deleted: false,
+          updatedAt: 2000,
+        },
+      ],
+    });
+    vi.spyOn(api, 'getItem').mockResolvedValueOnce({
+      status: 'ok',
+      etag: '"e-m2"',
+      item: {
+        key: modelsKey,
+        kind: 'singleton',
+        bookId: null,
+        itemId: 'ai_models',
+        version: 2,
+        seq: 2,
+        cipherVersion: 1,
+        ciphertextBase64: remoteV2Cipher,
+        ciphertextSha256: 'sha-m2',
+        sizeBytes: 100,
+        deleted: false,
+        updatedAt: 2000,
+      },
+    });
+
+    await engine.pullChanges(1);
+
+    const mergedModels = state.adapter.getAIModels();
+    expect(mergedModels.map((m) => m.id)).toEqual(['m-keep', 'm-local-new']);
+    expect(mergedModels.find((m) => m.id === 'm-keep')?.name).toBe('Keep Model (Edited B)');
+
+    // Also verify deleting the ONLY local cover still preserves deletion instead of resurrecting on pull
+    const coversKey = cloudSingletonKey('cover_history');
+    const coverDel = { id: 'c-del', url: 'https://img/del.png', addedAt: new Date(1000) };
+    const coverNew = { id: 'c-new', url: 'https://img/new.png', addedAt: new Date(2500) };
+    const coverBaseCipher = await encryptVaultItem(vaultKey, userId, coversKey, 1, [coverDel]);
+    vi.spyOn(api, 'bootstrap').mockResolvedValueOnce({
+      latestSeq: 3,
+      minRetainedSeq: 0,
+      storageUsedBytes: 220,
+      singletons: [
+        {
+          key: coversKey,
+          kind: 'singleton',
+          bookId: null,
+          itemId: 'cover_history',
+          version: 1,
+          seq: 3,
+          cipherVersion: 1,
+          ciphertextBase64: coverBaseCipher,
+          ciphertextSha256: 'sha-c1',
+          sizeBytes: 80,
+          deleted: false,
+          updatedAt: 1000,
+        },
+      ],
+      books: [],
+    });
+    await engine.bootstrapFromCloud();
+    // Local deletes its only cover -> local list becomes []
+    await state.adapter.applyCoverHistory([]);
+    // Remote adds c-new while still holding c-del
+    const coverRemoteCipher = await encryptVaultItem(vaultKey, userId, coversKey, 1, [
+      coverDel,
+      coverNew,
+    ]);
+    vi.spyOn(api, 'getChanges').mockResolvedValueOnce({
+      latestSeq: 4,
+      minRetainedSeq: 0,
+      resetRequired: false,
+      hasMore: false,
+      changes: [
+        {
+          key: coversKey,
+          kind: 'singleton',
+          bookId: null,
+          itemId: 'cover_history',
+          version: 2,
+          seq: 4,
+          cipherVersion: 1,
+          ciphertextSha256: 'sha-c2',
+          sizeBytes: 120,
+          deleted: false,
+          updatedAt: 2500,
+        },
+      ],
+    });
+    vi.spyOn(api, 'getItem').mockResolvedValueOnce({
+      status: 'ok',
+      etag: '"e-c2"',
+      item: {
+        key: coversKey,
+        kind: 'singleton',
+        bookId: null,
+        itemId: 'cover_history',
+        version: 2,
+        seq: 4,
+        cipherVersion: 1,
+        ciphertextBase64: coverRemoteCipher,
+        ciphertextSha256: 'sha-c2',
+        sizeBytes: 120,
+        deleted: false,
+        updatedAt: 2500,
+      },
+    });
+    await engine.pullChanges(3);
+    expect(state.adapter.getCoverHistory().map((c) => c.id)).toEqual(['c-new']);
+  });
+
+  it('merges independently versioned settings (taskDefaultModels, apiKeys, readingBackground) without letting newer unrelated settings overwrite them', async () => {
+    const { mergeSettingsForCloud } = await import('src/services/cloud/cloud-sync-merge');
+
+    // Device A changed taskDefaultModels.translation and tavilyApiKey at t=2000
+    const deviceA: AppSettings = {
+      lastEdited: new Date(2000),
+      scraperConcurrencyLimit: 3,
+      proxyEnabled: false,
+      taskDefaultModels: { translation: 'model-a', proofreading: 'model-shared' },
+      taskDefaultModelsUpdatedAt: { translation: 2000, proofreading: 1000 },
+      tavilyApiKey: 'tvly-new-a',
+      apiKeysUpdatedAt: { tavilyApiKey: 2000 },
+    };
+
+    // Device B later changed unrelated proxyEnabled at t=3000 while holding stale taskDefaultModels & tavilyApiKey from t=1000
+    const deviceB: AppSettings = {
+      lastEdited: new Date(3000),
+      scraperConcurrencyLimit: 3,
+      proxyEnabled: true,
+      taskDefaultModels: { translation: 'model-old', proofreading: 'model-shared' },
+      taskDefaultModelsUpdatedAt: { translation: 1000, proofreading: 1000 },
+      tavilyApiKey: 'tvly-old',
+      apiKeysUpdatedAt: { tavilyApiKey: 1000 },
+    };
+
+    const mergedAB = mergeSettingsForCloud(deviceA, deviceB);
+    expect(mergedAB.proxyEnabled).toBe(true);
+    expect(mergedAB.taskDefaultModels?.translation).toBe('model-a');
+    expect(mergedAB.taskDefaultModelsUpdatedAt?.translation).toBe(2000);
+    expect(mergedAB.tavilyApiKey).toBe('tvly-new-a');
+
+    const mergedBA = mergeSettingsForCloud(deviceB, deviceA);
+    expect(mergedBA.proxyEnabled).toBe(true);
+    expect(mergedBA.taskDefaultModels?.translation).toBe('model-a');
+    expect(mergedBA.taskDefaultModelsUpdatedAt?.translation).toBe(2000);
+    expect(mergedBA.tavilyApiKey).toBe('tvly-new-a');
+  });
+
+  it('queues cloud chapter deletions for uncached chapters removed after bootstrap (both untouched and version-0 invalidated)', async () => {
+    const userId = 'u-uncached-del';
+    const vaultKey = generateVaultKey();
+    const bookId = 'b-uncached-del';
+    const bookKey = cloudBookKey(bookId);
+    const keepKey = cloudChapterKey(bookId, 'ch-keep');
+    const uncachedKey = cloudChapterKey(bookId, 'ch-uncached');
+    const invalidatedKey = cloudChapterKey(bookId, 'ch-invalidated');
+
+    const baseBook: Novel = {
+      id: bookId,
+      title: 'Uncached Delete Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            { id: 'ch-keep', title: 'Keep', createdAt: new Date(1000), lastEdited: new Date(1000) },
+            {
+              id: 'ch-uncached',
+              title: 'Never Opened',
+              createdAt: new Date(1000),
+              lastEdited: new Date(1000),
+            },
+            {
+              id: 'ch-invalidated',
+              title: 'Invalidated Only',
+              createdAt: new Date(1000),
+              lastEdited: new Date(1000),
+            },
+          ],
+        },
+      ],
+    };
+    const baseCipher = await encryptVaultItem(vaultKey, userId, bookKey, 1, baseBook);
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    const { adapter, books } = createMemoryAdapter({ books: [] });
+    const engine = new CloudSyncEngine({ api, adapter, userId, vaultKey });
+
+    vi.spyOn(api, 'bootstrap').mockResolvedValueOnce({
+      latestSeq: 1,
+      minRetainedSeq: 0,
+      storageUsedBytes: 200,
+      singletons: [],
+      books: [
+        {
+          key: bookKey,
+          kind: 'book',
+          bookId,
+          itemId: bookId,
+          version: 1,
+          seq: 1,
+          cipherVersion: 1,
+          ciphertextBase64: baseCipher,
+          ciphertextSha256: 'sha-b1',
+          sizeBytes: 150,
+          deleted: false,
+          updatedAt: 1000,
+        },
+      ],
+    });
+    await engine.bootstrapFromCloud();
+
+    // Receive a delta invalidation for ch-invalidated (creates version: 0, remoteVersion: 2 meta entry)
+    vi.spyOn(api, 'getChanges').mockResolvedValueOnce({
+      latestSeq: 2,
+      minRetainedSeq: 0,
+      resetRequired: false,
+      hasMore: false,
+      changes: [
+        {
+          key: invalidatedKey,
+          kind: 'chapter',
+          bookId,
+          itemId: 'ch-invalidated',
+          version: 2,
+          seq: 2,
+          cipherVersion: 1,
+          ciphertextSha256: 'sha-ch-inv',
+          sizeBytes: 90,
+          deleted: false,
+          updatedAt: 1500,
+        },
+      ],
+    });
+    await engine.pullChanges(1);
+
+    // User deletes both uncached chapters without ever opening them
+    books.set(bookId, {
+      ...baseBook,
+      lastEdited: new Date(2000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            { id: 'ch-keep', title: 'Keep', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    });
+
+    const deleteOps: Array<{ key: string; expectedVersion?: number }> = [];
+    vi.spyOn(api, 'batchOps').mockImplementation((ops) => {
+      for (const o of ops) {
+        if (o.op === 'delete') {
+          deleteOps.push({
+            key: o.key,
+            ...(o.expectedVersion !== undefined ? { expectedVersion: o.expectedVersion } : {}),
+          });
+        }
+      }
+      // Simulate backend omitting a delete key from `applied` if its chapter body never existed on cloud
+      return Promise.resolve({
+        status: 'ok' as const,
+        latestSeq: 5,
+        storageUsedBytes: 120,
+        applied: ops
+          .filter((o) => o.key !== uncachedKey)
+          .map((o, idx) => ({
+            key: o.key,
+            kind: o.key.startsWith('book:')
+              ? 'book'
+              : o.key.startsWith('chapter:')
+                ? 'chapter'
+                : 'singleton',
+            bookId: o.key.startsWith('singleton:') ? null : bookId,
+            itemId: o.key.split(':').at(-1) ?? o.key,
+            version: (o.expectedVersion ?? 0) + 1,
+            seq: 3 + idx,
+            cipherVersion: 1,
+            ciphertextSha256: o.op === 'delete' ? null : `sha-p-${idx}`,
+            sizeBytes: o.op === 'delete' ? 0 : 100,
+            deleted: o.op === 'delete',
+            updatedAt: 3000,
+          })),
+      });
+    });
+
+    await engine.pushLocalSnapshot();
+
+    expect(deleteOps).toEqual(
+      expect.arrayContaining([{ key: uncachedKey }, { key: invalidatedKey }]),
+    );
+    expect(deleteOps.find((d) => d.key === keepKey)).toBeUndefined();
+    // Both synthetic delete meta entries must be cleaned up after batch commit (even when omitted from applied)
+    expect(await CloudVaultMetaService.getItem(uncachedKey)).toBeUndefined();
+    expect(await CloudVaultMetaService.getItem(invalidatedKey)).toBeUndefined();
+  });
 });

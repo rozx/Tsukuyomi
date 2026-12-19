@@ -5,6 +5,9 @@ import type { AIModel } from 'src/services/ai/types/ai-model';
 import { mergeBookEntityState } from 'src/services/localization/entities';
 import { mergeParagraphLanguageState } from 'src/services/localization/merge';
 import { mergeTitlePreservingTranslation } from 'src/services/localization/title-merge';
+import { mergeApiKeySettings } from 'src/services/settings/api-keys';
+import { mergeBackgroundPreference } from 'src/services/settings/reading-background';
+import { mergeTaskModelSettings } from 'src/services/settings/task-default-models';
 import { sortAIModelsById, sortCoversById } from 'src/utils/sync-strip';
 
 function toEpochMs(value: Date | string | number | undefined): number {
@@ -50,37 +53,75 @@ export function mergeChapterParagraphs(
   return merged;
 }
 
-export function mergeAIModelsForCloud(local: AIModel[], remote: AIModel[]): AIModel[] {
-  const byId = new Map<string, AIModel>(remote.map((m) => [m.id, m]));
-  for (const lm of local) {
-    const rm = byId.get(lm.id);
-    if (!rm || toEpochMs(lm.lastEdited) >= toEpochMs(rm.lastEdited)) {
-      byId.set(lm.id, lm);
+interface MergeListOptions {
+  /** 上次已同步基线的条目 ID 清单；提供时执行三方增删合并，省略时回退并集合并 */
+  baselineIds?: readonly string[];
+}
+
+function mergeTimestampedListByBaseline<T extends { id: string }>(
+  local: T[],
+  remote: T[],
+  getTimestamp: (item: T) => Date | string | number | undefined,
+  baselineIds?: readonly string[],
+): T[] {
+  const localById = new Map(local.map((item) => [item.id, item]));
+  const remoteById = new Map(remote.map((item) => [item.id, item]));
+  const knownBaseline = baselineIds !== undefined ? new Set(baselineIds) : undefined;
+  const allIds = new Set<string>([...remoteById.keys(), ...localById.keys()]);
+  const merged: T[] = [];
+
+  for (const id of allIds) {
+    const localItem = localById.get(id);
+    const remoteItem = remoteById.get(id);
+    if (localItem && remoteItem) {
+      merged.push(
+        toEpochMs(getTimestamp(localItem)) >= toEpochMs(getTimestamp(remoteItem))
+          ? localItem
+          : remoteItem,
+      );
+    } else if (localItem && !knownBaseline?.has(id)) {
+      merged.push(localItem);
+    } else if (remoteItem && !knownBaseline?.has(id)) {
+      merged.push(remoteItem);
     }
   }
-  return sortAIModelsById(Array.from(byId.values()));
+  return merged;
+}
+
+export function mergeAIModelsForCloud(
+  local: AIModel[],
+  remote: AIModel[],
+  options?: MergeListOptions,
+): AIModel[] {
+  return sortAIModelsById(
+    mergeTimestampedListByBaseline(local, remote, (m) => m.lastEdited, options?.baselineIds),
+  );
 }
 
 export function mergeCoverHistoryForCloud(
   local: CoverHistoryItem[],
   remote: CoverHistoryItem[],
+  options?: MergeListOptions,
 ): CoverHistoryItem[] {
-  const byId = new Map<string, CoverHistoryItem>(remote.map((c) => [c.id, c]));
-  for (const lc of local) {
-    const rc = byId.get(lc.id);
-    if (!rc || toEpochMs(lc.addedAt) >= toEpochMs(rc.addedAt)) {
-      byId.set(lc.id, lc);
-    }
-  }
-  return sortCoversById(Array.from(byId.values()));
+  return sortCoversById(
+    mergeTimestampedListByBaseline(local, remote, (c) => c.addedAt, options?.baselineIds),
+  );
 }
 
 export function mergeSettingsForCloud(local: AppSettings, remote: AppSettings): AppSettings {
   const localTs = toEpochMs(local.lastEdited);
   const remoteTs = toEpochMs(remote.lastEdited);
-  return localTs >= remoteTs
-    ? { ...remote, ...local, lastEdited: new Date(localTs) }
-    : { ...local, ...remote, lastEdited: new Date(remoteTs) };
+  const base =
+    localTs >= remoteTs
+      ? { ...remote, ...local, lastEdited: new Date(localTs) }
+      : { ...local, ...remote, lastEdited: new Date(remoteTs) };
+  // 任务默认模型、外部工具 API Key 与阅读背景均维护独立字段级时间戳，不能被整份设置的 lastEdited 覆盖
+  return {
+    ...base,
+    ...mergeTaskModelSettings(local, remote),
+    ...mergeApiKeySettings(local, remote),
+    ...mergeBackgroundPreference(local, remote),
+  };
 }
 
 function indexBookChapters(
