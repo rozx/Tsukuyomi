@@ -2549,12 +2549,29 @@ export class CloudSyncEngine {
     return { action: 'drop', updatedMeta: cleanMeta };
   }
 
+  private shouldKeepSettingsPolicyGuard(
+    target: QueuedBatchItem,
+    activeItems: readonly QueuedBatchItem[],
+  ): boolean {
+    if (!this.getEffectivePolicy().syncApiKeys) return false;
+    if (target.vaultKey !== cloudSingletonKey('settings')) return false;
+    const modelsKey = cloudSingletonKey('ai_models');
+    return activeItems.some(
+      (item) =>
+        item.vaultKey === modelsKey &&
+        item.op.op === 'put' &&
+        Array.isArray(item.entry?.payload) &&
+        (item.entry.payload as AIModel[]).some((m) => Boolean(m.apiKey?.trim())),
+    );
+  }
+
   private async resolveSingleBatchConflict(
     target: QueuedBatchItem,
     remoteCurrent: CloudVaultItemRecord | null,
     existing: CloudVaultItemSyncState | undefined,
     recreatedBookIds: Set<string>,
     liveMetaMap: ReadonlyMap<string, CloudVaultItemSyncState>,
+    activeItems: readonly QueuedBatchItem[],
   ): Promise<BatchConflictResolution> {
     this.assertSessionActive();
     const remoteVersion = remoteCurrent?.version ?? 0;
@@ -2582,10 +2599,8 @@ export class CloudSyncEngine {
       return this.resolveDeleteConflictTarget(target, remoteCurrent, remoteVersion);
     }
 
-    // 合并后载荷与远端完全等价时（除仍需充当密钥同步乐观锁守卫的 settings 外），直接落盘干净元数据并跳过冗余上传
-    const keepPolicyGuard = Boolean(
-      target.policyGuardOnly && this.getEffectivePolicy().syncApiKeys,
-    );
+    // 合并后载荷与远端完全等价时（除同批仍有含密钥 ai_models 待上传、需保留 settings 版本守卫外），直接落盘干净元数据并跳过冗余上传
+    const keepPolicyGuard = this.shouldKeepSettingsPolicyGuard(target, activeItems);
     if (resolved.matchesRemote && remoteCurrent && !keepPolicyGuard) {
       return this.dropMatchedConflictTarget(remoteCurrent, resolved, existing);
     }
@@ -2828,6 +2843,7 @@ export class CloudSyncEngine {
         liveMetaMap.get(target.vaultKey),
         recreatedBookIds,
         liveMetaMap,
+        nextItems,
       );
       nextItems = this.applyBatchConflictResolution(
         resolution,
