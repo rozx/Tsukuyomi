@@ -39,10 +39,10 @@
 - **选择**：`embed.js` 原生支持读取 `<script>` 的 `data-relay-host` 与 `data-relay-port` 属性作为 `widget.html` 首个尝试端点。`attachRelay(endpoint)` 规范化回环主机与端口后写入属性并记录已挂载端点键；若已挂载同一端点则仅向现有隐藏 `iframe` 发送 `webmcp.connect` 唤醒（收敛原独立的 `wakeWebMcpRelayWidget`）；若端点变化则先清理再重新注入。
 - **理由**：`widget.html` 仅对首选端点单独尝试，失败才会并发扫描其余 31 个端口。将已探测成功的端点（含 `sessionStorage` 中记录的非默认端口或 `::1`）直接设为首选，确保连接一次命中、零回退扫描。
 
-### 3. 中继不可达时主动 `detachRelay()` 并修正晚到 `iframe` 清理守卫
+### 3. 中继不可达时主动 `detachRelay()`，并按挂载代次隔离旧请求晚到的隐藏 `iframe`
 
-- **选择**：`relay-monitor` 新增可选回调 `onNotFound`，当 `checkRelayLink` 返回 `not-found` 时调用 `relay.detachRelay()`。`detachRelay()` 移除 `<script>` 与隐藏 `iframe` 并启动 15 秒 `MutationObserver` 拦截异步晚到的 `iframe`；守卫条件从 `if (enabled)` 改为 `if (relayAttached)`，避免在 `enabled === true` 且已卸载中继的窗口期漏删幽灵帧。`attachRelay()` 启动前调用 `stopLateFrameCleanup()` 避免误删新挂载的 `iframe`。
-- **理由**：用户关闭本地 Agent 客户端后，已连接的 `widget.html` 会在 10s/20s/30s 后触发多轮 32 端口扫描；在下一次探测发现 `not-found` 时卸载脚本与 `iframe` 可及时中止扫描，同时保持 `@mcp-b/global` 与工具注册不变。
+- **选择**：`relay-monitor` 新增可选回调 `onNotFound`，当 `checkRelayLink` 返回 `not-found` 时调用 `relay.detachRelay()`。每次重新注入 `embed.js` 都分配全局单调递增的挂载代次，经 `embed.js` 原生支持的 `data-request-timeout`（`60000 + generation`）透传进 Blob `iframe` 配置；同时通过引用计数的 `URL.createObjectURL` 观察器与 `document.body` 直接子节点 `MutationObserver` 持续校验每个 `[data-webmcp-relay]` 帧的代次。未挂载时移除全部隐藏帧；已挂载时按代次立即移除旧请求晚到的过期帧（无论新旧响应谁先返回），并确保旧桥接实例在冷却期内自动让位给新接管的实例。
+- **理由**：用户关闭本地 Agent 客户端后，已连接的 `widget.html` 会在 10s/20s/30s 后触发多轮 32 端口扫描；此外删除 `<script>` 并不会取消旧 `embed.js` 正在进行的 `fetch('widget.html')`，按代次校验可避免卸载重挂或端点切换期间产生双 `iframe` 或让旧端点帧劫持后续唤醒。
 
 ### 4. 首次探测立即执行并缩短首次未接入复查间隔，探测支持 `AbortSignal`
 

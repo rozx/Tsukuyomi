@@ -144,6 +144,119 @@ describe('WebMCP local relay bridge', () => {
     }
   });
 
+  it('卸载后重新挂载且旧 embed.js 仍在拉取 widget.html：无论新旧响应谁先返回，都只保留最新代次的隐藏 iframe', async () => {
+    const root = resolve(__dirname, '../..');
+    const embedCode = readFileSync(resolve(root, 'public/webmcp-relay/embed.js'), 'utf8');
+    const widgetHtml = readFileSync(resolve(root, 'public/webmcp-relay/widget.html'), 'utf8');
+
+    const runEmbedForCurrentScript = (script: HTMLScriptElement): void => {
+      Object.defineProperty(document, 'currentScript', {
+        value: script,
+        configurable: true,
+      });
+      try {
+        // 用真实分发的 embed.js 复现异步 fetch(widget.html) 后直接 appendChild(iframe) 的竞态
+        // eslint-disable-next-line @typescript-eslint/no-implied-eval
+        new Function(embedCode)();
+      } finally {
+        delete (document as { currentScript?: unknown }).currentScript;
+      }
+    };
+
+    const runRaceScenario = async (mode: 'new-first' | 'stale-first' | 'endpoint-switch') => {
+      document.body.innerHTML = '';
+      document.head.querySelectorAll('script[data-agent-mcp-relay]').forEach((el) => el.remove());
+
+      const resolvers: Array<() => void> = [];
+      const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(
+        () =>
+          new Promise<Response>((resolveFetch) => {
+            resolvers.push(() =>
+              resolveFetch({
+                ok: true,
+                status: 200,
+                text: () => Promise.resolve(widgetHtml),
+              } as Response),
+            );
+          }),
+      );
+
+      const createdBlobs = new Map<string, Blob>();
+      const origCreate = URL.createObjectURL.bind(URL);
+      vi.spyOn(URL, 'createObjectURL').mockImplementation((obj: Blob | MediaSource) => {
+        const url = origCreate(obj);
+        if (obj instanceof Blob) createdBlobs.set(url, obj);
+        return url;
+      });
+      vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => undefined);
+
+      const bridge = createWebMcpRelayBridge({
+        loadRuntime: () => Promise.resolve(fakeRuntime()),
+        baseUrl: 'http://localhost:9000/',
+      });
+
+      try {
+        await bridge.enable();
+
+        // 代次 1：开始拉取 widget.html（请求尚未返回）
+        bridge.attachRelay({ host: '127.0.0.1', port: 9333 });
+        const script1 = document.querySelector<HTMLScriptElement>('script[data-agent-mcp-relay]')!;
+        runEmbedForCurrentScript(script1);
+        expect(resolvers).toHaveLength(1);
+
+        // 卸载后再挂载，或直接切换端点重挂（代次 2）
+        if (mode !== 'endpoint-switch') {
+          bridge.detachRelay();
+        }
+        bridge.attachRelay({ host: '::1', port: 9340 });
+        const script2 = document.querySelector<HTMLScriptElement>('script[data-agent-mcp-relay]')!;
+        runEmbedForCurrentScript(script2);
+        expect(resolvers).toHaveLength(2);
+
+        const flushAsync = async () => {
+          for (let i = 0; i < 6; i += 1) {
+            await Promise.resolve();
+          }
+        };
+
+        if (mode === 'stale-first') {
+          // 旧请求先返回：应立即被识别为过期代次并清理，而不是占住槽位
+          resolvers[0]!();
+          await flushAsync();
+          expect(document.querySelectorAll('[data-webmcp-relay]')).toHaveLength(0);
+
+          // 新请求随后返回：正常保留最新代次的 iframe
+          resolvers[1]!();
+          await flushAsync();
+        } else {
+          resolvers[1]!();
+          await flushAsync();
+          expect(document.querySelectorAll('[data-webmcp-relay]')).toHaveLength(1);
+
+          // 旧请求晚到：不得留下第二个 iframe，也不得顶掉最新代次的 iframe
+          resolvers[0]!();
+          await flushAsync();
+        }
+
+        const frames = document.querySelectorAll<HTMLIFrameElement>('[data-webmcp-relay]');
+        expect(frames).toHaveLength(1);
+        const blob = createdBlobs.get(frames[0]!.src);
+        expect(blob).toBeDefined();
+        const html = await blob!.text();
+        expect(html).toContain('"relayHost":"::1"');
+        expect(html).toContain('"relayPort":"9340"');
+      } finally {
+        bridge.disable();
+        fetchSpy.mockRestore();
+        vi.restoreAllMocks();
+      }
+    };
+
+    await runRaceScenario('new-first');
+    await runRaceScenario('stale-first');
+    await runRaceScenario('endpoint-switch');
+  });
+
   it('关闭时移除中继脚本与中继 iframe，并清理运行时；之后可以重新开启并按需挂载', async () => {
     const runtime = fakeRuntime();
     const bridge = createWebMcpRelayBridge({ loadRuntime: () => Promise.resolve(runtime) });
