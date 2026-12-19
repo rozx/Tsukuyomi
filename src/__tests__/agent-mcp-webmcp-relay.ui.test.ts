@@ -4,7 +4,6 @@ import { dirname, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createWebMcpRelayBridge,
-  wakeWebMcpRelayWidget,
   WEBMCP_RELAY_EMBED_PATH,
 } from 'src/services/agent-mcp/webmcp-relay';
 
@@ -30,7 +29,7 @@ describe('WebMCP local relay bridge', () => {
     vi.restoreAllMocks();
   });
 
-  it('开启时先关闭运行时的自动初始化，再以本页来源初始化，并注入一次中继脚本', async () => {
+  it('开启时只初始化页面运行时，不立即注入中继脚本；重复开启幂等', async () => {
     const runtime = fakeRuntime();
     const loadRuntime = vi.fn(() => {
       // 运行时模块一旦加载就会自动初始化；必须在加载前关闭，才能传入受限的来源配置
@@ -49,22 +48,104 @@ describe('WebMCP local relay bridge', () => {
         iframeServer: false,
       },
     });
-    const scripts = document.querySelectorAll<HTMLScriptElement>('script[data-agent-mcp-relay]');
-    expect(scripts).toHaveLength(1);
-    expect(scripts[0]!.getAttribute('src')).toBe(`/app/${WEBMCP_RELAY_EMBED_PATH}`);
+    // 未探测到本机中继前不注入 embed.js，避免触发 32 端口扫描
+    expect(document.querySelectorAll('script[data-agent-mcp-relay]')).toHaveLength(0);
 
-    // 重复开启不重复加载、不重复注入
+    // 重复开启不重复加载、不重复初始化，也不偷跑注入脚本
     expect(await bridge.enable()).toBe('enabled');
     expect(loadRuntime).toHaveBeenCalledTimes(1);
     expect(runtime.initializeWebModelContext).toHaveBeenCalledTimes(1);
-    expect(document.querySelectorAll('script[data-agent-mcp-relay]')).toHaveLength(1);
+    expect(document.querySelectorAll('script[data-agent-mcp-relay]')).toHaveLength(0);
     expect(bridge.isEnabled()).toBe(true);
   });
 
-  it('关闭时移除中继脚本与中继 iframe，并清理运行时；之后可以重新开启', async () => {
+  it('探测到中继后调用 attachRelay 按端点注入脚本；同端点重复调用唤醒隐藏 iframe，端点变化时重挂', async () => {
+    const runtime = fakeRuntime();
+    const bridge = createWebMcpRelayBridge({
+      loadRuntime: () => Promise.resolve(runtime),
+      baseUrl: '/app/',
+    });
+
+    // 未开启时调用 attachRelay 为空操作
+    bridge.attachRelay({ host: '127.0.0.1', port: 9333 });
+    expect(document.querySelector('script[data-agent-mcp-relay]')).toBeNull();
+
+    await bridge.enable();
+    bridge.attachRelay({ host: '127.0.0.1', port: 9333 });
+    const scripts = document.querySelectorAll<HTMLScriptElement>('script[data-agent-mcp-relay]');
+    expect(scripts).toHaveLength(1);
+    expect(scripts[0]!.getAttribute('src')).toBe(`/app/${WEBMCP_RELAY_EMBED_PATH}`);
+    expect(scripts[0]!.getAttribute('data-relay-host')).toBe('127.0.0.1');
+    expect(scripts[0]!.getAttribute('data-relay-port')).toBe('9333');
+
+    // iframe 尚未挂载时重复 attachRelay 不报错、不重复注入脚本
+    expect(() => bridge.attachRelay({ host: '127.0.0.1', port: 9333 })).not.toThrow();
+    expect(document.querySelectorAll('script[data-agent-mcp-relay]')).toHaveLength(1);
+
+    // 模拟 embed.js 注入的隐藏 iframe：同端点再次 attachRelay 改为发送唤醒消息
+    const frame = document.createElement('iframe');
+    frame.setAttribute('data-webmcp-relay', '1');
+    document.body.appendChild(frame);
+    const postMessage = vi.spyOn(frame.contentWindow!, 'postMessage');
+    bridge.attachRelay({ host: '127.0.0.1', port: 9333 });
+    expect(postMessage).toHaveBeenCalledWith({ type: 'webmcp.connect' }, window.location.origin);
+    expect(document.querySelectorAll('script[data-agent-mcp-relay]')).toHaveLength(1);
+
+    // 端点变更（如切到 IPv6 或非默认端口）时清理旧节点并按新端点重新注入
+    bridge.attachRelay({ host: '[::1]', port: 9340 });
+    expect(document.querySelector('[data-webmcp-relay]')).toBeNull();
+    const updatedScripts = document.querySelectorAll<HTMLScriptElement>(
+      'script[data-agent-mcp-relay]',
+    );
+    expect(updatedScripts).toHaveLength(1);
+    expect(updatedScripts[0]!.getAttribute('data-relay-host')).toBe('::1');
+    expect(updatedScripts[0]!.getAttribute('data-relay-port')).toBe('9340');
+  });
+
+  it('detachRelay 卸载中继脚本、隐藏 iframe 与异步晚到的幽灵帧，但保留运行时且支持中继恢复后重新挂载', async () => {
     const runtime = fakeRuntime();
     const bridge = createWebMcpRelayBridge({ loadRuntime: () => Promise.resolve(runtime) });
     await bridge.enable();
+
+    // 尚未挂载时 detachRelay 为空操作
+    bridge.detachRelay();
+    expect(runtime.cleanupWebModelContext).not.toHaveBeenCalled();
+
+    bridge.attachRelay({ host: '127.0.0.1', port: 9333 });
+    const frame = document.createElement('iframe');
+    frame.setAttribute('data-webmcp-relay', '1');
+    document.body.appendChild(frame);
+
+    bridge.detachRelay();
+    expect(document.querySelector('script[data-agent-mcp-relay]')).toBeNull();
+    expect(document.querySelector('[data-webmcp-relay]')).toBeNull();
+    expect(runtime.cleanupWebModelContext).not.toHaveBeenCalled();
+    expect(bridge.isEnabled()).toBe(true);
+
+    // 即使页面仍处于 enabled 状态，detach 后异步晚到的幽灵 iframe 也会被自动清理
+    const lateFrame = document.createElement('iframe');
+    lateFrame.setAttribute('data-webmcp-relay', '1');
+    document.body.appendChild(lateFrame);
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(document.querySelector('[data-webmcp-relay]')).toBeNull();
+
+    // 中继重新出现后再次 attachRelay：停止幽灵清理并正常挂载新 iframe
+    bridge.attachRelay({ host: '127.0.0.1', port: 9333 });
+    expect(document.querySelectorAll('script[data-agent-mcp-relay]')).toHaveLength(1);
+    const recoveredFrame = document.createElement('iframe');
+    recoveredFrame.setAttribute('data-webmcp-relay', '1');
+    document.body.appendChild(recoveredFrame);
+    await Promise.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(document.querySelector('[data-webmcp-relay]')).toBe(recoveredFrame);
+  });
+
+  it('关闭时移除中继脚本与中继 iframe，并清理运行时；之后可以重新开启并按需挂载', async () => {
+    const runtime = fakeRuntime();
+    const bridge = createWebMcpRelayBridge({ loadRuntime: () => Promise.resolve(runtime) });
+    await bridge.enable();
+    bridge.attachRelay();
 
     // 模拟 embed.js 注入的隐藏 iframe
     const frame = document.createElement('iframe');
@@ -83,20 +164,9 @@ describe('WebMCP local relay bridge', () => {
 
     expect(await bridge.enable()).toBe('enabled');
     expect(runtime.initializeWebModelContext).toHaveBeenCalledTimes(2);
+    expect(document.querySelectorAll('script[data-agent-mcp-relay]')).toHaveLength(0);
+    bridge.attachRelay();
     expect(document.querySelectorAll('script[data-agent-mcp-relay]')).toHaveLength(1);
-  });
-
-  it('叫醒中继组件：向它的 iframe 发送重新连接的消息，只发给本页来源；没有 iframe 时什么也不做', () => {
-    // 组件还没注入时不报错
-    expect(() => wakeWebMcpRelayWidget()).not.toThrow();
-
-    const frame = document.createElement('iframe');
-    frame.setAttribute('data-webmcp-relay', '1');
-    document.body.appendChild(frame);
-    const postMessage = vi.spyOn(frame.contentWindow!, 'postMessage');
-    wakeWebMcpRelayWidget();
-    // 与中继 embed 脚本在用户切回标签页时发的消息相同
-    expect(postMessage).toHaveBeenCalledWith({ type: 'webmcp.connect' }, window.location.origin);
   });
 
   it('开启还没完成就被关闭：不初始化运行时、不留下中继脚本；之后可以重新开启', async () => {
@@ -176,6 +246,7 @@ describe('WebMCP local relay bridge', () => {
     const runtime = fakeRuntime();
     const bridge = createWebMcpRelayBridge({ loadRuntime: () => Promise.resolve(runtime) });
     await bridge.enable();
+    bridge.attachRelay();
     bridge.disable();
 
     // 模拟 embed.js 晚到的异步插入
@@ -236,7 +307,7 @@ describe('WebMCP local relay bridge', () => {
         delete (Document.prototype as { modelContext?: unknown }).modelContext;
     });
 
-    it('探测到旧版原生接口时在本页移除它，让运行时改用 polyfill，中继照常开启', async () => {
+    it('探测到旧版原生接口时在本页移除它，让运行时改用 polyfill，按需挂载照常工作', async () => {
       const { native, registered } = installFakeNative(true);
       const runtime = fakeRuntime();
       runtime.initializeWebModelContext.mockImplementation(() => {
@@ -250,6 +321,8 @@ describe('WebMCP local relay bridge', () => {
       // 探测用的临时工具用完即注销，不留在浏览器里
       expect(registered.size).toBe(0);
       expect(runtime.initializeWebModelContext).toHaveBeenCalledTimes(1);
+      expect(document.querySelectorAll('script[data-agent-mcp-relay]')).toHaveLength(0);
+      bridge.attachRelay();
       expect(document.querySelectorAll('script[data-agent-mcp-relay]')).toHaveLength(1);
     });
 

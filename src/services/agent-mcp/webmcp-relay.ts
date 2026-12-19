@@ -1,12 +1,14 @@
 import type { WebMcpRelayState } from 'src/models/agent-mcp';
+import { normalizeRelayHost, RELAY_DEFAULT_PORT, type RelayEndpoint } from './relay-link';
 
 /**
  * 浏览器版的 WebMCP 本地中继桥接（@mcp-b/webmcp-local-relay）。
  *
- * 开启后做两件事：
- * 1. 动态加载页面运行时 @mcp-b/global，让 `document.modelContext` 存在（不依赖浏览器实验开关）；
- * 2. 注入中继的 embed 脚本，它会创建一个隐藏 iframe，通过本机 WebSocket 把本页注册的工具
- *    转发给用户本机运行的中继进程，本地 Agent 再经 stdio 连接该进程。
+ * 拆成两个阶段：
+ * 1. `enable()`：动态加载页面运行时 @mcp-b/global，让 `document.modelContext` 存在（不依赖浏览器实验开关），
+ *    但不立即注入中继脚本，避免本机未运行中继时组件并发扫描 32 个本地端口；
+ * 2. `attachRelay()` / `detachRelay()`：由中继监视器在探测到本机中继运行后再注入 embed.js（定向指向探测到的端点，
+ *    已注入时唤醒重连）；中继停止后卸载脚本与隐藏 iframe，同时保留页面运行时与已注册工具。
  *
  * embed.js 与 widget.html 随应用分发在 public/webmcp-relay/，不从 CDN 加载。
  */
@@ -37,7 +39,12 @@ export interface WebMcpPageRuntime {
 export type WebMcpRelayEnableResult = WebMcpRelayState;
 
 export interface WebMcpRelayBridge {
+  /** 开启页面 WebMCP 运行时（不注入中继脚本） */
   enable: () => Promise<WebMcpRelayEnableResult>;
+  /** 探测到本机中继后挂载中继脚本（未挂载或端点变化时注入，已挂载同一端点时唤醒重连） */
+  attachRelay: (endpoint?: Partial<RelayEndpoint>) => void;
+  /** 本机中继不可达时卸载中继脚本与隐藏 iframe，保留页面运行时 */
+  detachRelay: () => void;
   disable: () => void;
   isEnabled: () => boolean;
 }
@@ -101,14 +108,23 @@ function removeLegacyNativeWebMcp(): boolean {
 }
 
 /**
- * 让中继组件立即重新寻找本机中继。组件连不上时会进入休眠，很久才自己探测一次；
- * 这条消息与中继 embed 脚本在用户切回标签页时发给它的相同，组件已经连着时不起作用。
+ * 让已挂载的中继组件立即重新寻找本机中继。组件已经连着或正在扫端口时不起作用。
  */
-export function wakeWebMcpRelayWidget(): void {
+function wakeWebMcpRelayWidget(): void {
   if (typeof document === 'undefined') return;
   const frame = document.querySelector<HTMLIFrameElement>(WIDGET_FRAME_SELECTOR);
   // 组件只接受来自本页来源的消息
   frame?.contentWindow?.postMessage({ type: 'webmcp.connect' }, window.location.origin);
+}
+
+function normalizeEndpoint(endpoint?: Partial<RelayEndpoint>): RelayEndpoint {
+  const host = normalizeRelayHost(endpoint?.host);
+  const rawPort = endpoint?.port;
+  const port =
+    typeof rawPort === 'number' && Number.isInteger(rawPort) && rawPort >= 1 && rawPort <= 65535
+      ? rawPort
+      : RELAY_DEFAULT_PORT;
+  return { host, port };
 }
 
 function defaultBaseUrl(): string {
@@ -127,11 +143,14 @@ export function createWebMcpRelayBridge(
   let nativeChecked = false;
   let runtime: WebMcpPageRuntime | null = null;
   let enabled = false;
+  /** 当前是否已挂载 embed.js，以及其指向的本机中继端点 */
+  let relayAttached = false;
+  let attachedEndpointKey: string | null = null;
   /** 每次 disable() 加一：开启途中发现它变了，说明这次开启已经被取消 */
   let disableCount = 0;
   /** 进行中的开启；同一时间只跑一个 */
   let inFlight: Promise<WebMcpRelayEnableResult> | null = null;
-  /** 关闭后短时间监听 DOM，防止异步加载中的 embed.js 晚到插入幽灵 iframe */
+  /** 卸载或关闭后短时间监听 DOM，防止异步加载中的 embed.js 晚到插入幽灵 iframe */
   let lateFrameObserver: MutationObserver | null = null;
   let lateFrameTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -150,7 +169,7 @@ export function createWebMcpRelayBridge(
     const root = document.documentElement ?? document.body;
     if (!root) return;
     lateFrameObserver = new MutationObserver(() => {
-      if (enabled) {
+      if (relayAttached) {
         stopLateFrameCleanup();
         return;
       }
@@ -161,15 +180,18 @@ export function createWebMcpRelayBridge(
   };
 
   const removeRelayElements = (): void => {
+    if (typeof document === 'undefined') return;
     document.querySelectorAll(`script[${SCRIPT_MARKER}]`).forEach((el) => el.remove());
-    // 移除 iframe 会关闭它到本机中继的 WebSocket
+    // 移除 iframe 会关闭它到本机中继的 WebSocket，同时中止其后台多端口扫描定时器
     document.querySelectorAll(WIDGET_FRAME_SELECTOR).forEach((el) => el.remove());
   };
 
-  const injectRelayScript = (): void => {
-    if (document.querySelector(`script[${SCRIPT_MARKER}]`)) return;
+  const injectRelayScript = (endpoint: RelayEndpoint): void => {
+    if (typeof document === 'undefined') return;
     const script = document.createElement('script');
     script.setAttribute(SCRIPT_MARKER, '1');
+    script.setAttribute('data-relay-host', endpoint.host);
+    script.setAttribute('data-relay-port', String(endpoint.port));
     script.src = `${baseUrl.endsWith('/') ? baseUrl : `${baseUrl}/`}${WEBMCP_RELAY_EMBED_PATH}`;
     document.head.appendChild(script);
   };
@@ -187,7 +209,6 @@ export function createWebMcpRelayBridge(
     if (typeof window === 'undefined' || window.isSecureContext === false || isFramedWindow()) {
       return 'insecure';
     }
-    stopLateFrameCleanup();
     const startedAt = disableCount;
     try {
       if (!nativeChecked) {
@@ -216,11 +237,12 @@ export function createWebMcpRelayBridge(
           iframeServer: false,
         },
       });
-      injectRelayScript();
       enabled = true;
       return 'enabled';
     } catch (error) {
       console.warn('[agent-mcp] WebMCP 中继初始化失败:', error);
+      relayAttached = false;
+      attachedEndpointKey = null;
       removeRelayElements();
       // 初始化可能进行到一半：与 disable() 一样清理页面上下文，下次开启才不会叠在半初始化的状态上
       try {
@@ -243,14 +265,50 @@ export function createWebMcpRelayBridge(
     return run;
   };
 
+  const attachRelay = (endpoint?: Partial<RelayEndpoint>): void => {
+    if (!enabled || typeof document === 'undefined') return;
+    const normalized = normalizeEndpoint(endpoint);
+    const nextKey = `${normalized.host}:${normalized.port}`;
+    stopLateFrameCleanup();
+    if (
+      relayAttached &&
+      attachedEndpointKey === nextKey &&
+      document.querySelector(`script[${SCRIPT_MARKER}]`)
+    ) {
+      wakeWebMcpRelayWidget();
+      return;
+    }
+    removeRelayElements();
+    injectRelayScript(normalized);
+    relayAttached = true;
+    attachedEndpointKey = nextKey;
+  };
+
+  const detachRelay = (): void => {
+    if (
+      !relayAttached &&
+      (typeof document === 'undefined' ||
+        (!document.querySelector(`script[${SCRIPT_MARKER}]`) &&
+          !document.querySelector(WIDGET_FRAME_SELECTOR)))
+    ) {
+      return;
+    }
+    relayAttached = false;
+    attachedEndpointKey = null;
+    removeRelayElements();
+    watchLateRelayFrames();
+  };
+
   const disable = (): void => {
     disableCount += 1;
     if (!enabled) return;
     enabled = false;
+    relayAttached = false;
+    attachedEndpointKey = null;
     removeRelayElements();
     watchLateRelayFrames();
     runtime?.cleanupWebModelContext();
   };
 
-  return { enable, disable, isEnabled: () => enabled };
+  return { enable, attachRelay, detachRelay, disable, isEnabled: () => enabled };
 }

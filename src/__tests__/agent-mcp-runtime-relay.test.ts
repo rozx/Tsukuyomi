@@ -25,6 +25,8 @@ describe('AgentMcp runtime × WebMCP relay', () => {
         order.push('relay.enable');
         return Promise.resolve('enabled' as const);
       }),
+      attachRelay: vi.fn(),
+      detachRelay: vi.fn(),
       disable: vi.fn(() => {
         order.push('relay.disable');
       }),
@@ -75,6 +77,8 @@ describe('AgentMcp runtime × WebMCP relay', () => {
     const monitor = createMonitor();
     const relay = {
       enable: vi.fn(() => Promise.resolve('enabled' as const)),
+      attachRelay: vi.fn(),
+      detachRelay: vi.fn(),
       disable: vi.fn(),
       isEnabled: () => true,
     };
@@ -115,6 +119,8 @@ describe('AgentMcp runtime × WebMCP relay', () => {
         webMcpEnv,
         webMcpRelay: {
           enable: () => Promise.resolve(result),
+          attachRelay: () => undefined,
+          detachRelay: () => undefined,
           disable: () => undefined,
           isEnabled: () => false,
         },
@@ -151,6 +157,8 @@ describe('AgentMcp runtime × WebMCP relay', () => {
             };
           }),
       ),
+      attachRelay: vi.fn(),
+      detachRelay: vi.fn(),
       disable: vi.fn(() => {
         relayOn = false;
       }),
