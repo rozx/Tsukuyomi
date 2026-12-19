@@ -25,3 +25,11 @@
 ## 6. 整体验证
 
 - [x] 6.1 运行 `npx @fission-ai/openspec validate cloud-e2ee-sync --strict --no-interactive`、`bun run lint`、`bun run type-check`、`bun run quality-check` 与新增/相关测试，确认全部通过且无既有回归
+
+## 7. N 选 1 同步方式互斥、固定官方后端与顶栏/自动同步联动（TDD）
+
+- [x] 7.1 移除前端自定义后端 API 地址配置（`CloudSyncAuthForm`、`useCloudSyncStore`、`CloudSyncPersistedAccount` 与三语文案），固定对接 `DEFAULT_CLOUD_API_ENDPOINT` 并补充测试验证表单不再渲染地址输入框
+- [x] 7.2 在 `models/sync.ts`、`models/settings.ts`、`utils/sync-strip.ts`、`stores/settings.ts`、`stores/cloud-sync.ts` 与 `composables/useSyncProvider.ts` 实现设备本地 `syncProvider`（`none` / `cloud` / `gist`）与安全互斥切换（保留凭证、Cloud 切走时锁定并快照 `incomplete:*`），先写失败单测再实现转绿
+- [x] 7.3 将 `useAutoSync`、`useSyncPendingChanges` / `useSyncComputations` / `useSyncStatusDisplay`、`useMainLayoutShell`、`SyncStatusBody` 与三端顶栏（`AppHeader` / `TabletSysBar` / `MobileSysBar`）接入 `activeProvider` 联动（含 Cloud 锁定态、快捷解锁、云自动同步与跳转 `/settings?tab=sync`），先写失败测试再实现转绿
+- [x] 7.4 重构 `SyncSettingsTab.vue` 为三选一同步方式卡片选择器并移除 Gist 冗余启用开关，同步更新 `CloudSyncAccountView.vue` 自动同步设置与 `zh-CN` / `zh-TW` / `en-US` 三语词条，补齐 UI 测试
+- [x] 7.5 运行 OpenSpec 严格校验、`bun run check:i18n`、`bun run lint`、`bun run type-check`、`bun run quality-check` 与相关测试套件，确认全部通过

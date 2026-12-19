@@ -2,7 +2,7 @@
 
 ## Purpose
 
-定义面向 `Tsukuyomi-backend` 的前端零知识端到端加密云同步能力：包括客户端密钥派生与密文信封、邮箱 + 主密码零知识认证与 Recovery Key 恢复、Cloud-Backed Local-First 按章细粒度密文读写与本地热缓存增量同步、配额与 5 GB 全站只读熔断降级，以及与 GitHub Gist 共存的设置面板交互。
+定义面向官方 `Tsukuyomi-backend`（`https://api.tsukuyomi.rozx.moe`）的前端零知识端到端加密云同步能力：包括客户端密钥派生与密文信封、邮箱 + 主密码零知识认证与 Recovery Key 恢复、Cloud-Backed Local-First 按章细粒度密文读写与本地热缓存增量同步、配额与 5 GB 全站只读熔断降级，以及 N 选 1 互斥同步方式设置与顶栏/自动同步统一联动。
 
 ## ADDED Requirements
 
@@ -92,11 +92,30 @@
 - **WHEN** 推送云端收到 `507 GLOBAL_STORAGE_LIMIT_REACHED` 或 `/v1/me` 返回 `storageWritePaused = true`
 - **THEN** 云同步 Store 标记 `storageWritePaused = true` 并在设置面板展示明确提示，待推送的脏条目保留在本地队列不丢弃，且读取与删除远端数据仍可正常执行
 
-### Requirement: 设置页云同步面板与既有 Gist 同步共存
+### Requirement: 单一官方后端与无冗余地址配置
 
-设置页「同步」标签页 SHALL 展示独立的 `CloudSyncPanel` 区块（置于既有 GitHub Gist 同步配置上方或独立分区），不破坏任何既有 Gist 同步功能与测试，且所有新增文案 SHALL 同步提供 `zh-CN`、`zh-TW`、`en-US` 三语翻译并通过 `check:i18n` 校验。
+Tsukuyomi Cloud 前端客户端 SHALL 固定连接唯一官方后端（`https://api.tsukuyomi.rozx.moe`），设置页认证表单 MUST NOT 展示后端服务地址输入框或自建节点配置项。
 
-#### Scenario: 未登录与已登录状态切换展示
+#### Scenario: 未登录认证表单不包含后端地址字段
 
-- **WHEN** 用户打开设置页「同步」标签页
-- **THEN** 未登录时展示 Tsukuyomi Cloud 登录/注册/Recovery 恢复表单与后端地址设置；已登录但未解锁时展示主密码本地解锁面板；已解锁时展示账号邮箱、套餐、个人已用/总额度进度条、同步状态、立即同步按钮、锁定/修改主密码/登出与在线设备列表，同时下方既有 GitHub Gist 配置完整保留
+- **WHEN** 用户在设置页选择 Tsukuyomi Cloud 且尚未登录
+- **THEN** 认证表单仅展示登录/注册/恢复密钥模式切换、邮箱、验证码/恢复密钥（按模式）与主密码输入框，不展示任何后端 API 地址输入框，且所有认证与同步请求均发送至 `https://api.tsukuyomi.rozx.moe`
+
+### Requirement: N 选 1 互斥同步方式与顶栏/自动同步联动
+
+设置页「同步」标签页 SHALL 提供三选一（`不启用` / `Tsukuyomi Cloud` / `GitHub Gist`）的同步方式选择器，同一时刻仅允许一种同步方式生效，且 `syncProvider` 属于设备本地配置（MUST NOT 参与远端同步、备份导出，也不得被远端同步或快照恢复覆盖）。顶栏同步按钮、状态弹窗（`SyncStatusPanel`）与自动同步定时器（`useAutoSync`）SHALL 统一跟随当前激活的同步方式联动，所有新增文案 SHALL 同步提供 `zh-CN`、`zh-TW`、`en-US` 三语翻译并通过 `check:i18n` 校验。
+
+#### Scenario: 设置页仅展示当前选中同步方式的配置面板
+
+- **WHEN** 用户在设置页「同步」标签页在 `不启用`、`Tsukuyomi Cloud`、`GitHub Gist` 之间切换
+- **THEN** 选 `不启用` 时仅显示已关闭提示并停用 Gist 与 Cloud；选 `Tsukuyomi Cloud` 时仅显示 `CloudSyncPanel`（未登录显示登录/注册/恢复表单，已登录未解锁显示主密码解锁面板，已解锁显示账号、额度、自动同步、立即同步与设备会话）并停用 Gist；选 `GitHub Gist` 时仅显示 Gist 配置、自动同步、立即同步、清理、修订历史与删除 Gist（不再展示冗余的「启用 Gist 同步」独立开关）并安全停用 Cloud
+
+#### Scenario: 切走同步方式时保留凭证并保护云端未缓存数据完整性
+
+- **WHEN** 用户从已登录的 `Tsukuyomi Cloud` 切换至 `不启用` 或 `GitHub Gist`
+- **THEN** 系统立即锁定云端内存密钥并注销云端钩子、将未缓存章节与未预热记忆快照至设备本地 `incomplete:*` 标记后设 `account.enabled = false`（保留账号与同步游标以便切回后输入主密码恢复），且若存在未缓存云端数据则向用户展示警告并在后续导出或 Gist 上传时阻止生成残缺快照；从 `GitHub Gist` 切走时设 `gistSync.enabled = false` 并停止 Gist 自动同步，同时保留用户名、Token 与 Gist ID
+
+#### Scenario: 顶栏状态、弹窗与自动同步随当前同步方式联动
+
+- **WHEN** 应用当前选中的同步方式为 `Tsukuyomi Cloud` 且用户已登录
+- **THEN** 应用启动时自动恢复云账号状态；未解锁时顶栏显示锁定状态且点击弹层支持直接输入主密码解锁；已解锁时顶栏显示同步/变更/同步中状态，弹层展示账户、空间配额、上次/下次同步时间与「立即云同步」按钮（不展示 Gist 专属的强制推送开关），且 `useAutoSync` 仅在已解锁、未触发 `storageWritePaused` 且自动同步间隔 > 0 时按间隔执行云同步，绝不触发 Gist 自动同步

@@ -115,5 +115,68 @@ describe('useAutoSync', () => {
 
       expect(executeSyncMock).not.toHaveBeenCalled();
     });
+
+    it('激活 Tsukuyomi Cloud 且已解锁时仅触发云自动同步，不触发 Gist', async () => {
+      const CloudSyncStoreModule = await import('src/stores/cloud-sync');
+      const syncNowMock = mock(() =>
+        Promise.resolve({ latestSeq: 2, pulledCount: 0, invalidatedChapters: 0, pushedCount: 1 }),
+      );
+      const cloudStore = reactive({
+        account: {
+          enabled: true,
+          syncInterval: 60000,
+          storageWritePaused: false,
+          lastSyncTime: 0,
+        },
+        isUnlocked: true,
+        isSyncing: false,
+        syncNow: syncNowMock,
+      });
+      spyOn(CloudSyncStoreModule, 'useCloudSyncStore').mockReturnValue(cloudStore as any);
+      (settingsStore as Record<string, unknown>).settings = { syncProvider: 'cloud' };
+
+      autoSync.cleanup();
+      autoSync = useAutoSync();
+      autoSync.setupAutoSync();
+
+      await vi.advanceTimersByTimeAsync(60000);
+      expect(syncNowMock).toHaveBeenCalledTimes(1);
+      expect(executeSyncMock).not.toHaveBeenCalled();
+
+      // 锁定后跳过自动同步
+      cloudStore.isUnlocked = false;
+      await nextTick();
+      await vi.advanceTimersByTimeAsync(120000);
+      expect(syncNowMock).toHaveBeenCalledTimes(1);
+
+      // 解锁但触发 5 GB 只读熔断时也应跳过自动同步
+      cloudStore.isUnlocked = true;
+      cloudStore.account.storageWritePaused = true;
+      await nextTick();
+      await vi.advanceTimersByTimeAsync(120000);
+      expect(syncNowMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('syncProvider 为 none 时既不触发 Gist 也不触发 Cloud 自动同步', async () => {
+      const CloudSyncStoreModule = await import('src/stores/cloud-sync');
+      const syncNowMock = mock(() => Promise.resolve({}));
+      spyOn(CloudSyncStoreModule, 'useCloudSyncStore').mockReturnValue(
+        reactive({
+          account: { enabled: true, syncInterval: 60000, storageWritePaused: false },
+          isUnlocked: true,
+          isSyncing: false,
+          syncNow: syncNowMock,
+        }) as any,
+      );
+      (settingsStore as Record<string, unknown>).settings = { syncProvider: 'none' };
+
+      autoSync.cleanup();
+      autoSync = useAutoSync();
+      autoSync.setupAutoSync();
+
+      await vi.advanceTimersByTimeAsync(600000);
+      expect(executeSyncMock).not.toHaveBeenCalled();
+      expect(syncNowMock).not.toHaveBeenCalled();
+    });
   });
 });

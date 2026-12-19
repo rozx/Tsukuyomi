@@ -8,7 +8,6 @@ describe('CloudVaultMetaService', () => {
 
     const account: CloudSyncPersistedAccount = {
       key: 'account',
-      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
       email: 'reader@example.com',
       userId: 'u-1',
       sessionId: 's-1',

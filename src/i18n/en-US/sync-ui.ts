@@ -203,6 +203,7 @@ export default {
       deletedCover: 'Cover {id}',
       deletedMemory: 'Memory {id}',
       disabled: 'Not enabled',
+      locked: 'Locked',
       syncing: 'Syncing',
       changes: '1 change | {count} changes',
       synced: 'Synced',
@@ -267,7 +268,6 @@ export default {
       title: 'Gist sync settings',
       description:
         'Sync your settings and books with GitHub Gist. All data is stored in one private Gist.',
-      enable: 'Enable Gist sync',
       username: 'GitHub username',
       usernamePlaceholder: 'Enter your GitHub username',
       tokenPlaceholder: 'Enter your GitHub token',
@@ -287,6 +287,24 @@ export default {
       dangerTitle: 'Danger zone',
       dangerDescription:
         'Permanently deletes the remote Gist and all synced data in it. Local data is not affected. This cannot be undone.',
+    },
+    provider: {
+      title: 'Sync Method',
+      description:
+        'Only one sync method can be active at a time. Switching automatically disables the previous method while keeping your saved credentials.',
+      noneTitle: 'Disabled',
+      noneDesc: 'Keep data on this device only with no cloud sync',
+      noneNotice:
+        'Sync is currently off and all data stays on this device. Any saved account or Gist credentials are preserved so you can switch back anytime.',
+      cloudTitle: 'Tsukuyomi Cloud',
+      cloudBadge: 'Recommended',
+      cloudDesc:
+        'Official end-to-end encrypted cloud sync with on-demand chapter loading and multi-device incremental sync',
+      gistTitle: 'GitHub Gist',
+      gistDesc: 'Sync to a private GitHub Gist using a personal token with revision restore',
+      switchedSummary: 'Sync method switched',
+      cloudIncompleteWarning:
+        'Tsukuyomi Cloud is now locked. Some books still have uncached cloud chapters or memories, so backup exports and Gist uploads will be blocked until you switch back and unlock to finish hydrating them.',
     },
     time: {
       never: 'Never',
@@ -347,8 +365,15 @@ export default {
       title: 'Sync status',
       currentStatus: 'Current status',
       lastSync: 'Last synced',
-      disabled: 'Gist sync is not enabled',
-      enableHint: 'Enable Gist sync in Settings',
+      disabled: 'Sync is not enabled',
+      enableHint: 'Choose Tsukuyomi Cloud or GitHub Gist in Settings',
+      openSettings: 'Open sync settings',
+      goToCloudLogin: 'Sign in in Settings',
+      cloudNotSignedIn: 'Tsukuyomi Cloud is selected, but no account is signed in yet.',
+      cloudLockedHint:
+        'Your local vault key is locked. Enter your master password to unlock and sync:',
+      cursorLabel: 'Cursor #{seq}',
+      settingsBtn: 'Sync settings',
       remoteData: 'Remote data',
       books: 'Books: {count}',
       aiModels: 'AI models: {count}',
@@ -420,9 +445,6 @@ export default {
       title: 'Tsukuyomi Cloud (End-to-End Encrypted Sync)',
       description:
         'Zero-knowledge chapter-level cloud sync: all books, translations, memories, and AI keys are encrypted locally before upload so the server can never read your data.',
-      endpointLabel: 'Backend Endpoint URL',
-      endpointHint:
-        'Defaults to the official free node https://api.tsukuyomi.rozx.moe, or enter your own self-hosted endpoint.',
       modeLogin: 'Sign In',
       modeRegister: 'Register',
       modeRecovery: 'Recovery Key',

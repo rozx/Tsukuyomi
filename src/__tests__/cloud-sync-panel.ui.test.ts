@@ -31,20 +31,23 @@ function mountPanel() {
 }
 
 describe('CloudSyncPanel', () => {
-  it('renders login/register/recovery mode switcher when logged out', async () => {
+  it('renders login/register/recovery mode switcher without any backend endpoint input when logged out', async () => {
     const host = mountPanel();
     await nextTick();
     expect(host.textContent).toContain('Tsukuyomi Cloud');
     expect(host.textContent).toContain('登录');
     expect(host.textContent).toContain('注册');
     expect(host.textContent).toContain('恢复密钥');
+    expect(host.textContent).not.toContain('后端服务地址');
+    expect(host.textContent).not.toContain('api.tsukuyomi.rozx.moe');
+    const inputs = Array.from(host.querySelectorAll('input'));
+    expect(inputs.some((input) => input.value.includes('tsukuyomi'))).toBe(false);
   });
 
-  it('renders local unlock prompt when logged in but locked, and shows breaker warning when unlocked & tripped', async () => {
+  it('renders local unlock prompt when logged in but locked, and shows breaker warning & auto-sync when unlocked', async () => {
     const store = useCloudSyncStore();
     store.account = {
       key: 'account',
-      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
       email: 'reader@rozx.moe',
       userId: 'u-1',
       sessionId: 's-1',
@@ -53,6 +56,7 @@ describe('CloudSyncPanel', () => {
       refreshToken: 'rt',
       lastSyncedSeq: 7,
       lastSyncTime: 1700000000000,
+      syncInterval: 300_000,
       planId: 'free',
       planName: 'Free',
       quotaBytes: 20_000_000,
@@ -80,6 +84,7 @@ describe('CloudSyncPanel', () => {
     await nextTick();
     expect(host.textContent).toContain('立即云同步');
     expect(host.textContent).toContain('只读保护');
+    expect(host.textContent).toContain('启用自动同步');
   });
 
   it('displays the one-time Recovery Key banner even after registration switches login state and unmounts CloudSyncAuthForm', async () => {
@@ -248,7 +253,6 @@ describe('CloudSyncPanel', () => {
     const store = useCloudSyncStore();
     store.account = {
       key: 'account',
-      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
       email: 'privacy@rozx.moe',
       userId: 'u-ui-priv',
       sessionId: 's-ui-priv',
@@ -286,7 +290,7 @@ describe('CloudSyncPanel', () => {
 
     // Privacy section & API key toggle (defaults ON)
     expect(host.textContent).toContain('在云同步中包含 API 密钥');
-    const toggleInput = host.querySelector<HTMLInputElement>('input[type="checkbox"]');
+    const toggleInput = host.querySelector<HTMLInputElement>('#cloud-sync-api-keys');
     expect(toggleInput).not.toBeNull();
     expect(toggleInput!.checked).toBe(true);
     toggleInput!.click();

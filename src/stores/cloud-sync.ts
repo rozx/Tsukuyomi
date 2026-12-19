@@ -1,6 +1,7 @@
 import { defineStore, acceptHMRUpdate } from 'pinia';
 import {
   DEFAULT_CLOUD_API_ENDPOINT,
+  DEFAULT_CLOUD_SYNC_INTERVAL_MS,
   DEFAULT_PBKDF2_ITERATIONS,
   cloudBookKey,
   cloudChapterKey,
@@ -107,7 +108,6 @@ async function deriveAndWrapMasterKey(
 }
 
 interface CloudStoreHost {
-  apiEndpoint: string;
   account: CloudSyncPersistedAccount | null;
   chapterInvalidationTick: number;
   clearLocalSession(): Promise<void>;
@@ -199,7 +199,7 @@ function buildLocalDataAdapter(host: CloudStoreHost): CloudLocalDataAdapter {
  * 共享同一个 single-flight 令牌刷新 Promise，避免触发服务端 Refresh Token 复用检测。
  */
 function getOrCreateCloudApiClient(host: CloudStoreHost): CloudApiClient {
-  const baseUrl = host.account?.apiEndpoint || host.apiEndpoint || DEFAULT_CLOUD_API_ENDPOINT;
+  const baseUrl = DEFAULT_CLOUD_API_ENDPOINT;
   const userId = host.account?.userId ?? 'anon';
   const gen = sessionGeneration;
   const clientKey = `${gen}:${userId}:${baseUrl}`;
@@ -302,6 +302,17 @@ function bindCloudHooksForHost(host: CloudStoreHost): void {
 function unbindCloudHooks(): void {
   registerCloudBookDeleteHook(null);
   registerCloudChapterLoaderHook(null);
+}
+
+/** N 选 1 互斥：云账号认证或解锁后确保设备激活方式为 cloud 且停用 Gist。 */
+async function activateCloudProviderInSettings(): Promise<void> {
+  const settingsStore = useSettingsStore();
+  if (settingsStore.gistSync.enabled) {
+    await settingsStore.setGistSyncEnabled(false);
+  }
+  if (settingsStore.settings.syncProvider !== 'cloud') {
+    await settingsStore.setSyncProvider('cloud');
+  }
 }
 
 type ExportMetaSnapshot = {
@@ -597,10 +608,6 @@ async function deriveCurrentAuthKey(
   return authKeyBase64;
 }
 
-function resolveActiveCloudEndpoint(host: Pick<CloudStoreHost, 'account' | 'apiEndpoint'>): string {
-  return host.account?.apiEndpoint || host.apiEndpoint || DEFAULT_CLOUD_API_ENDPOINT;
-}
-
 function parseTurnstileConfig(turnstile: CloudTurnstileConfig | undefined): CloudTurnstileConfig {
   const siteKey = turnstile?.siteKey ?? null;
   return { enabled: Boolean(turnstile?.enabled && siteKey), siteKey };
@@ -653,14 +660,13 @@ async function runExclusiveVaultTask<T>(
 export const useCloudSyncStore = defineStore('cloud-sync', {
   state: () => ({
     isInitialized: false,
-    apiEndpoint: DEFAULT_CLOUD_API_ENDPOINT,
     account: null as CloudSyncPersistedAccount | null,
     isUnlocked: false,
     isBusy: false,
     isSyncing: false,
-    /** 后端 /v1/status 下发的 Turnstile 公开配置（按当前 apiEndpoint 缓存） */
+    /** 后端 /v1/status 下发的 Turnstile 公开配置 */
     turnstileConfig: { enabled: false, siteKey: null } as CloudTurnstileConfig,
-    turnstileStatusEndpoint: null as string | null,
+    turnstileStatusLoaded: false,
     /** 注册成功后仅驻留内存的一次性 Recovery Key，父组件横幅展示后由用户手动确认清除 */
     pendingRecoveryKey: null as string | null,
     /** 章节热缓存被远端增量同步失效时的响应式信号，驱动已打开章节重新按需加载 */
@@ -719,26 +725,66 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       const saved = await CloudVaultMetaService.loadAccount();
       if (saved) {
         this.account = saved;
-        this.apiEndpoint = saved.apiEndpoint || DEFAULT_CLOUD_API_ENDPOINT;
       }
-      this.isUnlocked = memoryVaultKey !== null && this.account !== null;
+      this.isUnlocked = memoryVaultKey !== null && this.account !== null && this.account.enabled;
       if (this.isUnlocked) bindCloudHooksForHost(this);
       this.isInitialized = true;
     },
 
-    setApiEndpoint(endpoint: string): void {
-      const normalized = endpoint.trim().replace(/\/+$/, '') || DEFAULT_CLOUD_API_ENDPOINT;
-      if (this.apiEndpoint !== normalized) {
-        this.apiEndpoint = normalized;
-        this.turnstileConfig = { enabled: false, siteKey: null };
-        this.turnstileStatusEndpoint = null;
-        resetSharedClient();
+    async setSyncInterval(intervalMs: number): Promise<void> {
+      if (!this.account) return;
+      const normalized = Number.isFinite(intervalMs) && intervalMs > 0 ? Math.floor(intervalMs) : 0;
+      this.account = {
+        ...this.account,
+        syncInterval: normalized,
+      };
+      await CloudVaultMetaService.saveAccount(this.account);
+    },
+
+    /**
+     * 切换至其他同步方式（`none` / `gist`）时安全停用 Tsukuyomi Cloud：
+     * - 立即锁定内存密钥并注销云端按需加载/删书钩子
+     * - 将本机尚未缓存的章节与未预热记忆快照至 `incomplete:<bookId>` 完整性保护标记
+     * - 保留账号元数据、凭据与同步游标并将 `enabled` 置为 `false`，切回后只需主密码解锁
+     */
+    async deactivateForProviderSwitch(): Promise<{ hadUncachedCloudData: boolean }> {
+      const ownerUserId =
+        this.account?.userId ?? (await CloudVaultMetaService.loadAccount())?.userId;
+      sessionGeneration += 1;
+      resetSharedClient();
+      unbindCloudHooks();
+      memoryVaultKey = null;
+      memoryAccessToken = null;
+      this.isUnlocked = false;
+      this.isSyncing = false;
+      await snapshotIncompleteBooksBeforeClear(ownerUserId);
+      const incomplete = await CloudVaultMetaService.listIncompleteBooks();
+      if (this.account) {
+        this.account = { ...this.account, enabled: false };
+        await CloudVaultMetaService.saveAccount(this.account);
+      }
+      return { hadUncachedCloudData: incomplete.length > 0 };
+    },
+
+    /**
+     * 切回 Tsukuyomi Cloud 时重新激活已有持久化账号（仍保持锁定态，待用户输入主密码解锁）。
+     */
+    async activateForProviderSwitch(): Promise<void> {
+      if (!this.account && !this.isInitialized) {
+        const saved = await CloudVaultMetaService.loadAccount();
+        if (saved) {
+          this.account = saved;
+        }
+        this.isInitialized = true;
+      }
+      if (this.account && !this.account.enabled) {
+        this.account = { ...this.account, enabled: true };
+        await CloudVaultMetaService.saveAccount(this.account);
       }
     },
 
     async fetchServerStatus(force = false): Promise<CloudTurnstileConfig> {
-      const endpoint = resolveActiveCloudEndpoint(this);
-      if (!force && this.turnstileStatusEndpoint === endpoint) {
+      if (!force && this.turnstileStatusLoaded) {
         return this.turnstileConfig;
       }
       let next: CloudTurnstileConfig = { enabled: false, siteKey: null };
@@ -748,10 +794,8 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       } catch {
         // 离线或旧版节点无 /v1/status 时降级关闭 Turnstile
       }
-      if (resolveActiveCloudEndpoint(this) === endpoint) {
-        this.turnstileConfig = next;
-        this.turnstileStatusEndpoint = endpoint;
-      }
+      this.turnstileConfig = next;
+      this.turnstileStatusLoaded = true;
       return next;
     },
 
@@ -767,15 +811,18 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       const sameUser = this.account !== null && this.account.userId === session.user.id;
       const nextAccount: CloudSyncPersistedAccount = {
         key: 'account',
-        apiEndpoint: this.apiEndpoint || DEFAULT_CLOUD_API_ENDPOINT,
         email: session.user.email,
         userId: session.user.id,
         sessionId: session.sessionId,
         enabled: true,
         useCookie,
         ...(session.refreshToken ? { refreshToken: session.refreshToken } : {}),
-        lastSyncedSeq: sameUser && this.account ? this.account.lastSyncedSeq : 0,
-        lastSyncTime: sameUser && this.account ? this.account.lastSyncTime : 0,
+        lastSyncedSeq: sameUser ? this.account!.lastSyncedSeq : 0,
+        lastSyncTime: sameUser ? this.account!.lastSyncTime : 0,
+        syncInterval:
+          sameUser && this.account?.syncInterval !== undefined
+            ? this.account.syncInterval
+            : DEFAULT_CLOUD_SYNC_INTERVAL_MS,
         ...(sameUser && this.account?.syncApiKeys !== undefined
           ? { syncApiKeys: this.account.syncApiKeys }
           : {}),
@@ -795,6 +842,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       this.lastError = null;
       bindCloudHooksForHost(this);
       await CloudVaultMetaService.saveAccount(nextAccount);
+      await activateCloudProviderInSettings();
     },
 
     async sendOtp(
@@ -924,8 +972,13 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         const { wrappingKey } = await splitMasterKey(masterKey);
         const vaultKey = await unwrapVaultKey(wrappedVaultKey, wrappingKey);
         memoryVaultKey = vaultKey;
+        if (!this.account.enabled) {
+          this.account = { ...this.account, enabled: true };
+          await CloudVaultMetaService.saveAccount(this.account);
+        }
         this.isUnlocked = true;
         bindCloudHooksForHost(this);
+        await activateCloudProviderInSettings();
       } catch (err) {
         this.lastError = err instanceof Error ? err.message : String(err);
         throw err;
@@ -1179,7 +1232,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
     async logout(all = false): Promise<void> {
       const outgoing = this.account
         ? {
-            baseUrl: this.account.apiEndpoint || this.apiEndpoint || DEFAULT_CLOUD_API_ENDPOINT,
+            baseUrl: DEFAULT_CLOUD_API_ENDPOINT,
             accessToken: memoryAccessToken,
             refreshToken: this.account.refreshToken ?? null,
             useCookie: this.account.useCookie,

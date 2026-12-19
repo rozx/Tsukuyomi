@@ -9,7 +9,7 @@ import { SettingsService } from 'src/services/settings-service';
 import { MemoryService } from 'src/services/memory-service';
 import { SyncDataService } from 'src/services/sync-data-service';
 import { isElectron } from 'src/utils/platform';
-import { stripAgentMcpFromAppSettings } from 'src/utils/sync-strip';
+import { stripDeviceLocalAppSettings } from 'src/utils/sync-strip';
 import type { Memory } from 'src/models/memory';
 import type { Novel } from 'src/models/novel';
 
@@ -46,8 +46,8 @@ export function useElectronSettings() {
         booksStore.books,
       );
 
-      // 获取当前设置（剥离本机 MCP 敏感配置，避免随备份文件外泄）
-      const exportableAppSettings = stripAgentMcpFromAppSettings(settingsStore.settings);
+      // 获取当前设置（剥离本机 MCP 与同步方式等设备本地配置，避免随备份文件外泄）
+      const exportableAppSettings = stripDeviceLocalAppSettings(settingsStore.settings);
       const settings = {
         aiModels: aiModelsStore.models,
         novels: novelsWithContent,

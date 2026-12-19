@@ -1,7 +1,9 @@
 import { computed, onScopeDispose, ref, watch } from 'vue';
+import { resolveActiveSyncProvider, type SyncProvider } from 'src/models/sync';
 import { MemoryService } from 'src/services/memory-service';
 import { useAIModelsStore } from 'src/stores/ai-models';
 import { useBooksStore } from 'src/stores/books';
+import { useCloudSyncStore } from 'src/stores/cloud-sync';
 import { useCoverHistoryStore } from 'src/stores/cover-history';
 import { useSettingsStore } from 'src/stores/settings';
 import type { MessageKey } from 'src/i18n/types';
@@ -24,21 +26,38 @@ export interface PendingChangeItem {
 /**
  * 顶部状态栏的"待同步变更数"指示器。
  *
- * 以 `gistSync.lastSyncTime` 为基准，快速估算自上次同步以来发生变化的条目——
- * 用作 UI 提示，不替代 `useSyncExecutor` 内部基于 manifest 哈希的权威判定。
+ * 按当前唯一激活的同步方式（`gist` 或 `cloud`）的 `lastSyncTime` 为基准，
+ * 快速估算自上次同步以来发生变化的条目——用作 UI 提示，不替代底层权威 diff 判定。
  *
  * 统计范围：books / ai-models / covers / settings 的 lastEdited(addedAt)，
- * 以及 Memory 内容修改与 SyncConfig 中的删除记录（deletedAt > lastSyncTime）。
+ * 以及 Memory 内容修改与 Gist SyncConfig 中的删除记录（deletedAt > lastSyncTime）。
  */
 export function useSyncPendingChanges() {
   const settingsStore = useSettingsStore();
+  const cloudStore = useCloudSyncStore();
   const booksStore = useBooksStore();
   const aiModelsStore = useAIModelsStore();
   const coverHistoryStore = useCoverHistoryStore();
   const t = (key: string, values?: Record<string, string | number>) =>
     translateText(settingsStore.uiLocale, `syncUi.pending.${key}` as MessageKey, values);
 
-  const lastSyncTime = computed(() => settingsStore.gistSync.lastSyncTime ?? 0);
+  const activeProvider = computed<SyncProvider>(() =>
+    resolveActiveSyncProvider({
+      configured: settingsStore.settings?.syncProvider,
+      cloudEnabled: Boolean(cloudStore.account?.enabled),
+      gistEnabled: Boolean(settingsStore.gistSync.enabled),
+    }),
+  );
+
+  const lastSyncTime = computed(() => {
+    if (activeProvider.value === 'cloud') {
+      return cloudStore.isUnlocked ? (cloudStore.account?.lastSyncTime ?? 0) : 0;
+    }
+    if (activeProvider.value === 'gist') {
+      return settingsStore.gistSync.lastSyncTime ?? 0;
+    }
+    return 0;
+  });
 
   const toMs = (value: Date | number | string | undefined | null): number => {
     if (value == null) return 0;
@@ -105,7 +124,7 @@ export function useSyncPendingChanges() {
   };
 
   const collectSettingsChange = (baseline: number): PendingChangeItem[] => {
-    const ms = toMs(settingsStore.settings.lastEdited);
+    const ms = toMs(settingsStore.settings?.lastEdited);
     if (ms <= baseline) return [];
     return [{ kind: 'settings', action: 'edited', label: t('appSettings'), changedAt: ms }];
   };
@@ -162,6 +181,7 @@ export function useSyncPendingChanges() {
   onScopeDispose(unsubscribeMemoryChange);
 
   const collectDeletions = (baseline: number): PendingChangeItem[] => {
+    if (activeProvider.value !== 'gist') return [];
     const gistSync = settingsStore.gistSync;
     const items: PendingChangeItem[] = [];
     const pushDeletions = (
@@ -208,7 +228,7 @@ export function useSyncPendingChanges() {
   const pendingCount = computed(() => pendingItems.value.length);
   const hasPendingChanges = computed(() => pendingCount.value > 0);
 
-  return { pendingCount, hasPendingChanges, pendingItems };
+  return { activeProvider, pendingCount, hasPendingChanges, pendingItems };
 }
 
 export interface SyncStatusDescriptor {
@@ -227,38 +247,72 @@ export interface SyncStatusColors {
 
 const SYNC_ICONS = {
   idle: 'pi pi-cloud',
+  locked: 'pi pi-lock',
   pending: 'pi pi-clock',
   syncing: 'pi pi-spin pi-sync',
   changes: 'pi pi-cloud-upload',
   ok: 'pi pi-check-circle',
 } as const;
 
-/** 三端系统栏和同步面板共用状态判定与图标。 */
+/** 三端系统栏和同步面板共用状态判定与图标（统一跟随 N 选 1 当前激活同步方式）。 */
 export function useSyncComputations() {
   const settingsStore = useSettingsStore();
+  const cloudStore = useCloudSyncStore();
   const gistSync = computed(() => settingsStore.gistSync);
-  const isSyncing = computed(() => settingsStore.isSyncing);
-  const { pendingCount, hasPendingChanges, pendingItems } = useSyncPendingChanges();
+  const { activeProvider, pendingCount, hasPendingChanges, pendingItems } = useSyncPendingChanges();
+
+  const isSyncing = computed(() => {
+    if (activeProvider.value === 'cloud') return cloudStore.isSyncing;
+    if (activeProvider.value === 'gist') return settingsStore.isSyncing;
+    return false;
+  });
 
   const nextSyncTime = computed(() => {
-    if (
-      !gistSync.value.enabled ||
-      !gistSync.value.lastSyncTime ||
-      gistSync.value.syncInterval <= 0
-    ) {
-      return null;
+    if (activeProvider.value === 'cloud') {
+      const acc = cloudStore.account;
+      const interval = acc?.syncInterval ?? 0;
+      if (
+        !cloudStore.isUnlocked ||
+        !acc?.enabled ||
+        acc.storageWritePaused ||
+        !acc.lastSyncTime ||
+        interval <= 0
+      ) {
+        return null;
+      }
+      return acc.lastSyncTime + interval;
     }
-    return gistSync.value.lastSyncTime + gistSync.value.syncInterval;
+    if (activeProvider.value === 'gist') {
+      if (
+        !gistSync.value.enabled ||
+        !gistSync.value.lastSyncTime ||
+        gistSync.value.syncInterval <= 0
+      ) {
+        return null;
+      }
+      return gistSync.value.lastSyncTime + gistSync.value.syncInterval;
+    }
+    return null;
   });
 
   const syncState = computed<keyof typeof SYNC_ICONS>(() => {
+    if (activeProvider.value === 'none') return 'idle';
+    if (activeProvider.value === 'cloud') {
+      if (!cloudStore.isLoggedIn) return 'idle';
+      if (!cloudStore.isUnlocked) return 'locked';
+      if (cloudStore.isSyncing) return 'syncing';
+      if (hasPendingChanges.value) return 'changes';
+      return (cloudStore.account?.lastSyncTime ?? 0) > 0 ? 'ok' : 'pending';
+    }
     if (!gistSync.value.enabled) return 'idle';
-    if (isSyncing.value) return 'syncing';
+    if (settingsStore.isSyncing) return 'syncing';
     if (hasPendingChanges.value) return 'changes';
     return (gistSync.value.lastSyncTime ?? 0) > 0 ? 'ok' : 'pending';
   });
+
   const syncIcon = computed(() => SYNC_ICONS[syncState.value]);
   return {
+    activeProvider,
     gistSync,
     isSyncing,
     pendingCount,
@@ -286,6 +340,8 @@ export function useSyncStatusDisplay(colors: SyncStatusColors) {
     switch (core.syncState.value) {
       case 'idle':
         return { icon, color: colors.disabled, label: t('disabled') };
+      case 'locked':
+        return { icon, color: colors.pending, label: t('locked') };
       case 'pending':
         return { icon, color: colors.unsynced, label: t('unsynced') };
       case 'syncing':

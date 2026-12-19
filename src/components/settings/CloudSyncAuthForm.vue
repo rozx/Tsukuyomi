@@ -1,9 +1,5 @@
 <template>
   <div class="space-y-4">
-    <SettingsField :label="t('syncUi.cloud.endpointLabel')" :hint="t('syncUi.cloud.endpointHint')">
-      <InputText v-model="endpointInput" class="w-full" @blur="applyEndpoint" />
-    </SettingsField>
-
     <div class="flex flex-wrap gap-2">
       <Button
         size="small"
@@ -57,7 +53,7 @@
             ref="otpTurnstileRef"
             :site-key="turnstileSiteKey"
             action="otp_send"
-            :api-endpoint="cloudStore.apiEndpoint"
+            :api-endpoint="DEFAULT_CLOUD_API_ENDPOINT"
             @token="otpTurnstileToken = $event"
             @expired="otpTurnstileToken = ''"
             @error="otpTurnstileToken = ''"
@@ -99,7 +95,7 @@
         ref="submitTurnstileRef"
         :site-key="turnstileSiteKey"
         :action="submitTurnstileAction"
-        :api-endpoint="cloudStore.apiEndpoint"
+        :api-endpoint="DEFAULT_CLOUD_API_ENDPOINT"
         @token="submitTurnstileToken = $event"
         @expired="submitTurnstileToken = ''"
         @error="submitTurnstileToken = ''"
@@ -126,7 +122,7 @@ import { useI18n } from 'vue-i18n';
 import CloudTurnstileWidget from 'src/components/settings/CloudTurnstileWidget.vue';
 import SettingsField from 'src/components/settings/form/SettingsField.vue';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
-import type { CloudTurnstileAction } from 'src/models/cloud-sync';
+import { DEFAULT_CLOUD_API_ENDPOINT, type CloudTurnstileAction } from 'src/models/cloud-sync';
 import {
   getMasterPasswordReasonI18nKey,
   validateMasterPassword,
@@ -140,7 +136,6 @@ const settingsStore = useSettingsStore();
 const toast = useToastWithHistory();
 
 const authMode = ref<'login' | 'register' | 'recovery'>('login');
-const endpointInput = ref(cloudStore.apiEndpoint);
 const emailInput = ref('');
 const otpInput = ref('');
 const passwordInput = ref('');
@@ -155,13 +150,6 @@ const otpTurnstileToken = ref('');
 const submitTurnstileToken = ref('');
 const otpTurnstileRef = ref<TurnstileWidgetHandle | null>(null);
 const submitTurnstileRef = ref<TurnstileWidgetHandle | null>(null);
-
-watch(
-  () => cloudStore.apiEndpoint,
-  (next) => {
-    endpointInput.value = next;
-  },
-);
 
 watch(authMode, () => {
   otpTurnstileToken.value = '';
@@ -207,16 +195,6 @@ const submitLabel = computed(() => {
   return t('syncUi.cloud.loginBtn');
 });
 
-function applyEndpoint() {
-  const prev = cloudStore.apiEndpoint;
-  cloudStore.setApiEndpoint(endpointInput.value);
-  if (cloudStore.apiEndpoint !== prev) {
-    otpTurnstileToken.value = '';
-    submitTurnstileToken.value = '';
-    void cloudStore.fetchServerStatus(true);
-  }
-}
-
 function showError(err: unknown) {
   toast.add({
     severity: 'error',
@@ -228,7 +206,6 @@ function showError(err: unknown) {
 
 async function handleSendOtp() {
   if (!emailInput.value.trim()) return;
-  applyEndpoint();
   if (showTurnstile.value && !otpTurnstileToken.value) {
     showError(new Error(t('syncUi.cloud.turnstileRequired')));
     return;
@@ -253,7 +230,6 @@ async function handleSendOtp() {
 }
 
 async function handleSubmit() {
-  applyEndpoint();
   if (authMode.value !== 'login') {
     const check = validateMasterPassword(passwordInput.value);
     if (!check.valid) {

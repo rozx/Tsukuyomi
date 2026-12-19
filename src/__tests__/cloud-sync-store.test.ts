@@ -217,7 +217,6 @@ describe('useCloudSyncStore', () => {
     const dek = generateVaultKey();
     store.account = {
       key: 'account',
-      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
       email: 'reader@example.com',
       userId: 'u-del',
       sessionId: 's-1',
@@ -277,7 +276,6 @@ describe('useCloudSyncStore', () => {
     const dek = generateVaultKey();
     store.account = {
       key: 'account',
-      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
       email: 'reader@example.com',
       userId: 'u-conc',
       sessionId: 's-conc',
@@ -464,7 +462,6 @@ describe('useCloudSyncStore', () => {
 
     const account = {
       key: 'account' as const,
-      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
       email: 'wire@example.com',
       userId,
       sessionId: 's-wire',
@@ -633,7 +630,6 @@ describe('useCloudSyncStore', () => {
 
     const account = {
       key: 'account' as const,
-      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
       email: 'cover@example.com',
       userId,
       sessionId: 's-cover',
@@ -773,7 +769,6 @@ describe('useCloudSyncStore', () => {
 
     const account = {
       key: 'account' as const,
-      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
       email: 'memwarm@example.com',
       userId,
       sessionId: 's-mem-warm',
@@ -907,7 +902,6 @@ describe('useCloudSyncStore', () => {
 
     const account = {
       key: 'account' as const,
-      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
       email: 'bgtask@example.com',
       userId,
       sessionId: 's-bg',
@@ -1120,7 +1114,6 @@ describe('useCloudSyncStore', () => {
 
     const account = {
       key: 'account' as const,
-      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
       email: 'race@example.com',
       userId,
       sessionId: 's-race',
@@ -1227,7 +1220,6 @@ describe('useCloudSyncStore', () => {
 
     const account = {
       key: 'account' as const,
-      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
       email: 'snap@example.com',
       userId,
       sessionId: 's-snap',
@@ -1427,7 +1419,6 @@ describe('useCloudSyncStore', () => {
 
     const account = {
       key: 'account' as const,
-      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
       email: 'export@example.com',
       userId,
       sessionId: 's-export',
@@ -1586,7 +1577,6 @@ describe('useCloudSyncStore', () => {
 
     const account = {
       key: 'account' as const,
-      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
       email: 'restore@example.com',
       userId,
       sessionId: 's-restore',
@@ -1728,7 +1718,6 @@ describe('useCloudSyncStore', () => {
 
     const account = {
       key: 'account' as const,
-      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
       email: 'mem@example.com',
       userId,
       sessionId: 's-mem',
@@ -1954,7 +1943,6 @@ describe('useCloudSyncStore', () => {
 
     const account = {
       key: 'account' as const,
-      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
       email: 'exp-stale@example.com',
       userId,
       sessionId: 's-exp-stale',
@@ -2115,7 +2103,6 @@ describe('useCloudSyncStore', () => {
 
     const account = {
       key: 'account' as const,
-      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
       email: 'gist-hydrate@example.com',
       userId,
       sessionId: 's-gist-hydrate',
@@ -2327,7 +2314,6 @@ describe('useCloudSyncStore', () => {
 
     store.account = {
       key: 'account',
-      apiEndpoint: 'https://api.tsukuyomi.test',
       email: 'dirty-mem@example.com',
       userId,
       sessionId: 'sess-dirty-mem',
@@ -2507,7 +2493,6 @@ describe('useCloudSyncStore', () => {
 
     const account = {
       key: 'account' as const,
-      apiEndpoint: 'https://api.tsukuyomi.test',
       email: 'logout-incomplete@example.com',
       userId,
       sessionId: 'sess-logout-inc',
@@ -2786,7 +2771,6 @@ describe('useCloudSyncStore', () => {
 
     const makeAccount = (userId: string, email: string) => ({
       key: 'account' as const,
-      apiEndpoint: 'https://api.tsukuyomi.test',
       email,
       userId,
       sessionId: `sess-${userId}`,
@@ -3220,14 +3204,12 @@ describe('useCloudSyncStore', () => {
 
     const cfg1 = await store.fetchServerStatus();
     expect(cfg1).toEqual({ enabled: true, siteKey: '0x4AAAAAAG2_qOvh7ZP-m0dm' });
-    // Second call uses cache for same endpoint
+    // Second call uses cache
     await store.fetchServerStatus();
     expect(statusCalls).toBe(1);
 
-    // Changing endpoint invalidates cache
-    store.setApiEndpoint('https://custom.example.com');
-    expect(store.turnstileConfig).toEqual({ enabled: false, siteKey: null });
-    await store.fetchServerStatus();
+    // Forced refresh re-fetches /v1/status
+    await store.fetchServerStatus(true);
     expect(statusCalls).toBe(2);
 
     await store.sendOtp('ts@example.com', 'register', 'zh-CN', 'tok-otp');
@@ -3281,7 +3263,6 @@ describe('useCloudSyncStore', () => {
 
     const account = {
       key: 'account' as const,
-      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
       email: 'privacy@example.com',
       userId,
       sessionId: 's-priv',

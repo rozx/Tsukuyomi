@@ -55,6 +55,13 @@ const syncChip = computed(() => {
         labelClass: '',
         aria: i18nT('libraryUi.synced'),
       };
+    case 'locked':
+      return {
+        class: 'system-bar-chip tst-chip pill sync-pending',
+        label: i18nT('libraryUi.syncLocked'),
+        labelClass: '',
+        aria: i18nT('libraryUi.syncLocked'),
+      };
     case 'pending':
       return {
         class: 'system-bar-chip tst-chip',

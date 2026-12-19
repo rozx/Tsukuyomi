@@ -241,4 +241,92 @@ describe('useSyncPendingChanges', () => {
     expect(state?.syncStatus.value.label).toBe('2 項變更');
     scope.stop();
   });
+
+  it('在 Tsukuyomi Cloud 模式下应按登录、锁定、同步中、待同步、已同步五种状态联动顶栏与待同步计数', async () => {
+    const CloudSyncStoreModule = await import('src/stores/cloud-sync');
+    const cloudStore = reactive({
+      account: null as null | {
+        enabled: boolean;
+        email: string;
+        lastSyncTime: number;
+        syncInterval?: number;
+        storageWritePaused: boolean;
+      },
+      isLoggedIn: false,
+      isUnlocked: false,
+      isSyncing: false,
+    });
+    spyOn(CloudSyncStoreModule, 'useCloudSyncStore').mockReturnValue(cloudStore as any);
+    (settingsStore.settings as Record<string, unknown>).syncProvider = 'cloud';
+    settingsStore.gistSync.enabled = false;
+    booksStore.books = [];
+
+    const scope = effectScope();
+    const state = scope.run(() =>
+      useSyncStatusDisplay({ disabled: '', syncing: '', pending: '', synced: '', unsynced: '' }),
+    )!;
+    try {
+      // 未登录
+      expect(state.activeProvider.value).toBe('cloud');
+      expect(state.syncState.value).toBe('idle');
+      expect(state.syncIcon.value).toBe('pi pi-cloud');
+
+      // 已登录但未解锁
+      cloudStore.account = {
+        enabled: true,
+        email: 'reader@rozx.moe',
+        lastSyncTime: 0,
+        syncInterval: 300_000,
+        storageWritePaused: false,
+      };
+      cloudStore.isLoggedIn = true;
+      expect(state.syncState.value).toBe('locked');
+      expect(state.syncIcon.value).toBe('pi pi-lock');
+
+      // 已解锁尚未同步
+      cloudStore.isUnlocked = true;
+      expect(state.syncState.value).toBe('pending');
+      expect(state.syncIcon.value).toBe('pi pi-clock');
+
+      // 云同步中
+      cloudStore.isSyncing = true;
+      expect(state.syncState.value).toBe('syncing');
+      expect(state.syncIcon.value).toBe('pi pi-spin pi-sync');
+
+      // 云同步完成
+      cloudStore.isSyncing = false;
+      cloudStore.account.lastSyncTime = 5_000;
+      await flushPendingChanges();
+      expect(state.syncState.value).toBe('ok');
+      expect(state.nextSyncTime.value).toBe(305_000);
+
+      // 本地修改晚于云同步时间 -> changes
+      settingsStore.settings.lastEdited = 6_000;
+      await flushPendingChanges();
+      expect(state.syncState.value).toBe('changes');
+      expect(state.pendingCount.value).toBe(1);
+    } finally {
+      delete (settingsStore.settings as Record<string, unknown>).syncProvider;
+      scope.stop();
+    }
+  });
+
+  it('syncProvider 为 none 时强制展示未启用状态且不计算下次同步时间', () => {
+    (settingsStore.settings as Record<string, unknown>).syncProvider = 'none';
+    settingsStore.gistSync.enabled = true;
+    settingsStore.gistSync.lastSyncTime = 5_000;
+
+    const scope = effectScope();
+    const state = scope.run(() =>
+      useSyncStatusDisplay({ disabled: '', syncing: '', pending: '', synced: '', unsynced: '' }),
+    )!;
+    try {
+      expect(state.activeProvider.value).toBe('none');
+      expect(state.syncState.value).toBe('idle');
+      expect(state.nextSyncTime.value).toBeNull();
+    } finally {
+      delete (settingsStore.settings as Record<string, unknown>).syncProvider;
+      scope.stop();
+    }
+  });
 });

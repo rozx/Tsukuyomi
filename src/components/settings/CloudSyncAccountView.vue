@@ -67,6 +67,34 @@
       />
     </div>
 
+    <div class="space-y-3 pt-2 border-t border-white/10">
+      <SettingsToggleRow
+        input-id="cloud-auto-sync-enabled"
+        :label="t('syncUi.settings.autoSync')"
+        :model-value="autoSyncEnabled"
+        :disabled="cloudStore.isSyncing"
+        @update:model-value="handleAutoSyncToggle"
+      />
+      <SettingsField
+        v-if="autoSyncEnabled"
+        :label="t('syncUi.settings.interval')"
+        input-id="cloud-sync-interval"
+        :hint="t('syncUi.settings.intervalHint', { minutes: syncIntervalMinutes })"
+      >
+        <InputNumber
+          input-id="cloud-sync-interval"
+          :model-value="syncIntervalMinutes"
+          :min="1"
+          :max="1440"
+          show-buttons
+          button-layout="horizontal"
+          class="w-40"
+          :disabled="cloudStore.isSyncing"
+          @update:model-value="handleSyncIntervalChange"
+        />
+      </SettingsField>
+    </div>
+
     <div
       v-if="showChangePassword"
       class="rounded-lg border border-surface-700/60 bg-surface-900/40 p-3 space-y-3"
@@ -104,6 +132,7 @@
         {{ t('syncUi.cloud.privacyTitle') }}
       </div>
       <SettingsToggleRow
+        input-id="cloud-sync-api-keys"
         :model-value="cloudStore.syncApiKeys"
         :label="t('syncUi.cloud.syncApiKeysLabel')"
         :hint="t('syncUi.cloud.syncApiKeysHint')"
@@ -259,14 +288,15 @@
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, watch } from 'vue';
 import Button from 'primevue/button';
+import InputNumber from 'primevue/inputnumber';
 import Password from 'primevue/password';
 import ProgressBar from 'primevue/progressbar';
 import { useI18n } from 'vue-i18n';
 import SettingsField from 'src/components/settings/form/SettingsField.vue';
 import SettingsToggleRow from 'src/components/settings/form/SettingsToggleRow.vue';
-import { useToastWithHistory } from 'src/composables/useToastHistory';
+import { useCloudSyncActions } from 'src/composables/useCloudSyncActions';
 import {
   getMasterPasswordReasonI18nKey,
   validateMasterPassword,
@@ -279,7 +309,7 @@ const emit = defineEmits<{
 
 const { t, locale } = useI18n();
 const cloudStore = useCloudSyncStore();
-const toast = useToastWithHistory();
+const { toast, storageSummaryText, showCloudError, syncNowWithToast } = useCloudSyncActions();
 
 const showChangePassword = ref(false);
 const currentPwdInput = ref('');
@@ -289,10 +319,33 @@ const showPurgeApiKeysConfirm = ref(false);
 const activeDangerAction = ref<'clear' | 'delete' | null>(null);
 const dangerPasswordInput = ref('');
 
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+const resolveIntervalMinutes = (intervalMs: number | undefined): number =>
+  intervalMs && intervalMs > 0 ? Math.max(1, Math.floor(intervalMs / 60_000)) : 5;
+
+const autoSyncEnabled = ref((cloudStore.account?.syncInterval ?? 0) > 0);
+const syncIntervalMinutes = ref(resolveIntervalMinutes(cloudStore.account?.syncInterval));
+
+watch(
+  () => cloudStore.account?.syncInterval,
+  (interval) => {
+    autoSyncEnabled.value = (interval ?? 0) > 0;
+    if (interval && interval > 0) {
+      syncIntervalMinutes.value = resolveIntervalMinutes(interval);
+    }
+  },
+);
+
+async function handleAutoSyncToggle(enabled: boolean) {
+  autoSyncEnabled.value = enabled;
+  await cloudStore.setSyncInterval(enabled ? syncIntervalMinutes.value * 60_000 : 0);
+}
+
+async function handleSyncIntervalChange(value: number | null) {
+  const minutes = Math.min(1440, Math.max(1, Number(value) || 5));
+  syncIntervalMinutes.value = minutes;
+  if (autoSyncEnabled.value) {
+    await cloudStore.setSyncInterval(minutes * 60_000);
+  }
 }
 
 const nextPwdValidationError = computed(() => {
@@ -310,53 +363,20 @@ const lastSyncText = computed(() => {
   });
 });
 
-const storageSummaryText = computed(() =>
-  t('syncUi.cloud.storageSummary', {
-    used: formatBytes(cloudStore.account?.storageUsedBytes ?? 0),
-    quota: formatBytes(cloudStore.account?.quotaBytes ?? 0),
-    percent: cloudStore.storageUsagePercent,
-  }),
-);
-
-function showError(err: unknown) {
-  toast.add({
-    severity: 'error',
-    summary: t('syncUi.cloud.actionFailed'),
-    detail: err instanceof Error ? err.message : String(err),
-    life: 5000,
-  });
-}
-
-async function handleSyncNow() {
-  try {
-    const res = await cloudStore.syncNow();
-    toast.add({
-      severity: 'success',
-      summary: t('syncUi.cloud.syncSucceeded'),
-      detail: t('syncUi.cloud.syncSummary', {
-        pulled: res.pulledCount,
-        chapters: res.invalidatedChapters,
-        pushed: res.pushedCount,
-      }),
-      life: 4000,
-    });
-  } catch (err) {
-    showError(err);
-  }
-}
+const handleSyncNow = () => syncNowWithToast();
 
 async function handleRefreshOverview() {
   try {
     await cloudStore.refreshAccountOverview();
   } catch (err) {
-    showError(err);
+    showCloudError(err);
   }
 }
 
 async function handleChangePassword() {
   const check = validateMasterPassword(nextPwdInput.value);
   if (!check.valid) {
-    showError(new Error(t(getMasterPasswordReasonI18nKey(check.reason))));
+    showCloudError(new Error(t(getMasterPasswordReasonI18nKey(check.reason))));
     return;
   }
   try {
@@ -374,7 +394,7 @@ async function handleChangePassword() {
       life: 4000,
     });
   } catch (err) {
-    showError(err);
+    showCloudError(err);
   }
 }
 
@@ -390,7 +410,7 @@ async function handleToggleSyncApiKeys(enabled: boolean) {
       life: 4000,
     });
   } catch (err) {
-    showError(err);
+    showCloudError(err);
   }
 }
 
@@ -405,7 +425,7 @@ async function handlePurgeRemoteApiKeys() {
       life: 4500,
     });
   } catch (err) {
-    showError(err);
+    showCloudError(err);
   }
 }
 
@@ -426,7 +446,7 @@ function closeDangerPanel() {
 async function handleConfirmDangerAction() {
   if (!activeDangerAction.value) return;
   if (!dangerPasswordInput.value) {
-    showError(new Error(t('syncUi.cloud.currentPasswordRequired')));
+    showCloudError(new Error(t('syncUi.cloud.currentPasswordRequired')));
     return;
   }
   const action = activeDangerAction.value;
@@ -451,7 +471,7 @@ async function handleConfirmDangerAction() {
       });
     }
   } catch (err) {
-    showError(err);
+    showCloudError(err);
   }
 }
 
@@ -459,7 +479,7 @@ async function handleRevokeSession(sessionId: string) {
   try {
     await cloudStore.revokeSession(sessionId);
   } catch (err) {
-    showError(err);
+    showCloudError(err);
   }
 }
 </script>

@@ -1,11 +1,13 @@
 import type { AIModel, AIModelDefaultTasks } from '../services/ai/types/ai-model';
 import type { Novel, CoverHistoryItem } from './novel';
-import type { SyncConfig } from './sync';
+import type { SyncConfig, SyncProvider } from './sync';
 import type { Memory } from './memory';
 import type { AppLocale } from './locale';
 
 /** 「通用设置」分区的稳定序号：首次进入设置页（没有保存过分区）时打开它 */
 export const GENERAL_SETTINGS_TAB = 10;
+/** 设置页「同步」分区的稳定序号（顶栏同步状态弹窗的「前往同步设置」直接打开这里） */
+export const SYNC_SETTINGS_TAB = 2;
 /** 设置页「嵌入」分区的保存索引（任务中心后台向量化区的「嵌入设置」直接打开这里） */
 export const EMBEDDING_SETTINGS_TAB = 7;
 
@@ -267,6 +269,10 @@ export interface AppSettings {
    * 外部 Agent / MCP 与 WebMCP 设备本地配置（不参与 Gist 同步与备份导出）
    */
   agentMcp?: AgentMcpSettings;
+  /**
+   * 当前设备选中的同步方式（N 选 1，设备本地配置，不参与远端同步与备份导出）
+   */
+  syncProvider?: SyncProvider;
 }
 
 export interface Settings {

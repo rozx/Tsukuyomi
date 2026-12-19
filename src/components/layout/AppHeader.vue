@@ -66,6 +66,15 @@ const syncChip = computed(() => {
         labelClass: '',
         meta: syncSecondaryLabel.value,
       };
+    case 'locked':
+      return {
+        class: 'system-bar-chip dsk-chip pill sync-pending',
+        label: i18nT('libraryUi.syncLocked'),
+        aria: i18nT('libraryUi.syncLocked'),
+        showLabel: true,
+        labelClass: '',
+        meta: null as string | null,
+      };
     case 'pending':
       return {
         class: 'system-bar-chip dsk-chip',
