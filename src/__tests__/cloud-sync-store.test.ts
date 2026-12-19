@@ -1935,4 +1935,374 @@ describe('useCloudSyncStore', () => {
       expect.arrayContaining(['tr-local', 'tr-remote']),
     );
   });
+
+  it('re-reads committed chapter content after cloud hydration even when the export caller passed stale inline chapter.content', async () => {
+    const { useBooksStore } = await import('src/stores/books');
+    const { loadBooksWithContentAndMemories } = await import('src/composables/useElectronSettings');
+    const { ChapterContentService } = await import('src/services/chapter-content-service');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudBookKey, cloudChapterKey } = await import('src/models/cloud-sync');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const dek = generateVaultKey();
+    const userId = 'u-exp-stale-ref';
+    const bookId = 'b-exp-stale-ref';
+    const chId = 'ch-exp-stale-ref';
+    const bookKey = cloudBookKey(bookId);
+    const chKey = cloudChapterKey(bookId, chId);
+
+    const account = {
+      key: 'account' as const,
+      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+      email: 'exp-stale@example.com',
+      userId,
+      sessionId: 's-exp-stale',
+      enabled: true,
+      useCookie: false,
+      lastSyncedSeq: 2,
+      lastSyncTime: 2000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 200,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+    store.setUnlockedForTesting(dek, 'acc-exp-stale');
+
+    const staleLocalParas = [
+      {
+        id: 'p1',
+        text: '原文段落',
+        selectedTranslationId: 'tr-local',
+        translations: [{ id: 'tr-local', translation: '旧本地译文', aiModelId: 'm1' }],
+      },
+    ];
+    const remoteParas = [
+      {
+        id: 'p1',
+        text: '原文段落',
+        selectedTranslationId: 'tr-remote',
+        translations: [{ id: 'tr-remote', translation: '远端最新译文', aiModelId: 'm2' }],
+      },
+    ];
+
+    await booksStore.addBook({
+      id: bookId,
+      title: 'Stale Ref Export Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            {
+              id: chId,
+              title: 'Ch 1',
+              createdAt: new Date(1000),
+              lastEdited: new Date(1000),
+              content: staleLocalParas,
+              contentLoaded: true,
+            },
+          ],
+        },
+      ],
+    });
+    await ChapterContentService.saveChapterContent(chId, staleLocalParas, { bookId });
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${bookKey}`,
+        vaultKey: bookKey,
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 1,
+        memoriesHydrated: true,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+      {
+        key: `item:${chKey}`,
+        vaultKey: chKey,
+        kind: 'chapter',
+        bookId,
+        itemId: chId,
+        version: 1,
+        remoteVersion: 2,
+        seq: 2,
+        remoteNeedsFetch: true,
+        dirty: true,
+        deletedLocally: false,
+        updatedAt: 2000,
+      },
+    ]);
+
+    const remoteCipher = await encryptVaultItem(dek, userId, chKey, 1, {
+      bookId,
+      chapterId: chId,
+      paragraphs: remoteParas,
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = urlFromInput(input);
+      if (url.includes(encodeURIComponent(chKey))) {
+        return Promise.resolve(
+          jsonResp({
+            item: {
+              key: chKey,
+              kind: 'chapter',
+              bookId,
+              itemId: chId,
+              version: 2,
+              seq: 2,
+              cipherVersion: 1,
+              ciphertextBase64: remoteCipher,
+              ciphertextSha256: 'sha-exp-v2',
+              sizeBytes: 120,
+              deleted: false,
+              updatedAt: 2000,
+            },
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    // Capture the books array with stale inline chapter.content before hydration runs
+    const capturedBooks = [...booksStore.books];
+    const { novelsWithContent } = await loadBooksWithContentAndMemories(capturedBooks);
+    const exportedTransIds =
+      novelsWithContent[0]?.volumes?.[0]?.chapters?.[0]?.content?.[0]?.translations.map(
+        (t) => t.id,
+      ) ?? [];
+    expect(exportedTransIds).toEqual(expect.arrayContaining(['tr-local', 'tr-remote']));
+  });
+
+  it('hydrates uncached cloud chapters and memories before Gist upload and aborts when cloud vault is locked', async () => {
+    const { useBooksStore } = await import('src/stores/books');
+    const { useSettingsStore } = await import('src/stores/settings');
+    const { useSyncExecutor } = await import('src/composables/useSyncExecutor');
+    const { GistSyncService } = await import('src/services/gist-sync-service');
+    const { SyncType } = await import('src/models/sync');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudBookKey, cloudChapterKey, cloudMemoryKey } = await import('src/models/cloud-sync');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const settingsStore = useSettingsStore();
+    const dek = generateVaultKey();
+    const userId = 'u-gist-hydrate';
+    const bookId = 'b-gist-hydrate';
+    const chId = 'ch-gist-1';
+    const memId = 'm-gist-1';
+    const bookKey = cloudBookKey(bookId);
+    const chKey = cloudChapterKey(bookId, chId);
+    const memKey = cloudMemoryKey(bookId, memId);
+
+    const account = {
+      key: 'account' as const,
+      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+      email: 'gist-hydrate@example.com',
+      userId,
+      sessionId: 's-gist-hydrate',
+      enabled: true,
+      useCookie: false,
+      lastSyncedSeq: 1,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 200,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+
+    // Book metadata exists locally after metadata-only bootstrap, but chapter body & memory are NOT cached locally
+    await booksStore.addBook({
+      id: bookId,
+      title: 'Gist Hydrate Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            { id: chId, title: 'Ch 1', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    });
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${bookKey}`,
+        vaultKey: bookKey,
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 1,
+        memoriesHydrated: false,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    await settingsStore.loadSettings();
+    const gistConfig = {
+      enabled: true,
+      lastSyncTime: 0,
+      syncInterval: 0,
+      syncType: SyncType.Gist,
+      syncParams: { username: 'rozx', gistId: '' },
+      secret: 'ghp_test',
+      apiEndpoint: '',
+    };
+    await settingsStore.updateGistSync(gistConfig);
+
+    const uploadedBundles: Array<{ novels: unknown[]; memories: unknown[] }> = [];
+    const uploadSpy = vi
+      .spyOn(GistSyncService.prototype, 'uploadToGist')
+      .mockImplementation((_cfg, data) => {
+        uploadedBundles.push({
+          novels: data.novels,
+          memories: data.memories ?? [],
+        });
+        return Promise.resolve({
+          success: true,
+          gistId: 'gist-new-1',
+          remoteETag: '"etag-1"',
+          entries: {},
+        });
+      });
+
+    const executor = useSyncExecutor();
+    const lockedErrors: string[] = [];
+
+    // 1. Vault is locked -> Gist upload MUST abort without calling uploadToGist
+    store.lockVault();
+    const lockedRes = await executor.executeSync({
+      messagePrefix: '',
+      isManualRetrieval: false,
+      configOverride: settingsStore.gistSync,
+      onError: (_title, detail) => {
+        lockedErrors.push(detail);
+      },
+    });
+    expect(lockedRes.success).toBe(false);
+    expect(uploadSpy).not.toHaveBeenCalled();
+    expect(lockedErrors.length).toBeGreaterThan(0);
+
+    // 2. Unlock vault -> Gist upload hydrates uncached chapter & memory before uploading
+    store.setUnlockedForTesting(dek, 'acc-gist-hydrate');
+    const chCipher = await encryptVaultItem(dek, userId, chKey, 1, {
+      bookId,
+      chapterId: chId,
+      paragraphs: [
+        {
+          id: 'p-cloud-1',
+          text: '云端未缓存正文',
+          selectedTranslationId: 't1',
+          translations: [{ id: 't1', translation: '云端未缓存译文', aiModelId: 'm1' }],
+        },
+      ],
+    });
+    const memCipher = await encryptVaultItem(dek, userId, memKey, 1, {
+      id: memId,
+      bookId,
+      summary: '云端历史记忆',
+      content: '完整记忆内容',
+      createdAt: 1000,
+      lastAccessedAt: 1000,
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = urlFromInput(input);
+      if (url.includes(encodeURIComponent(chKey))) {
+        return Promise.resolve(
+          jsonResp({
+            item: {
+              key: chKey,
+              kind: 'chapter',
+              bookId,
+              itemId: chId,
+              version: 1,
+              seq: 2,
+              cipherVersion: 1,
+              ciphertextBase64: chCipher,
+              ciphertextSha256: 'sha-gh-ch',
+              sizeBytes: 120,
+              deleted: false,
+              updatedAt: 1000,
+            },
+          }),
+        );
+      }
+      if (url.includes(`/v1/vault/books/${encodeURIComponent(bookId)}/memories`)) {
+        return Promise.resolve(
+          jsonResp({
+            memories: [
+              {
+                key: memKey,
+                kind: 'memory',
+                bookId,
+                itemId: memId,
+                version: 1,
+                seq: 3,
+                cipherVersion: 1,
+                ciphertextBase64: memCipher,
+                ciphertextSha256: 'sha-gh-mem',
+                sizeBytes: 120,
+                deleted: false,
+                updatedAt: 1000,
+              },
+            ],
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    const unlockedRes = await executor.executeSync({
+      messagePrefix: '',
+      isManualRetrieval: false,
+      configOverride: settingsStore.gistSync,
+      onError: (_title, detail) => {
+        throw new Error(`Unexpected Gist sync error: ${detail}`);
+      },
+    });
+    expect(unlockedRes.success).toBe(true);
+    expect(uploadSpy).toHaveBeenCalledTimes(1);
+    const uploadedNovel = uploadedBundles[0]?.novels[0] as
+      { volumes?: Array<{ chapters?: Array<{ content?: Array<{ text: string }> }> }> } | undefined;
+    expect(uploadedNovel?.volumes?.[0]?.chapters?.[0]?.content?.[0]?.text).toBe('云端未缓存正文');
+    expect((uploadedBundles[0]?.memories as Array<{ id: string }>).map((m) => m.id)).toContain(
+      memId,
+    );
+  });
 });

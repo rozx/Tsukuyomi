@@ -287,6 +287,7 @@ function unbindCloudHooks(): void {
 }
 
 type ExportMetaSnapshot = {
+  version: number;
   deletedLocally: boolean;
   memoriesHydrated?: boolean;
   remoteNeedsFetch: boolean;
@@ -305,12 +306,20 @@ async function collectChaptersNeedingCloudFetch(
   metaMap: ReadonlyMap<string, ExportMetaSnapshot>,
   stopAtFirst = false,
 ): Promise<string[]> {
+  const bookMeta = metaMap.get(cloudBookKey(book.id));
+  const bookSyncedFromCloud = Boolean(bookMeta && bookMeta.version > 0 && !bookMeta.deletedLocally);
   const chapterIds: string[] = [];
   for (const vol of book.volumes ?? []) {
     for (const ch of vol.chapters ?? []) {
       const chMeta = metaMap.get(cloudChapterKey(book.id, ch.id));
+      if (chMeta?.remoteNeedsFetch) {
+        chapterIds.push(ch.id);
+        if (stopAtFirst) return chapterIds;
+        continue;
+      }
+      if (!bookSyncedFromCloud) continue;
       const local = await ChapterContentService.loadChapterContent(ch.id);
-      if (local === undefined || chMeta?.remoteNeedsFetch) {
+      if (local === undefined) {
         chapterIds.push(ch.id);
         if (stopAtFirst) return chapterIds;
       }
@@ -337,24 +346,31 @@ async function hydrateCloudBookForExport(
   metaMap: ReadonlyMap<string, ExportMetaSnapshot>,
   gen: number,
   uid: string,
-): Promise<void> {
+): Promise<{ hydratedChapterIds: string[]; hydratedMemories: boolean }> {
   const assertStillActive = () => {
     if (!isSameSession(host, gen, uid) || !memoryVaultKey) {
       throw new Error('云端密文库会话已锁定或退出，无法补齐完整备份数据');
     }
   };
   assertStillActive();
+  let hydratedMemories = false;
   if (bookNeedsMemoryHydration(book.id, metaMap)) {
     await engine.fetchBookMemories(book.id);
     assertStillActive();
     hydratedMemoryBookIds.add(book.id);
+    hydratedMemories = true;
   }
   const chapterIds = await collectChaptersNeedingCloudFetch(book, metaMap);
+  const hydratedChapterIds: string[] = [];
   for (const chapterId of chapterIds) {
     assertStillActive();
-    await engine.fetchChapterOnDemand(book.id, chapterId);
+    const fetched = await engine.fetchChapterOnDemand(book.id, chapterId);
     assertStillActive();
+    if (fetched !== undefined) {
+      hydratedChapterIds.push(chapterId);
+    }
   }
+  return { hydratedChapterIds, hydratedMemories };
 }
 
 export const useCloudSyncStore = defineStore('cloud-sync', {
@@ -935,23 +951,27 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
     },
 
     /**
-     * 导出完整备份前校验并补齐云端尚未缓存或已失效的章节正文与历史记忆：
-     * - 未启用云同步时直接放行；
-     * - 已启用但未解锁且存在缺章/失效/未预热记忆时明确中止，避免生成残缺备份；
-     * - 已解锁时按需从云端拉齐所有缺失/失效章节与未预热记忆，任何网络或会话错误均明确抛出中止导出。
+     * 导出完整备份或构建 Gist 上传快照前校验并补齐云端尚未缓存或已失效的章节正文与历史记忆：
+     * - 未启用云同步时直接返回空集放行；
+     * - 已启用但未解锁且存在缺章/失效/未预热记忆时明确中止，避免生成残缺备份或覆盖远端 Gist；
+     * - 已解锁时按需从云端拉齐所有缺失/失效章节与未预热记忆，返回本次补齐过的章节 ID 集合，任何网络或会话错误均明确抛出中止。
      */
-    async ensureFullLocalDataForExport(books: Novel[]): Promise<void> {
-      if (books.length === 0) return;
+    async ensureFullLocalDataForExport(
+      books: Novel[],
+    ): Promise<{ hydratedChapterIds: Set<string>; hydratedMemoryBookIds: Set<string> }> {
+      const hydratedChapterIds = new Set<string>();
+      const hydratedMemoryBookIds = new Set<string>();
+      if (books.length === 0) return { hydratedChapterIds, hydratedMemoryBookIds };
       const persisted = this.account ?? (await CloudVaultMetaService.loadAccount()) ?? null;
-      if (!persisted?.enabled) return;
+      if (!persisted?.enabled) return { hydratedChapterIds, hydratedMemoryBookIds };
 
       if (!this.isUnlocked || !memoryVaultKey || !this.account) {
         if (await hasUncachedCloudDataForExport(books)) {
           throw new Error(
-            '云同步已启用但密文库尚未解锁，部分章节正文或历史记忆尚未缓存到本机；请先在云同步设置中解锁后再导出完整备份',
+            '云同步已启用但密文库尚未解锁，部分章节正文或历史记忆尚未缓存到本机；请先在云同步设置中解锁后再继续导出或同步',
           );
         }
-        return;
+        return { hydratedChapterIds, hydratedMemoryBookIds };
       }
 
       const gen = sessionGeneration;
@@ -961,8 +981,16 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       const metaMap = new Map(metaList.map((item) => [item.vaultKey, item]));
 
       for (const book of books) {
-        await hydrateCloudBookForExport(this, engine, book, metaMap, gen, uid);
+        const { hydratedChapterIds: fetchedIds, hydratedMemories } =
+          await hydrateCloudBookForExport(this, engine, book, metaMap, gen, uid);
+        if (hydratedMemories) {
+          hydratedMemoryBookIds.add(book.id);
+        }
+        for (const chId of fetchedIds) {
+          hydratedChapterIds.add(chId);
+        }
       }
+      return { hydratedChapterIds, hydratedMemoryBookIds };
     },
   },
 });

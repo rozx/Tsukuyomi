@@ -6,6 +6,10 @@ import {
   type SyncStructureConflict,
 } from 'src/services/sync-data-service';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
+import {
+  ensureCloudDataHydratedForSnapshot,
+  stripChapterContentByIds,
+} from 'src/composables/useCloudSnapshotHydration';
 import { useAIModelsStore } from 'src/stores/ai-models';
 import { useBooksStore } from 'src/stores/books';
 import { useCoverHistoryStore } from 'src/stores/cover-history';
@@ -381,51 +385,13 @@ export function useSyncExecutor() {
     }
   };
 
-  const buildLocalSyncBundle = async (
-    config: SyncConfig,
-    localState?: SyncLocalState,
-    options: {
-      /** 强制推送会在上传前改写书籍，算好的 JSON 用不上，不必留着占内存 */
-      keepSerialized?: boolean;
-      /** 沿用本地没变的书上次的扫描结果；协议升级、强制推送、首次上传都要整库的内容 */
-      incremental?: boolean;
-    } = {},
-  ) => {
-    const keepSerialized = options.keepSerialized ?? true;
-    // 先修剪本地 deleted*Ids；buildLocalManifest 会再做一次墓碑级过滤兜底。
-    try {
-      await settingsStore.cleanupOldDeletionRecords();
-    } catch (error) {
-      console.warn('[useSyncExecutor] 修剪过期删除记录失败，继续上传:', error);
-    }
-    // 修剪后重新读取最新 config（上面 await 期间 store 已更新）
-    const freshConfig: SyncConfig = settingsStore.gistSync ?? config;
-    // toRaw：整本书的遍历不必经过响应式代理
-    const books = toRaw(booksStore.books);
-    const incremental = options.incremental === true && localState !== undefined;
-    const { plan, scans: priorScans } = incremental
-      ? await planIncrementalScan(books, freshConfig, localState)
-      : { plan: { reused: {}, reusedBookIds: [] } as BookScanPlan, scans: undefined };
-    const reusedBookIds = new Set(plan.reusedBookIds);
-    const booksToScan = books.filter((book) => !reusedBookIds.has(book.id));
-    // 本地没变的书不读正文、不读记忆
-    const novelsLoaded =
-      incremental && booksToScan.length === 0
-        ? []
-        : await ChapterContentService.loadAllChapterContentsForNovels(booksToScan);
-    const rawMemoriesByBook = await collectMemoriesByBook(booksToScan.map((book) => book.id));
-
-    // 书籍与记忆不再整份深拷贝：buildLocalManifest 把每个条目只序列化一次，
-    // 算哈希的那段 JSON 原样交给上传（见 `serialized`），所以伪 CAS 等待期间界面再怎么改，
-    // 写上去的字节也一定对得上哈希。设置、模型与封面很小，仍深拷贝成独立快照。
-    const novelsWithContent = novelsLoaded.map(stripNovelLocalFields);
-    const memoriesByBook = normalizeMemoriesForSync(rawMemoriesByBook);
-    const aiModelsForSync = cloneDeep(sortAIModelsById(aiModelsStore.models));
-    const coverHistoryForSync = cloneDeep(sortCoversById(coverHistoryStore.covers));
-    const appSettingsForSync = cloneDeep(
-      stripAppSettingsLocalFields(settingsStore.getAllSettings()),
-    );
-
+  const collectSyncBundleTombstones = (
+    freshConfig: SyncConfig,
+    reusedBookIds: ReadonlySet<string>,
+  ): {
+    tombstones: Record<string, string>;
+    memoryTombstonesByBook: Record<string, Array<{ id: string; deletedAt: number }>>;
+  } => {
     // 合并 manifest 级墓碑（仅 collection 级：novel:<id> / memories:<id>）：
     // - 上次从远端拉取的墓碑快照（knownRemoteTombstones）
     // - 本地的 collection 级删除记录（deletedNovelIds + 整本书 memories 被清空的 deletedMemoryCollections）
@@ -454,6 +420,102 @@ export function useSyncExecutor() {
         memoryTombstonesByBook[record.bookId] ?? (memoryTombstonesByBook[record.bookId] = []);
       list.push({ id: record.id, deletedAt: record.deletedAt });
     }
+
+    return { tombstones, memoryTombstonesByBook };
+  };
+
+  const loadBooksAndMemoriesForBundle = async (
+    freshConfig: SyncConfig,
+    localState: SyncLocalState | undefined,
+    options: {
+      incremental?: boolean;
+      preHydratedChapterIds?: ReadonlySet<string>;
+    },
+  ) => {
+    // 若同时启用了 Tsukuyomi Cloud，先补齐尚未缓存或已失效的云端章节正文与历史记忆；
+    // 密文库锁定或网络不可用时直接抛错中止，避免上传残缺书库或用空正文覆盖既有 Gist。
+    const newlyHydrated = await ensureCloudDataHydratedForSnapshot(toRaw(booksStore.books));
+    const hydratedChapterIds = new Set([
+      ...(options.preHydratedChapterIds ?? []),
+      ...newlyHydrated.hydratedChapterIds,
+    ]);
+    const hasNewlyHydrated =
+      newlyHydrated.hydratedChapterIds.size > 0 || newlyHydrated.hydratedMemoryBookIds.size > 0;
+    // toRaw：整本书的遍历不必经过响应式代理（补齐后重读最新书库快照）
+    const books = toRaw(booksStore.books);
+    const effectiveLocalState =
+      hasNewlyHydrated && localState !== undefined
+        ? await captureSyncLocalState(localFingerprintInput(), freshConfig)
+        : localState;
+    const incremental = options.incremental === true && effectiveLocalState !== undefined;
+    const { plan, scans: priorScans } = incremental
+      ? await planIncrementalScan(books, freshConfig, effectiveLocalState)
+      : { plan: { reused: {}, reusedBookIds: [] } as BookScanPlan, scans: undefined };
+    const reusedBookIds = new Set(plan.reusedBookIds);
+    const booksToScan = books.filter((book) => !reusedBookIds.has(book.id));
+    const booksForLoad = stripChapterContentByIds(booksToScan, hydratedChapterIds);
+    // 本地没变的书不读正文、不读记忆
+    const novelsLoaded =
+      incremental && booksForLoad.length === 0
+        ? []
+        : await ChapterContentService.loadAllChapterContentsForNovels(booksForLoad);
+    const rawMemoriesByBook = await collectMemoriesByBook(booksToScan.map((book) => book.id));
+    return {
+      books,
+      effectiveLocalState,
+      plan,
+      priorScans,
+      reusedBookIds,
+      novelsLoaded,
+      rawMemoriesByBook,
+    };
+  };
+
+  const buildLocalSyncBundle = async (
+    config: SyncConfig,
+    localState?: SyncLocalState,
+    options: {
+      /** 强制推送会在上传前改写书籍，算好的 JSON 用不上，不必留着占内存 */
+      keepSerialized?: boolean;
+      /** 沿用本地没变的书上次的扫描结果；协议升级、强制推送、首次上传都要整库的内容 */
+      incremental?: boolean;
+      /** 进入 buildLocalSyncBundle 前已补齐过的云端章节 ID 集合 */
+      preHydratedChapterIds?: ReadonlySet<string>;
+    } = {},
+  ) => {
+    const keepSerialized = options.keepSerialized ?? true;
+    // 先修剪本地 deleted*Ids；buildLocalManifest 会再做一次墓碑级过滤兜底。
+    try {
+      await settingsStore.cleanupOldDeletionRecords();
+    } catch (error) {
+      console.warn('[useSyncExecutor] 修剪过期删除记录失败，继续上传:', error);
+    }
+    // 修剪后重新读取最新 config（上面 await 期间 store 已更新）
+    const freshConfig: SyncConfig = settingsStore.gistSync ?? config;
+    const {
+      books,
+      effectiveLocalState,
+      plan,
+      priorScans,
+      reusedBookIds,
+      novelsLoaded,
+      rawMemoriesByBook,
+    } = await loadBooksAndMemoriesForBundle(freshConfig, localState, options);
+
+    // 书籍与记忆不再整份深拷贝：buildLocalManifest 把每个条目只序列化一次，
+    // 算哈希的那段 JSON 原样交给上传（见 `serialized`），所以伪 CAS 等待期间界面再怎么改，
+    // 写上去的字节也一定对得上哈希。设置、模型与封面很小，仍深拷贝成独立快照。
+    const novelsWithContent = novelsLoaded.map(stripNovelLocalFields);
+    const memoriesByBook = normalizeMemoriesForSync(rawMemoriesByBook);
+    const aiModelsForSync = cloneDeep(sortAIModelsById(aiModelsStore.models));
+    const coverHistoryForSync = cloneDeep(sortCoversById(coverHistoryStore.covers));
+    const appSettingsForSync = cloneDeep(
+      stripAppSettingsLocalFields(settingsStore.getAllSettings()),
+    );
+    const { tombstones, memoryTombstonesByBook } = collectSyncBundleTombstones(
+      freshConfig,
+      reusedBookIds,
+    );
 
     // 只留与已知远端不同的条目（也就是这一轮要上传的）；总量过大时其余的由上传从载荷
     // 重新序列化并核对哈希，避免整个书库的 JSON 同时留在内存里。
@@ -485,13 +547,13 @@ export function useSyncExecutor() {
     // 本轮扫描过的书留作下一轮沿用；只在同步完全成功后写入（见 recordBookScans）
     const scannedById = new Map(novelsWithContent.map((novel) => [novel.id, novel]));
     let pendingScans: SyncBookScan[] = [];
-    if (localState) {
+    if (effectiveLocalState) {
       try {
         pendingScans = await buildBookScans({
           scanned: novelsWithContent,
           entries: localManifest.entries,
           config: freshConfig,
-          state: localState,
+          state: effectiveLocalState,
         });
       } catch (error) {
         console.warn('[useSyncExecutor] 整理扫描记录失败，下一轮重新扫描:', error);
@@ -499,7 +561,7 @@ export function useSyncExecutor() {
     }
 
     return {
-      localState,
+      localState: effectiveLocalState,
       localManifest,
       serialized,
       pendingScans,
@@ -578,8 +640,7 @@ export function useSyncExecutor() {
     | {
         ok: true;
         result:
-          | Awaited<ReturnType<typeof gistSyncService.downloadFromGistWithManifest>>
-          | undefined;
+          Awaited<ReturnType<typeof gistSyncService.downloadFromGistWithManifest>> | undefined;
       }
     | { ok: false }
   > => {
@@ -1128,6 +1189,161 @@ export function useSyncExecutor() {
   };
 
   /**
+   * 阶段 3：补齐云端缺口、计算本地 manifest 并判断是否需要上传。
+   */
+  const prepareLocalUploadStage = async (
+    options: SyncExecutorOptions,
+    activeDownload: DownloadResultActive | undefined,
+    scanRecordsUsable: boolean,
+    remoteTouchedBooks: boolean,
+    prefixMsg: (m: string) => string,
+    restorableItems: RestorableItem[],
+  ): Promise<
+    | { status: 'done'; result: SyncExecutorResult }
+    | {
+        status: 'upload';
+        latestConfig: SyncConfig;
+        bundle: Awaited<ReturnType<typeof buildLocalSyncBundle>>;
+        syncSnapshotTime: number;
+      }
+  > => {
+    const { onError, onSuccess, configOverride } = options;
+    // 快照时刻取在 bundle 构建之前：此后发生的任何本地编辑都不在本次上传中，
+    // 它们的 lastEdited 必须 > lastSyncTime（见 persistUploadState）
+    const syncSnapshotTime = Date.now();
+    settingsStore.updateSyncProgress({
+      stage: 'preparing',
+      message: prefixMsg(t('preparingLocal')),
+      current: APPLY_PHASE_END,
+      total: OVERALL_TOTAL,
+    });
+    const latestConfig = resolveConfig(configOverride);
+    const knownHashes = latestConfig.knownRemoteHashes ?? {};
+    let preHydrated: Awaited<ReturnType<typeof ensureCloudDataHydratedForSnapshot>>;
+    try {
+      preHydrated = await ensureCloudDataHydratedForSnapshot(toRaw(booksStore.books));
+    } catch (error) {
+      const errorMsg = errText(error, 'uploadUnknown');
+      console.error('[useSyncExecutor] 补齐云端数据失败:', errorMsg);
+      onError(t('uploadFailed'), errorMsg);
+      return { status: 'done', result: { success: false, restorableItems } };
+    }
+    const localState = await captureSyncLocalState(localFingerprintInput(), latestConfig);
+    const hasPreHydratedChanges =
+      preHydrated.hydratedChapterIds.size > 0 || preHydrated.hydratedMemoryBookIds.size > 0;
+    // 远端这一轮改过书或云同步刚补齐章节/记忆时不走「本地没变」的捷径：那几本书要重新扫描并核对结构基准
+    if (
+      !activeDownload?.needsSchemaUpgrade &&
+      !remoteTouchedBooks &&
+      !hasPreHydratedChanges &&
+      canSkipLocalSyncScan(localState, latestConfig)
+    ) {
+      return {
+        status: 'done',
+        result: await finalizeNoUploadNeeded(
+          undefined,
+          knownHashes,
+          syncSnapshotTime,
+          prefixMsg,
+          onSuccess,
+          restorableItems,
+        ),
+      };
+    }
+    let bundle: Awaited<ReturnType<typeof buildLocalSyncBundle>>;
+    try {
+      bundle = await buildLocalSyncBundle(latestConfig, localState, {
+        incremental: canScanIncrementally(latestConfig, activeDownload, scanRecordsUsable),
+        preHydratedChapterIds: preHydrated.hydratedChapterIds,
+      });
+    } catch (error) {
+      const errorMsg = errText(error, 'uploadUnknown');
+      console.error('[useSyncExecutor] 构建本地同步快照失败:', errorMsg);
+      onError(t('uploadFailed'), errorMsg);
+      return { status: 'done', result: { success: false, restorableItems } };
+    }
+    const localHashes = manifestToHashes(bundle.localManifest);
+    const shouldUpload =
+      activeDownload?.needsSchemaUpgrade === true ||
+      SyncDataService.hasLocalChangesByHash(localHashes, knownHashes);
+
+    if (!shouldUpload) {
+      return {
+        status: 'done',
+        result: await finalizeNoUploadNeeded(
+          bundle,
+          knownHashes,
+          syncSnapshotTime,
+          prefixMsg,
+          onSuccess,
+          restorableItems,
+        ),
+      };
+    }
+    logUploadDiffs(localHashes, knownHashes);
+    return { status: 'upload', latestConfig, bundle, syncSnapshotTime };
+  };
+
+  /**
+   * 阶段 4：伪 CAS 预检 + 首次或增量上传。
+   */
+  const runUploadStage = async (
+    latestConfig: SyncConfig,
+    bundle: Awaited<ReturnType<typeof buildLocalSyncBundle>>,
+    syncSnapshotTime: number,
+    activeDownload: DownloadResultActive | undefined,
+    prefixMsg: (m: string) => string,
+    options: SyncExecutorOptions,
+    restorableItems: RestorableItem[],
+    retriesRemaining: number,
+  ): Promise<SyncExecutorResult | { retry: true }> => {
+    // 迁移路径已从 downloadResult 中取到真实文件列表，直接沿用避免再 GET 一次
+    const remoteFilesSnapshot: Record<string, unknown> = activeDownload
+      ? (activeDownload.remoteFilesSnapshot ?? {})
+      : {};
+    const casResult = await runPseudoCasCheck(
+      latestConfig,
+      prefixMsg,
+      options.onError,
+      retriesRemaining,
+    );
+    if (casResult.status === 'abort') return { success: false, restorableItems };
+    if (casResult.status === 'retry') {
+      // 伪 CAS 检测到并发写入——重启循环（外层 while 会重新下载）
+      return { retry: true };
+    }
+
+    settingsStore.updateSyncProgress({
+      stage: 'uploading',
+      message: prefixMsg(t('uploadingBooks', { count: booksStore.books.length })),
+      current: UPLOAD_PHASE_START,
+      total: OVERALL_TOTAL,
+    });
+
+    if (!latestConfig.syncParams.gistId) {
+      return runFirstTimeUpload(
+        latestConfig,
+        bundle,
+        syncSnapshotTime,
+        prefixMsg,
+        options,
+        restorableItems,
+      );
+    }
+
+    return runIncrementalUpload(
+      { ...latestConfig, lastRemoteETag: casResult.etag ?? latestConfig.lastRemoteETag ?? '' },
+      bundle,
+      syncSnapshotTime,
+      remoteFilesSnapshot,
+      prefixMsg,
+      options,
+      restorableItems,
+      casResult.etag ? casResult.verifiedAt : undefined,
+    );
+  };
+
+  /**
    * 单轮同步迭代：执行阶段 1-4。
    * 返回 'retry' 表示伪 CAS 检测到并发写入需要重启循环；否则返回最终结果。
    */
@@ -1138,7 +1354,7 @@ export function useSyncExecutor() {
     retriesRemaining: number,
     report: SyncMergeReport,
   ): Promise<SyncExecutorResult | { retry: true }> => {
-    const { onError, onSuccess, configOverride } = options;
+    const { onError, configOverride } = options;
     await ensureSyncStoresInitialized();
     const config = resolveConfig(configOverride);
 
@@ -1178,92 +1394,28 @@ export function useSyncExecutor() {
     }
 
     // ── 阶段 3：计算本地 manifest，判断是否需要上传 ──
-    // 快照时刻取在 bundle 构建之前：此后发生的任何本地编辑都不在本次上传中，
-    // 它们的 lastEdited 必须 > lastSyncTime（见 persistUploadState）
-    const syncSnapshotTime = Date.now();
-    settingsStore.updateSyncProgress({
-      stage: 'preparing',
-      message: prefixMsg(t('preparingLocal')),
-      current: APPLY_PHASE_END,
-      total: OVERALL_TOTAL,
-    });
-    const latestConfig = resolveConfig(configOverride);
-    const knownHashes = latestConfig.knownRemoteHashes ?? {};
-    const localState = await captureSyncLocalState(localFingerprintInput(), latestConfig);
-    // 远端这一轮改过书时不走「本地没变」的捷径：那几本书要重新扫描并核对结构基准
-    if (
-      !activeDownload?.needsSchemaUpgrade &&
-      !remoteTouchedBooks &&
-      canSkipLocalSyncScan(localState, latestConfig)
-    ) {
-      return finalizeNoUploadNeeded(
-        undefined,
-        knownHashes,
-        syncSnapshotTime,
-        prefixMsg,
-        onSuccess,
-        restorableItems,
-      );
+    const uploadPlan = await prepareLocalUploadStage(
+      options,
+      activeDownload,
+      scanRecordsUsable,
+      remoteTouchedBooks,
+      prefixMsg,
+      restorableItems,
+    );
+    if (uploadPlan.status === 'done') {
+      return uploadPlan.result;
     }
-    const bundle = await buildLocalSyncBundle(latestConfig, localState, {
-      incremental: canScanIncrementally(latestConfig, activeDownload, scanRecordsUsable),
-    });
-    const localHashes = manifestToHashes(bundle.localManifest);
-    const shouldUpload =
-      activeDownload?.needsSchemaUpgrade === true ||
-      SyncDataService.hasLocalChangesByHash(localHashes, knownHashes);
-
-    if (!shouldUpload) {
-      return finalizeNoUploadNeeded(
-        bundle,
-        knownHashes,
-        syncSnapshotTime,
-        prefixMsg,
-        onSuccess,
-        restorableItems,
-      );
-    }
-    logUploadDiffs(localHashes, knownHashes);
 
     // ── 阶段 4：伪 CAS 预检 + 增量上传 ──
-    // 迁移路径已从 downloadResult 中取到真实文件列表，直接沿用避免再 GET 一次
-    const remoteFilesSnapshot: Record<string, unknown> = activeDownload
-      ? (activeDownload.remoteFilesSnapshot ?? {})
-      : {};
-    const casResult = await runPseudoCasCheck(latestConfig, prefixMsg, onError, retriesRemaining);
-    if (casResult.status === 'abort') return { success: false, restorableItems };
-    if (casResult.status === 'retry') {
-      // 伪 CAS 检测到并发写入——重启循环（外层 while 会重新下载）
-      return { retry: true };
-    }
-
-    settingsStore.updateSyncProgress({
-      stage: 'uploading',
-      message: prefixMsg(t('uploadingBooks', { count: booksStore.books.length })),
-      current: UPLOAD_PHASE_START,
-      total: OVERALL_TOTAL,
-    });
-
-    if (!latestConfig.syncParams.gistId) {
-      return runFirstTimeUpload(
-        latestConfig,
-        bundle,
-        syncSnapshotTime,
-        prefixMsg,
-        options,
-        restorableItems,
-      );
-    }
-
-    return runIncrementalUpload(
-      { ...latestConfig, lastRemoteETag: casResult.etag ?? latestConfig.lastRemoteETag ?? '' },
-      bundle,
-      syncSnapshotTime,
-      remoteFilesSnapshot,
+    return runUploadStage(
+      uploadPlan.latestConfig,
+      uploadPlan.bundle,
+      uploadPlan.syncSnapshotTime,
+      activeDownload,
       prefixMsg,
       options,
       restorableItems,
-      casResult.etag ? casResult.verifiedAt : undefined,
+      retriesRemaining,
     );
   };
 
