@@ -75,12 +75,22 @@
 
 ### Requirement: Cloud-Backed Local-First 密文同步引擎
 
-前端 SHALL 维护设备本地 IndexedDB `cloud-sync-meta` 仓库记录每条远端实体的 `version`、`seq`、`etag`、本地哈希与脏状态，实现冷启动 `bootstrap`、单调 `seq` 增量拉取、按章按需懒加载、按书预热记忆与批量推送；本地纯设备字段（`embeddings`、`full-text-indexes`、`task-queue`、`agentMcp`、`syncs` 等）MUST NOT 上传至云端。
+前端 SHALL 维护设备本地 IndexedDB `cloud-sync-meta` 仓库记录每条远端实体的 `version`、`seq`、`etag`、本地哈希与脏状态，实现冷启动 `bootstrap`、单调 `seq` 增量拉取、按章按需懒加载、按书预热记忆与批量推送；本地纯设备字段（`embeddings`、`full-text-indexes`、`task-queue`、`agentMcp`、`syncs`、`syncProvider`、`lastOpenedSettingsTab`、`memoryInjection.embeddingModelCached` 等）MUST NOT 上传至云端，也不得在写入时污染 `settings.lastEdited`。
 
 #### Scenario: 新设备冷启动仅拉取元数据与单件配置
 
 - **WHEN** `lastSyncedSeq === 0` 的已解锁设备执行冷启动拉取
 - **THEN** 客户端调用 `GET /v1/vault/bootstrap`，解密并合并 `singleton:settings`、`singleton:ai_models`、`singleton:cover_history` 与所有 `book:<bookId>` 元数据，记录 `latestSeq`，而不一次性下载所有章节正文
+
+#### Scenario: 新设备冷启动不因设备本地操作覆盖远端设置
+
+- **WHEN** 全新或无痕设备在登录云同步前关闭快速开始弹窗（`setQuickStartDismissed`）、切换设置标签页（`setLastOpenedSettingsTab`）或更新本地嵌入模型缓存探测状态（仅更新 `embeddingModelCached`），随后执行冷启动 `bootstrap` + `pushLocalSnapshot`
+- **THEN** 这些操作 MUST 保留原 `settings.lastEdited`（epoch 0），冷启动拉取 SHALL 完整应用远端设置而非用本地默认值覆盖云端；若本地已关闭快速开始而远端为 `false`，SHALL 仅单调保留 `quickStartDismissed: true` 并合并回云端，其余远端设置字段保持不变；若远端本身已为 `true`，则以归一化后本地哈希落盘且不触发多余的 `singleton:settings` 回推
+
+#### Scenario: 冷启动与重连对照远端书籍墓碑清理过期本地书籍
+
+- **WHEN** 设备执行 `bootstrapFromCloud()` 且 `GET /v1/vault/bootstrap` 返回活跃的远端书籍墓碑列表 `bookTombstones`
+- **THEN** 对命中墓碑且未被标记 `recreatedLocally`、且书籍及章节最新编辑时间不晚于 `tomb.updatedAt` 的本地书籍，客户端 SHALL 级联清理本地书籍、记忆、全部章节正文缓存与对应同步元数据，且不在随后的推送中将其重新上传；对已标记 `recreatedLocally`（撤销删除恢复）或编辑时间严格晚于 `tomb.updatedAt` 的本地书籍，客户端 SHALL 保留该书并同步推进基线版本与子条目重建标记，使其与子章节/子记忆在后续推送中正确重建上云
 
 #### Scenario: 单调增量流定向更新与章节热缓存失效
 
@@ -95,7 +105,12 @@
 #### Scenario: 批量增量推送与 409 乐观锁冲突收敛
 
 - **WHEN** 本地存在已修改或新建的条目需要推送至云端
-- **THEN** 客户端按单批最多 50 项调用 `POST /v1/vault/batch`；若单条或批量返回 `409 CONFLICT` 并附带远端当前密文，客户端解密远端条目并与本地状态合并后以远端 `version` 作为新的 `expectedVersion` 重试写入
+- **THEN** 客户端按单批最多 50 项调用 `POST /v1/vault/batch`；若单条或批量返回 `409 CONFLICT` 并附带未删除的远端当前密文，客户端解密远端条目并与本地状态合并后以远端 `version` 作为新的 `expectedVersion` 重试写入
+
+#### Scenario: 409 冲突命中远端删除墓碑时不复活过期本地数据
+
+- **WHEN** 推送 `book`、`chapter` 或 `memory` 时收到 `409 CONFLICT` 且服务端 `current.deleted === true`
+- **THEN** 若本地条目或所属书籍被标记为重建（含跨多批次延续的重建上下文）或本地修改时间严格晚于 `current.updatedAt`，客户端 SHALL 以 `current.version` 重试重建；否则客户端 MUST 接受远端删除（对书籍级联清理本地书籍、记忆、章节缓存与元数据，并丢弃同批及后续批次中该书的全部剩余操作；对单条章节或记忆清理本地数据与元数据并从当前批次移除），绝不将过期本地数据重新推回云端
 
 #### Scenario: 整书删除级联清理远端
 

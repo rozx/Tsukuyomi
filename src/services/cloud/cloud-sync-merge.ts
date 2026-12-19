@@ -10,9 +10,12 @@ import { mergeBackgroundPreference } from 'src/services/settings/reading-backgro
 import { mergeTaskModelSettings } from 'src/services/settings/task-default-models';
 import { sortAIModelsById, sortCoversById } from 'src/utils/sync-strip';
 
-function toEpochMs(value: Date | string | number | undefined): number {
+export function toEpochMs(value: Date | string | number | undefined): number {
   if (value === undefined) return 0;
-  if (value instanceof Date) return value.getTime();
+  if (value instanceof Date) {
+    const ts = value.getTime();
+    return Number.isFinite(ts) ? ts : 0;
+  }
   if (typeof value === 'number') return Number.isFinite(value) ? value : 0;
   const parsed = Date.parse(value);
   return Number.isFinite(parsed) ? parsed : 0;
@@ -115,12 +118,16 @@ export function mergeSettingsForCloud(local: AppSettings, remote: AppSettings): 
     localTs >= remoteTs
       ? { ...remote, ...local, lastEdited: new Date(localTs) }
       : { ...local, ...remote, lastEdited: new Date(remoteTs) };
-  // 任务默认模型、外部工具 API Key 与阅读背景均维护独立字段级时间戳，不能被整份设置的 lastEdited 覆盖
+  const quickStartDismissed =
+    local.quickStartDismissed === true || remote.quickStartDismissed === true;
+  // 任务默认模型、外部工具 API Key 与阅读背景均维护独立字段级时间戳，不能被整份设置的 lastEdited 覆盖；
+  // quickStartDismissed 与 Gist 路径保持一致，采用单调语义（任一端关闭即为 true）。
   return {
     ...base,
     ...mergeTaskModelSettings(local, remote),
     ...mergeApiKeySettings(local, remote),
     ...mergeBackgroundPreference(local, remote),
+    ...(quickStartDismissed ? { quickStartDismissed: true } : {}),
   };
 }
 
