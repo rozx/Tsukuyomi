@@ -48,19 +48,27 @@ const layout = computed(() =>
     : { root: 'hp-panel', scroll: 'hp-scroll space-y-3 min-w-0', foot: 'hp-foot' },
 );
 
-// 驱动相对时间显示的定时刷新
+// 驱动相对时间显示的定时刷新（并在标签页重新可见时立即刷新）
 const nowMs = ref(Date.now());
 let nowTimer: ReturnType<typeof setInterval> | null = null;
+const refreshNowMs = () => {
+  nowMs.value = Date.now();
+};
+const handleVisibilityChange = () => {
+  if (document.visibilityState === 'visible') {
+    refreshNowMs();
+  }
+};
 onMounted(() => {
-  nowTimer = setInterval(() => {
-    nowMs.value = Date.now();
-  }, 10_000);
+  nowTimer = setInterval(refreshNowMs, 10_000);
+  document.addEventListener('visibilitychange', handleVisibilityChange);
 });
 onUnmounted(() => {
   if (nowTimer) {
     clearInterval(nowTimer);
     nowTimer = null;
   }
+  document.removeEventListener('visibilitychange', handleVisibilityChange);
 });
 
 // SyncStatusBody 需要可写的 isSyncing（以便内部触发/取消 Gist 同步）, 因此单独保留。
@@ -86,6 +94,8 @@ const {
   synced: 'text-green-500',
   unsynced: 'text-moon/70',
 });
+
+watch(nextSyncTime, refreshNowMs);
 
 const MAX_DETAIL_ITEMS = 8;
 const visiblePendingItems = computed(() => pendingItems.value.slice(0, MAX_DETAIL_ITEMS));

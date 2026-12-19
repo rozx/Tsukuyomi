@@ -69,4 +69,27 @@ describe('P2 useNowClock 按需启停 1Hz 定时器', () => {
     vi.advanceTimersByTime(4000);
     expect(clock.now.value).toBe(initial + 7000);
   });
+
+  it('标签页恢复可见时立即刷新当前时间而不等待下一次 1Hz 滴答', () => {
+    vi.useFakeTimers();
+    const startMs = new Date('2026-01-01T00:00:00Z').getTime();
+    vi.setSystemTime(startMs);
+    let clock!: ReturnType<typeof useNowClock>;
+    app = createApp({
+      setup() {
+        clock = useNowClock();
+        return () => null;
+      },
+    });
+    app.mount(document.createElement('div'));
+    expect(clock.now.value).toBe(startMs);
+
+    // 模拟设备休眠 40 分钟后切回标签页：墙钟跳跃但 1s 定时器尚未触发
+    const wokeAt = startMs + 40 * 60_000;
+    vi.setSystemTime(wokeAt);
+    Object.defineProperty(document, 'visibilityState', { value: 'visible', configurable: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+
+    expect(clock.now.value).toBe(wokeAt);
+  });
 });

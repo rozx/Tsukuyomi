@@ -211,7 +211,23 @@ export function useMainLayoutShell() {
   });
 
   onMounted(async () => {
-    if (!settingsStore.isLoaded) await settingsStore.loadSettings();
+    const { ensureLocalStorageMigrated } = await import('src/utils/indexed-db');
+    await ensureLocalStorageMigrated();
+
+    const [{ useBooksStore }, { useAIModelsStore }, { useCoverHistoryStore }] = await Promise.all([
+      import('src/stores/books'),
+      import('src/stores/ai-models'),
+      import('src/stores/cover-history'),
+    ]);
+    const booksStore = useBooksStore();
+    const aiModelsStore = useAIModelsStore();
+    const coverHistoryStore = useCoverHistoryStore();
+    await Promise.all([
+      !settingsStore.isLoaded ? settingsStore.loadSettings() : Promise.resolve(),
+      !booksStore.isLoaded ? booksStore.loadBooks() : Promise.resolve(),
+      !aiModelsStore.isLoaded ? aiModelsStore.loadModels() : Promise.resolve(),
+      !coverHistoryStore.isLoaded ? coverHistoryStore.loadCoverHistory() : Promise.resolve(),
+    ]);
     const { useCloudSyncStore } = await import('src/stores/cloud-sync');
     await useCloudSyncStore().initialize();
     setupAutoSync();

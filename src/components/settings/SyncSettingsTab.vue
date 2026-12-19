@@ -862,8 +862,8 @@ const syncToGist = async () => {
   }
   gistLastSyncTime.value = Date.now();
   saveGistConfig();
-  // 重置自动同步定时器
-  setupAutoSync();
+  // 重置自动同步定时器（以当前完成时刻起算，避免长时间上传后 syncSnapshotTime 已逾期导致立即重跑）
+  setupAutoSync({ resetFromNow: true });
 
   // 如果有可恢复的项目，显示恢复对话框
   if (items && items.length > 0) {
@@ -883,7 +883,7 @@ const handleRestoreItems = async (items: RestorableItem[]) => {
   resetDeletedItemsRestoreDialog();
   gistLastSyncTime.value = Date.now();
   // 重置自动同步定时器
-  setupAutoSync();
+  setupAutoSync({ resetFromNow: true });
 };
 
 const handleCancelRestore = () => {
@@ -1138,6 +1138,7 @@ const deleteGist = () => {
             class="w-40"
             :disabled="gistInputDisabled"
             @focus="stopAutoSync"
+            @blur="() => setupAutoSync()"
             @update:model-value="handleSyncIntervalChange"
           />
         </SettingsField>

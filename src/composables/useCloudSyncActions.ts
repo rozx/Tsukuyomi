@@ -1,5 +1,6 @@
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { notifyManualSyncCompleted } from 'src/composables/useAutoSync';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { resolveAppLocale } from 'src/models/locale';
 import { formatCloudError, type CloudErrorContext } from 'src/services/cloud/cloud-error-format';
@@ -35,6 +36,7 @@ export function useCloudSyncActions() {
   async function syncNowWithToast(): Promise<void> {
     try {
       const res = await cloudStore.syncNow();
+      notifyManualSyncCompleted();
       toast.add({
         severity: 'success',
         summary: t('syncUi.cloud.syncSucceeded'),
