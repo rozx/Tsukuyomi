@@ -607,6 +607,34 @@ export const useBooksStore = defineStore('books', {
     },
 
     /**
+     * 以完整快照替换本地书籍元数据（云端拉取/合并用）：
+     * - 完整替换语义，远端已删除的可选字段（如 cover、author、description、instructions 等）会被真实清除；
+     * - 不覆写独立存储在 IndexedDB `chapter-contents` 中的章节正文，并保留内存已加载正文、清理已移除章节数据。
+     */
+    async replaceBookSnapshot(book: Novel): Promise<void> {
+      const index = this.books.findIndex((existing) => existing.id === book.id);
+      const existingBook = this.books[index];
+      if (!existingBook) {
+        await this.addBook(book);
+        return;
+      }
+      const removedChapterIds = collectRemovedChapterIds(existingBook.volumes, book.volumes);
+      const revision = await BookService.saveBook(book, {
+        saveChapterContent: false,
+        keepStoredTargetLanguage: false,
+      });
+      const stored = await BookService.getBookById(book.id);
+      const committed: CommittedBook = {
+        book: stored
+          ? withLoadedContent(stored, existingBook)
+          : withLoadedContent(book, existingBook),
+        revision,
+      };
+      await cleanupRemovedChapterData(book.id, removedChapterIds);
+      this.adoptCommittedBook(book.id, committed);
+    },
+
+    /**
      * 清除指定章节在书库内存中的缓存正文（不删除 IndexedDB 副本，供云同步标记失效后按需重载）
      */
     invalidateChapterContentInMemory(bookId: string, chapterId: string): void {

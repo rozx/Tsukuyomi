@@ -203,10 +203,16 @@ export interface CloudVaultItemSyncState {
   seq: number;
   etag?: string;
   localHash?: string;
+  /** 仅用于 chapter 条目：上次已同步基线的正文结构指纹（仅段落 ID + 原文文本，不含译文），用于合并前裁决正文结构 */
+  chapterSourceHash?: string;
   /** 远端已有新版本，但该章节尚未下载到本地热缓存（打开时按需拉取） */
   remoteNeedsFetch: boolean;
   /** 仅用于 book 条目：标记本设备在最近一次 bootstrap 后是否已完成该书历史记忆预热 */
   memoriesHydrated?: boolean;
+  /** 仅用于 book 条目：本设备已向云端确认级联删除的最高 seq，防止拉取回放旧墓碑误删随后撤销恢复的书籍 */
+  confirmedDeleteSeq?: number;
+  /** 仅用于 book 条目：标记该书在确认删云后被本地撤销恢复，等待以新版本重新推云 */
+  recreatedLocally?: boolean;
   /** 本地存在未推送至远端的变更 */
   dirty: boolean;
   /** 本地已删除，待同步墓碑至远端 */

@@ -36,3 +36,28 @@ export async function notifyCloudLocalBookDeleted(bookId: string): Promise<void>
     // 离线或 507/网络错误时保留 deletedLocally 墓碑，下次同步自动补删
   }
 }
+
+/**
+ * 撤销删书恢复本地书籍后调用：清除待删墓碑并登记本地重建意图，
+ * 同时保留 `confirmedDeleteSeq` 与版本号，避免下次增量同步回放本设备旧删除事件时再次误删。
+ */
+export async function notifyCloudLocalBookRestored(bookId: string): Promise<void> {
+  try {
+    const bookKey = cloudBookKey(bookId);
+    const existing = await CloudVaultMetaService.getItem(bookKey);
+    if (!existing) return;
+    const { localHash: _lh, ...rest } = existing;
+    await CloudVaultMetaService.putItems([
+      {
+        ...rest,
+        dirty: true,
+        deletedLocally: false,
+        recreatedLocally: true,
+        remoteNeedsFetch: false,
+        updatedAt: Date.now(),
+      },
+    ]);
+  } catch {
+    // 记录恢复状态失败不应阻塞本地撤销恢复
+  }
+}

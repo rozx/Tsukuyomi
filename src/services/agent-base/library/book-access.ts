@@ -2,8 +2,8 @@ import type { Chapter, Novel, Paragraph } from 'src/models/novel';
 import { BookService } from 'src/services/book-service';
 import { ChapterContentService } from 'src/services/chapter-content-service';
 import { ChapterService } from 'src/services/chapter-service';
+import { getCloudChapterLoaderHook } from 'src/services/cloud/cloud-chapter-hook';
 import { useBooksStore } from 'src/stores/books';
-import { useCloudSyncStore } from 'src/stores/cloud-sync';
 import { useContextStore } from 'src/stores/context';
 import { findChapterById } from 'src/utils/book-chapters';
 
@@ -12,13 +12,8 @@ import { findChapterById } from 'src/utils/book-chapters';
  * 后台任务管线与界面都用这几个函数，不各写一份。
  */
 
-function getUnlockedCloudSyncStore(): ReturnType<typeof useCloudSyncStore> | null {
-  try {
-    const store = useCloudSyncStore();
-    return store.isUnlocked ? store : null;
-  } catch {
-    return null;
-  }
+function getUnlockedCloudChapterLoader() {
+  return getCloudChapterLoaderHook();
 }
 
 function findBookIdForChapter(chapterId: string): string | undefined {
@@ -58,7 +53,7 @@ export async function loadBookChapterParagraphs(
   chapterId: string,
   existingContent?: Paragraph[],
 ): Promise<Paragraph[] | undefined> {
-  const cloudStore = getUnlockedCloudSyncStore();
+  const cloudStore = getUnlockedCloudChapterLoader();
   if (cloudStore && bookId) {
     const needsCloud =
       existingContent === undefined || (await cloudStore.isChapterRemotePending(bookId, chapterId));
@@ -81,7 +76,7 @@ export async function loadBookChapterParagraphs(
 export async function loadChapterParagraphsById(
   chapterId: string,
 ): Promise<Paragraph[] | undefined> {
-  if (!getUnlockedCloudSyncStore()) {
+  if (!getUnlockedCloudChapterLoader()) {
     return ChapterContentService.loadChapterContent(chapterId);
   }
   return loadBookChapterParagraphs(findBookIdForChapter(chapterId), chapterId);
@@ -92,7 +87,7 @@ export async function loadChapterParagraphs(
   chapter: Chapter,
   bookId?: string,
 ): Promise<Paragraph[]> {
-  if (!getUnlockedCloudSyncStore()) {
+  if (!getUnlockedCloudChapterLoader()) {
     if (chapter.content !== undefined) return chapter.content;
     return (await ChapterContentService.loadChapterContent(chapter.id)) ?? [];
   }
@@ -105,7 +100,7 @@ export async function loadChapterParagraphs(
  * 不改动传入的章节。
  */
 export async function loadChapterWithContent(chapter: Chapter, bookId?: string): Promise<Chapter> {
-  if (getUnlockedCloudSyncStore()) {
+  if (getUnlockedCloudChapterLoader()) {
     const resolvedBookId = bookId ?? findBookIdForChapter(chapter.id);
     if (resolvedBookId) {
       const paragraphs = await loadBookChapterParagraphs(

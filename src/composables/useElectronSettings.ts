@@ -2,6 +2,7 @@ import { v4 } from 'uuid';
 import { onMounted, onUnmounted } from 'vue';
 import { useAIModelsStore } from 'src/stores/ai-models';
 import { useBooksStore } from 'src/stores/books';
+import { useCloudSyncStore } from 'src/stores/cloud-sync';
 import { useCoverHistoryStore } from 'src/stores/cover-history';
 import { useSettingsStore } from 'src/stores/settings';
 import { SettingsService } from 'src/services/settings-service';
@@ -13,13 +14,27 @@ import { stripAgentMcpFromAppSettings } from 'src/utils/sync-strip';
 import type { Memory } from 'src/models/memory';
 import type { Novel } from 'src/models/novel';
 
+async function ensureCloudDataReadyForExport(books: Novel[]): Promise<void> {
+  if (books.length === 0) return;
+  let cloudStore: ReturnType<typeof useCloudSyncStore>;
+  try {
+    cloudStore = useCloudSyncStore();
+  } catch {
+    return;
+  }
+  await cloudStore.ensureFullLocalDataForExport(books);
+}
+
 /**
  * 汇总导出所需的所有书籍数据：带章节内容的 novels + 扁平 memories。
  * 被 SPA 端（ImportExportTab.vue）与 Electron 端（useElectronSettings）共用，避免重复样板。
+ * 若已启用 Tsukuyomi Cloud，会先补齐尚未缓存或已失效的云端章节正文与历史记忆；无法补齐时明确中止。
  */
 export async function loadBooksWithContentAndMemories(
   books: Novel[],
 ): Promise<{ novelsWithContent: Novel[]; memories: Memory[] }> {
+  await ensureCloudDataReadyForExport(books);
+
   // 加载所有书籍的章节内容
   const novelsWithContent = await ChapterContentService.loadAllChapterContentsForNovels(books);
 

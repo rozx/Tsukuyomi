@@ -13,17 +13,39 @@ function toEpochMs(value: Date | string | number | undefined): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-/**
- * 复用仓库既有段落语言状态合并规则：按译文 revision 裁决同 ID 副本、
- * 合并各语言 `selectedTranslations` 槽并结算 `deletedTranslations`。
- */
-export function mergeChapterParagraphs(local: Paragraph[], remote: Paragraph[]): Paragraph[] {
-  const remoteMap = new Map(remote.map((p) => [p.id, p]));
-  const merged = local.map((lp) => {
-    const rp = remoteMap.get(lp.id);
-    if (!rp) return lp;
-    return mergeParagraphLanguageState(lp, rp);
+export type ChapterStructurePreference = 'local' | 'remote' | 'union';
+
+function mergeParagraphListsByBase(
+  primary: Paragraph[],
+  secondary: Paragraph[],
+  localIsPrimary: boolean,
+): Paragraph[] {
+  const secondaryMap = new Map(secondary.map((p) => [p.id, p]));
+  return primary.map((pp) => {
+    const sp = secondaryMap.get(pp.id);
+    if (!sp) return pp;
+    return localIsPrimary
+      ? mergeParagraphLanguageState(pp, sp)
+      : mergeParagraphLanguageState(sp, pp);
   });
+}
+
+/**
+ * 合并章节段落：先按结构裁决结果确定正文段落集合与顺序，
+ * 再对同 ID 段落复用仓库既有语言状态合并规则（按译文 revision 裁决并结算 `deletedTranslations`）。
+ */
+export function mergeChapterParagraphs(
+  local: Paragraph[],
+  remote: Paragraph[],
+  structurePreference: ChapterStructurePreference = 'remote',
+): Paragraph[] {
+  if (structurePreference === 'local') {
+    return mergeParagraphListsByBase(local, remote, true);
+  }
+  if (structurePreference === 'remote') {
+    return mergeParagraphListsByBase(remote, local, false);
+  }
+  const merged = mergeParagraphListsByBase(local, remote, true);
   const localIds = new Set(local.map((p) => p.id));
   for (const rp of remote) {
     if (!localIds.has(rp.id)) merged.push(rp);
@@ -125,7 +147,8 @@ export function mergeNovelMetadataForCloud(local: Novel, remote: Novel): Novel {
     remote.characterSettings,
     preferLocal,
   );
-  const base = preferLocal ? { ...remote, ...local } : { ...local, ...remote };
+  // 标量与可选字段（cover/author/description/instructions 等）遵循胜出快照语义，避免复活已被删除的可选字段
+  const base = preferLocal ? { ...local } : { ...remote };
   return {
     ...base,
     ...(volumes !== undefined ? { volumes } : {}),

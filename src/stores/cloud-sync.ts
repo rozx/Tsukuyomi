@@ -10,8 +10,9 @@ import {
   type CloudSyncPersistedAccount,
 } from 'src/models/cloud-sync';
 import type { AppLocale } from 'src/models/locale';
-import type { Paragraph } from 'src/models/novel';
+import type { Novel, Paragraph } from 'src/models/novel';
 import { CloudApiClient, CloudApiError } from 'src/services/cloud/cloud-api-client';
+import { registerCloudChapterLoaderHook } from 'src/services/cloud/cloud-chapter-hook';
 import {
   base64ToBytes,
   bytesToBase64,
@@ -105,6 +106,8 @@ interface CloudStoreHost {
   chapterInvalidationTick: number;
   clearLocalSession(): Promise<void>;
   deleteBookRemote(bookId: string): Promise<void>;
+  isChapterRemotePending(bookId: string, chapterId: string): Promise<boolean>;
+  fetchChapterOnDemand(bookId: string, chapterId: string): Promise<Paragraph[] | undefined>;
 }
 
 function isSameSession(
@@ -140,12 +143,7 @@ function buildLocalDataAdapter(host: CloudStoreHost): CloudLocalDataAdapter {
     },
     getBooks: () => booksStore.books,
     upsertBook: async (book) => {
-      const existing = booksStore.getBookById(book.id);
-      if (existing) {
-        await booksStore.updateBook(book.id, book);
-      } else {
-        await booksStore.addBook(book);
-      }
+      await booksStore.replaceBookSnapshot(book);
     },
     deleteBook: async (bookId) => {
       hydratedMemoryBookIds.delete(bookId);
@@ -266,11 +264,91 @@ async function fetchAndTrackBookMemories(
   }
 }
 
-function bindDeleteHookForHost(host: CloudStoreHost): void {
+function bindCloudHooksForHost(host: CloudStoreHost): void {
   registerCloudBookDeleteHook(async (bookId) => {
     if (!host.account || !memoryVaultKey) return;
     await host.deleteBookRemote(bookId);
   });
+  registerCloudChapterLoaderHook({
+    isChapterRemotePending: (bookId, chapterId) => host.isChapterRemotePending(bookId, chapterId),
+    fetchChapterOnDemand: (bookId, chapterId) => host.fetchChapterOnDemand(bookId, chapterId),
+  });
+}
+
+function unbindCloudHooks(): void {
+  registerCloudBookDeleteHook(null);
+  registerCloudChapterLoaderHook(null);
+}
+
+type ExportMetaSnapshot = {
+  deletedLocally: boolean;
+  memoriesHydrated?: boolean;
+  remoteNeedsFetch: boolean;
+};
+
+function bookNeedsMemoryHydration(
+  bookId: string,
+  metaMap: ReadonlyMap<string, ExportMetaSnapshot>,
+): boolean {
+  const bookMeta = metaMap.get(cloudBookKey(bookId));
+  return Boolean(bookMeta && !bookMeta.deletedLocally && bookMeta.memoriesHydrated === false);
+}
+
+async function collectChaptersNeedingCloudFetch(
+  book: Novel,
+  metaMap: ReadonlyMap<string, ExportMetaSnapshot>,
+  stopAtFirst = false,
+): Promise<string[]> {
+  const chapterIds: string[] = [];
+  for (const vol of book.volumes ?? []) {
+    for (const ch of vol.chapters ?? []) {
+      const chMeta = metaMap.get(cloudChapterKey(book.id, ch.id));
+      const local = await ChapterContentService.loadChapterContent(ch.id);
+      if (local === undefined || chMeta?.remoteNeedsFetch) {
+        chapterIds.push(ch.id);
+        if (stopAtFirst) return chapterIds;
+      }
+    }
+  }
+  return chapterIds;
+}
+
+async function hasUncachedCloudDataForExport(books: Novel[]): Promise<boolean> {
+  const metaList = await CloudVaultMetaService.listAllItems();
+  const metaMap = new Map(metaList.map((item) => [item.vaultKey, item]));
+  for (const book of books) {
+    if (bookNeedsMemoryHydration(book.id, metaMap)) return true;
+    const missing = await collectChaptersNeedingCloudFetch(book, metaMap, true);
+    if (missing.length > 0) return true;
+  }
+  return false;
+}
+
+async function hydrateCloudBookForExport(
+  host: CloudStoreHost,
+  engine: CloudSyncEngine,
+  book: Novel,
+  metaMap: ReadonlyMap<string, ExportMetaSnapshot>,
+  gen: number,
+  uid: string,
+): Promise<void> {
+  const assertStillActive = () => {
+    if (!isSameSession(host, gen, uid) || !memoryVaultKey) {
+      throw new Error('云端密文库会话已锁定或退出，无法补齐完整备份数据');
+    }
+  };
+  assertStillActive();
+  if (bookNeedsMemoryHydration(book.id, metaMap)) {
+    await engine.fetchBookMemories(book.id);
+    assertStillActive();
+    hydratedMemoryBookIds.add(book.id);
+  }
+  const chapterIds = await collectChaptersNeedingCloudFetch(book, metaMap);
+  for (const chapterId of chapterIds) {
+    assertStillActive();
+    await engine.fetchChapterOnDemand(book.id, chapterId);
+    assertStillActive();
+  }
 }
 
 export const useCloudSyncStore = defineStore('cloud-sync', {
@@ -322,9 +400,9 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       memoryAccessToken = accessToken;
       this.isUnlocked = vaultKey !== null;
       if (vaultKey !== null) {
-        bindDeleteHookForHost(this);
+        bindCloudHooksForHost(this);
       } else {
-        registerCloudBookDeleteHook(null);
+        unbindCloudHooks();
       }
     },
 
@@ -340,7 +418,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         this.apiEndpoint = saved.apiEndpoint || DEFAULT_CLOUD_API_ENDPOINT;
       }
       this.isUnlocked = memoryVaultKey !== null && this.account !== null;
-      if (this.isUnlocked) bindDeleteHookForHost(this);
+      if (this.isUnlocked) bindCloudHooksForHost(this);
       this.isInitialized = true;
     },
 
@@ -385,7 +463,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       this.account = nextAccount;
       this.isUnlocked = true;
       this.lastError = null;
-      bindDeleteHookForHost(this);
+      bindCloudHooksForHost(this);
       await CloudVaultMetaService.saveAccount(nextAccount);
     },
 
@@ -506,7 +584,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         const vaultKey = await unwrapVaultKey(wrappedVaultKey, wrappingKey);
         memoryVaultKey = vaultKey;
         this.isUnlocked = true;
-        bindDeleteHookForHost(this);
+        bindCloudHooksForHost(this);
       } catch (err) {
         this.lastError = err instanceof Error ? err.message : String(err);
         throw err;
@@ -521,7 +599,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       memoryVaultKey = null;
       this.isUnlocked = false;
       this.isSyncing = false;
-      registerCloudBookDeleteHook(null);
+      unbindCloudHooks();
     },
 
     async changeMasterPassword(params: {
@@ -685,7 +763,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
     async clearLocalSession(): Promise<void> {
       sessionGeneration += 1;
       resetSharedClient();
-      registerCloudBookDeleteHook(null);
+      unbindCloudHooks();
       memoryVaultKey = null;
       memoryAccessToken = null;
       this.account = null;
@@ -847,6 +925,37 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
           return;
         }
         throw err;
+      }
+    },
+
+    /**
+     * 导出完整备份前校验并补齐云端尚未缓存或已失效的章节正文与历史记忆：
+     * - 未启用云同步时直接放行；
+     * - 已启用但未解锁且存在缺章/失效/未预热记忆时明确中止，避免生成残缺备份；
+     * - 已解锁时按需从云端拉齐所有缺失/失效章节与未预热记忆，任何网络或会话错误均明确抛出中止导出。
+     */
+    async ensureFullLocalDataForExport(books: Novel[]): Promise<void> {
+      if (books.length === 0) return;
+      const persisted = this.account ?? (await CloudVaultMetaService.loadAccount()) ?? null;
+      if (!persisted?.enabled) return;
+
+      if (!this.isUnlocked || !memoryVaultKey || !this.account) {
+        if (await hasUncachedCloudDataForExport(books)) {
+          throw new Error(
+            '云同步已启用但密文库尚未解锁，部分章节正文或历史记忆尚未缓存到本机；请先在云同步设置中解锁后再导出完整备份',
+          );
+        }
+        return;
+      }
+
+      const gen = sessionGeneration;
+      const uid = this.account.userId;
+      const engine = createCloudSyncEngine(this);
+      const metaList = await CloudVaultMetaService.listAllItems();
+      const metaMap = new Map(metaList.map((item) => [item.vaultKey, item]));
+
+      for (const book of books) {
+        await hydrateCloudBookForExport(this, engine, book, metaMap, gen, uid);
       }
     },
   },

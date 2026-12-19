@@ -14,6 +14,7 @@ import {
   type CloudVaultItemRecord,
 } from 'src/models/cloud-sync';
 import {
+  decryptVaultItem,
   encryptVaultItem,
   generateVaultKey,
   sha256HexString,
@@ -601,7 +602,10 @@ describe('CloudSyncEngine (Cloud-Backed Local-First)', () => {
     const delRes = await engine.deleteBookRemote('b-del');
     expect(deleteSpy).toHaveBeenCalledWith('b-del');
     expect(delRes).toEqual({ latestSeq: 21, storageUsedBytes: 512 });
-    expect(await CloudVaultMetaService.getItem('book:b-del')).toBeUndefined();
+    const afterDelMeta = await CloudVaultMetaService.getItem('book:b-del');
+    expect(afterDelMeta?.confirmedDeleteSeq).toBe(21);
+    expect(afterDelMeta?.deletedLocally).toBe(false);
+    expect(afterDelMeta?.dirty).toBe(false);
   });
 
   it('preserves unsynced local AI models on pull, preserves chapter baseline version on invalidation, and only advances pull cursor', async () => {
@@ -1358,5 +1362,434 @@ describe('CloudSyncEngine (Cloud-Backed Local-First)', () => {
     expect(adapter.getBooks()).toEqual([]);
     expect(await CloudVaultMetaService.listAllItems()).toEqual([]);
     expect(batchSpy).not.toHaveBeenCalled();
+  });
+
+  it('arbitrates chapter paragraph structure by baseline before merging translations (no deleted paragraph resurrection)', async () => {
+    const userId = 'u-struct';
+    const vaultKey = generateVaultKey();
+    const bookId = 'b-struct';
+    const chId = 'ch-struct';
+    const chKey = cloudChapterKey(bookId, chId);
+
+    const baselineParagraphs = [
+      { id: 'p1', text: '段落一原文', selectedTranslationId: '', translations: [] },
+      { id: 'p2', text: '待删段落二', selectedTranslationId: '', translations: [] },
+      { id: 'p3', text: '旧段落三原文', selectedTranslationId: '', translations: [] },
+    ];
+    const baseCipher = await encryptVaultItem(vaultKey, userId, chKey, 1, {
+      bookId,
+      chapterId: chId,
+      paragraphs: baselineParagraphs,
+    });
+
+    // Device B initially fetches baseline v1 so chapterSourceHash is recorded
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    vi.spyOn(api, 'getItem').mockResolvedValueOnce({
+      status: 'ok',
+      etag: '"e-v1"',
+      item: {
+        key: chKey,
+        kind: 'chapter',
+        bookId,
+        itemId: chId,
+        version: 1,
+        seq: 1,
+        cipherVersion: 1,
+        ciphertextBase64: baseCipher,
+        ciphertextSha256: 'sha-v1',
+        sizeBytes: 200,
+        deleted: false,
+        updatedAt: 1000,
+      },
+    });
+
+    const book: Novel = {
+      id: bookId,
+      title: 'Struct Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            { id: chId, title: 'Ch 1', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    };
+    const { adapter, chapters } = createMemoryAdapter({ books: [book] });
+    const engine = new CloudSyncEngine({ api, adapter, userId, vaultKey });
+
+    await engine.fetchChapterOnDemand(bookId, chId);
+
+    // Device B ONLY translates p1 (structure unchanged vs baseline)
+    chapters.set(chId, [
+      {
+        id: 'p1',
+        text: '段落一原文',
+        selectedTranslationId: 'tr-b1',
+        translations: [{ id: 'tr-b1', translation: 'B的段落一译文', aiModelId: 'm1' }],
+      },
+      { id: 'p2', text: '待删段落二', selectedTranslationId: '', translations: [] },
+      { id: 'p3', text: '旧段落三原文', selectedTranslationId: '', translations: [] },
+    ]);
+
+    // Meanwhile Device A deleted p2 and replaced p3 with p3-new (structure changed at v2)
+    const remoteV2Paragraphs = [
+      { id: 'p1', text: '段落一原文', selectedTranslationId: '', translations: [] },
+      { id: 'p3-new', text: 'A改写后的新段落三', selectedTranslationId: '', translations: [] },
+    ];
+    const remoteV2Cipher = await encryptVaultItem(vaultKey, userId, chKey, 1, {
+      bookId,
+      chapterId: chId,
+      paragraphs: remoteV2Paragraphs,
+    });
+
+    let capturedMergedPayload: {
+      paragraphs: Array<{ id: string; text: string; translations: Array<{ id: string }> }>;
+    } | null = null;
+    let batchAttempt = 0;
+    vi.spyOn(api, 'batchOps').mockImplementation(async (ops) => {
+      batchAttempt += 1;
+      const chOpIndex = ops.findIndex((o) => o.key === chKey);
+      if (batchAttempt === 1 && chOpIndex >= 0) {
+        return {
+          status: 'conflict',
+          latestSeq: 2,
+          conflict: {
+            index: chOpIndex,
+            key: chKey,
+            current: {
+              key: chKey,
+              kind: 'chapter',
+              bookId,
+              itemId: chId,
+              version: 2,
+              seq: 2,
+              cipherVersion: 1,
+              ciphertextBase64: remoteV2Cipher,
+              ciphertextSha256: 'sha-v2',
+              sizeBytes: 200,
+              deleted: false,
+              updatedAt: 2000,
+            },
+          },
+        };
+      }
+      const chOp = ops.find((o) => o.key === chKey);
+      if (chOp && chOp.op === 'put') {
+        capturedMergedPayload = await decryptVaultItem(
+          vaultKey,
+          userId,
+          chKey,
+          1,
+          chOp.ciphertextBase64,
+        );
+      }
+      return {
+        status: 'ok' as const,
+        latestSeq: 3,
+        storageUsedBytes: 512,
+        applied: ops.map((o, idx) => ({
+          key: o.key,
+          kind: (o.key.startsWith('chapter:')
+            ? 'chapter'
+            : o.key.startsWith('book:')
+              ? 'book'
+              : 'singleton') as 'chapter' | 'book' | 'singleton',
+          bookId: o.key.startsWith('chapter:') || o.key.startsWith('book:') ? bookId : null,
+          itemId: o.key.split(':').at(-1) ?? o.key,
+          version: (o.expectedVersion ?? 0) + 1,
+          seq: 3 + idx,
+          cipherVersion: 1,
+          ciphertextSha256: o.op === 'delete' ? null : `sha-applied-${idx}`,
+          sizeBytes: 100,
+          deleted: o.op === 'delete',
+          updatedAt: 3000,
+        })),
+      };
+    });
+
+    await engine.pushLocalSnapshot();
+
+    // p2 must NOT be resurrected, old p3 must NOT duplicate alongside p3-new, and B's translation on p1 must be kept!
+    const finalLocal = chapters.get(chId) ?? [];
+    expect(finalLocal.map((p) => p.id)).toEqual(['p1', 'p3-new']);
+    expect(finalLocal[0]?.translations.map((t) => t.id)).toContain('tr-b1');
+    expect(capturedMergedPayload).not.toBeNull();
+    expect(capturedMergedPayload!.paragraphs.map((p) => p.id)).toEqual(['p1', 'p3-new']);
+
+    // Reverse case: local deletes p3-new (changes structure), remote v4 only adds a translation to p1 (keeps structure)
+    chapters.set(chId, [
+      {
+        id: 'p1',
+        text: '段落一原文',
+        selectedTranslationId: 'tr-b1',
+        translations: [{ id: 'tr-b1', translation: 'B的段落一译文', aiModelId: 'm1' }],
+      },
+    ]);
+    const remoteV4Cipher = await encryptVaultItem(vaultKey, userId, chKey, 1, {
+      bookId,
+      chapterId: chId,
+      paragraphs: [
+        {
+          id: 'p1',
+          text: '段落一原文',
+          selectedTranslationId: 'tr-a2',
+          translations: [
+            { id: 'tr-b1', translation: 'B的段落一译文', aiModelId: 'm1' },
+            { id: 'tr-a2', translation: 'A的新译文', aiModelId: 'm2' },
+          ],
+        },
+        { id: 'p3-new', text: 'A改写后的新段落三', selectedTranslationId: '', translations: [] },
+      ],
+    });
+    vi.spyOn(api, 'getItem').mockResolvedValueOnce({
+      status: 'ok',
+      etag: '"e-v4"',
+      item: {
+        key: chKey,
+        kind: 'chapter',
+        bookId,
+        itemId: chId,
+        version: 4,
+        seq: 10,
+        cipherVersion: 1,
+        ciphertextBase64: remoteV4Cipher,
+        ciphertextSha256: 'sha-v4',
+        sizeBytes: 220,
+        deleted: false,
+        updatedAt: 4000,
+      },
+    });
+    // Mark remoteNeedsFetch so fetchChapterOnDemand pulls v4 and merges with local structural deletion
+    const curMeta = await CloudVaultMetaService.getItem(chKey);
+    await CloudVaultMetaService.putItems([
+      { ...curMeta!, remoteNeedsFetch: true, remoteVersion: 4 },
+    ]);
+    const mergedReverse = await engine.fetchChapterOnDemand(bookId, chId);
+    expect(mergedReverse?.map((p) => p.id)).toEqual(['p1']);
+    expect(mergedReverse?.[0]?.translations.map((t) => t.id)).toEqual(
+      expect.arrayContaining(['tr-b1', 'tr-a2']),
+    );
+  });
+
+  it('ignores replayed confirmed local book deletion tombstones after undo-restore while honoring newer remote deletions', async () => {
+    const userId = 'u-undo';
+    const vaultKey = generateVaultKey();
+    const bookId = 'b-undo';
+    const chId = 'ch-undo';
+    const memId = 'm-undo';
+    const bookKey = cloudBookKey(bookId);
+    const chKey = cloudChapterKey(bookId, chId);
+    const memKey = cloudMemoryKey(bookId, memId);
+
+    const book: Novel = {
+      id: bookId,
+      title: 'Restored Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            { id: chId, title: 'Ch 1', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    };
+    const paras = [{ id: 'p1', text: '撤销恢复正文', selectedTranslationId: '', translations: [] }];
+    const mem: Memory = {
+      id: memId,
+      bookId,
+      summary: '撤销恢复记忆',
+      content: '完整记忆',
+      createdAt: 1000,
+      lastAccessedAt: 1000,
+    };
+
+    const { adapter, books, chapters, memories } = createMemoryAdapter({
+      books: [book],
+      chapters: { [chId]: paras },
+      memories: { [bookId]: [mem] },
+    });
+
+    // Seed synced meta at seq 5, version 1
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${bookKey}`,
+        vaultKey: bookKey,
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 5,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+      {
+        key: `item:${chKey}`,
+        vaultKey: chKey,
+        kind: 'chapter',
+        bookId,
+        itemId: chId,
+        version: 1,
+        seq: 5,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+      {
+        key: `item:${memKey}`,
+        vaultKey: memKey,
+        kind: 'memory',
+        bookId,
+        itemId: memId,
+        version: 1,
+        seq: 5,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    const engine = new CloudSyncEngine({ api, adapter, userId, vaultKey });
+
+    // 1. Online delete succeeds on server (tombstones created at seq 6..8, version 2)
+    vi.spyOn(api, 'deleteBookCascade').mockResolvedValue({
+      bookId,
+      deletedCount: 3,
+      latestSeq: 8,
+      storageUsedBytes: 0,
+    });
+    books.delete(bookId);
+    chapters.delete(chId);
+    memories.delete(bookId);
+    await engine.deleteBookRemote(bookId);
+
+    // 2. User clicks Undo -> restores book, chapter, memory locally and records restore intent
+    books.set(bookId, book);
+    chapters.set(chId, paras);
+    memories.set(bookId, [mem]);
+    const { notifyCloudLocalBookRestored } = await import('src/services/cloud/cloud-delete-hook');
+    await notifyCloudLocalBookRestored(bookId);
+
+    // 3. Next bidirectional sync (still at lastSyncedSeq = 5) replays this device's own tombstones (seq 6..8)
+    vi.spyOn(api, 'getChanges').mockResolvedValueOnce({
+      latestSeq: 8,
+      minRetainedSeq: 0,
+      resetRequired: false,
+      hasMore: false,
+      changes: [
+        {
+          key: bookKey,
+          kind: 'book',
+          bookId,
+          itemId: bookId,
+          version: 2,
+          seq: 6,
+          cipherVersion: 1,
+          ciphertextSha256: null,
+          sizeBytes: 0,
+          deleted: true,
+          updatedAt: 2000,
+        },
+        {
+          key: chKey,
+          kind: 'chapter',
+          bookId,
+          itemId: chId,
+          version: 2,
+          seq: 7,
+          cipherVersion: 1,
+          ciphertextSha256: null,
+          sizeBytes: 0,
+          deleted: true,
+          updatedAt: 2000,
+        },
+        {
+          key: memKey,
+          kind: 'memory',
+          bookId,
+          itemId: memId,
+          version: 2,
+          seq: 8,
+          cipherVersion: 1,
+          ciphertextSha256: null,
+          sizeBytes: 0,
+          deleted: true,
+          updatedAt: 2000,
+        },
+      ],
+    });
+
+    const pushedKeys: string[] = [];
+    vi.spyOn(api, 'batchOps').mockImplementation((ops) => {
+      pushedKeys.push(...ops.filter((o) => o.op === 'put').map((o) => o.key));
+      return Promise.resolve({
+        status: 'ok' as const,
+        latestSeq: 12,
+        storageUsedBytes: 400,
+        applied: ops.map((o, idx) => ({
+          key: o.key,
+          kind: (o.key.startsWith('book:')
+            ? 'book'
+            : o.key.startsWith('chapter:')
+              ? 'chapter'
+              : o.key.startsWith('memory:')
+                ? 'memory'
+                : 'singleton') as 'book' | 'chapter' | 'memory' | 'singleton',
+          bookId: o.key.startsWith('singleton:') ? null : bookId,
+          itemId: o.key.split(':').at(-1) ?? o.key,
+          version: (o.expectedVersion ?? 0) + 1,
+          seq: 9 + idx,
+          cipherVersion: 1,
+          ciphertextSha256: `sha-undo-${idx}`,
+          sizeBytes: 100,
+          deleted: false,
+          updatedAt: 3000,
+        })),
+      });
+    });
+
+    await engine.syncBidirectional(5);
+
+    // Restored book + chapter + memory must survive pull and be re-uploaded on push!
+    expect(books.has(bookId)).toBe(true);
+    expect(chapters.get(chId)?.[0]?.text).toBe('撤销恢复正文');
+    expect(memories.get(bookId)?.map((m) => m.id)).toEqual([memId]);
+    expect(pushedKeys).toEqual(expect.arrayContaining([bookKey, chKey, memKey]));
+
+    // 4. A genuinely NEWER remote deletion (seq 20 > 8) from another device MUST still delete the book
+    vi.spyOn(api, 'getChanges').mockResolvedValueOnce({
+      latestSeq: 20,
+      minRetainedSeq: 0,
+      resetRequired: false,
+      hasMore: false,
+      changes: [
+        {
+          key: bookKey,
+          kind: 'book',
+          bookId,
+          itemId: bookId,
+          version: 4,
+          seq: 20,
+          cipherVersion: 1,
+          ciphertextSha256: null,
+          sizeBytes: 0,
+          deleted: true,
+          updatedAt: 5000,
+        },
+      ],
+    });
+    await engine.pullChanges(12);
+    expect(books.has(bookId)).toBe(false);
   });
 });

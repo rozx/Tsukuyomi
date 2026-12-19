@@ -32,6 +32,7 @@ import {
   mergeMemoryForCloud,
   mergeNovelMetadataForCloud,
   mergeSettingsForCloud,
+  type ChapterStructurePreference,
 } from './cloud-sync-merge';
 import { CloudVaultMetaService } from './cloud-vault-meta';
 
@@ -154,13 +155,25 @@ function toSyncState(
     remoteVersion?: number | undefined;
     etag?: string | undefined;
     localHash?: string | undefined;
+    chapterSourceHash?: string | undefined;
     remoteNeedsFetch?: boolean;
     memoriesHydrated?: boolean | undefined;
+    confirmedDeleteSeq?: number | undefined;
+    recreatedLocally?: boolean | undefined;
     dirty?: boolean;
     deletedLocally?: boolean;
   } = {},
 ): CloudVaultItemSyncState {
-  const { etag, localHash, remoteVersion, memoriesHydrated, ...rest } = overrides;
+  const {
+    etag,
+    localHash,
+    chapterSourceHash,
+    remoteVersion,
+    memoriesHydrated,
+    confirmedDeleteSeq,
+    recreatedLocally,
+    ...rest
+  } = overrides;
   return {
     key: cloudMetaItemStoreKey(meta.key),
     vaultKey: meta.key,
@@ -177,7 +190,10 @@ function toSyncState(
     ...(remoteVersion !== undefined ? { remoteVersion } : {}),
     ...(etag !== undefined ? { etag } : {}),
     ...(localHash !== undefined ? { localHash } : {}),
+    ...(chapterSourceHash !== undefined ? { chapterSourceHash } : {}),
     ...(memoriesHydrated !== undefined ? { memoriesHydrated } : {}),
+    ...(confirmedDeleteSeq !== undefined ? { confirmedDeleteSeq } : {}),
+    ...(recreatedLocally !== undefined ? { recreatedLocally } : {}),
   };
 }
 
@@ -188,6 +204,7 @@ interface PendingSnapshotEntry {
   itemId: string;
   payload: unknown;
   localHash: string;
+  chapterSourceHash?: string;
 }
 
 interface QueuedBatchItem {
@@ -197,6 +214,29 @@ interface QueuedBatchItem {
   itemId: string;
   entry?: PendingSnapshotEntry;
   op: CloudBatchOperation;
+}
+
+async function computeChapterSourceHash(paragraphs: Paragraph[]): Promise<string> {
+  return sha256HexString(canonicalStringify(paragraphs.map((p) => [p.id, p.text])));
+}
+
+function decideChapterStructurePreference(
+  localSourceHash: string,
+  remoteSourceHash: string,
+  existing: CloudVaultItemSyncState | undefined,
+): ChapterStructurePreference {
+  if (localSourceHash === remoteSourceHash) return 'remote';
+  const baseline = existing?.chapterSourceHash;
+  if (baseline !== undefined) {
+    const localChanged = localSourceHash !== baseline;
+    const remoteChanged = remoteSourceHash !== baseline;
+    if (!localChanged && remoteChanged) return 'remote';
+    if (localChanged && !remoteChanged) return 'local';
+    // 双方均修改过正文结构时，以云端已提交版本的结构为权威裁决，并合入同 ID 段落的本地译文
+    return 'remote';
+  }
+  // 已有同步版本但缺少结构基线（旧元数据）时以远端为准避免复活删除；仅从未同步的双端首次碰撞保留并集
+  return existing && existing.version > 0 ? 'remote' : 'union';
 }
 
 function hasLocalDrift(
@@ -379,7 +419,11 @@ export class CloudSyncEngine {
 
     this.assertSessionActive();
     await this.adapter.upsertBook(remoteRevived);
-    return { localHash: remoteHash, dirty: false };
+    const storedAfter = this.adapter.getBooks().find((b) => b.id === remoteRevived.id);
+    const appliedHash = storedAfter
+      ? await sha256HexString(canonicalStringify(stripChapterBodiesFromBook(storedAfter)))
+      : remoteHash;
+    return { localHash: appliedHash, dirty: false };
   }
 
   private async applyRemoteMemory(
@@ -416,10 +460,11 @@ export class CloudSyncEngine {
   private async applyRemoteChapter(
     record: CloudVaultItemRecord,
     existing: CloudVaultItemSyncState | undefined,
-  ): Promise<{ localHash: string; dirty: boolean } | undefined> {
+  ): Promise<{ localHash: string; chapterSourceHash: string; dirty: boolean } | undefined> {
     if (!record.bookId) return undefined;
     const remote = await this.decryptRecordPayload<CloudChapterPayload>(record);
     const remoteHash = await sha256HexString(canonicalStringify(remote));
+    const remoteSourceHash = await computeChapterSourceHash(remote.paragraphs);
 
     const localParas = await this.adapter.loadChapterContent(record.bookId, record.itemId);
     if (localParas !== undefined) {
@@ -430,7 +475,9 @@ export class CloudSyncEngine {
       };
       const localHash = await sha256HexString(canonicalStringify(localPayload));
       if (hasLocalDrift(existing, localHash, remoteHash, true)) {
-        const mergedParagraphs = mergeChapterParagraphs(localParas, remote.paragraphs);
+        const localSourceHash = await computeChapterSourceHash(localParas);
+        const pref = decideChapterStructurePreference(localSourceHash, remoteSourceHash, existing);
+        const mergedParagraphs = mergeChapterParagraphs(localParas, remote.paragraphs, pref);
         const mergedPayload: CloudChapterPayload = {
           bookId: record.bookId,
           chapterId: record.itemId,
@@ -439,19 +486,32 @@ export class CloudSyncEngine {
         const mergedHash = await sha256HexString(canonicalStringify(mergedPayload));
         this.assertSessionActive();
         await this.adapter.saveChapterContent(record.bookId, record.itemId, mergedParagraphs);
-        return { localHash: remoteHash, dirty: mergedHash !== remoteHash };
+        return {
+          localHash: remoteHash,
+          chapterSourceHash: remoteSourceHash,
+          dirty: mergedHash !== remoteHash,
+        };
       }
     }
 
     this.assertSessionActive();
     await this.adapter.saveChapterContent(record.bookId, record.itemId, remote.paragraphs);
-    return { localHash: remoteHash, dirty: false };
+    const savedParas =
+      (await this.adapter.loadChapterContent(record.bookId, record.itemId)) ?? remote.paragraphs;
+    const savedHash = await sha256HexString(
+      canonicalStringify({
+        bookId: record.bookId,
+        chapterId: record.itemId,
+        paragraphs: savedParas,
+      }),
+    );
+    return { localHash: savedHash, chapterSourceHash: remoteSourceHash, dirty: false };
   }
 
   private async decryptAndApplyRecord(
     record: CloudVaultItemRecord,
     existing: CloudVaultItemSyncState | undefined,
-  ): Promise<{ localHash: string; dirty: boolean } | undefined> {
+  ): Promise<{ localHash: string; chapterSourceHash?: string; dirty: boolean } | undefined> {
     if (record.deleted || !record.ciphertextBase64) return undefined;
 
     if (record.kind === 'singleton') {
@@ -524,11 +584,12 @@ export class CloudSyncEngine {
     const deletedBookIds = new Set<string>();
     for (const item of existingList) {
       // 仅清理曾同步至云端（version > 0）且现已从完整 bootstrap 书籍清单消失的书籍；
-      // 尚未上传的本地新书（无同步记录或 version === 0）完整保留待后续推送。
+      // 尚未上传的本地新书（无同步记录或 version === 0）以及撤销删除后待重建的书籍（recreatedLocally）完整保留待后续推送。
       if (
         item.kind === 'book' &&
         item.version > 0 &&
         !item.deletedLocally &&
+        !item.recreatedLocally &&
         !remoteBookIds.has(item.itemId)
       ) {
         deletedBookIds.add(item.itemId);
@@ -717,6 +778,60 @@ export class CloudSyncEngine {
     return { meta: null, applied: 0, invalidated: 0 };
   }
 
+  private async handleRemoteDeletionChange(
+    change: CloudVaultItemMeta,
+    existing: CloudVaultItemSyncState | undefined,
+  ): Promise<{
+    meta: CloudVaultItemSyncState | null;
+    removeKey?: string;
+    applied: number;
+    invalidated: number;
+  }> {
+    const targetBookId = change.kind === 'book' ? change.itemId : change.bookId;
+    const bookKey = targetBookId ? cloudBookKey(targetBookId) : null;
+    const bookMeta =
+      bookKey !== null
+        ? change.kind === 'book'
+          ? existing
+          : await CloudVaultMetaService.getItem(bookKey)
+        : undefined;
+    this.assertSessionActive();
+
+    const confirmedDeleteSeq = bookMeta?.confirmedDeleteSeq ?? existing?.confirmedDeleteSeq;
+    if (confirmedDeleteSeq !== undefined && change.seq <= confirmedDeleteSeq) {
+      if (bookMeta?.recreatedLocally) {
+        // 本设备删云后已被用户撤销恢复：忽略旧删除事件的回放，并同步服务端墓碑版本号供随后重推使用
+        if (change.kind === 'book') {
+          return {
+            meta: {
+              ...bookMeta,
+              version: Math.max(bookMeta.version, change.version),
+              seq: Math.max(bookMeta.seq, change.seq),
+            },
+            applied: 0,
+            invalidated: 0,
+          };
+        }
+        return { meta: null, applied: 0, invalidated: 0 };
+      }
+      // 未撤销恢复：本地已删除完毕，待回放到对应条目时顺手清理已确认删除水印
+      return { meta: null, removeKey: change.key, applied: 0, invalidated: 0 };
+    }
+
+    // 若本地已持有比该墓碑更高版本的活跃记录（例如已重建并推送成功），忽略旧版本墓碑回放
+    if (
+      existing &&
+      !existing.deletedLocally &&
+      existing.confirmedDeleteSeq === undefined &&
+      change.version <= existing.version
+    ) {
+      return { meta: null, applied: 0, invalidated: 0 };
+    }
+
+    await this.applyRemoteDeletion(change);
+    return { meta: null, removeKey: change.key, applied: 1, invalidated: 0 };
+  }
+
   private async applyRemoteChange(change: CloudVaultItemMeta): Promise<{
     meta: CloudVaultItemSyncState | null;
     removeKey?: string;
@@ -729,8 +844,7 @@ export class CloudSyncEngine {
     this.assertSessionActive();
 
     if (change.deleted) {
-      await this.applyRemoteDeletion(change);
-      return { meta: null, removeKey: change.key, applied: 1, invalidated: 0 };
+      return this.handleRemoteDeletionChange(change, existing);
     }
 
     // 本地待删除墓碑尚未推云前，不被旧远端记录复活
@@ -837,6 +951,7 @@ export class CloudSyncEngine {
       toSyncState(res.item, {
         etag: res.etag,
         localHash: applied?.localHash,
+        chapterSourceHash: applied?.chapterSourceHash,
         remoteNeedsFetch: false,
         dirty: applied?.dirty ?? false,
       }),
@@ -972,6 +1087,7 @@ export class CloudSyncEngine {
               itemId: ch.id,
               payload: chapterPayload,
               localHash: await sha256HexString(canonicalStringify(chapterPayload)),
+              chapterSourceHash: await computeChapterSourceHash(paragraphs),
             });
           }
         }
@@ -997,6 +1113,7 @@ export class CloudSyncEngine {
   private async resolveConflictPayload(
     entry: PendingSnapshotEntry,
     remoteRecord: CloudVaultItemRecord,
+    existing: CloudVaultItemSyncState | undefined,
   ): Promise<unknown> {
     if (remoteRecord.deleted || !remoteRecord.ciphertextBase64) {
       return entry.payload;
@@ -1004,9 +1121,14 @@ export class CloudSyncEngine {
     if (entry.kind === 'chapter') {
       const localChapter = entry.payload as CloudChapterPayload;
       const remoteChapter = await this.decryptRecordPayload<CloudChapterPayload>(remoteRecord);
+      const localSourceHash =
+        entry.chapterSourceHash ?? (await computeChapterSourceHash(localChapter.paragraphs));
+      const remoteSourceHash = await computeChapterSourceHash(remoteChapter.paragraphs);
+      const pref = decideChapterStructurePreference(localSourceHash, remoteSourceHash, existing);
       const mergedParagraphs = mergeChapterParagraphs(
         localChapter.paragraphs,
         remoteChapter.paragraphs,
+        pref,
       );
       if (entry.bookId) {
         await this.adapter.saveChapterContent(entry.bookId, entry.itemId, mergedParagraphs);
@@ -1059,8 +1181,12 @@ export class CloudSyncEngine {
 
     for (const item of existingMap.values()) {
       if (item.kind !== 'book') continue;
+      // 跳过已向云端确认删除的水印记录，避免重复发起级联删书请求
       const shouldDelete =
-        item.deletedLocally || (item.version > 0 && !currentBookIds.has(item.itemId));
+        item.deletedLocally ||
+        (item.version > 0 &&
+          item.confirmedDeleteSeq === undefined &&
+          !currentBookIds.has(item.itemId));
       if (!shouldDelete) continue;
 
       const res = await this.deleteBookRemote(item.itemId);
@@ -1075,6 +1201,37 @@ export class CloudSyncEngine {
       pushedCount,
       ...(storageUsedBytes !== undefined ? { storageUsedBytes } : {}),
     };
+  }
+
+  private buildDirtyMetaState(
+    entry: PendingSnapshotEntry,
+    existing: CloudVaultItemSyncState | undefined,
+    expectedVersion: number,
+  ): CloudVaultItemSyncState {
+    const base: CloudVaultItemSyncState = {
+      key: cloudMetaItemStoreKey(entry.vaultKey),
+      vaultKey: entry.vaultKey,
+      kind: entry.kind,
+      bookId: entry.bookId,
+      itemId: entry.itemId,
+      version: expectedVersion,
+      seq: existing?.seq ?? 0,
+      remoteNeedsFetch: existing?.remoteNeedsFetch ?? false,
+      dirty: true,
+      deletedLocally: false,
+      updatedAt: Date.now(),
+    };
+    if (!existing) return base;
+    if (existing.remoteVersion !== undefined) base.remoteVersion = existing.remoteVersion;
+    if (existing.etag !== undefined) base.etag = existing.etag;
+    if (existing.localHash !== undefined) base.localHash = existing.localHash;
+    if (existing.chapterSourceHash !== undefined)
+      base.chapterSourceHash = existing.chapterSourceHash;
+    if (existing.confirmedDeleteSeq !== undefined) {
+      base.confirmedDeleteSeq = existing.confirmedDeleteSeq;
+    }
+    if (existing.recreatedLocally) base.recreatedLocally = true;
+    return base;
   }
 
   private collectDirtyPuts(
@@ -1092,27 +1249,16 @@ export class CloudSyncEngine {
     for (const entry of entries) {
       presentKeys.add(entry.vaultKey);
       const existing = existingMap.get(entry.vaultKey);
-      const changed = !existing || existing.localHash !== entry.localHash || existing.dirty;
+      const changed =
+        !existing ||
+        existing.localHash !== entry.localHash ||
+        existing.dirty ||
+        Boolean(existing.recreatedLocally);
       if (!changed) continue;
 
       const expectedVersion = existing?.version ?? 0;
       dirtyPuts.push({ entry, expectedVersion });
-      dirtyMetaToPersist.push({
-        key: cloudMetaItemStoreKey(entry.vaultKey),
-        vaultKey: entry.vaultKey,
-        kind: entry.kind,
-        bookId: entry.bookId,
-        itemId: entry.itemId,
-        version: expectedVersion,
-        ...(existing?.remoteVersion !== undefined ? { remoteVersion: existing.remoteVersion } : {}),
-        seq: existing?.seq ?? 0,
-        ...(existing?.etag !== undefined ? { etag: existing.etag } : {}),
-        ...(existing?.localHash !== undefined ? { localHash: existing.localHash } : {}),
-        remoteNeedsFetch: existing?.remoteNeedsFetch ?? false,
-        dirty: true,
-        deletedLocally: false,
-        updatedAt: Date.now(),
-      });
+      dirtyMetaToPersist.push(this.buildDirtyMetaState(entry, existing, expectedVersion));
     }
 
     return { dirtyPuts, dirtyMetaToPersist, presentKeys };
@@ -1246,6 +1392,7 @@ export class CloudSyncEngine {
   private async resolveSingleBatchConflict(
     target: QueuedBatchItem,
     remoteCurrent: CloudVaultItemRecord | null,
+    existing: CloudVaultItemSyncState | undefined,
   ): Promise<void> {
     this.assertSessionActive();
     const remoteVersion = remoteCurrent?.version ?? 0;
@@ -1265,10 +1412,14 @@ export class CloudSyncEngine {
     }
 
     const mergedPayload = remoteCurrent
-      ? await this.resolveConflictPayload(target.entry, remoteCurrent)
+      ? await this.resolveConflictPayload(target.entry, remoteCurrent, existing)
       : target.entry.payload;
     this.assertSessionActive();
     const mergedHash = await sha256HexString(canonicalStringify(mergedPayload));
+    const nextChapterSourceHash =
+      target.entry.kind === 'chapter'
+        ? await computeChapterSourceHash((mergedPayload as CloudChapterPayload).paragraphs)
+        : target.entry.chapterSourceHash;
     const mergedCipher = await encryptVaultItem(
       this.vaultKey,
       this.userId,
@@ -1277,7 +1428,12 @@ export class CloudSyncEngine {
       mergedPayload,
     );
     this.assertSessionActive();
-    target.entry = { ...target.entry, payload: mergedPayload, localHash: mergedHash };
+    target.entry = {
+      ...target.entry,
+      payload: mergedPayload,
+      localHash: mergedHash,
+      ...(nextChapterSourceHash !== undefined ? { chapterSourceHash: nextChapterSourceHash } : {}),
+    };
     target.op = {
       op: 'put',
       key: target.vaultKey,
@@ -1289,7 +1445,17 @@ export class CloudSyncEngine {
     // 立即持久化已解决的远端基准版本号，避免同批次后续冲突或中断丢失前序进度
     if (remoteCurrent) {
       await this.putMetaItemsChecked([
-        toSyncState(remoteCurrent, { dirty: true, deletedLocally: false }),
+        toSyncState(remoteCurrent, {
+          ...(nextChapterSourceHash !== undefined
+            ? { chapterSourceHash: nextChapterSourceHash }
+            : {}),
+          ...(existing?.confirmedDeleteSeq !== undefined
+            ? { confirmedDeleteSeq: existing.confirmedDeleteSeq }
+            : {}),
+          ...(existing?.recreatedLocally ? { recreatedLocally: true } : {}),
+          dirty: true,
+          deletedLocally: false,
+        }),
       ]);
     }
   }
@@ -1313,11 +1479,14 @@ export class CloudSyncEngine {
         const memoriesHydrated =
           meta.kind === 'book'
             ? (prev?.memoriesHydrated ??
-              (prev === undefined || prev.version === 0 ? true : undefined))
+              (prev === undefined || prev.version === 0 || prev.recreatedLocally
+                ? true
+                : undefined))
             : undefined;
         putStates.push(
           toSyncState(meta, {
             localHash: queued?.entry?.localHash,
+            chapterSourceHash: queued?.entry?.chapterSourceHash,
             memoriesHydrated,
             dirty: false,
             deletedLocally: false,
@@ -1365,7 +1534,11 @@ export class CloudSyncEngine {
         throw new Error(`云端同步版本冲突（${target.vaultKey}），请重试同步`);
       }
 
-      await this.resolveSingleBatchConflict(target, res.conflict.current);
+      await this.resolveSingleBatchConflict(
+        target,
+        res.conflict.current,
+        existingMap.get(target.vaultKey),
+      );
     }
 
     throw new Error('云端同步冲突重试次数已耗尽');
@@ -1422,9 +1595,39 @@ export class CloudSyncEngine {
 
   async deleteBookRemote(bookId: string): Promise<{ latestSeq: number; storageUsedBytes: number }> {
     this.assertSessionActive();
+    const bookKey = cloudBookKey(bookId);
+    const prevBookMeta = await CloudVaultMetaService.getItem(bookKey);
+    this.assertSessionActive();
     const res = await this.api.deleteBookCascade(bookId);
     this.assertSessionActive();
+    // 删云请求在途期间用户可能已点击撤销恢复：重读最新元数据与本地书库，绝不覆盖重建意图
+    const latestBookMeta = await CloudVaultMetaService.getItem(bookKey);
+    this.assertSessionActive();
+    const restoredDuringDelete =
+      Boolean(latestBookMeta?.recreatedLocally) ||
+      this.adapter.getBooks().some((b) => b.id === bookId);
+
     await CloudVaultMetaService.deleteItemsForBook(bookId);
+    if (res.deletedCount > 0 || res.latestSeq > 0) {
+      const baseVersion = Math.max(prevBookMeta?.version ?? 0, latestBookMeta?.version ?? 0);
+      await this.putMetaItemsChecked([
+        {
+          key: cloudMetaItemStoreKey(bookKey),
+          vaultKey: bookKey,
+          kind: 'book',
+          bookId,
+          itemId: bookId,
+          version: baseVersion + (res.deletedCount > 0 ? 1 : 0),
+          seq: res.latestSeq,
+          confirmedDeleteSeq: res.latestSeq,
+          ...(restoredDuringDelete ? { recreatedLocally: true } : {}),
+          remoteNeedsFetch: false,
+          dirty: restoredDuringDelete,
+          deletedLocally: false,
+          updatedAt: Date.now(),
+        },
+      ]);
+    }
     return { latestSeq: res.latestSeq, storageUsedBytes: res.storageUsedBytes };
   }
 
