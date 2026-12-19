@@ -23,7 +23,12 @@ import {
   stripNovelLocalFields,
 } from 'src/utils/sync-strip';
 import { canonicalStringify } from 'src/utils/canonical-json';
-import { decryptVaultItem, encryptVaultItem, sha256HexString } from './cloud-crypto';
+import {
+  decryptVaultItem,
+  encryptVaultItem,
+  sha256HexString,
+  type CloudVaultKey,
+} from './cloud-crypto';
 import type { CloudApiClient } from './cloud-api-client';
 import {
   mergeAIModelsForCloud,
@@ -79,7 +84,7 @@ export interface CloudSyncEngineOptions {
   api: CloudApiClient;
   adapter: CloudLocalDataAdapter;
   userId: string;
-  vaultKey: Uint8Array;
+  vaultKey: CloudVaultKey;
   /** 检查当前同步引擎所属会话是否仍有效；若已登出/锁定/切换账号返回 false 立即中止读写 */
   isSessionActive?: () => boolean;
 }
@@ -330,7 +335,7 @@ export class CloudSyncEngine {
   private readonly api: CloudApiClient;
   private readonly adapter: CloudLocalDataAdapter;
   private readonly userId: string;
-  private readonly vaultKey: Uint8Array;
+  private readonly vaultKey: CloudVaultKey;
   private readonly isSessionActive: () => boolean;
 
   constructor(options: CloudSyncEngineOptions) {

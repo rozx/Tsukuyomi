@@ -46,13 +46,32 @@
 
 #### Scenario: 修改主密码不重加密密文库
 
-- **WHEN** 已解锁用户执行修改主密码
-- **THEN** 客户端仅使用新主密码派生新 `authKey` 与 `wrappingKey` 重包内存中的 `vaultKey`，调用 `POST /v1/auth/password/change`，不重传或重写任何密文库条目
+- **WHEN** 已解锁用户执行修改主密码（无论当前会话是通过主密码解包还是本机自动恢复解锁）
+- **THEN** 客户端使用用户输入的当前主密码派生原 `authKey` 与 `wrappingKey` 解包 `wrappedVaultKey` 还原原始 DEK，再使用新主密码派生新 `authKey` 与 `wrappingKey` 重包该 DEK，调用 `POST /v1/auth/password/change`，不重传或重写任何密文库条目
 
 #### Scenario: Recovery Key 无损恢复主密码
 
 - **WHEN** 用户使用邮箱 + Recovery Key 执行恢复并设置新主密码
 - **THEN** 客户端依次调用 `POST /v1/auth/recovery/verify` 获取 `recoveryWrappedVaultKey`、本地解包原 `vaultKey`、用新主密码重包并调用 `POST /v1/auth/recovery/complete`，恢复后原有密文库全部可读
+
+### Requirement: 本机受保护持久化解锁（在此设备保持解锁）
+
+在不破坏对服务端零知识前提下，客户端 SHALL 默认开启「在此设备保持解锁」（`rememberDeviceUnlock`，用户可在登录、解锁与账号设置页关闭或重新开启）：Electron 桌面端优先通过受信任主窗口 IPC 调用操作系统 `safeStorage` 加密保存 DEK（若 OS 钥匙串不可用或仅 `basic_text` 则降级）；Web 端及降级路径 SHALL 将 DEK 导入为不可导出（`extractable: false`）WebCrypto `CryptoKey` 直接通过 Structured Clone 存入 IndexedDB `cloud-sync-meta`（`key = 'device-unlock'`）。明文主密码与明文 DEK 原始字节 MUST NEVER 写入 IndexedDB 或 localStorage。
+
+#### Scenario: 刷新或重启后自动恢复解锁态且不重复索要主密码
+
+- **WHEN** 已启用「在此设备保持解锁」的用户登录、注册或本地解锁 Tsukuyomi Cloud 后刷新页面或重启应用
+- **THEN** `cloudStore.initialize()` SHALL 在启动时通过 `CloudDeviceKeyService` 自动恢复受保护的本机密钥并进入已解锁状态（无需再次输入主密码），自动绑定云端按需加载/删书钩子并允许后台自动同步继续运行
+
+#### Scenario: 主动锁定、关闭保持解锁、切换离开或登出时立即清除本机解锁密钥
+
+- **WHEN** 用户主动点击「立即锁定」、在设置中关闭「在此设备保持解锁」、将同步方式从 `Tsukuyomi Cloud` 切换至 `不启用`/`GitHub Gist`，或执行登出
+- **THEN** 系统 SHALL 立即清理 IndexedDB 中的 `device-unlock` 记录；其中主动锁定、切走与登出还 SHALL 同步释放内存密钥并解除云端钩子，刷新页面后保持锁定态直至用户重新输入主密码解锁
+
+#### Scenario: Electron safeStorage IPC 守卫与异常密钥优雅降级
+
+- **WHEN** 非受信任来源或非 32 字节密钥载荷尝试调用 Electron `cloud-vault-key:*` IPC，或本机存储的 `device-unlock` 记录存在 `userId` 不匹配、OS 钥匙串解密失败或结构损坏
+- **THEN** 主进程 IPC MUST 拒绝非受信任发送者与非法载荷；渲染进程在加载失败或 `userId` 不匹配时 SHALL 自动清理失效的 `device-unlock` 记录并平滑回退至锁定态，不得阻塞应用启动或抛出未捕获异常
 
 ### Requirement: Cloud-Backed Local-First 密文同步引擎
 
@@ -99,7 +118,7 @@ Tsukuyomi Cloud 前端客户端 SHALL 固定连接唯一官方后端（`https://
 #### Scenario: 未登录认证表单不包含后端地址字段
 
 - **WHEN** 用户在设置页选择 Tsukuyomi Cloud 且尚未登录
-- **THEN** 认证表单仅展示登录/注册/恢复密钥模式切换、邮箱、验证码/恢复密钥（按模式）与主密码输入框，不展示任何后端 API 地址输入框，且所有认证与同步请求均发送至 `https://api.tsukuyomi.rozx.moe`
+- **THEN** 认证表单仅展示登录/注册/恢复密钥模式切换、邮箱、验证码/恢复密钥（按模式）、主密码输入框与「在此设备保持解锁」开关，不展示任何后端 API 地址输入框，且所有认证与同步请求均发送至 `https://api.tsukuyomi.rozx.moe`
 
 ### Requirement: N 选 1 互斥同步方式与顶栏/自动同步联动
 
@@ -108,14 +127,14 @@ Tsukuyomi Cloud 前端客户端 SHALL 固定连接唯一官方后端（`https://
 #### Scenario: 设置页仅展示当前选中同步方式的配置面板
 
 - **WHEN** 用户在设置页「同步」标签页在 `不启用`、`Tsukuyomi Cloud`、`GitHub Gist` 之间切换
-- **THEN** 选 `不启用` 时仅显示已关闭提示并停用 Gist 与 Cloud；选 `Tsukuyomi Cloud` 时仅显示 `CloudSyncPanel`（未登录显示登录/注册/恢复表单，已登录未解锁显示主密码解锁面板，已解锁显示账号、额度、自动同步、立即同步与设备会话）并停用 Gist；选 `GitHub Gist` 时仅显示 Gist 配置、自动同步、立即同步、清理、修订历史与删除 Gist（不再展示冗余的「启用 Gist 同步」独立开关）并安全停用 Cloud
+- **THEN** 选 `不启用` 时仅显示已关闭提示并停用 Gist 与 Cloud；选 `Tsukuyomi Cloud` 时仅显示 `CloudSyncPanel`（未登录显示登录/注册/恢复表单，已登录未解锁显示主密码解锁面板，已解锁显示账号、额度、保持解锁开关、自动同步、立即同步与设备会话）并停用 Gist；选 `GitHub Gist` 时仅显示 Gist 配置、自动同步、立即同步、清理、修订历史与删除 Gist（不再展示冗余的「启用 Gist 同步」独立开关）并安全停用 Cloud
 
 #### Scenario: 切走同步方式时保留凭证并保护云端未缓存数据完整性
 
 - **WHEN** 用户从已登录的 `Tsukuyomi Cloud` 切换至 `不启用` 或 `GitHub Gist`
-- **THEN** 系统立即锁定云端内存密钥并注销云端钩子、将未缓存章节与未预热记忆快照至设备本地 `incomplete:*` 标记后设 `account.enabled = false`（保留账号与同步游标以便切回后输入主密码恢复），且若存在未缓存云端数据则向用户展示警告并在后续导出或 Gist 上传时阻止生成残缺快照；从 `GitHub Gist` 切走时设 `gistSync.enabled = false` 并停止 Gist 自动同步，同时保留用户名、Token 与 Gist ID
+- **THEN** 系统立即锁定云端内存密钥、清除本机持久化解锁记录并注销云端钩子、将未缓存章节与未预热记忆快照至设备本地 `incomplete:*` 标记后设 `account.enabled = false`（保留账号与同步游标以便切回后输入主密码恢复），且若存在未缓存云端数据则向用户展示警告并在后续导出或 Gist 上传时阻止生成残缺快照；从 `GitHub Gist` 切走时设 `gistSync.enabled = false` 并停止 Gist 自动同步，同时保留用户名、Token 与 Gist ID
 
 #### Scenario: 顶栏状态、弹窗与自动同步随当前同步方式联动
 
 - **WHEN** 应用当前选中的同步方式为 `Tsukuyomi Cloud` 且用户已登录
-- **THEN** 应用启动时自动恢复云账号状态；未解锁时顶栏显示锁定状态且点击弹层支持直接输入主密码解锁；已解锁时顶栏显示同步/变更/同步中状态，弹层展示账户、空间配额、上次/下次同步时间与「立即云同步」按钮（不展示 Gist 专属的强制推送开关），且 `useAutoSync` 仅在已解锁、未触发 `storageWritePaused` 且自动同步间隔 > 0 时按间隔执行云同步，绝不触发 Gist 自动同步
+- **THEN** 应用启动时自动恢复云账号与（若启用保持解锁）本机解锁状态；未解锁时顶栏显示锁定状态且点击弹层支持直接输入主密码解锁；已解锁时顶栏显示同步/变更/同步中状态，弹层展示账户、空间配额、上次/下次同步时间与「立即云同步」按钮（不展示 Gist 专属的强制推送开关），且 `useAutoSync` 仅在已解锁、未触发 `storageWritePaused` 且自动同步间隔 > 0 时按间隔执行云同步，绝不触发 Gist 自动同步

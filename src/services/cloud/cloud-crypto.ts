@@ -189,18 +189,40 @@ export async function splitRecoveryKey(recoveryKeyBytes: Uint8Array): Promise<{
   };
 }
 
+export type CloudVaultKey = Uint8Array | CryptoKey;
+
+/**
+ * 将原始 32 字节 DEK 导入为不可导出（extractable: false）的 AES-256-GCM WebCrypto CryptoKey，
+ * 供内存加解密与浏览器 IndexedDB Structured Clone 受保护持久化复用。
+ */
+export async function importNonExtractableVaultKey(rawKeyBytes: Uint8Array): Promise<CryptoKey> {
+  if (rawKeyBytes.byteLength !== 32) {
+    throw new Error('DEK 长度异常');
+  }
+  return crypto.subtle.importKey('raw', toArrayBuffer(rawKeyBytes), { name: 'AES-GCM' }, false, [
+    'encrypt',
+    'decrypt',
+  ]);
+}
+
+async function resolveAesGcmKey(
+  vaultKey: CloudVaultKey,
+  usage: 'encrypt' | 'decrypt',
+): Promise<CryptoKey> {
+  if (!(vaultKey instanceof Uint8Array)) {
+    return vaultKey;
+  }
+  return crypto.subtle.importKey('raw', toArrayBuffer(vaultKey), { name: 'AES-GCM' }, false, [
+    usage,
+  ]);
+}
+
 async function aesGcmEncrypt(
-  keyBytes: Uint8Array,
+  keyInput: CloudVaultKey,
   plaintext: Uint8Array,
   aad?: Uint8Array,
 ): Promise<Uint8Array> {
-  const key = await crypto.subtle.importKey(
-    'raw',
-    toArrayBuffer(keyBytes),
-    { name: 'AES-GCM' },
-    false,
-    ['encrypt'],
-  );
+  const key = await resolveAesGcmKey(keyInput, 'encrypt');
   const iv = randomCryptoBytes(GCM_IV_BYTES);
   const ciphertext = new Uint8Array(
     await crypto.subtle.encrypt(
@@ -220,7 +242,7 @@ async function aesGcmEncrypt(
 }
 
 async function aesGcmDecrypt(
-  keyBytes: Uint8Array,
+  keyInput: CloudVaultKey,
   envelope: Uint8Array,
   aad?: Uint8Array,
 ): Promise<Uint8Array> {
@@ -229,13 +251,7 @@ async function aesGcmDecrypt(
   }
   const iv = envelope.subarray(0, GCM_IV_BYTES);
   const ciphertext = envelope.subarray(GCM_IV_BYTES);
-  const key = await crypto.subtle.importKey(
-    'raw',
-    toArrayBuffer(keyBytes),
-    { name: 'AES-GCM' },
-    false,
-    ['decrypt'],
-  );
+  const key = await resolveAesGcmKey(keyInput, 'decrypt');
   const plain = await crypto.subtle.decrypt(
     {
       name: 'AES-GCM',
@@ -275,7 +291,7 @@ function makeItemAad(userId: string, vaultKey: string, cipherVersion: number): U
  * 加密单条云端密文项：JSON → UTF-8 → gzip → AES-256-GCM（AAD 绑定 userId:key:v<cipherVersion>）→ Base64
  */
 export async function encryptVaultItem(
-  vaultKeyBytes: Uint8Array,
+  vaultKey: CloudVaultKey,
   userId: string,
   itemKey: string,
   cipherVersion: number,
@@ -283,7 +299,7 @@ export async function encryptVaultItem(
 ): Promise<string> {
   const compressed = gzipSync(textEncoder.encode(JSON.stringify(payload)));
   const envelope = await aesGcmEncrypt(
-    vaultKeyBytes,
+    vaultKey,
     compressed,
     makeItemAad(userId, itemKey, cipherVersion),
   );
@@ -294,14 +310,14 @@ export async function encryptVaultItem(
  * 解密单条云端密文项：Base64 → AES-256-GCM（校验 AAD + Tag）→ gunzip → UTF-8 → JSON
  */
 export async function decryptVaultItem<T>(
-  vaultKeyBytes: Uint8Array,
+  vaultKey: CloudVaultKey,
   userId: string,
   itemKey: string,
   cipherVersion: number,
   ciphertextBase64: string,
 ): Promise<T> {
   const compressed = await aesGcmDecrypt(
-    vaultKeyBytes,
+    vaultKey,
     base64ToBytes(ciphertextBase64),
     makeItemAad(userId, itemKey, cipherVersion),
   );
