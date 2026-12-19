@@ -2,6 +2,8 @@ import type { AppLocale } from 'src/models/locale';
 import type {
   CloudAccountOverview,
   CloudAuthSessionResponse,
+  CloudBatchConflict,
+  CloudBatchGetResponse,
   CloudBatchOperation,
   CloudBatchResponse,
   CloudBootstrapResponse,
@@ -62,12 +64,16 @@ export type CloudPutItemResult =
   | { status: 'ok'; item: CloudVaultItemMeta; etag?: string; storageUsedBytes: number }
   | { status: 'conflict'; current: CloudVaultItemRecord | null; item?: CloudVaultItemMeta };
 
+export type CloudBatchGetClientResult =
+  ({ supported: true } & CloudBatchGetResponse) | { supported: false };
+
 export type CloudBatchClientResult =
   | ({ status: 'ok' } & CloudBatchResponse)
   | {
       status: 'conflict';
       latestSeq: number;
-      conflict?: { index: number; key: string; current: CloudVaultItemRecord | null };
+      conflict?: CloudBatchConflict;
+      conflicts?: CloudBatchConflict[];
     };
 
 type CloudFetchInit = RequestInit & { auth?: boolean; allowStatuses?: number[] };
@@ -475,6 +481,34 @@ export class CloudApiClient {
     };
   }
 
+  async listBookChapters(bookId: string): Promise<CloudVaultItemMeta[]> {
+    const resp = await this.doFetch(`/v1/vault/books/${encodeURIComponent(bookId)}/chapters`, {
+      method: 'GET',
+      auth: true,
+    });
+    const data = (await resp.json()) as { chapters: CloudVaultItemMeta[] };
+    return data.chapters;
+  }
+
+  async batchGetItems(keys: string[]): Promise<CloudBatchGetClientResult> {
+    const resp = await this.doFetch('/v1/vault/batch-get', {
+      method: 'POST',
+      auth: true,
+      body: JSON.stringify({ keys }),
+      allowStatuses: [404],
+    });
+    if (resp.status === 404) {
+      return { supported: false };
+    }
+    const data = (await resp.json()) as CloudBatchGetResponse;
+    return {
+      supported: true,
+      items: data.items,
+      missingKeys: data.missingKeys,
+      ...(data.truncatedKeys?.length ? { truncatedKeys: data.truncatedKeys } : {}),
+    };
+  }
+
   async getBookMemories(bookId: string): Promise<CloudVaultItemRecord[]> {
     const resp = await this.doFetch(`/v1/vault/books/${encodeURIComponent(bookId)}/memories`, {
       method: 'GET',
@@ -511,10 +545,18 @@ export class CloudApiClient {
     });
     if (resp.status === 409) {
       const conflict = (await resp.json()) as CloudConflictErrorBody;
+      const conflicts =
+        conflict.conflicts && conflict.conflicts.length > 0
+          ? conflict.conflicts
+          : conflict.conflict
+            ? [conflict.conflict]
+            : undefined;
+      const primary = conflict.conflict ?? conflicts?.[0];
       return {
         status: 'conflict',
         latestSeq: conflict.latestSeq ?? 0,
-        ...(conflict.conflict ? { conflict: conflict.conflict } : {}),
+        ...(primary ? { conflict: primary } : {}),
+        ...(conflicts ? { conflicts } : {}),
       };
     }
     const data = (await resp.json()) as CloudBatchResponse;

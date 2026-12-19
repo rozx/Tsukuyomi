@@ -489,6 +489,51 @@ describe('CloudSyncPanel', () => {
     expect(latest.detail).toMatch(/验证码邮件|邮件发送/);
   });
 
+  it('displays cloudStore.lastError alert banner when unlocked and clears it on lockVault', async () => {
+    const store = useCloudSyncStore();
+    store.account = {
+      key: 'account',
+      email: 'err@rozx.moe',
+      userId: 'u-err',
+      sessionId: 's-err',
+      enabled: true,
+      useCookie: false,
+      refreshToken: 'rt',
+      lastSyncedSeq: 12,
+      lastSyncTime: 1700000000000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 1_000_000,
+      storageDriver: 'durable-object',
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256',
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAAAAAAAAAAAAAAAAAAAA==',
+        wrappedVaultKey: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+        keyVersion: 1,
+      },
+    };
+    store.isInitialized = true;
+    store.setUnlockedForTesting(new Uint8Array(32).fill(4), 'acc-err');
+
+    const host = mountPanel();
+    await nextTick();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+
+    store.lastError = '云端同步失败：服务暂时不可用';
+    await nextTick();
+    const alert = host.querySelector('[role="alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert!.textContent).toContain('云端同步失败：服务暂时不可用');
+
+    store.lockVault();
+    await nextTick();
+    expect(store.lastError).toBeNull();
+    expect(host.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it('splits registration into two steps so only one Turnstile widget is rendered at a time and switches action from otp_send to register', async () => {
     const store = useCloudSyncStore();
     store.isInitialized = true;

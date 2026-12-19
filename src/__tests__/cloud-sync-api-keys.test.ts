@@ -1046,4 +1046,139 @@ describe('CloudSyncEngine API key opt-out & remote purge', () => {
     expect(cloudModels.find((m) => m.id === 'm1')?.temperature).toBe(0.95);
     expect(cloudModels.every((m) => m.apiKey === '')).toBe(true);
   });
+
+  it('retains normal dirty settings as policy guard after matched 409 while same batch still has keyed ai_models pending', async () => {
+    const userId = 'u-normal-settings-guard-race';
+    const vaultKey = generateVaultKey();
+    const server = createInMemoryCloudServer();
+
+    const settingsKey = cloudSingletonKey('settings');
+    const modelsKey = cloudSingletonKey('ai_models');
+
+    // Remote initially has settings v1 (no remote ai_models yet)
+    const v1Settings = makeSettings({
+      lastEdited: new Date('2026-12-10T00:00:00Z'),
+      scraperConcurrencyLimit: 3,
+    });
+    const v1SettingsCipher = await encryptVaultItem(
+      vaultKey,
+      userId,
+      settingsKey,
+      CURRENT_CIPHER_VERSION,
+      v1Settings,
+    );
+    await server.api.batchOps([
+      {
+        op: 'put',
+        key: settingsKey,
+        ciphertextBase64: v1SettingsCipher,
+        cipherVersion: CURRENT_CIPHER_VERSION,
+        expectedVersion: 0,
+      },
+    ]);
+
+    // Device B bootstrapped v1 settings (no models yet)
+    const deviceB = createDeviceAdapter({
+      settings: { ...v1Settings },
+      models: [],
+    });
+    let policyB: CloudSyncPolicy = { syncApiKeys: true, updatedAt: 0 };
+    const engineB = new CloudSyncEngine({
+      api: server.api,
+      adapter: deviceB.adapter,
+      userId,
+      vaultKey,
+      getSyncPolicy: () => policyB,
+      onSyncPolicyUpdated: (next) => {
+        policyB = next;
+      },
+    });
+    await engineB.bootstrapFromCloud();
+
+    // Another device updates settings to v2 (newer, syncApiKeys still enabled, still NO remote ai_models)
+    const v2Settings = makeSettings({
+      lastEdited: new Date('2026-12-15T00:00:00Z'),
+      scraperConcurrencyLimit: 5,
+    });
+    const v2SettingsCipher = await encryptVaultItem(
+      vaultKey,
+      userId,
+      settingsKey,
+      CURRENT_CIPHER_VERSION,
+      v2Settings,
+    );
+    await server.api.batchOps([
+      {
+        op: 'put',
+        key: settingsKey,
+        ciphertextBase64: v2SettingsCipher,
+        cipherVersion: CURRENT_CIPHER_VERSION,
+        expectedVersion: 1,
+      },
+    ]);
+
+    // Device B edits settings locally (older timestamp than v2 so merge yields matchesRemote=true!)
+    // AND adds a keyed AI model in the same push batch (so settings is a NORMAL dirty put, not policyGuardOnly)
+    deviceB.setSettings(
+      makeSettings({
+        lastEdited: new Date('2026-12-12T00:00:00Z'),
+        scraperConcurrencyLimit: 4,
+      }),
+    );
+    deviceB.setModels([
+      makeModel({
+        id: 'm-secret',
+        apiKey: 'sk-must-not-leak-on-retry',
+        lastEdited: new Date('2026-12-16T00:00:00Z'),
+      }),
+    ]);
+
+    // Between attempt 1 (409 on settings v1->v2) and attempt 2 (retry), another device disables syncApiKeys -> settings v3 (still NO remote ai_models!)
+    const origImpl = server.batchOpsFn.getMockImplementation()!;
+    let pushCall = 0;
+    const v3OptOutCipher = await encryptVaultItem(
+      vaultKey,
+      userId,
+      settingsKey,
+      CURRENT_CIPHER_VERSION,
+      {
+        lastEdited: new Date('2026-12-15T00:00:00Z'),
+        scraperConcurrencyLimit: 5,
+        __cloudSyncPolicy: { syncApiKeys: false, updatedAt: 50_000 },
+      },
+    );
+    server.batchOpsFn.mockImplementation(async (ops) => {
+      pushCall += 1;
+      if (pushCall === 2) {
+        // Advance remote settings from v2 -> v3 with syncApiKeys=false right before retry lands
+        await origImpl([
+          {
+            op: 'put',
+            key: settingsKey,
+            ciphertextBase64: v3OptOutCipher,
+            cipherVersion: CURRENT_CIPHER_VERSION,
+            expectedVersion: 2,
+          },
+        ]);
+      }
+      return origImpl(ops);
+    });
+
+    await engineB.pushLocalSnapshot();
+
+    // Retry MUST have kept settings guard, caught v3 opt-out, adopted syncApiKeys=false, and stripped apiKey!
+    expect(policyB).toEqual({ syncApiKeys: false, updatedAt: 50_000 });
+    expect(deviceB.getModels()[0]!.apiKey).toBe('sk-must-not-leak-on-retry');
+
+    const cloudModels = await decryptVaultItem<AIModel[]>(
+      vaultKey,
+      userId,
+      modelsKey,
+      CURRENT_CIPHER_VERSION,
+      server.store.get(modelsKey)!.ciphertextBase64!,
+    );
+    expect(cloudModels).toHaveLength(1);
+    expect(cloudModels[0]!.id).toBe('m-secret');
+    expect(cloudModels[0]!.apiKey).toBe('');
+  });
 });

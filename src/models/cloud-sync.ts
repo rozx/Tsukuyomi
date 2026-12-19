@@ -150,6 +150,18 @@ export interface CloudBatchResponse {
   storageUsedBytes: number;
 }
 
+export interface CloudBatchConflict {
+  index: number;
+  key: string;
+  current: CloudVaultItemRecord | null;
+}
+
+export interface CloudBatchGetResponse {
+  items: CloudVaultItemRecord[];
+  missingKeys: string[];
+  truncatedKeys?: string[];
+}
+
 export interface CloudConflictErrorBody {
   error: {
     code: 'CONFLICT';
@@ -158,11 +170,8 @@ export interface CloudConflictErrorBody {
   current?: CloudVaultItemRecord | null;
   item?: CloudVaultItemMeta;
   latestSeq?: number;
-  conflict?: {
-    index: number;
-    key: string;
-    current: CloudVaultItemRecord | null;
-  };
+  conflict?: CloudBatchConflict;
+  conflicts?: CloudBatchConflict[];
 }
 
 export type CloudTurnstileAction =
@@ -270,6 +279,8 @@ export interface CloudVaultItemSyncState {
   remoteNeedsFetch: boolean;
   /** 仅用于 book 条目：标记本设备在最近一次 bootstrap 后是否已完成该书历史记忆预热 */
   memoriesHydrated?: boolean;
+  /** 仅用于 book 条目：标记本设备在最近一次 bootstrap 后是否已完成既有本地章节的远端对账 */
+  chaptersReconciled?: boolean;
   /** 仅用于 book 条目：本设备已向云端确认级联删除的最高 seq，防止拉取回放旧墓碑误删随后撤销恢复的书籍 */
   confirmedDeleteSeq?: number;
   /** 仅用于 book 条目：标记该书在确认删云后被本地撤销恢复，等待以新版本重新推云 */

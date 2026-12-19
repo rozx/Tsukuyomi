@@ -102,10 +102,15 @@
 - **WHEN** 用户打开本地缺失或已失效的章节
 - **THEN** 客户端调用 `GET /v1/vault/books/:bookId/chapters/:chapterId`（如有本地 `etag` 则附带 `If-None-Match`），收到 `200` 时解密并写入本地 IndexedDB `chapter-contents` 热缓存，收到 `304` 时直接复用本地缓存
 
-#### Scenario: 批量增量推送与 409 乐观锁冲突收敛
+#### Scenario: 重连与既有本地书库冷启动先对账再推送，避免 409 风暴与无效重写
+
+- **WHEN** 设备在 `lastSyncedSeq === 0` 下完成 `bootstrapFromCloud()`（例如退出后重新登录、多设备已有本地数据或游标重置），且本地存在尚无同步元数据的章节或记忆归属于远端已存在的书籍（`book.version > 0` 且未标记 `recreatedLocally`）
+- **THEN** 引擎在批量推送前 SHALL 先按书拉取远端记忆（`GET /v1/vault/books/:bookId/memories`）与远端章节清单（`GET /v1/vault/books/:bookId/chapters`），对远端已存在的章节经 `POST /v1/vault/batch-get` 分批拉取密文并本地对账合并；内容与远端一致的条目仅落盘干净的 `version`/`localHash` 元数据且不触发本地冗余写盘或远端重传，仅将真正存在差异或新增的条目以准确 `expectedVersion` 推云；此外双向同步在拉取阶段完成后 SHALL 立即持久化已消费的 `lastSyncedSeq`，避免推送中途中断后下次重复回退到 `bootstrap`
+
+#### Scenario: 批量增量推送与 409 乐观锁多冲突收敛
 
 - **WHEN** 本地存在已修改或新建的条目需要推送至云端
-- **THEN** 客户端按单批最多 50 项调用 `POST /v1/vault/batch`；若单条或批量返回 `409 CONFLICT` 并附带未删除的远端当前密文，客户端解密远端条目并与本地状态合并后以远端 `version` 作为新的 `expectedVersion` 重试写入
+- **THEN** 客户端按单批最多 50 项调用 `POST /v1/vault/batch`；若服务端返回 `409 CONFLICT`（兼容单条 `conflict` 与批量 `conflicts` 数组），客户端 SHALL 在单轮内一次性处理响应返回的全部冲突条目；对合并结果与远端密文等价（且无需额外重写策略守卫）的条目或远端已删除的删除操作，客户端 SHALL 直接落盘干净元数据并从当前批次移除而不再重传；仅对仍有本地新增差异的条目以远端 `version` 作为新的 `expectedVersion` 重试写入
 
 #### Scenario: 409 冲突命中远端删除墓碑时不复活过期本地数据
 

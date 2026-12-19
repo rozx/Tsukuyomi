@@ -308,4 +308,152 @@ describe('CloudApiClient', () => {
       currentAuthKey: 'auth-key-b64',
     });
   });
+
+  it('supports listBookChapters, batchGetItems (including 404 fallback), and multi-conflict batchOps responses', async () => {
+    let batchGetSupported = true;
+    const mockFetch = vi.fn<CloudFetchFn>((input, init) => {
+      const url = urlFromInput(input);
+      if (url.endsWith('/v1/vault/books/book-1/chapters')) {
+        return Promise.resolve(
+          jsonResp({
+            bookId: 'book-1',
+            chapters: [
+              {
+                key: 'chapter:book-1:ch-1',
+                kind: 'chapter',
+                bookId: 'book-1',
+                itemId: 'ch-1',
+                version: 3,
+                seq: 12,
+                cipherVersion: 1,
+                ciphertextSha256: 'sha-1',
+                sizeBytes: 128,
+                deleted: false,
+                updatedAt: 5000,
+              },
+            ],
+          }),
+        );
+      }
+
+      if (url.endsWith('/v1/vault/batch-get') && init?.method === 'POST') {
+        if (!batchGetSupported) {
+          return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: '404' } }, 404));
+        }
+        return Promise.resolve(
+          jsonResp({
+            items: [
+              {
+                key: 'chapter:book-1:ch-1',
+                kind: 'chapter',
+                bookId: 'book-1',
+                itemId: 'ch-1',
+                version: 3,
+                seq: 12,
+                cipherVersion: 1,
+                ciphertextBase64: 'Y2lwaGVy',
+                ciphertextSha256: 'sha-1',
+                sizeBytes: 128,
+                deleted: false,
+                updatedAt: 5000,
+              },
+            ],
+            missingKeys: ['chapter:book-1:ch-2'],
+            truncatedKeys: ['chapter:book-1:ch-3'],
+          }),
+        );
+      }
+
+      if (url.endsWith('/v1/vault/batch') && init?.method === 'POST') {
+        const c0 = {
+          index: 0,
+          key: 'chapter:book-1:ch-1',
+          current: {
+            key: 'chapter:book-1:ch-1',
+            kind: 'chapter',
+            bookId: 'book-1',
+            itemId: 'ch-1',
+            version: 3,
+            seq: 12,
+            cipherVersion: 1,
+            ciphertextBase64: 'Y2lwaGVy',
+            ciphertextSha256: 'sha-1',
+            sizeBytes: 128,
+            deleted: false,
+            updatedAt: 5000,
+          },
+        };
+        const c1 = {
+          index: 1,
+          key: 'chapter:book-1:ch-2',
+          current: null,
+        };
+        return Promise.resolve(
+          jsonResp(
+            {
+              error: { code: 'CONFLICT', message: 'Batch aborted due to version conflict' },
+              latestSeq: 12,
+              conflict: c0,
+              conflicts: [c0, c1],
+            },
+            409,
+          ),
+        );
+      }
+
+      return Promise.resolve(jsonResp({}, 404));
+    });
+
+    const client = new CloudApiClient({
+      baseUrl: 'https://api.tsukuyomi.rozx.moe',
+      accessToken: 'acc-batch',
+      fetchImpl: mockFetch,
+    });
+
+    const chapters = await client.listBookChapters('book-1');
+    expect(chapters).toHaveLength(1);
+    expect(chapters[0]?.key).toBe('chapter:book-1:ch-1');
+
+    const batchGetOk = await client.batchGetItems([
+      'chapter:book-1:ch-1',
+      'chapter:book-1:ch-2',
+      'chapter:book-1:ch-3',
+    ]);
+    expect(batchGetOk).toEqual({
+      supported: true,
+      items: [expect.objectContaining({ key: 'chapter:book-1:ch-1', version: 3 })],
+      missingKeys: ['chapter:book-1:ch-2'],
+      truncatedKeys: ['chapter:book-1:ch-3'],
+    });
+
+    batchGetSupported = false;
+    const batchGetUnsupported = await client.batchGetItems(['chapter:book-1:ch-1']);
+    expect(batchGetUnsupported).toEqual({ supported: false });
+
+    const batchRes = await client.batchOps([
+      {
+        op: 'put',
+        key: 'chapter:book-1:ch-1',
+        ciphertextBase64: 'bG9jYWw=',
+        cipherVersion: 1,
+        expectedVersion: 0,
+      },
+      {
+        op: 'put',
+        key: 'chapter:book-1:ch-2',
+        ciphertextBase64: 'bG9jYWw=',
+        cipherVersion: 1,
+        expectedVersion: 2,
+      },
+    ]);
+    expect(batchRes.status).toBe('conflict');
+    if (batchRes.status === 'conflict') {
+      expect(batchRes.conflicts).toHaveLength(2);
+      expect(batchRes.conflicts?.map((c) => c.key)).toEqual([
+        'chapter:book-1:ch-1',
+        'chapter:book-1:ch-2',
+      ]);
+      expect(batchRes.conflict?.key).toBe('chapter:book-1:ch-1');
+    }
+  });
 });

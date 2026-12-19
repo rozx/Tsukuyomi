@@ -37,6 +37,14 @@
         {{ t('syncUi.cloud.breakerWarning') }}
       </div>
 
+      <div
+        v-if="cloudStore.lastError"
+        role="alert"
+        class="rounded-md border border-red-500/40 bg-red-500/10 p-2.5 text-xs text-red-200"
+      >
+        {{ cloudStore.lastError }}
+      </div>
+
       <div class="flex items-center justify-between gap-2 text-xs">
         <span class="font-medium text-moon/90 truncate">{{ cloudStore.account?.email }}</span>
         <span class="text-moon/50 shrink-0">
