@@ -161,4 +161,76 @@ describe('SyncStatusBody 多同步方式联动', () => {
     expect(host.textContent).toContain('同步');
     expect(host.textContent).not.toContain('立即云同步');
   });
+
+  it('SyncNextTime 对未来计划时间显示具体时刻而非「刚刚」，对已到期时间不显示「分钟前」', async () => {
+    const settingsStore = useSettingsStore();
+    const cloudStore = useCloudSyncStore();
+    await settingsStore.loadSettings();
+    await settingsStore.setUiLocale('zh-CN');
+    await settingsStore.setSyncProvider('cloud');
+
+    vi.useFakeTimers();
+    const baseNow = new Date(2026, 11, 19, 10, 0, 0).getTime();
+    vi.setSystemTime(baseNow);
+
+    try {
+      cloudStore.account = {
+        key: 'account',
+        email: 'cloud@rozx.moe',
+        userId: 'u-next',
+        sessionId: 's-next',
+        enabled: true,
+        useCookie: false,
+        lastSyncedSeq: 12,
+        lastSyncTime: baseNow - 60_000,
+        syncInterval: 300_000,
+        planId: 'free',
+        planName: 'Free',
+        quotaBytes: 20_000_000,
+        storageUsedBytes: 2_000_000,
+        storageDriver: 'durable-object',
+        storageWritePaused: false,
+        vaultCrypto: {
+          kdfAlg: 'pbkdf2-sha256',
+          kdfParams: { iterations: 600_000 },
+          kdfSalt: 'AAAAAAAAAAAAAAAAAAAAAA==',
+          wrappedVaultKey: 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB',
+          keyVersion: 1,
+        },
+      };
+      cloudStore.setUnlockedForTesting(new Uint8Array(32).fill(3), 'tok-next');
+
+      const { host } = await mountStatusBody();
+      await nextTick();
+
+      // 未来 4 分钟后：应显示「4 分钟后」与计划时刻 10:04，不应把未来时间格式化成「刚刚」
+      expect(host.textContent).toContain('4 分钟后');
+      expect(host.textContent).toContain('10:04');
+      expect(host.textContent).not.toContain('刚刚');
+
+      // 若 nextSyncTime 已过期（例如上次同步 40 分钟前且未调度），应仅显示「即将同步」，绝不显示「35 分钟前」
+      cloudStore.account = {
+        ...cloudStore.account,
+        lastSyncTime: baseNow - 40 * 60_000,
+      };
+      await nextTick();
+
+      expect(host.textContent).toContain('40 分钟前');
+      expect(host.textContent).toContain('即将同步');
+      expect(host.textContent).not.toContain('35 分钟前');
+
+      // 模拟标签页重新可见且时间前进：nowMs 应立即刷新而不必等 10s 轮询
+      vi.setSystemTime(baseNow + 2 * 60_000);
+      Object.defineProperty(document, 'visibilityState', {
+        value: 'visible',
+        configurable: true,
+      });
+      document.dispatchEvent(new Event('visibilitychange'));
+      await nextTick();
+
+      expect(host.textContent).toContain('42 分钟前');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

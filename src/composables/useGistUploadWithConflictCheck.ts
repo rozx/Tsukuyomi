@@ -8,6 +8,7 @@ import { useSettingsStore } from 'src/stores/settings';
 import type { Novel } from 'src/models/novel';
 import type { Memory } from 'src/models/memory';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
+import { notifyManualSyncCompleted } from 'src/composables/useAutoSync';
 import { useSyncExecutor } from 'src/composables/useSyncExecutor';
 import type { SyncConfig } from 'src/models/sync';
 import { localizedErrorMessage } from 'src/utils/localized-error';
@@ -78,6 +79,9 @@ export function useGistSync() {
 
     try {
       const result = await executeSync(buildExecutorOptions(config));
+      if (result.success) {
+        notifyManualSyncCompleted();
+      }
 
       return result.restorableItems;
     } catch (error) {

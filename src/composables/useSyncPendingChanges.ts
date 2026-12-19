@@ -6,6 +6,7 @@ import { useBooksStore } from 'src/stores/books';
 import { useCloudSyncStore } from 'src/stores/cloud-sync';
 import { useCoverHistoryStore } from 'src/stores/cover-history';
 import { useSettingsStore } from 'src/stores/settings';
+import { useAutoSyncScheduleState } from 'src/composables/useAutoSync';
 import type { MessageKey } from 'src/i18n/types';
 import { translateText } from 'src/i18n/translate';
 import { memoryModifiedAt } from 'src/utils/memory-timestamps';
@@ -267,30 +268,30 @@ export function useSyncComputations() {
     return false;
   });
 
+  const { scheduledNextSyncTime, scheduledProvider } = useAutoSyncScheduleState();
+
   const nextSyncTime = computed(() => {
     if (activeProvider.value === 'cloud') {
       const acc = cloudStore.account;
       const interval = acc?.syncInterval ?? 0;
-      if (
-        !cloudStore.isUnlocked ||
-        !acc?.enabled ||
-        acc.storageWritePaused ||
-        !acc.lastSyncTime ||
-        interval <= 0
-      ) {
+      if (!cloudStore.isUnlocked || !acc?.enabled || acc.storageWritePaused || interval <= 0) {
         return null;
       }
-      return acc.lastSyncTime + interval;
+      if (scheduledProvider.value === 'cloud' && scheduledNextSyncTime.value !== null) {
+        return scheduledNextSyncTime.value;
+      }
+      return acc.lastSyncTime ? acc.lastSyncTime + interval : null;
     }
     if (activeProvider.value === 'gist') {
-      if (
-        !gistSync.value.enabled ||
-        !gistSync.value.lastSyncTime ||
-        gistSync.value.syncInterval <= 0
-      ) {
+      if (!gistSync.value.enabled || gistSync.value.syncInterval <= 0) {
         return null;
       }
-      return gistSync.value.lastSyncTime + gistSync.value.syncInterval;
+      if (scheduledProvider.value === 'gist' && scheduledNextSyncTime.value !== null) {
+        return scheduledNextSyncTime.value;
+      }
+      return gistSync.value.lastSyncTime
+        ? gistSync.value.lastSyncTime + gistSync.value.syncInterval
+        : null;
     }
     return null;
   });

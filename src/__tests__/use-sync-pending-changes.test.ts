@@ -329,4 +329,55 @@ describe('useSyncPendingChanges', () => {
       scope.stop();
     }
   });
+
+  it('useAutoSync 已调度时，nextSyncTime 应以实际调度时刻为准而非陈旧的 lastSyncTime + interval', async () => {
+    const { vi } = await import('vitest');
+    const CloudSyncStoreModule = await import('src/stores/cloud-sync');
+    const { useAutoSync } = await import('src/composables/useAutoSync');
+    const consoleErrorSpy = spyOn(console, 'error').mockImplementation(() => {});
+
+    vi.useFakeTimers();
+    const baseNow = new Date('2026-12-19T05:40:00Z').getTime();
+    vi.setSystemTime(baseNow);
+
+    const cloudStore = reactive({
+      account: {
+        enabled: true,
+        email: 'reader@rozx.moe',
+        // 40 分钟前同步过，间隔 5 分钟
+        lastSyncTime: baseNow - 40 * 60_000,
+        syncInterval: 300_000,
+        storageWritePaused: false,
+      },
+      isLoggedIn: true,
+      isUnlocked: true,
+      isSyncing: false,
+      // 模拟再次打开网页时补跑因离线失败，lastSyncTime 未更新
+      syncNow: mock(() => Promise.reject(new Error('offline'))),
+    });
+    spyOn(CloudSyncStoreModule, 'useCloudSyncStore').mockReturnValue(cloudStore as never);
+    (settingsStore.settings as Record<string, unknown>).syncProvider = 'cloud';
+    settingsStore.gistSync.enabled = false;
+    booksStore.books = [];
+
+    const autoSync = useAutoSync();
+    const scope = effectScope();
+    const state = scope.run(() =>
+      useSyncStatusDisplay({ disabled: '', syncing: '', pending: '', synced: '', unsynced: '' }),
+    )!;
+    try {
+      autoSync.setupAutoSync();
+      await vi.advanceTimersByTimeAsync(0);
+      await nextTick();
+
+      // 即使 lastSyncTime 仍是 40 分钟前，nextSyncTime 也必须是 now + 5m，而非 35 分钟前
+      expect(state.nextSyncTime.value).toBe(baseNow + 300_000);
+      expect(consoleErrorSpy).toHaveBeenCalled();
+    } finally {
+      autoSync.cleanup();
+      delete (settingsStore.settings as Record<string, unknown>).syncProvider;
+      scope.stop();
+      vi.useRealTimers();
+    }
+  });
 });
