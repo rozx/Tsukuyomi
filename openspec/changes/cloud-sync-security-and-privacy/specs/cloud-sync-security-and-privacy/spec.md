@@ -22,12 +22,17 @@
 
 ### Requirement: Web 与 Electron 统一 Turnstile 人机校验
 
-前端 SHALL 通过 `GET /v1/status` 自动探测后端是否启用 Turnstile；当启用时，在发送注册 OTP、注册、登录与 Recovery Key 恢复验证请求中附带一次性 `turnstileToken`，并在每次请求结束后重置挑战；在 Electron `file://` 环境中 SHALL 通过后端托管的 HTTPS 挑战页完成验证，不豁免桌面端校验。
+前端 SHALL 通过 `GET /v1/status` 自动探测后端是否启用 Turnstile；当启用时，在发送注册 OTP、注册、登录与 Recovery Key 恢复验证请求中附带一次性 `turnstileToken`，并在每次请求结束后重置挑战；注册表单 SHALL 采用两步式流程（第 1 步校验邮箱并发送验证码，第 2 步填写验证码与主密码完成注册），确保同一屏幕任意时刻至多渲染一个 Turnstile 组件；在 Electron `file://` 环境中 SHALL 通过后端托管的 HTTPS 挑战页完成验证，不豁免桌面端校验。
 
 #### Scenario: 后端启用 Turnstile 时携带一次性 Token
 
 - **WHEN** 后端 `/v1/status` 返回 `turnstile.enabled = true` 且 `siteKey` 非空，用户完成 Turnstile 挑战并点击发送验证码或提交认证表单
 - **THEN** `CloudApiClient` SHALL 将 `turnstileToken` 随对应 `/v1/auth/*` 请求发送给后端，并在请求完成后重置挑战组件以避免复用已消费的 Token
+
+#### Scenario: 注册流程分两步展示单个 Turnstile 并按阶段切换 action
+
+- **WHEN** 后端启用 Turnstile 且用户切换到注册模式
+- **THEN** 表单第 1 步 SHALL 仅展示邮箱输入框与单个 `action="otp_send"` 的 Turnstile 组件；发送验证码成功后自动进入第 2 步，展示目标邮箱与返回入口、验证码输入框、主密码输入框及单个 `action="register"` 的 Turnstile 组件，且任意时刻界面中 MUST NOT 同时出现两个 Turnstile 组件；用户返回第 1 步或使用已有验证码跳至第 2 步时，Turnstile SHALL 清理旧 Token 并切换为对应阶段的 `action`
 
 #### Scenario: Electron 环境通过托管 iframe 获取 Token
 
