@@ -165,8 +165,17 @@ export interface CloudConflictErrorBody {
 }
 
 /**
+ * Electron 桌面端通过主进程 safeStorage 系统钥匙串保护 32 字节云端 DEK 的桥接接口。
+ */
+export interface DesktopCloudVaultKeyAPI {
+  isAvailable: () => Promise<boolean>;
+  encrypt: (rawKeyBase64: string) => Promise<string | null>;
+  decrypt: (ciphertextBase64: string) => Promise<string | null>;
+}
+
+/**
  * 持久化到 IndexedDB `cloud-sync-meta`（key = 'account'）的非敏感设备配置。
- * 严格零知识约束：明文主密码与解包后的 `vaultKey` 绝不出现在本结构中。
+ * 严格零知识约束：明文主密码与明文 `vaultKey` 原始字节绝不出现在本结构中。
  */
 export interface CloudSyncPersistedAccount {
   key: 'account';
@@ -180,6 +189,8 @@ export interface CloudSyncPersistedAccount {
   lastSyncTime: number;
   /** 自动同步间隔（毫秒）；0 表示关闭自动同步 */
   syncInterval?: number;
+  /** 是否在此设备持久化受保护的解锁密钥以跨刷新/重启自动解锁（默认 true） */
+  rememberDeviceUnlock?: boolean;
   planId: string;
   planName: string;
   quotaBytes: number;
@@ -187,6 +198,19 @@ export interface CloudSyncPersistedAccount {
   storageDriver: CloudStorageDriver;
   storageWritePaused: boolean;
   vaultCrypto: CloudVaultCryptoMaterial;
+}
+
+/**
+ * 持久化到 IndexedDB `cloud-sync-meta`（key = 'device-unlock'）的本机受保护解锁记录。
+ * 仅保存 Electron 系统钥匙串密文或 WebCrypto 不可导出 CryptoKey，绝不保存明文主密码或明文 DEK 原始字节。
+ */
+export interface CloudDeviceUnlockRecord {
+  key: 'device-unlock';
+  userId: string;
+  backend: 'electron-safe-storage' | 'webcrypto-key';
+  encryptedVaultKey?: string;
+  cryptoKey?: CryptoKey;
+  savedAt: number;
 }
 
 /**
@@ -246,7 +270,10 @@ export interface CloudLocalIncompleteBookState {
 }
 
 export type CloudSyncMetaRecord =
-  CloudSyncPersistedAccount | CloudVaultItemSyncState | CloudLocalIncompleteBookState;
+  | CloudSyncPersistedAccount
+  | CloudDeviceUnlockRecord
+  | CloudVaultItemSyncState
+  | CloudLocalIncompleteBookState;
 
 export function cloudSingletonKey(name: CloudSingletonName): string {
   return `singleton:${name}`;

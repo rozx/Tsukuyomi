@@ -53,6 +53,13 @@
           @keyup.enter="handleUnlock"
         />
       </SettingsField>
+      <SettingsToggleRow
+        v-model="rememberDevice"
+        input-id="cloud-unlock-remember-device"
+        :label="t('syncUi.cloud.rememberDeviceLabel')"
+        :hint="t('syncUi.cloud.rememberDeviceHint')"
+        :disabled="cloudStore.isBusy"
+      />
       <div class="flex flex-wrap gap-2">
         <Button
           icon="pi pi-lock-open"
@@ -74,7 +81,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { onMounted, ref, watch } from 'vue';
 import Button from 'primevue/button';
 import Password from 'primevue/password';
 import { useI18n } from 'vue-i18n';
@@ -83,6 +90,7 @@ import CloudSyncAuthForm from 'src/components/settings/CloudSyncAuthForm.vue';
 import SettingsField from 'src/components/settings/form/SettingsField.vue';
 import SettingsNote from 'src/components/settings/form/SettingsNote.vue';
 import SettingsSection from 'src/components/settings/form/SettingsSection.vue';
+import SettingsToggleRow from 'src/components/settings/form/SettingsToggleRow.vue';
 import { useCloudSyncActions } from 'src/composables/useCloudSyncActions';
 import { useCloudSyncStore } from 'src/stores/cloud-sync';
 
@@ -91,13 +99,21 @@ const cloudStore = useCloudSyncStore();
 const { toast, unlockVaultWithToast } = useCloudSyncActions();
 
 const unlockPasswordInput = ref('');
+const rememberDevice = ref(cloudStore.account?.rememberDeviceUnlock ?? true);
+
+watch(
+  () => cloudStore.account?.rememberDeviceUnlock,
+  (value) => {
+    rememberDevice.value = value ?? true;
+  },
+);
 
 onMounted(async () => {
   await cloudStore.initialize();
 });
 
 async function handleUnlock() {
-  if (await unlockVaultWithToast(unlockPasswordInput.value)) {
+  if (await unlockVaultWithToast(unlockPasswordInput.value, rememberDevice.value)) {
     unlockPasswordInput.value = '';
   }
 }
