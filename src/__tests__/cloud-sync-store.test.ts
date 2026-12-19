@@ -2305,4 +2305,173 @@ describe('useCloudSyncStore', () => {
       memId,
     );
   });
+
+  it('preserves memoriesHydrated=false when book push fails so subsequent snapshot export still hydrates cloud memories', async () => {
+    const { useBooksStore } = await import('src/stores/books');
+    const { ChapterContentService } = await import('src/services/chapter-content-service');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudBookKey, cloudChapterKey, cloudMemoryKey, cloudMetaItemStoreKey } =
+      await import('src/models/cloud-sync');
+    const { loadBooksWithContentAndMemories } = await import('src/composables/useElectronSettings');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const dek = generateVaultKey();
+    const userId = 'u-dirty-mem-flag';
+    const bookId = 'b-dirty-mem-flag';
+    const chId = 'c-dirty-mem-flag';
+    const memId = 'm-dirty-mem-flag';
+    const bookKey = cloudBookKey(bookId);
+    const chKey = cloudChapterKey(bookId, chId);
+    const memKey = cloudMemoryKey(bookId, memId);
+
+    store.account = {
+      key: 'account',
+      apiEndpoint: 'https://api.tsukuyomi.test',
+      email: 'dirty-mem@example.com',
+      userId,
+      sessionId: 'sess-dirty-mem',
+      enabled: true,
+      useCookie: false,
+      refreshToken: 'rt-dirty-mem',
+      lastSyncedSeq: 1,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 50_000_000,
+      storageUsedBytes: 1024,
+      storageDriver: 'durable-object',
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256',
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    await CloudVaultMetaService.saveAccount(store.account);
+    store.setUnlockedForTesting(dek, 'acc-dirty-mem');
+
+    const book = {
+      id: bookId,
+      title: '书库改名后的标题',
+      author: '作者',
+      createdAt: new Date(1000),
+      lastEdited: new Date(2000),
+      volumes: [
+        {
+          id: 'v1',
+          title: '第一卷',
+          chapters: [
+            { id: chId, title: '第一章', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    };
+    await booksStore.addBook(book);
+    await ChapterContentService.saveChapterContent(
+      chId,
+      [{ id: 'p1', text: '已有正文', selectedTranslationId: '', translations: [] }],
+      { bookId },
+    );
+
+    // 模拟刚完成 bootstrap 的书籍状态：memoriesHydrated 仍为 false，书名改动导致 localHash 变化
+    await CloudVaultMetaService.putItems([
+      {
+        key: cloudMetaItemStoreKey(bookKey),
+        vaultKey: bookKey,
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 1,
+        localHash: 'stale-hash-before-rename',
+        bookVolumeIds: ['v1'],
+        bookChapterIds: [chId],
+        remoteNeedsFetch: false,
+        memoriesHydrated: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+      {
+        key: cloudMetaItemStoreKey(chKey),
+        vaultKey: chKey,
+        kind: 'chapter',
+        bookId,
+        itemId: chId,
+        version: 1,
+        seq: 1,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    const memCipher = await encryptVaultItem(dek, userId, memKey, 1, {
+      id: memId,
+      bookId,
+      summary: '远端历史记忆',
+      content: '上传失败后仍需补齐的记忆内容',
+      createdAt: 1000,
+      lastAccessedAt: 1000,
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = urlFromInput(input);
+      if (url.includes('/v1/vault/changes')) {
+        return Promise.resolve(
+          jsonResp({
+            latestSeq: 1,
+            minRetainedSeq: 0,
+            resetRequired: false,
+            hasMore: false,
+            changes: [],
+          }),
+        );
+      }
+      if (url.includes('/v1/vault/batch')) {
+        return Promise.resolve(
+          jsonResp({ error: { code: 'QUOTA_EXCEEDED', message: 'quota exceeded' } }, 402),
+        );
+      }
+      if (url.includes(`/v1/vault/books/${encodeURIComponent(bookId)}/memories`)) {
+        return Promise.resolve(
+          jsonResp({
+            memories: [
+              {
+                key: memKey,
+                kind: 'memory',
+                bookId,
+                itemId: memId,
+                version: 1,
+                seq: 1,
+                cipherVersion: 1,
+                ciphertextBase64: memCipher,
+                ciphertextSha256: 'sha-dirty-mem',
+                sizeBytes: 120,
+                deleted: false,
+                updatedAt: 1000,
+              },
+            ],
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    // 1. 推送改名后的书籍元数据失败（模拟配额/网络错误）
+    await expect(store.syncNow()).rejects.toThrow();
+
+    // 2. 已落盘的脏书籍状态必须保留 memoriesHydrated = false
+    const persistedBookMeta = await CloudVaultMetaService.getItem(bookKey);
+    expect(persistedBookMeta?.dirty).toBe(true);
+    expect(persistedBookMeta?.memoriesHydrated).toBe(false);
+
+    // 3. 随后构建完整导出快照仍会从云端补齐该书历史记忆
+    const exported = await loadBooksWithContentAndMemories([book]);
+    expect(exported.memories.map((m) => m.id)).toContain(memId);
+  });
 });

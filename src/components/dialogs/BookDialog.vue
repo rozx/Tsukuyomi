@@ -18,7 +18,7 @@ import BookVolumesTree from './BookVolumesTree.vue';
 import BookCoverPanel from './BookCoverPanel.vue';
 import TranslatableInput from '../translation/TranslatableInput.vue';
 import TranslatableChips from '../translation/TranslatableChips.vue';
-import { ChapterContentService } from 'src/services/chapter-content-service';
+import { loadHydratedNovelForSnapshot } from 'src/composables/useCloudSnapshotHydration';
 import { MemoryService } from 'src/services/memory-service';
 import { SettingsService } from 'src/services/settings-service';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
@@ -238,12 +238,12 @@ const buildEditModeBaseNovel = (): Novel => {
   return merged;
 };
 
-// 解析导出数据来源：编辑模式加载完整书籍数据，添加模式使用表单数据
+// 解析导出数据来源：编辑模式先补齐云端未缓存正文与记忆再加载完整书籍数据，添加模式使用表单数据
 const resolveExportData = async (): Promise<Novel> => {
   if (props.mode === 'edit' && props.book) {
     // 用当前表单值覆盖 props.book，避免丢失对话框里未保存的标题/描述/标签/封面/卷章节改动
     const baseNovel = buildEditModeBaseNovel();
-    return ChapterContentService.loadAllChapterContentsForNovel(baseNovel);
+    return loadHydratedNovelForSnapshot(baseNovel);
   }
   return buildAddModeExportData();
 };

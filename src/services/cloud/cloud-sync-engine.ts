@@ -1420,6 +1420,9 @@ export class CloudSyncEngine {
     if (existing.listItemIds !== undefined) {
       base.listItemIds = existing.listItemIds;
     }
+    if (existing.memoriesHydrated !== undefined) {
+      base.memoriesHydrated = existing.memoriesHydrated;
+    }
     if (existing.confirmedDeleteSeq !== undefined) {
       base.confirmedDeleteSeq = existing.confirmedDeleteSeq;
     }

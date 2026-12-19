@@ -64,3 +64,10 @@ export async function loadHydratedNovelsForSnapshot(books: Novel[]): Promise<Nov
   const booksForLoad = stripChapterContentByIds(books, hydratedChapterIds);
   return ChapterContentService.loadAllChapterContentsForNovels(booksForLoad);
 }
+
+/**
+ * 单本书版本的快照补齐与正文加载（单书 JSON 导出等场景复用）。
+ */
+export async function loadHydratedNovelForSnapshot(novel: Novel): Promise<Novel> {
+  return (await loadHydratedNovelsForSnapshot([novel]))[0]!;
+}
