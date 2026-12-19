@@ -463,4 +463,205 @@ describe('CloudSyncEngine API key opt-out & remote purge', () => {
     );
     expect(cloudModelsAfterB[0]!.apiKey).toBe('');
   });
+
+  it('applies merged remote models and non-key settings locally during purgeRemoteApiKeys so subsequent syncs do not overwrite remote data', async () => {
+    const userId = 'u-purge-apply-local';
+    const vaultKey = generateVaultKey();
+    const server = createInMemoryCloudServer();
+
+    // Seed initial shared state via Device A
+    const deviceA = createDeviceAdapter({
+      settings: makeSettings({
+        scraperConcurrencyLimit: 3,
+        lastEdited: new Date('2026-12-10T00:00:00Z'),
+      }),
+      models: [makeModel({ id: 'm1', apiKey: 'sk-device-a-local' })],
+    });
+    let policyA: CloudSyncPolicy = { syncApiKeys: true, updatedAt: 0 };
+    const engineA = new CloudSyncEngine({
+      api: server.api,
+      adapter: deviceA.adapter,
+      userId,
+      vaultKey,
+      getSyncPolicy: () => policyA,
+      onSyncPolicyUpdated: (next) => {
+        policyA = next;
+      },
+    });
+    await engineA.pushLocalSnapshot();
+    const seqBeforeB = server.getSeq();
+
+    // Device B (another client) adds a new model m2 and updates scraperConcurrencyLimit=9 in cloud
+    const remoteModelsFromB = [
+      makeModel({ id: 'm1', apiKey: 'sk-device-a-local' }),
+      makeModel({
+        id: 'm2',
+        name: 'Remote GPT',
+        provider: 'openai',
+        apiKey: 'sk-device-b-remote-secret',
+        lastEdited: new Date('2026-12-18T00:00:00Z'),
+      }),
+    ];
+    const remoteSettingsFromB = {
+      ...makeSettings({
+        scraperConcurrencyLimit: 9,
+        lastEdited: new Date('2026-12-18T00:00:00Z'),
+      }),
+      __cloudSyncPolicy: { syncApiKeys: true, updatedAt: 0 },
+    };
+    const bModelsCipher = await encryptVaultItem(
+      vaultKey,
+      userId,
+      cloudSingletonKey('ai_models'),
+      CURRENT_CIPHER_VERSION,
+      remoteModelsFromB,
+    );
+    const bSettingsCipher = await encryptVaultItem(
+      vaultKey,
+      userId,
+      cloudSingletonKey('settings'),
+      CURRENT_CIPHER_VERSION,
+      remoteSettingsFromB,
+    );
+    await server.api.batchOps([
+      {
+        op: 'put',
+        key: cloudSingletonKey('ai_models'),
+        ciphertextBase64: bModelsCipher,
+        cipherVersion: CURRENT_CIPHER_VERSION,
+        expectedVersion: server.store.get(cloudSingletonKey('ai_models'))!.version,
+      },
+      {
+        op: 'put',
+        key: cloudSingletonKey('settings'),
+        ciphertextBase64: bSettingsCipher,
+        cipherVersion: CURRENT_CIPHER_VERSION,
+        expectedVersion: server.store.get(cloudSingletonKey('settings'))!.version,
+      },
+    ]);
+
+    // Device A runs purgeRemoteApiKeys WITHOUT pulling B's updates first
+    const purgeRes = await engineA.purgeRemoteApiKeys(12_000);
+    expect(purgeRes.purged).toBe(true);
+
+    // Local device A MUST now have m2 (with empty apiKey) and scraperConcurrencyLimit=9,
+    // while keeping its own local API keys untouched
+    expect(deviceA.getModels().map((m) => m.id)).toEqual(['m1', 'm2']);
+    expect(deviceA.getModels().find((m) => m.id === 'm1')?.apiKey).toBe('sk-device-a-local');
+    expect(deviceA.getModels().find((m) => m.id === 'm2')?.apiKey).toBe('');
+    expect(deviceA.getSettings().scraperConcurrencyLimit).toBe(9);
+    expect(deviceA.getSettings().tavilyApiKey).toBe('tvly-local-secret-key');
+
+    // Subsequent bidirectional sync MUST NOT treat local as dirty or delete remote m2 / revert settings
+    const nextSync = await engineA.syncBidirectional(seqBeforeB);
+    expect(nextSync.pushedCount).toBe(0);
+
+    const finalCloudModels = await decryptVaultItem<AIModel[]>(
+      vaultKey,
+      userId,
+      cloudSingletonKey('ai_models'),
+      CURRENT_CIPHER_VERSION,
+      server.store.get(cloudSingletonKey('ai_models'))!.ciphertextBase64!,
+    );
+    expect(finalCloudModels.map((m) => m.id)).toEqual(['m1', 'm2']);
+    expect(finalCloudModels.every((m) => m.apiKey === '')).toBe(true);
+
+    const finalCloudSettings = await decryptVaultItem<AppSettings>(
+      vaultKey,
+      userId,
+      cloudSingletonKey('settings'),
+      CURRENT_CIPHER_VERSION,
+      server.store.get(cloudSingletonKey('settings'))!.ciphertextBase64!,
+    );
+    expect(finalCloudSettings.scraperConcurrencyLimit).toBe(9);
+    expect(finalCloudSettings.tavilyApiKey).toBeUndefined();
+  });
+
+  it('refreshes remote syncApiKeys=false policy on ai_models 409 conflict so Device B never re-uploads its API key', async () => {
+    const userId = 'u-conflict-policy-refresh';
+    const vaultKey = generateVaultKey();
+    const server = createInMemoryCloudServer();
+
+    // Initial state: Device B synced at v1 with syncApiKeys=true
+    const deviceB = createDeviceAdapter({
+      settings: makeSettings(),
+      models: [makeModel({ id: 'm1', temperature: 0.7, apiKey: 'sk-device-b-secret' })],
+    });
+    let policyB: CloudSyncPolicy = { syncApiKeys: true, updatedAt: 0 };
+    const engineB = new CloudSyncEngine({
+      api: server.api,
+      adapter: deviceB.adapter,
+      userId,
+      vaultKey,
+      getSyncPolicy: () => policyB,
+      onSyncPolicyUpdated: (next) => {
+        policyB = next;
+      },
+    });
+    await engineB.pushLocalSnapshot();
+
+    // Device A concurrently purges remote API keys (bumping both settings & ai_models to v2)
+    // Simulate directly on the shared server store without touching Device B's local meta/policy
+    const purgedSettingsCipher = await encryptVaultItem(
+      vaultKey,
+      userId,
+      cloudSingletonKey('settings'),
+      CURRENT_CIPHER_VERSION,
+      {
+        lastEdited: new Date('2026-12-10T00:00:00Z'),
+        scraperConcurrencyLimit: 3,
+        __cloudSyncPolicy: { syncApiKeys: false, updatedAt: 15_000 },
+      },
+    );
+    const purgedModelsCipher = await encryptVaultItem(
+      vaultKey,
+      userId,
+      cloudSingletonKey('ai_models'),
+      CURRENT_CIPHER_VERSION,
+      [makeModel({ id: 'm1', temperature: 0.7, apiKey: '' })],
+    );
+    await server.api.batchOps([
+      {
+        op: 'put',
+        key: cloudSingletonKey('settings'),
+        ciphertextBase64: purgedSettingsCipher,
+        cipherVersion: CURRENT_CIPHER_VERSION,
+        expectedVersion: 1,
+      },
+      {
+        op: 'put',
+        key: cloudSingletonKey('ai_models'),
+        ciphertextBase64: purgedModelsCipher,
+        cipherVersion: CURRENT_CIPHER_VERSION,
+        expectedVersion: 1,
+      },
+    ]);
+
+    // Device B only modifies m1 (settings untouched!) and pushes -> hits 409 conflict on ai_models
+    deviceB.setModels([
+      makeModel({
+        id: 'm1',
+        temperature: 0.9,
+        apiKey: 'sk-device-b-secret',
+        lastEdited: new Date('2026-12-19T00:00:00Z'),
+      }),
+    ]);
+
+    const pushRes = await engineB.pushLocalSnapshot();
+    expect(pushRes.pushedCount).toBe(1);
+    expect(policyB).toEqual({ syncApiKeys: false, updatedAt: 15_000 });
+    expect(deviceB.getModels()[0]!.temperature).toBe(0.9);
+    expect(deviceB.getModels()[0]!.apiKey).toBe('sk-device-b-secret');
+
+    // Remote ai_models MUST keep temperature=0.9 with apiKey stripped to ''
+    const cloudModels = await decryptVaultItem<AIModel[]>(
+      vaultKey,
+      userId,
+      cloudSingletonKey('ai_models'),
+      CURRENT_CIPHER_VERSION,
+      server.store.get(cloudSingletonKey('ai_models'))!.ciphertextBase64!,
+    );
+    expect(cloudModels[0]!.temperature).toBe(0.9);
+    expect(cloudModels[0]!.apiKey).toBe('');
+  });
 });

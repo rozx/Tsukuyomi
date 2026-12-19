@@ -127,6 +127,7 @@ import {
   getMasterPasswordReasonI18nKey,
   validateMasterPassword,
 } from 'src/services/cloud/cloud-password';
+import { CloudApiError } from 'src/services/cloud/cloud-api-client';
 import { useCloudSyncStore } from 'src/stores/cloud-sync';
 import { useSettingsStore } from 'src/stores/settings';
 
@@ -204,9 +205,23 @@ function showError(err: unknown) {
   });
 }
 
+async function ensureTurnstileStatusLoaded(): Promise<boolean> {
+  if (!cloudStore.turnstileStatusLoaded) {
+    await cloudStore.fetchServerStatus();
+  }
+  return showTurnstile.value;
+}
+
+function handleTurnstileErrorRecovery(err: unknown): void {
+  if (err instanceof CloudApiError && err.code === 'TURNSTILE_REQUIRED') {
+    void cloudStore.fetchServerStatus(true);
+  }
+}
+
 async function handleSendOtp() {
   if (!emailInput.value.trim()) return;
-  if (showTurnstile.value && !otpTurnstileToken.value) {
+  const requiresTurnstile = await ensureTurnstileStatusLoaded();
+  if (requiresTurnstile && !otpTurnstileToken.value) {
     showError(new Error(t('syncUi.cloud.turnstileRequired')));
     return;
   }
@@ -221,6 +236,7 @@ async function handleSendOtp() {
       life: 3000,
     });
   } catch (err) {
+    handleTurnstileErrorRecovery(err);
     showError(err);
   } finally {
     sendingOtp.value = false;
@@ -237,7 +253,8 @@ async function handleSubmit() {
       return;
     }
   }
-  if (showTurnstile.value && !submitTurnstileToken.value) {
+  const requiresTurnstile = await ensureTurnstileStatusLoaded();
+  if (requiresTurnstile && !submitTurnstileToken.value) {
     showError(new Error(t('syncUi.cloud.turnstileRequired')));
     return;
   }
@@ -281,6 +298,7 @@ async function handleSubmit() {
       life: 4000,
     });
   } catch (err) {
+    handleTurnstileErrorRecovery(err);
     showError(err);
   } finally {
     submitTurnstileToken.value = '';

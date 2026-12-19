@@ -3440,12 +3440,173 @@ describe('useCloudSyncStore', () => {
     expect(await CloudVaultMetaService.listAllItems()).toEqual([]);
     expect(booksStore.getBookById('b-keep')?.title).toBe('Local Book Kept');
 
-    // 3. deleteAccount verifies password, logs out cleanly, preserves local book
+    // 3. deleteAccount verifies password, logs out cleanly, resets isBusy/isSyncing, and preserves local book
     await store.deleteAccount(pwd);
     expect(deleteAuthKeyReceived).toBe(authKeyBase64);
     expect(store.isLoggedIn).toBe(false);
     expect(store.isUnlocked).toBe(false);
+    expect(store.isBusy).toBe(false);
+    expect(store.isSyncing).toBe(false);
     expect(await CloudVaultMetaService.loadAccount()).toBeUndefined();
     expect(booksStore.getBookById('b-keep')?.title).toBe('Local Book Kept');
+  });
+
+  it('snapshots incomplete books and shares the sync mutex during clearRemoteVault, and retries /v1/status after transient failures', async () => {
+    const { useBooksStore } = await import('src/stores/books');
+    const { cloudBookKey, cloudMetaItemStoreKey } = await import('src/models/cloud-sync');
+
+    const store = useCloudSyncStore();
+    store.setKdfIterationsForTesting(10_000);
+
+    // 1. Transient /v1/status failure MUST NOT cache turnstileStatusLoaded=true
+    let statusCalls = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = urlFromInput(input);
+      if (url.endsWith('/v1/status')) {
+        statusCalls += 1;
+        if (statusCalls === 1) {
+          return Promise.reject(new Error('network down'));
+        }
+        return Promise.resolve(
+          jsonResp({
+            ok: true,
+            service: 'tsukuyomi-backend',
+            turnstile: { enabled: true, siteKey: '0x4AAAAAAG2_qOvh7ZP-m0dm' },
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    const firstStatus = await store.fetchServerStatus();
+    expect(firstStatus).toEqual({ enabled: false, siteKey: null });
+    expect(store.turnstileStatusLoaded).toBe(false);
+
+    const recoveredStatus = await store.fetchServerStatus();
+    expect(recoveredStatus).toEqual({ enabled: true, siteKey: '0x4AAAAAAG2_qOvh7ZP-m0dm' });
+    expect(store.turnstileStatusLoaded).toBe(true);
+    expect(statusCalls).toBe(2);
+
+    // 2. clearRemoteVault shares sync mutex with syncNow and preserves incomplete book markers
+    const userId = 'u-clear-mutex';
+    const pwd = 'StrongPassword1!';
+    const salt = new Uint8Array(16).fill(9);
+    const dek = generateVaultKey();
+    const masterKey = await deriveMasterKey(pwd, 'pbkdf2-sha256', { iterations: 10_000 }, salt);
+    const { wrappingKey } = await splitMasterKey(masterKey);
+    const wrappedVaultKey = await wrapVaultKey(dek, wrappingKey);
+
+    store.account = {
+      key: 'account',
+      email: 'mutex@rozx.moe',
+      userId,
+      sessionId: 'sess-mutex',
+      enabled: true,
+      useCookie: false,
+      refreshToken: 'rt-mutex',
+      lastSyncedSeq: 10,
+      lastSyncTime: 2000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 4096,
+      storageDriver: 'durable-object',
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256',
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: bytesToBase64(salt),
+        wrappedVaultKey,
+        keyVersion: 1,
+      },
+    };
+    store.isInitialized = true;
+    store.setUnlockedForTesting(dek, 'acc-mutex');
+
+    const booksStore = useBooksStore();
+    await booksStore.addBook({
+      id: 'b-incomp',
+      title: 'Uncached Cloud Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: { original: 'V1', translation: { id: 't1', translation: '', aiModelId: '' } },
+          chapters: [
+            {
+              id: 'ch-uncached',
+              title: { original: 'C1', translation: { id: 't2', translation: '', aiModelId: '' } },
+              lastUpdated: new Date(1000),
+              createdAt: new Date(1000),
+              lastEdited: new Date(1000),
+            },
+          ],
+        },
+      ],
+    });
+    await CloudVaultMetaService.putItems([
+      {
+        key: cloudMetaItemStoreKey(cloudBookKey('b-incomp')),
+        vaultKey: cloudBookKey('b-incomp'),
+        kind: 'book',
+        bookId: 'b-incomp',
+        itemId: 'b-incomp',
+        version: 2,
+        seq: 10,
+        bookChapterIds: ['ch-uncached'],
+        memoriesHydrated: false,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 2000,
+      },
+    ]);
+
+    let releaseClearRequest: (() => void) | null = null;
+    const clearRequestReached = new Promise<void>((resolve) => {
+      vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+        const url = urlFromInput(input);
+        if (url.endsWith('/v1/me/vault/clear') && init?.method === 'POST') {
+          resolve();
+          return new Promise<Response>((resolveResp) => {
+            releaseClearRequest = () => {
+              resolveResp(jsonResp({ ok: true, cleared: true, storageUsedBytes: 0 }));
+            };
+          });
+        }
+        return Promise.resolve(
+          jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404),
+        );
+      });
+    });
+
+    const clearPromise = store.clearRemoteVault(pwd);
+    await clearRequestReached;
+
+    // While clearRemoteVault is in flight, isSyncing MUST be true and concurrent syncNow MUST be blocked
+    expect(store.isSyncing).toBe(true);
+    expect(store.isBusy).toBe(true);
+    await expect(store.syncNow()).rejects.toThrow('云同步正在进行中');
+
+    releaseClearRequest!();
+    await clearPromise;
+
+    expect(store.isSyncing).toBe(false);
+    expect(store.isBusy).toBe(false);
+    expect(await CloudVaultMetaService.listAllItems()).toEqual([]);
+
+    // Incomplete book marker MUST survive clearItemsOnly so exports/Gist do not silently output missing content
+    const incomplete = await CloudVaultMetaService.listIncompleteBooks();
+    expect(incomplete).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          bookId: 'b-incomp',
+          ownerUserId: userId,
+          memoriesMissing: true,
+          pendingChapterIds: ['ch-uncached'],
+        }),
+      ]),
+    );
   });
 });

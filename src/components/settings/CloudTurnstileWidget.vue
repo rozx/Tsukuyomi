@@ -68,23 +68,35 @@ function loadTurnstileScript(): Promise<TurnstileApi> {
     const existing = document.querySelector<HTMLScriptElement>(
       'script[data-tsukuyomi-turnstile="1"]',
     );
+    let targetScript: HTMLScriptElement | null = null;
+
     const finish = () => {
       if (window.turnstile && typeof window.turnstile.render === 'function') {
+        if (targetScript) {
+          targetScript.dataset.tsukuyomiTurnstileState = 'loaded';
+        }
         resolve(window.turnstile);
       } else {
+        targetScript?.remove();
         scriptLoadPromise = null;
         reject(new Error('Turnstile API unavailable after script load'));
       }
     };
     const fail = () => {
+      targetScript?.remove();
       scriptLoadPromise = null;
       reject(new Error('Failed to load Turnstile script'));
     };
 
     if (existing) {
-      existing.addEventListener('load', finish, { once: true });
-      existing.addEventListener('error', fail, { once: true });
-      return;
+      if (existing.dataset.tsukuyomiTurnstileState === 'loading') {
+        targetScript = existing;
+        existing.addEventListener('load', finish, { once: true });
+        existing.addEventListener('error', fail, { once: true });
+        return;
+      }
+      // 清除已失败或未完成初始化的旧脚本节点，确保点击重试时重新发起网络加载
+      existing.remove();
     }
 
     const script = document.createElement('script');
@@ -92,6 +104,8 @@ function loadTurnstileScript(): Promise<TurnstileApi> {
     script.async = true;
     script.defer = true;
     script.dataset.tsukuyomiTurnstile = '1';
+    script.dataset.tsukuyomiTurnstileState = 'loading';
+    targetScript = script;
     script.addEventListener('load', finish, { once: true });
     script.addEventListener('error', fail, { once: true });
     document.head.appendChild(script);

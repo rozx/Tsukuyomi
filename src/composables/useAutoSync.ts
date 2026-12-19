@@ -79,7 +79,7 @@ export function useAutoSync() {
     if (!account?.enabled || !cloudStore.isUnlocked || account.storageWritePaused) {
       return;
     }
-    if (syncLock || cloudStore.isSyncing) {
+    if (syncLock || cloudStore.isSyncing || cloudStore.isBusy) {
       console.warn('[useAutoSync] 云同步已在进行中，跳过此次自动同步');
       return;
     }

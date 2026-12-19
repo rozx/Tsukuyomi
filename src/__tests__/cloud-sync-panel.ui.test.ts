@@ -334,4 +334,66 @@ describe('CloudSyncPanel', () => {
     await nextTick();
     expect(deleteSpy).toHaveBeenCalledWith('StrongMaster1!');
   });
+
+  it('removes failed Turnstile script nodes on load error and creates a fresh script tag on retry', async () => {
+    const { default: CloudTurnstileWidget } =
+      await import('../components/settings/CloudTurnstileWidget.vue');
+    delete window.turnstile;
+    document.querySelectorAll('script[data-tsukuyomi-turnstile="1"]').forEach((el) => el.remove());
+
+    const host = document.createElement('div');
+    document.body.append(host);
+    app = createApp({
+      render: () =>
+        h(CloudTurnstileWidget, {
+          siteKey: '0x4AAAAAAG2_qOvh7ZP-m0dm',
+          action: 'login',
+          apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+          mode: 'script',
+        }),
+    });
+    app.use(getActivePinia()!).use(createAppI18n('zh-CN')).use(PrimeVue).mount(host);
+    await nextTick();
+
+    const firstScript = document.head.querySelector<HTMLScriptElement>(
+      'script[data-tsukuyomi-turnstile="1"]',
+    );
+    expect(firstScript).not.toBeNull();
+
+    // Simulate network failure on first script load
+    firstScript!.dispatchEvent(new Event('error'));
+    await vi.waitFor(() => {
+      expect(host.textContent).toContain('重试');
+    });
+    // Failed script tag MUST have been removed from document.head
+    expect(document.head.querySelector('script[data-tsukuyomi-turnstile="1"]')).toBeNull();
+
+    // Click retry -> MUST inject a brand-new script tag and resolve once loaded
+    const retryBtn = Array.from(host.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('重试'),
+    );
+    expect(retryBtn).toBeDefined();
+    retryBtn!.click();
+    await nextTick();
+
+    const secondScript = document.head.querySelector<HTMLScriptElement>(
+      'script[data-tsukuyomi-turnstile="1"]',
+    );
+    expect(secondScript).not.toBeNull();
+    expect(secondScript).not.toBe(firstScript);
+
+    const mockRender = vi.fn(() => 'w-retry-ok');
+    window.turnstile = {
+      render: mockRender,
+      remove: vi.fn(),
+      reset: vi.fn(),
+    };
+    secondScript!.dispatchEvent(new Event('load'));
+    await vi.waitFor(() => {
+      expect(mockRender).toHaveBeenCalledTimes(1);
+    });
+
+    secondScript?.remove();
+    delete window.turnstile;
+  });
 });
