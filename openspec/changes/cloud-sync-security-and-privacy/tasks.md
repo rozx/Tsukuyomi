@@ -18,7 +18,9 @@
 - [x] 4.1 创建 `src/components/settings/CloudTurnstileWidget.vue`（支持 Web 显式渲染与 Electron `file://` 托管 iframe `postMessage` 验证与单次重置），接入 `CloudSyncAuthForm.vue`
 - [x] 4.2 更新 `src/components/settings/CloudSyncAccountView.vue` 增加「同步 API 密钥」开关、「清除云端 API 密钥」二次确认操作、「清空云端数据」与「注销云端账号」主密码校验面板，同步补齐 `src/i18n/{zh-CN,zh-TW,en-US}/sync-ui.ts` 三语词条
 - [x] 4.3 在 `src/__tests__/cloud-sync-panel.ui.test.ts` 新增 UI 测试覆盖 API Key 开关、远端清除按钮、Turnstile 展示/隐藏（含 Electron iframe `postMessage` 校验）与自助清理确认流程，并通过 `bun run check:i18n`
+- [x] 4.4 将 `CloudSyncAuthForm.vue` 注册模式重构为两步式流程（第 1 步发送验证码 `action="otp_send"`，第 2 步填写验证码与主密码 `action="register"`，支持返回修改邮箱/重发与已有验证码直达第 2 步），确保任意时刻仅渲染单个 Turnstile 组件；同步更新 `src/i18n/{zh-CN,zh-TW,en-US}/sync-ui.ts` 三语词条，并在 `src/__tests__/cloud-sync-panel.ui.test.ts` 先编写失败测试覆盖完整两步注册流转
 
 ## 5. 全量验证
 
 - [x] 5.1 运行 `npx @fission-ai/openspec validate cloud-sync-security-and-privacy --strict --no-interactive`、`bun run lint`、`bun run type-check`、`bun run quality-check` 与全量 Vitest 测试确认通过
+- [x] 5.2 两步注册改动完成后重新运行 OpenSpec 严格校验、`bun run lint`、`bun run type-check`、`bun run quality-check` 与相关 Vitest 测试套件确认全部通过

@@ -454,6 +454,12 @@ export default {
       otpPlaceholder: '6-digit verification code',
       sendOtp: 'Send Code',
       otpSent: 'Verification code sent. Please check your inbox.',
+      registerStep1Label: '1. Verify Email',
+      registerStep2Label: '2. Set Master Password',
+      registerOtpSentTarget: 'Verification code sent to {email}',
+      registerTargetEmail: 'Registering email: {email}',
+      registerBackToEmailBtn: 'Change Email / Resend',
+      registerHasOtpBtn: 'Already have a code?',
       passwordLabel: 'Master Password',
       passwordPlaceholder: 'At least 10 characters (do not forget this)',
       passwordRuleHint:
@@ -466,7 +472,6 @@ export default {
       passwordReasonLowVariety:
         'Include at least two of letters, numbers, or symbols (or use a 16+ character passphrase).',
       turnstileLabel: 'Human Verification',
-      turnstileOtpLabel: 'Verification for Sending Code',
       turnstileRequired: 'Please complete the human verification before continuing',
       turnstileFailed: 'Human verification failed to load or verify. Please retry.',
       turnstileRetry: 'Retry Verification',
