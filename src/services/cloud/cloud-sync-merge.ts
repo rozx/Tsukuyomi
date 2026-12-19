@@ -3,6 +3,7 @@ import type { Chapter, CoverHistoryItem, Novel, Paragraph, Volume } from 'src/mo
 import type { AppSettings } from 'src/models/settings';
 import type { AIModel } from 'src/services/ai/types/ai-model';
 import { mergeParagraphLanguageState } from 'src/services/localization/merge';
+import { mergeTitlePreservingTranslation } from 'src/services/localization/title-merge';
 import { sortAIModelsById, sortCoversById } from 'src/utils/sync-strip';
 
 function toEpochMs(value: Date | string | number | undefined): number {
@@ -15,18 +16,13 @@ function toEpochMs(value: Date | string | number | undefined): number {
 
 export type ChapterStructurePreference = 'local' | 'remote' | 'union';
 
-function mergeParagraphListsByBase(
-  primary: Paragraph[],
-  secondary: Paragraph[],
-  localIsPrimary: boolean,
-): Paragraph[] {
+function mergeParagraphListsByBase(primary: Paragraph[], secondary: Paragraph[]): Paragraph[] {
   const secondaryMap = new Map(secondary.map((p) => [p.id, p]));
   return primary.map((pp) => {
     const sp = secondaryMap.get(pp.id);
     if (!sp) return pp;
-    return localIsPrimary
-      ? mergeParagraphLanguageState(pp, sp)
-      : mergeParagraphLanguageState(sp, pp);
+    // primary 为结构裁决胜出方，始终作为第一参数以保留其原文 text（含同 ID 原地改写）
+    return mergeParagraphLanguageState(pp, sp);
   });
 }
 
@@ -40,12 +36,12 @@ export function mergeChapterParagraphs(
   structurePreference: ChapterStructurePreference = 'remote',
 ): Paragraph[] {
   if (structurePreference === 'local') {
-    return mergeParagraphListsByBase(local, remote, true);
+    return mergeParagraphListsByBase(local, remote);
   }
   if (structurePreference === 'remote') {
-    return mergeParagraphListsByBase(remote, local, false);
+    return mergeParagraphListsByBase(remote, local);
   }
-  const merged = mergeParagraphListsByBase(local, remote, true);
+  const merged = mergeParagraphListsByBase(local, remote);
   const localIds = new Set(local.map((p) => p.id));
   for (const rp of remote) {
     if (!localIds.has(rp.id)) merged.push(rp);
@@ -115,35 +111,56 @@ function indexBookChapters(
   return map;
 }
 
+function mergeChapterMetadata(localCh: Chapter, remoteCh: Chapter): Chapter {
+  const localWins = toEpochMs(localCh.lastEdited) >= toEpochMs(remoteCh.lastEdited);
+  const winner = localWins ? localCh : remoteCh;
+  const loser = localWins ? remoteCh : localCh;
+  return {
+    ...winner,
+    title: mergeTitlePreservingTranslation(winner.title, loser.title),
+  };
+}
+
 function buildBookWideChapterAssignments(
   localVolumes: Volume[] | undefined,
   remoteVolumes: Volume[] | undefined,
   preferLocal: boolean,
+  knownBaseline: ReadonlySet<string> | undefined,
 ): {
   mergedChapterById: Map<string, Chapter>;
   ownerVolumeById: Map<string, string>;
 } {
   const localIndex = indexBookChapters(localVolumes);
   const remoteIndex = indexBookChapters(remoteVolumes);
-  const allIds = new Set<string>([...localIndex.keys(), ...remoteIndex.keys()]);
   const mergedChapterById = new Map<string, Chapter>();
   const ownerVolumeById = new Map<string, string>();
 
+  if (knownBaseline === undefined) {
+    // 无基线时以胜出快照的章节集为准，避免把已删除的旧章节从落后快照复活
+    const primaryIndex = preferLocal ? localIndex : remoteIndex;
+    const secondaryIndex = preferLocal ? remoteIndex : localIndex;
+    for (const [chId, primaryEntry] of primaryIndex) {
+      const secondaryEntry = secondaryIndex.get(chId);
+      const merged = secondaryEntry
+        ? mergeChapterMetadata(localIndex.get(chId)!.chapter, remoteIndex.get(chId)!.chapter)
+        : primaryEntry.chapter;
+      mergedChapterById.set(chId, merged);
+      ownerVolumeById.set(chId, primaryEntry.volumeId);
+    }
+    return { mergedChapterById, ownerVolumeById };
+  }
+
+  const allIds = new Set<string>([...localIndex.keys(), ...remoteIndex.keys()]);
   for (const chId of allIds) {
     const localEntry = localIndex.get(chId);
     const remoteEntry = remoteIndex.get(chId);
     if (localEntry && remoteEntry) {
-      mergedChapterById.set(
-        chId,
-        toEpochMs(localEntry.chapter.lastEdited) >= toEpochMs(remoteEntry.chapter.lastEdited)
-          ? localEntry.chapter
-          : remoteEntry.chapter,
-      );
+      mergedChapterById.set(chId, mergeChapterMetadata(localEntry.chapter, remoteEntry.chapter));
       ownerVolumeById.set(chId, preferLocal ? localEntry.volumeId : remoteEntry.volumeId);
-    } else if (localEntry) {
+    } else if (localEntry && !knownBaseline.has(chId)) {
       mergedChapterById.set(chId, localEntry.chapter);
       ownerVolumeById.set(chId, localEntry.volumeId);
-    } else if (remoteEntry) {
+    } else if (remoteEntry && !knownBaseline.has(chId)) {
       mergedChapterById.set(chId, remoteEntry.chapter);
       ownerVolumeById.set(chId, remoteEntry.volumeId);
     }
@@ -173,22 +190,41 @@ function buildMergedVolume(
   const hasChaptersField =
     primaryVol.chapters !== undefined || secondaryVol?.chapters !== undefined;
   const base = secondaryVol ? { ...secondaryVol, ...primaryVol } : { ...primaryVol };
+  const mergedTitle = secondaryVol
+    ? mergeTitlePreservingTranslation(primaryVol.title, secondaryVol.title)
+    : primaryVol.title;
   return {
     ...base,
+    title: mergedTitle,
     ...(hasChaptersField ? { chapters: chapterIds.map((id) => mergedChapterById.get(id)!) } : {}),
   };
+}
+
+function shouldKeepSecondaryVolume(
+  sv: Volume,
+  ownerVolumeById: ReadonlyMap<string, string>,
+  knownBaseline: ReadonlySet<string> | undefined,
+): boolean {
+  if (knownBaseline === undefined) return false;
+  const chapters = sv.chapters ?? [];
+  if (chapters.some((ch) => ownerVolumeById.get(ch.id) === sv.id)) return true;
+  // 原有章节全被对端删除的卷不再作为空壳复活；无章节的纯空卷仅在尚未建立基线的首次碰撞保留
+  return chapters.length === 0 && knownBaseline.size === 0;
 }
 
 function mergeVolumesMeta(
   localVolumes: Volume[] | undefined,
   remoteVolumes: Volume[] | undefined,
   preferLocal: boolean,
+  baselineChapterIds?: readonly string[],
 ): Volume[] | undefined {
   if (!localVolumes && !remoteVolumes) return undefined;
+  const knownBaseline = baselineChapterIds !== undefined ? new Set(baselineChapterIds) : undefined;
   const { mergedChapterById, ownerVolumeById } = buildBookWideChapterAssignments(
     localVolumes,
     remoteVolumes,
     preferLocal,
+    knownBaseline,
   );
   const primary = preferLocal ? (localVolumes ?? []) : (remoteVolumes ?? []);
   const secondary = preferLocal ? (remoteVolumes ?? []) : (localVolumes ?? []);
@@ -203,7 +239,7 @@ function mergeVolumesMeta(
     );
   }
   for (const sv of secondary) {
-    if (!placed.has(sv.id)) {
+    if (!placed.has(sv.id) && shouldKeepSecondaryVolume(sv, ownerVolumeById, knownBaseline)) {
       placed.add(sv.id);
       result.push(buildMergedVolume(sv, undefined, mergedChapterById, ownerVolumeById));
     }
@@ -211,9 +247,23 @@ function mergeVolumesMeta(
   return result;
 }
 
-export function mergeNovelMetadataForCloud(local: Novel, remote: Novel): Novel {
+interface MergeNovelMetadataOptions {
+  /** 上次已同步基线的章节 ID 清单；提供时执行三方增删合并，省略时以胜出快照的章节集为准 */
+  baselineChapterIds?: readonly string[];
+}
+
+export function mergeNovelMetadataForCloud(
+  local: Novel,
+  remote: Novel,
+  options?: MergeNovelMetadataOptions,
+): Novel {
   const preferLocal = toEpochMs(local.lastEdited) >= toEpochMs(remote.lastEdited);
-  const volumes = mergeVolumesMeta(local.volumes, remote.volumes, preferLocal);
+  const volumes = mergeVolumesMeta(
+    local.volumes,
+    remote.volumes,
+    preferLocal,
+    options?.baselineChapterIds,
+  );
   const terminologies = mergeNamedListById(local.terminologies, remote.terminologies, preferLocal);
   const characterSettings = mergeNamedListById(
     local.characterSettings,

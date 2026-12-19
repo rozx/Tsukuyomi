@@ -2164,4 +2164,362 @@ describe('CloudSyncEngine (Cloud-Backed Local-First)', () => {
     expect(pushedPutKeys).not.toContain(chKey);
     expect(pushedPutKeys).not.toContain(memKey);
   });
+
+  it('keeps structure-winning remote original text when remote edits text in-place (same paragraph ID) while local only adds translations', async () => {
+    const { mergeChapterParagraphs } = await import('src/services/cloud/cloud-sync-merge');
+
+    const localParas: Paragraph[] = [
+      {
+        id: 'p1',
+        text: '旧原文',
+        selectedTranslationId: 'tr-local',
+        translations: [{ id: 'tr-local', translation: '本地新译文', aiModelId: 'm1' }],
+      },
+    ];
+    const remoteParas: Paragraph[] = [
+      {
+        id: 'p1',
+        text: '远端改写后的新原文',
+        selectedTranslationId: 'tr-remote',
+        translations: [{ id: 'tr-remote', translation: '远端已有译文', aiModelId: 'm2' }],
+      },
+    ];
+
+    const merged = mergeChapterParagraphs(localParas, remoteParas, 'remote');
+    expect(merged).toHaveLength(1);
+    expect(merged[0]?.text).toBe('远端改写后的新原文');
+    expect(merged[0]?.translations.map((t) => t.id)).toEqual(
+      expect.arrayContaining(['tr-local', 'tr-remote']),
+    );
+  });
+
+  it('preserves local chapter deletions during book metadata merge and pushes chapter body deletion instead of resurrecting deleted chapters', async () => {
+    const { mergeNovelMetadataForCloud } = await import('src/services/cloud/cloud-sync-merge');
+
+    // 1. Direct merge without baseline: newer local snapshot with empty chapters must NOT resurrect remote old chapter
+    const localEmpty: Novel = {
+      id: 'b-empty',
+      title: 'Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(3000),
+      volumes: [{ id: 'v1', title: 'Vol 1', chapters: [] }],
+    };
+    const remoteOld: Novel = {
+      id: 'b-empty',
+      title: 'Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(2000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'Vol 1',
+          chapters: [
+            { id: 'ch-old', title: 'Old', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    };
+    expect(mergeNovelMetadataForCloud(localEmpty, remoteOld).volumes?.[0]?.chapters).toEqual([]);
+
+    // 2. Full engine 3-way sync with baseline bookChapterIds:
+    //    local deletes ch-del while remote edits book author (even with newer lastEdited) and adds ch-new
+    const userId = 'u-chdel';
+    const vaultKey = generateVaultKey();
+    const bookId = 'b-chdel';
+    const bookKey = cloudBookKey(bookId);
+    const keepKey = cloudChapterKey(bookId, 'ch-keep');
+    const delKey = cloudChapterKey(bookId, 'ch-del');
+
+    const baseBook: Novel = {
+      id: bookId,
+      title: 'Del Chapter Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            { id: 'ch-keep', title: 'Keep', createdAt: new Date(1000), lastEdited: new Date(1000) },
+            { id: 'ch-del', title: 'Del', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    };
+    const baseCipher = await encryptVaultItem(vaultKey, userId, bookKey, 1, baseBook);
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    const { adapter, books, chapters } = createMemoryAdapter({
+      books: [],
+      chapters: {
+        'ch-keep': [{ id: 'p1', text: '保留章', selectedTranslationId: '', translations: [] }],
+        'ch-del': [{ id: 'p2', text: '已删章', selectedTranslationId: '', translations: [] }],
+      },
+    });
+    const engine = new CloudSyncEngine({ api, adapter, userId, vaultKey });
+
+    // Initial bootstrap establishes baseline bookChapterIds = ['ch-keep', 'ch-del']
+    vi.spyOn(api, 'bootstrap').mockResolvedValueOnce({
+      latestSeq: 1,
+      minRetainedSeq: 0,
+      storageUsedBytes: 200,
+      singletons: [],
+      books: [
+        {
+          key: bookKey,
+          kind: 'book',
+          bookId,
+          itemId: bookId,
+          version: 1,
+          seq: 1,
+          cipherVersion: 1,
+          ciphertextBase64: baseCipher,
+          ciphertextSha256: 'sha-b1',
+          sizeBytes: 120,
+          deleted: false,
+          updatedAt: 1000,
+        },
+      ],
+    });
+    await engine.bootstrapFromCloud();
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${keepKey}`,
+        vaultKey: keepKey,
+        kind: 'chapter',
+        bookId,
+        itemId: 'ch-keep',
+        version: 1,
+        seq: 1,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+      {
+        key: `item:${delKey}`,
+        vaultKey: delKey,
+        kind: 'chapter',
+        bookId,
+        itemId: 'ch-del',
+        version: 1,
+        seq: 1,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    // Local removes ch-del (both from volume TOC and chapter-contents)
+    books.set(bookId, {
+      ...baseBook,
+      lastEdited: new Date(2000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            { id: 'ch-keep', title: 'Keep', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    });
+    chapters.delete('ch-del');
+
+    // Remote edited book author (newer lastEdited: 3000) and added ch-new, still keeping ch-del in its TOC
+    const remoteUpdatedBook: Novel = {
+      ...baseBook,
+      author: 'Remote Author',
+      lastEdited: new Date(3000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            { id: 'ch-keep', title: 'Keep', createdAt: new Date(1000), lastEdited: new Date(1000) },
+            { id: 'ch-del', title: 'Del', createdAt: new Date(1000), lastEdited: new Date(1000) },
+            { id: 'ch-new', title: 'New', createdAt: new Date(3000), lastEdited: new Date(3000) },
+          ],
+        },
+      ],
+    };
+    const remoteV2Cipher = await encryptVaultItem(vaultKey, userId, bookKey, 1, remoteUpdatedBook);
+
+    vi.spyOn(api, 'getChanges').mockResolvedValueOnce({
+      latestSeq: 2,
+      minRetainedSeq: 0,
+      resetRequired: false,
+      hasMore: false,
+      changes: [
+        {
+          key: bookKey,
+          kind: 'book',
+          bookId,
+          itemId: bookId,
+          version: 2,
+          seq: 2,
+          cipherVersion: 1,
+          ciphertextSha256: 'sha-b2',
+          sizeBytes: 150,
+          deleted: false,
+          updatedAt: 3000,
+        },
+      ],
+    });
+    vi.spyOn(api, 'getItem').mockResolvedValueOnce({
+      status: 'ok',
+      etag: '"e-b2"',
+      item: {
+        key: bookKey,
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 2,
+        seq: 2,
+        cipherVersion: 1,
+        ciphertextBase64: remoteV2Cipher,
+        ciphertextSha256: 'sha-b2',
+        sizeBytes: 150,
+        deleted: false,
+        updatedAt: 3000,
+      },
+    });
+
+    const deletedOpKeys: string[] = [];
+    vi.spyOn(api, 'batchOps').mockImplementation((ops) => {
+      deletedOpKeys.push(...ops.filter((o) => o.op === 'delete').map((o) => o.key));
+      return Promise.resolve({
+        status: 'ok' as const,
+        latestSeq: 4,
+        storageUsedBytes: 300,
+        applied: ops.map((o, idx) => ({
+          key: o.key,
+          kind: o.key.startsWith('book:')
+            ? 'book'
+            : o.key.startsWith('chapter:')
+              ? 'chapter'
+              : 'singleton',
+          bookId: o.key.startsWith('singleton:') ? null : bookId,
+          itemId: o.key.split(':').at(-1) ?? o.key,
+          version: (o.expectedVersion ?? 0) + 1,
+          seq: 3 + idx,
+          cipherVersion: 1,
+          ciphertextSha256: o.op === 'delete' ? null : `sha-p-${idx}`,
+          sizeBytes: o.op === 'delete' ? 0 : 100,
+          deleted: o.op === 'delete',
+          updatedAt: 4000,
+        })),
+      });
+    });
+
+    await engine.syncBidirectional(1);
+
+    const mergedIds = books.get(bookId)?.volumes?.[0]?.chapters?.map((c) => c.id);
+    expect(mergedIds).toEqual(['ch-keep', 'ch-new']);
+    expect(deletedOpKeys).toContain(delKey);
+  });
+
+  it('merges per-language title translation slots for chapters and volumes when both devices translate different locales', async () => {
+    const { mergeNovelMetadataForCloud } = await import('src/services/cloud/cloud-sync-merge');
+    const { normalizeNameTranslations } = await import('src/services/localization/normalize');
+
+    const blank = { id: 't0', translation: '', aiModelId: '' };
+    const slot = (id: string, text: string, language: 'zh-TW' | 'en-US', counter: number) => ({
+      value: { id, translation: text, aiModelId: 'm1', language },
+      revision: { counter, actorId: `actor-${language}` },
+      updatedAt: 1000 + counter,
+    });
+
+    const localChapterTitle = normalizeNameTranslations(
+      {
+        original: '第一話',
+        translation: blank,
+        translationsByLanguage: { 'zh-TW': slot('tw-ch', '第一話（繁）', 'zh-TW', 1) },
+      },
+      0,
+    );
+    const remoteChapterTitle = normalizeNameTranslations(
+      {
+        original: '第一話',
+        translation: blank,
+        translationsByLanguage: { 'en-US': slot('en-ch', 'Chapter 1', 'en-US', 1) },
+      },
+      0,
+    );
+    const localVolTitle = normalizeNameTranslations(
+      {
+        original: '第一巻',
+        translation: blank,
+        translationsByLanguage: { 'zh-TW': slot('tw-vol', '第一卷（繁）', 'zh-TW', 1) },
+      },
+      0,
+    );
+    const remoteVolTitle = normalizeNameTranslations(
+      {
+        original: '第一巻',
+        translation: blank,
+        translationsByLanguage: { 'en-US': slot('en-vol', 'Volume 1', 'en-US', 1) },
+      },
+      0,
+    );
+
+    const localBook: Novel = {
+      id: 'b-title',
+      title: 'Title Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(3000),
+      volumes: [
+        {
+          id: 'v1',
+          title: localVolTitle,
+          chapters: [
+            {
+              id: 'c1',
+              title: localChapterTitle,
+              createdAt: new Date(1000),
+              lastEdited: new Date(3000),
+            },
+          ],
+        },
+      ],
+    };
+    const remoteBook: Novel = {
+      id: 'b-title',
+      title: 'Title Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(2000),
+      volumes: [
+        {
+          id: 'v1',
+          title: remoteVolTitle,
+          chapters: [
+            {
+              id: 'c1',
+              title: remoteChapterTitle,
+              createdAt: new Date(1000),
+              lastEdited: new Date(2000),
+            },
+          ],
+        },
+      ],
+    };
+
+    const merged = mergeNovelMetadataForCloud(localBook, remoteBook);
+    const mergedVolTitle = merged.volumes?.[0]?.title;
+    const mergedChTitle = merged.volumes?.[0]?.chapters?.[0]?.title;
+    expect(typeof mergedVolTitle).toBe('object');
+    expect(typeof mergedChTitle).toBe('object');
+    if (typeof mergedVolTitle === 'object') {
+      expect(mergedVolTitle.translationsByLanguage?.['zh-TW']?.value?.translation).toBe(
+        '第一卷（繁）',
+      );
+      expect(mergedVolTitle.translationsByLanguage?.['en-US']?.value?.translation).toBe('Volume 1');
+    }
+    if (typeof mergedChTitle === 'object') {
+      expect(mergedChTitle.translationsByLanguage?.['zh-TW']?.value?.translation).toBe(
+        '第一話（繁）',
+      );
+      expect(mergedChTitle.translationsByLanguage?.['en-US']?.value?.translation).toBe('Chapter 1');
+    }
+  });
 });
