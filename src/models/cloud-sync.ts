@@ -119,6 +119,7 @@ export interface CloudBootstrapResponse {
   storageUsedBytes: number;
   singletons: CloudVaultItemRecord[];
   books: CloudVaultItemRecord[];
+  bookTombstones?: CloudVaultItemMeta[];
 }
 
 export interface CloudChangesResponse {

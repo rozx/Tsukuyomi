@@ -772,10 +772,14 @@ export const useSettingsStore = defineStore('settings', {
           apiKeysUpdatedAt: _keyTimes,
           readingBackground: _background,
           readingBackgroundUpdatedAt: _backgroundTime,
+          lastOpenedSettingsTab: incomingLastOpenedSettingsTab,
           ...settingsWithoutSpecial
         } = stripDeviceLocalAppSettings(settings);
         const mergedSettings: Partial<AppSettings> = {
           ...settingsWithoutSpecial,
+          ...(mode === 'restore' && incomingLastOpenedSettingsTab !== undefined
+            ? { lastOpenedSettingsTab: incomingLastOpenedSettingsTab }
+            : {}),
           ...(mode === 'sync'
             ? mergeBackgroundPreference(this.settings, settings)
             : readBackgroundPreference(settings)),
@@ -847,6 +851,7 @@ export const useSettingsStore = defineStore('settings', {
      * - memoryInjection.embeddingModelCached
      * - agentMcp
      * - syncProvider
+     * - lastOpenedSettingsTab
      */
     async replaceSettingsFromSyncSnapshot(settings: Partial<AppSettings>): Promise<void> {
       return serializeSettingsWrite(this, async () => {
@@ -856,6 +861,7 @@ export const useSettingsStore = defineStore('settings', {
           DEFAULT_MEMORY_INJECTION.embeddingModelCached;
         const localAgentMcp = normalizeAgentMcpSettings(this.settings.agentMcp);
         const localSyncProvider = this.settings.syncProvider;
+        const localLastOpenedSettingsTab = this.settings.lastOpenedSettingsTab;
 
         const { syncs: _syncs, ...snapshotSettings } = stripDeviceLocalAppSettings(
           settings as Partial<AppSettings> & { syncs?: SyncConfig[] },
@@ -871,6 +877,9 @@ export const useSettingsStore = defineStore('settings', {
         normalized.agentMcp = localAgentMcp;
         if (localSyncProvider !== undefined) {
           normalized.syncProvider = localSyncProvider;
+        }
+        if (localLastOpenedSettingsTab !== undefined) {
+          normalized.lastOpenedSettingsTab = localLastOpenedSettingsTab;
         }
 
         await saveSettingsToDB(normalized);
@@ -895,10 +904,14 @@ export const useSettingsStore = defineStore('settings', {
     },
 
     /**
-     * 设置最后打开的设置标签页索引
+     * 设置最后打开的设置标签页索引（设备本地 UI 状态）。
+     * 保留原 lastEdited，避免新设备切到「同步」标签页时污染时间戳并在首次同步覆盖云端设置。
      */
     async setLastOpenedSettingsTab(tabIndex: number): Promise<void> {
-      await this.updateSettings({ lastOpenedSettingsTab: tabIndex });
+      await this.updateSettings((latest) => ({
+        lastOpenedSettingsTab: tabIndex,
+        lastEdited: latest.lastEdited,
+      }));
     },
 
     /**
@@ -909,10 +922,15 @@ export const useSettingsStore = defineStore('settings', {
     },
 
     /**
-     * 设置首次启动快速开始弹窗关闭状态
+     * 设置首次启动快速开始弹窗关闭状态。
+     * 保留原 lastEdited，避免新设备关闭欢迎弹窗后在首次冷启动同步时用默认设置覆盖远端配置；
+     * 跨设备同步仍通过哈希 diff 与单调规则（任一端为 true 即保持 true）正常传播。
      */
     async setQuickStartDismissed(dismissed: boolean): Promise<void> {
-      await this.updateSettings({ quickStartDismissed: dismissed });
+      await this.updateSettings((latest) => ({
+        quickStartDismissed: dismissed,
+        lastEdited: latest.lastEdited,
+      }));
     },
 
     /**
@@ -921,19 +939,30 @@ export const useSettingsStore = defineStore('settings', {
      * - charBudget: clamp 到 [500, 5000]
      * - minScoreThreshold: clamp 到 [0, 1.0]
      * - enableSemantic 切换时:true→resume / false→pause EmbeddingQueue
+     * - 仅更新设备本地的 embeddingModelCached 时保留原 lastEdited
      */
     async updateMemoryInjection(updates: Partial<MemoryInjectionSettings>): Promise<void> {
-      const current = this.settings.memoryInjection ?? { ...DEFAULT_MEMORY_INJECTION };
-      const merged = { ...current, ...updates };
-
-      // 范围约束
-      merged.charBudget = Math.min(5000, Math.max(500, merged.charBudget));
-      merged.minScoreThreshold = Math.min(1.0, Math.max(0, merged.minScoreThreshold));
+      const currentEnableSemantic = (this.settings.memoryInjection ?? DEFAULT_MEMORY_INJECTION)
+        .enableSemantic;
+      const definedKeys = Object.entries(updates)
+        .filter(([, value]) => value !== undefined)
+        .map(([key]) => key);
+      const onlyLocalCacheFlag =
+        definedKeys.length === 0 || definedKeys.every((key) => key === 'embeddingModelCached');
 
       // 副作用:enableSemantic 变更时联动 EmbeddingQueue
-      await applyMemoryInjectionSemanticSideEffect(current.enableSemantic, updates.enableSemantic);
+      await applyMemoryInjectionSemanticSideEffect(currentEnableSemantic, updates.enableSemantic);
 
-      await this.updateSettings({ memoryInjection: merged });
+      await this.updateSettings((latest) => {
+        const base = latest.memoryInjection ?? { ...DEFAULT_MEMORY_INJECTION };
+        const merged = { ...base, ...updates };
+        merged.charBudget = Math.min(5000, Math.max(500, merged.charBudget));
+        merged.minScoreThreshold = Math.min(1.0, Math.max(0, merged.minScoreThreshold));
+        return {
+          memoryInjection: merged,
+          ...(onlyLocalCacheFlag ? { lastEdited: latest.lastEdited } : {}),
+        };
+      });
     },
 
     /**
