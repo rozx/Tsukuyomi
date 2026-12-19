@@ -103,42 +103,45 @@ describe('WebMCP local relay bridge', () => {
   });
 
   it('detachRelay 卸载中继脚本、隐藏 iframe 与异步晚到的幽灵帧，但保留运行时且支持中继恢复后重新挂载', async () => {
-    const runtime = fakeRuntime();
-    const bridge = createWebMcpRelayBridge({ loadRuntime: () => Promise.resolve(runtime) });
-    await bridge.enable();
+    vi.useFakeTimers();
+    try {
+      const runtime = fakeRuntime();
+      const bridge = createWebMcpRelayBridge({ loadRuntime: () => Promise.resolve(runtime) });
+      await bridge.enable();
 
-    // 尚未挂载时 detachRelay 为空操作
-    bridge.detachRelay();
-    expect(runtime.cleanupWebModelContext).not.toHaveBeenCalled();
+      // 尚未挂载时 detachRelay 为空操作
+      bridge.detachRelay();
+      expect(runtime.cleanupWebModelContext).not.toHaveBeenCalled();
 
-    bridge.attachRelay({ host: '127.0.0.1', port: 9333 });
-    const frame = document.createElement('iframe');
-    frame.setAttribute('data-webmcp-relay', '1');
-    document.body.appendChild(frame);
+      bridge.attachRelay({ host: '127.0.0.1', port: 9333 });
+      const frame = document.createElement('iframe');
+      frame.setAttribute('data-webmcp-relay', '1');
+      document.body.appendChild(frame);
 
-    bridge.detachRelay();
-    expect(document.querySelector('script[data-agent-mcp-relay]')).toBeNull();
-    expect(document.querySelector('[data-webmcp-relay]')).toBeNull();
-    expect(runtime.cleanupWebModelContext).not.toHaveBeenCalled();
-    expect(bridge.isEnabled()).toBe(true);
+      bridge.detachRelay();
+      expect(document.querySelector('script[data-agent-mcp-relay]')).toBeNull();
+      expect(document.querySelector('[data-webmcp-relay]')).toBeNull();
+      expect(runtime.cleanupWebModelContext).not.toHaveBeenCalled();
+      expect(bridge.isEnabled()).toBe(true);
 
-    // 即使页面仍处于 enabled 状态，detach 后异步晚到的幽灵 iframe 也会被自动清理
-    const lateFrame = document.createElement('iframe');
-    lateFrame.setAttribute('data-webmcp-relay', '1');
-    document.body.appendChild(lateFrame);
-    await Promise.resolve();
-    await new Promise((r) => setTimeout(r, 0));
-    expect(document.querySelector('[data-webmcp-relay]')).toBeNull();
+      // 即使页面仍处于 enabled 状态，detach 后异步晚到的幽灵 iframe 也会被自动清理
+      const lateFrame = document.createElement('iframe');
+      lateFrame.setAttribute('data-webmcp-relay', '1');
+      document.body.appendChild(lateFrame);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(document.querySelector('[data-webmcp-relay]')).toBeNull();
 
-    // 中继重新出现后再次 attachRelay：停止幽灵清理并正常挂载新 iframe
-    bridge.attachRelay({ host: '127.0.0.1', port: 9333 });
-    expect(document.querySelectorAll('script[data-agent-mcp-relay]')).toHaveLength(1);
-    const recoveredFrame = document.createElement('iframe');
-    recoveredFrame.setAttribute('data-webmcp-relay', '1');
-    document.body.appendChild(recoveredFrame);
-    await Promise.resolve();
-    await new Promise((r) => setTimeout(r, 0));
-    expect(document.querySelector('[data-webmcp-relay]')).toBe(recoveredFrame);
+      // 中继重新出现后再次 attachRelay：停止幽灵清理并正常挂载新 iframe
+      bridge.attachRelay({ host: '127.0.0.1', port: 9333 });
+      expect(document.querySelectorAll('script[data-agent-mcp-relay]')).toHaveLength(1);
+      const recoveredFrame = document.createElement('iframe');
+      recoveredFrame.setAttribute('data-webmcp-relay', '1');
+      document.body.appendChild(recoveredFrame);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(document.querySelector('[data-webmcp-relay]')).toBe(recoveredFrame);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('关闭时移除中继脚本与中继 iframe，并清理运行时；之后可以重新开启并按需挂载', async () => {
@@ -243,20 +246,24 @@ describe('WebMCP local relay bridge', () => {
   });
 
   it('关闭后若异步 embed.js 才把隐藏 iframe 插入 DOM，也会被自动清理不留幽灵节点', async () => {
-    const runtime = fakeRuntime();
-    const bridge = createWebMcpRelayBridge({ loadRuntime: () => Promise.resolve(runtime) });
-    await bridge.enable();
-    bridge.attachRelay();
-    bridge.disable();
+    vi.useFakeTimers();
+    try {
+      const runtime = fakeRuntime();
+      const bridge = createWebMcpRelayBridge({ loadRuntime: () => Promise.resolve(runtime) });
+      await bridge.enable();
+      bridge.attachRelay();
+      bridge.disable();
 
-    // 模拟 embed.js 晚到的异步插入
-    const lateFrame = document.createElement('iframe');
-    lateFrame.setAttribute('data-webmcp-relay', '1');
-    document.body.appendChild(lateFrame);
-    await Promise.resolve();
-    await new Promise((r) => setTimeout(r, 0));
+      // 模拟 embed.js 晚到的异步插入
+      const lateFrame = document.createElement('iframe');
+      lateFrame.setAttribute('data-webmcp-relay', '1');
+      document.body.appendChild(lateFrame);
+      await vi.advanceTimersByTimeAsync(0);
 
-    expect(document.querySelector('[data-webmcp-relay]')).toBeNull();
+      expect(document.querySelector('[data-webmcp-relay]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('运行时加载或初始化失败时返回 failed，不留下中继脚本', async () => {
