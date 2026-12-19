@@ -3748,6 +3748,9 @@ describe('useCloudSyncStore', () => {
     let bootstrapCount = 0;
     let changesSinceArg: string | null = null;
     let failPush = true;
+    let tickDuringPush: number | null = null;
+    let seqDuringPush: number | null = null;
+    const initialTick = store.memoryBootstrapTick;
     vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
       const url = urlFromInput(input);
       if (url.endsWith('/v1/vault/bootstrap')) {
@@ -3776,6 +3779,10 @@ describe('useCloudSyncStore', () => {
         );
       }
       if (url.endsWith('/v1/vault/batch') && init?.method === 'POST') {
+        if (tickDuringPush === null) {
+          tickDuringPush = store.memoryBootstrapTick;
+          seqDuringPush = store.account?.lastSyncedSeq ?? null;
+        }
         if (failPush) {
           return Promise.resolve(
             jsonResp({ error: { code: 'INTERNAL_ERROR', message: 'transient push error' } }, 503),
@@ -3809,6 +3816,11 @@ describe('useCloudSyncStore', () => {
 
     await expect(store.syncNow()).rejects.toThrow();
     expect(bootstrapCount).toBe(1);
+    // Pull cursor is already persisted BEFORE push runs, while memoryBootstrapTick MUST NOT fire during push!
+    expect(seqDuringPush).toBe(42);
+    expect(tickDuringPush).toBe(initialTick);
+    // Once push unwinds, memoryBootstrapTick advances once so open book details can safely preload memories
+    expect(store.memoryBootstrapTick).toBe(initialTick + 1);
     expect(store.account.lastSyncedSeq).toBe(42);
     expect((await CloudVaultMetaService.loadAccount())?.lastSyncedSeq).toBe(42);
 
@@ -3817,5 +3829,6 @@ describe('useCloudSyncStore', () => {
     await store.syncNow();
     expect(bootstrapCount).toBe(1);
     expect(changesSinceArg).toBe('42');
+    expect(store.memoryBootstrapTick).toBe(initialTick + 1);
   });
 });

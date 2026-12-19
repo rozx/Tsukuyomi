@@ -1430,58 +1430,77 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
     }> {
       const empty = { latestSeq: 0, pulledCount: 0, invalidatedChapters: 0, pushedCount: 0 };
       return runExclusiveVaultTask(this, empty, async ({ engine, gen, uid }) => {
-        let handledBootstrap = false;
-        const res = await engine.syncBidirectional(this.account!.lastSyncedSeq, {
-          onPullCompleted: async (pull) => {
-            if (!isSameSession(this, gen, uid) || !this.account) return;
-            const nextSeq = Math.max(this.account.lastSyncedSeq, pull.latestSeq);
-            const storageChanged =
-              pull.storageUsedBytes !== undefined &&
-              pull.storageUsedBytes !== this.account.storageUsedBytes;
-            if (nextSeq !== this.account.lastSyncedSeq || storageChanged) {
-              this.account = {
-                ...this.account,
-                lastSyncedSeq: nextSeq,
-                ...(pull.storageUsedBytes !== undefined
-                  ? { storageUsedBytes: pull.storageUsedBytes }
-                  : {}),
-              };
-              await CloudVaultMetaService.saveAccount(this.account);
-              if (!isSameSession(this, gen, uid)) return;
-            }
-            if (pull.bootstrapped) {
-              handledBootstrap = true;
-              resetMemoryHydrationState();
-              this.memoryBootstrapTick += 1;
-            }
-          },
-        });
-        if (!isSameSession(this, gen, uid) || !this.account) {
-          return empty;
-        }
-        const now = Date.now();
-        this.account = {
-          ...this.account,
-          lastSyncedSeq: Math.max(this.account.lastSyncedSeq, res.latestSeq),
-          lastSyncTime: now,
-          ...(res.storageUsedBytes !== undefined ? { storageUsedBytes: res.storageUsedBytes } : {}),
-          storageWritePaused: false,
-        };
-        await CloudVaultMetaService.saveAccount(this.account);
-        if (!isSameSession(this, gen, uid)) {
-          return empty;
-        }
-        if (res.bootstrapped && !handledBootstrap) {
+        let bootstrappedDuringPull = false;
+        let notifiedBootstrap = false;
+        const notifyBootstrapIfNeeded = () => {
+          if (
+            notifiedBootstrap ||
+            !bootstrappedDuringPull ||
+            !isSameSession(this, gen, uid) ||
+            !this.account
+          ) {
+            return;
+          }
+          notifiedBootstrap = true;
           resetMemoryHydrationState();
           this.memoryBootstrapTick += 1;
-        }
-        this.lastSyncSummary = {
-          pulledCount: res.pulledCount,
-          invalidatedChapters: res.invalidatedChapters,
-          pushedCount: res.pushedCount,
-          syncedAt: now,
         };
-        return res;
+
+        try {
+          const res = await engine.syncBidirectional(this.account!.lastSyncedSeq, {
+            onPullCompleted: async (pull) => {
+              if (!isSameSession(this, gen, uid) || !this.account) return;
+              if (pull.bootstrapped) {
+                bootstrappedDuringPull = true;
+              }
+              const nextSeq = Math.max(this.account.lastSyncedSeq, pull.latestSeq);
+              const storageChanged =
+                pull.storageUsedBytes !== undefined &&
+                pull.storageUsedBytes !== this.account.storageUsedBytes;
+              if (nextSeq !== this.account.lastSyncedSeq || storageChanged) {
+                this.account = {
+                  ...this.account,
+                  lastSyncedSeq: nextSeq,
+                  ...(pull.storageUsedBytes !== undefined
+                    ? { storageUsedBytes: pull.storageUsedBytes }
+                    : {}),
+                };
+                await CloudVaultMetaService.saveAccount(this.account);
+              }
+            },
+          });
+          if (!isSameSession(this, gen, uid) || !this.account) {
+            return empty;
+          }
+          if (res.bootstrapped) {
+            bootstrappedDuringPull = true;
+          }
+          const now = Date.now();
+          this.account = {
+            ...this.account,
+            lastSyncedSeq: Math.max(this.account.lastSyncedSeq, res.latestSeq),
+            lastSyncTime: now,
+            ...(res.storageUsedBytes !== undefined
+              ? { storageUsedBytes: res.storageUsedBytes }
+              : {}),
+            storageWritePaused: false,
+          };
+          await CloudVaultMetaService.saveAccount(this.account);
+          if (!isSameSession(this, gen, uid)) {
+            return empty;
+          }
+          notifyBootstrapIfNeeded();
+          this.lastSyncSummary = {
+            pulledCount: res.pulledCount,
+            invalidatedChapters: res.invalidatedChapters,
+            pushedCount: res.pushedCount,
+            syncedAt: now,
+          };
+          return res;
+        } finally {
+          // 推送阶段结束或异常退出后再触发记忆预热，避免独立预热引擎与 pushLocalSnapshot 快照扫描竞态
+          notifyBootstrapIfNeeded();
+        }
       });
     },
 
