@@ -749,4 +749,112 @@ describe('CloudSyncPanel', () => {
 
     delete window.turnstile;
   });
+
+  it('disables email input while sending OTP and does not advance to step 2 if email changed before sendOtp resolves', async () => {
+    const store = useCloudSyncStore();
+    store.isInitialized = true;
+
+    const renderedCalls: Array<{
+      id: string;
+      action?: string;
+      callback?: (token: string) => void;
+    }> = [];
+    let widgetCounter = 0;
+    const mockReset = vi.fn();
+    window.turnstile = {
+      render: vi.fn(
+        (
+          _container: HTMLElement | string,
+          options: { sitekey: string; action?: string; callback?: (token: string) => void },
+        ) => {
+          widgetCounter += 1;
+          const id = `w-race-${widgetCounter}`;
+          renderedCalls.push({
+            id,
+            ...(options.action !== undefined ? { action: options.action } : {}),
+            ...(options.callback ? { callback: options.callback } : {}),
+          });
+          return id;
+        },
+      ),
+      remove: vi.fn(),
+      reset: mockReset,
+    };
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+      if (url.endsWith('/v1/status')) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              ok: true,
+              service: 'tsukuyomi-backend',
+              turnstile: { enabled: true, siteKey: '0x4AAAAAAG2_qOvh7ZP-m0dm' },
+            }),
+            { status: 200, headers: { 'Content-Type': 'application/json' } },
+          ),
+        );
+      }
+      return Promise.resolve(new Response('{}', { status: 404 }));
+    });
+
+    let resolveSendOtp!: (value: {
+      sent: true;
+      cooldownSeconds: number;
+      expiresInSeconds: number;
+    }) => void;
+    vi.spyOn(store, 'sendOtp').mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveSendOtp = resolve;
+        }),
+    );
+
+    const host = mountPanel();
+    await vi.waitFor(() => {
+      expect(renderedCalls.some((c) => c.action === 'login')).toBe(true);
+    });
+
+    const findButton = (label: string) =>
+      Array.from(host.querySelectorAll('button')).find((b) => b.textContent?.includes(label));
+
+    findButton('注册')!.click();
+    await vi.waitFor(() => {
+      expect(renderedCalls.some((c) => c.action === 'otp_send')).toBe(true);
+    });
+
+    const emailInput = host.querySelector<HTMLInputElement>('input[type="email"]')!;
+    emailInput.value = 'first@example.com';
+    emailInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await nextTick();
+
+    const otpCall = renderedCalls.find((c) => c.action === 'otp_send')!;
+    otpCall.callback?.('tok-race-1');
+    await nextTick();
+
+    findButton('发送验证码')!.click();
+    await nextTick();
+
+    // Email input MUST be disabled immediately while OTP request is in flight
+    expect(emailInput.disabled).toBe(true);
+    await vi.waitFor(() => {
+      expect(resolveSendOtp).toBeTypeOf('function');
+    });
+
+    // Even if email is modified programmatically mid-flight, resolving old OTP must NOT advance to Step 2
+    emailInput.value = 'second@example.com';
+    emailInput.dispatchEvent(new Event('input', { bubbles: true }));
+    await nextTick();
+
+    resolveSendOtp({ sent: true, cooldownSeconds: 60, expiresInSeconds: 600 });
+    await vi.waitFor(() => {
+      expect(emailInput.disabled).toBe(false);
+    });
+
+    expect(host.querySelector('[data-testid="register-email-summary"]')).toBeNull();
+    expect(host.querySelector('input[type="email"]')).not.toBeNull();
+    expect(mockReset).toHaveBeenCalledWith(otpCall.id);
+
+    delete window.turnstile;
+  });
 });

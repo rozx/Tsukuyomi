@@ -40,6 +40,7 @@
         v-model="emailInput"
         type="email"
         class="w-full"
+        :disabled="sendingOtp || cloudStore.isBusy"
         :placeholder="t('syncUi.cloud.emailPlaceholder')"
       />
     </SettingsField>
@@ -197,8 +198,10 @@ interface TurnstileWidgetHandle {
 
 const turnstileToken = ref('');
 const turnstileRef = ref<TurnstileWidgetHandle | null>(null);
+let sendOtpGeneration = 0;
 
 watch(authMode, () => {
+  sendOtpGeneration += 1;
   turnstileToken.value = '';
   registerStep.value = 'verify-email';
   otpSentEmail.value = '';
@@ -279,8 +282,17 @@ function handleTurnstileErrorRecovery(err: unknown): void {
   }
 }
 
+function isSameOtpSendTarget(requestGen: number, expectedEmail: string): boolean {
+  return (
+    requestGen === sendOtpGeneration &&
+    authMode.value === 'register' &&
+    registerStep.value === 'verify-email' &&
+    emailInput.value.trim() === expectedEmail
+  );
+}
+
 function handleProceedWithExistingOtp(): void {
-  if (!emailInput.value.trim()) return;
+  if (sendingOtp.value || !emailInput.value.trim()) return;
   turnstileToken.value = '';
   registerStep.value = 'complete-register';
 }
@@ -291,25 +303,30 @@ function handleBackToEmailStep(): void {
 }
 
 async function handleSendOtp() {
+  if (sendingOtp.value) return;
   const trimmedEmail = emailInput.value.trim();
   if (!trimmedEmail) return;
-  const requiresTurnstile = await ensureTurnstileStatusLoaded();
-  if (requiresTurnstile && !turnstileToken.value) {
-    showError(new LocalizedError('TURNSTILE_REQUIRED_LOCAL', 'syncUi.cloud.turnstileRequired'));
-    return;
-  }
-  const token = turnstileToken.value || undefined;
+  const requestGen = sendOtpGeneration;
   sendingOtp.value = true;
+  let sentRequest = false;
   let advancedToStep2 = false;
   try {
+    const requiresTurnstile = await ensureTurnstileStatusLoaded();
+    if (!isSameOtpSendTarget(requestGen, trimmedEmail)) return;
+    if (requiresTurnstile && !turnstileToken.value) {
+      showError(new LocalizedError('TURNSTILE_REQUIRED_LOCAL', 'syncUi.cloud.turnstileRequired'));
+      return;
+    }
+    const token = turnstileToken.value || undefined;
+    sentRequest = true;
     await cloudStore.sendOtp(trimmedEmail, 'register', settingsStore.uiLocale, token);
-    toast.add({
-      severity: 'success',
-      summary: t('syncUi.cloud.actionSucceeded'),
-      detail: t('syncUi.cloud.otpSent'),
-      life: 3000,
-    });
-    if (authMode.value === 'register') {
+    if (isSameOtpSendTarget(requestGen, trimmedEmail)) {
+      toast.add({
+        severity: 'success',
+        summary: t('syncUi.cloud.actionSucceeded'),
+        detail: t('syncUi.cloud.otpSent'),
+        life: 3000,
+      });
       otpSentEmail.value = trimmedEmail;
       otpInput.value = '';
       turnstileToken.value = '';
@@ -322,7 +339,9 @@ async function handleSendOtp() {
   } finally {
     sendingOtp.value = false;
     if (
+      sentRequest &&
       !advancedToStep2 &&
+      requestGen === sendOtpGeneration &&
       authMode.value === 'register' &&
       registerStep.value === 'verify-email'
     ) {
