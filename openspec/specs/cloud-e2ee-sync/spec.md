@@ -1,0 +1,160 @@
+# cloud-e2ee-sync Specification
+
+## Purpose
+
+定义面向官方 `Tsukuyomi-backend`（`https://api.tsukuyomi.rozx.moe`）的前端零知识端到端加密云同步能力：包括客户端密钥派生与密文信封、邮箱 + 主密码零知识认证与 Recovery Key 恢复、Cloud-Backed Local-First 按章细粒度密文读写与本地热缓存增量同步、配额与 5 GB 全站只读熔断降级，以及 N 选 1 互斥同步方式设置与顶栏/自动同步统一联动。
+
+## Requirements
+
+### Requirement: 零知识客户端密钥派生与密文信封
+
+前端 SHALL 在浏览器/Electron 客户端侧完成全部密码学运算，明文主密码、`wrappingKey` 与解包后的 256-bit `vaultKey` MUST NEVER 发送给后端，也 MUST NEVER 以明文持久化至 IndexedDB 或 localStorage。每条入云载荷 SHALL 先做 UTF-8 JSON 序列化与 gzip 压缩，再用 `vaultKey` 执行 `AES-256-GCM` 加密，并通过 AAD 绑定 `userId:key:v<cipherVersion>`。
+
+#### Scenario: 主密码派生与密钥拆分
+
+- **WHEN** 客户端使用 `kdfAlg = "pbkdf2-sha256"`（默认 `iterations = 600000`）与随机 16 字节 `kdfSalt` 派生 `masterKey`
+- **THEN** 系统通过 `HKDF-SHA256` 使用不同 domain info 分别派生出 32 字节 `authKey` 与 32 字节 `wrappingKey`，两者互不相等且相同输入结果确定
+
+#### Scenario: 密文加解密与 AAD 篡改防替换
+
+- **WHEN** 客户端使用 `vaultKey` 对某条目载荷（如 `chapter:book1:ch1`）执行加密
+- **THEN** 使用相同 `vaultKey`、`userId`、`key`、`cipherVersion` 可完整解密还原原对象；若更换任意一项 AAD 参数（如把 `chapter:book1:ch1` 密文冒充为 `chapter:book1:ch2`）则解密 MUST 抛出错误
+
+#### Scenario: Recovery Key 生成与包裹恢复
+
+- **WHEN** 客户端生成 256-bit Recovery Key（Base32 分组可读字符串）并用其派生 `recoveryWrappingKey` 包裹 `vaultKey`
+- **THEN** 用户后续输入忽略大小写/空白/分隔符的同一 Recovery Key 时 SHALL 成功解包还原相同的 256-bit `vaultKey`
+
+### Requirement: 零知识账号注册、登录、会话刷新与恢复
+
+前端 API 客户端与云同步 Store SHALL 对接 `Tsukuyomi-backend` 的 `/v1/auth/*` 与 `/v1/me/*` 接口，支持邮箱 OTP 注册、登录、Access Token 过期单飞自动刷新、本地解锁/锁定、修改主密码（仅重包 DEK）与 Recovery Key 无损恢复。
+
+#### Scenario: 注册强制生成并展示 Recovery Key
+
+- **WHEN** 用户在设置面板完成邮箱验证码注册
+- **THEN** 客户端在本地生成随机 256-bit `vaultKey` 与 Recovery Key，向服务端仅提交 `authKey`、`wrappedVaultKey`、`recoveryAuthKey` 与 `recoveryWrappedVaultKey`，并在 UI 显式提示用户妥善保存 Recovery Key
+
+#### Scenario: 登录与解包 DEK
+
+- **WHEN** 用户输入邮箱与主密码执行登录
+- **THEN** 客户端先请求 `POST /v1/auth/kdf-params` 获取盐与参数，本地派生 `authKey` 与 `wrappingKey`，调用 `POST /v1/auth/login` 后使用 `wrappingKey` 解包 `wrappedVaultKey` 驻留内存，并持久化非敏感会话元数据（不含主密码与明文 `vaultKey`）
+
+#### Scenario: Access Token 过期单飞自动刷新
+
+- **WHEN** 并发密文请求收到服务端 `401 TOKEN_EXPIRED`
+- **THEN** API 客户端 SHALL 合并为单次 `POST /v1/auth/refresh` 请求刷新令牌并自动重放原请求；若刷新失败（如 `TOKEN_REUSE_DETECTED` 或 `TOKEN_REVOKED`）则清空本地活跃会话并通知用户重新登录
+
+#### Scenario: 修改主密码不重加密密文库
+
+- **WHEN** 已解锁用户执行修改主密码（无论当前会话是通过主密码解包还是本机自动恢复解锁）
+- **THEN** 客户端使用用户输入的当前主密码派生原 `authKey` 与 `wrappingKey` 解包 `wrappedVaultKey` 还原原始 DEK，再使用新主密码派生新 `authKey` 与 `wrappingKey` 重包该 DEK，调用 `POST /v1/auth/password/change`，不重传或重写任何密文库条目
+
+#### Scenario: Recovery Key 无损恢复主密码
+
+- **WHEN** 用户使用邮箱 + Recovery Key 执行恢复并设置新主密码
+- **THEN** 客户端依次调用 `POST /v1/auth/recovery/verify` 获取 `recoveryWrappedVaultKey`、本地解包原 `vaultKey`、用新主密码重包并调用 `POST /v1/auth/recovery/complete`，恢复后原有密文库全部可读
+
+### Requirement: 本机受保护持久化解锁（在此设备保持解锁）
+
+在不破坏对服务端零知识前提下，客户端 SHALL 默认开启「在此设备保持解锁」（`rememberDeviceUnlock`，用户可在登录、解锁与账号设置页关闭或重新开启）：Electron 桌面端优先通过受信任主窗口 IPC 调用操作系统 `safeStorage` 加密保存 DEK（若 OS 钥匙串不可用或仅 `basic_text` 则降级）；Web 端及降级路径 SHALL 将 DEK 导入为不可导出（`extractable: false`）WebCrypto `CryptoKey` 直接通过 Structured Clone 存入 IndexedDB `cloud-sync-meta`（`key = 'device-unlock'`）。明文主密码与明文 DEK 原始字节 MUST NEVER 写入 IndexedDB 或 localStorage。
+
+#### Scenario: 刷新或重启后自动恢复解锁态且不重复索要主密码
+
+- **WHEN** 已启用「在此设备保持解锁」的用户登录、注册或本地解锁 Tsukuyomi Cloud 后刷新页面或重启应用
+- **THEN** `cloudStore.initialize()` SHALL 在启动时通过 `CloudDeviceKeyService` 自动恢复受保护的本机密钥并进入已解锁状态（无需再次输入主密码），自动绑定云端按需加载/删书钩子并允许后台自动同步继续运行
+
+#### Scenario: 主动锁定、关闭保持解锁、切换离开或登出时立即清除本机解锁密钥
+
+- **WHEN** 用户主动点击「立即锁定」、在设置中关闭「在此设备保持解锁」、将同步方式从 `Tsukuyomi Cloud` 切换至 `不启用`/`GitHub Gist`，或执行登出
+- **THEN** 系统 SHALL 立即清理 IndexedDB 中的 `device-unlock` 记录；其中主动锁定、切走与登出还 SHALL 同步释放内存密钥并解除云端钩子，刷新页面后保持锁定态直至用户重新输入主密码解锁
+
+#### Scenario: Electron safeStorage IPC 守卫与异常密钥优雅降级
+
+- **WHEN** 非受信任来源或非 32 字节密钥载荷尝试调用 Electron `cloud-vault-key:*` IPC，或本机存储的 `device-unlock` 记录存在 `userId` 不匹配、OS 钥匙串解密失败或结构损坏
+- **THEN** 主进程 IPC MUST 拒绝非受信任发送者与非法载荷；渲染进程在加载失败或 `userId` 不匹配时 SHALL 自动清理失效的 `device-unlock` 记录并平滑回退至锁定态，不得阻塞应用启动或抛出未捕获异常
+
+### Requirement: Cloud-Backed Local-First 密文同步引擎
+
+前端 SHALL 维护设备本地 IndexedDB `cloud-sync-meta` 仓库记录每条远端实体的 `version`、`seq`、`etag`、本地哈希与脏状态，实现冷启动 `bootstrap`、单调 `seq` 增量拉取、按章按需懒加载、按书预热记忆与批量推送；本地纯设备字段（`embeddings`、`full-text-indexes`、`task-queue`、`agentMcp`、`syncs`、`syncProvider`、`lastOpenedSettingsTab`、`memoryInjection.embeddingModelCached` 等）MUST NOT 上传至云端，也不得在写入时污染 `settings.lastEdited`。
+
+#### Scenario: 新设备冷启动仅拉取元数据与单件配置
+
+- **WHEN** `lastSyncedSeq === 0` 的已解锁设备执行冷启动拉取
+- **THEN** 客户端调用 `GET /v1/vault/bootstrap`，解密并合并 `singleton:settings`、`singleton:ai_models`、`singleton:cover_history` 与所有 `book:<bookId>` 元数据，记录 `latestSeq`，而不一次性下载所有章节正文
+
+#### Scenario: 新设备冷启动不因设备本地操作覆盖远端设置
+
+- **WHEN** 全新或无痕设备在登录云同步前关闭快速开始弹窗（`setQuickStartDismissed`）、切换设置标签页（`setLastOpenedSettingsTab`）或更新本地嵌入模型缓存探测状态（仅更新 `embeddingModelCached`），随后执行冷启动 `bootstrap` + `pushLocalSnapshot`
+- **THEN** 这些操作 MUST 保留原 `settings.lastEdited`（epoch 0），冷启动拉取 SHALL 完整应用远端设置而非用本地默认值覆盖云端；若本地已关闭快速开始而远端为 `false`，SHALL 仅单调保留 `quickStartDismissed: true` 并合并回云端，其余远端设置字段保持不变；若远端本身已为 `true`，则以归一化后本地哈希落盘且不触发多余的 `singleton:settings` 回推
+
+#### Scenario: 冷启动与重连对照远端书籍墓碑清理过期本地书籍
+
+- **WHEN** 设备执行 `bootstrapFromCloud()` 且 `GET /v1/vault/bootstrap` 返回活跃的远端书籍墓碑列表 `bookTombstones`
+- **THEN** 对命中墓碑且未被标记 `recreatedLocally`、且书籍及章节最新编辑时间不晚于 `tomb.updatedAt` 的本地书籍，客户端 SHALL 级联清理本地书籍、记忆、全部章节正文缓存与对应同步元数据，且不在随后的推送中将其重新上传；对已标记 `recreatedLocally`（撤销删除恢复）或编辑时间严格晚于 `tomb.updatedAt` 的本地书籍，客户端 SHALL 保留该书并同步推进基线版本与子条目重建标记，使其与子章节/子记忆在后续推送中正确重建上云
+
+#### Scenario: 单调增量流定向更新与章节热缓存失效
+
+- **WHEN** 设备执行增量同步并调用 `GET /v1/vault/changes?since=<lastSyncedSeq>`
+- **THEN** 对变更的 `singleton`、`book` 与 `memory` 条目立即拉取解密合并（保留本地已有记忆向量）；对变更的 `chapter` 条目仅在本地记录最新远端版本与待拉取标记（若本地无脏改则失效旧缓存，待打开章节时按需懒加载）；对 `deleted = true` 墓碑条目清理本地对应记录；若服务端返回 `resetRequired = true` 则自动回退执行 `bootstrap`
+
+#### Scenario: 按章按需懒加载与 ETag 命中
+
+- **WHEN** 用户打开本地缺失或已失效的章节
+- **THEN** 客户端调用 `GET /v1/vault/books/:bookId/chapters/:chapterId`（如有本地 `etag` 则附带 `If-None-Match`），收到 `200` 时解密并写入本地 IndexedDB `chapter-contents` 热缓存，收到 `304` 时直接复用本地缓存
+
+#### Scenario: 重连与既有本地书库冷启动先对账再推送，避免 409 风暴与无效重写
+
+- **WHEN** 设备在 `lastSyncedSeq === 0` 下完成 `bootstrapFromCloud()`（例如退出后重新登录、多设备已有本地数据或游标重置），且本地存在尚无同步元数据的章节或记忆归属于远端已存在的书籍（`book.version > 0` 且未标记 `recreatedLocally`）
+- **THEN** 引擎在批量推送前 SHALL 先按书拉取远端记忆（`GET /v1/vault/books/:bookId/memories`）与远端章节清单（`GET /v1/vault/books/:bookId/chapters`），对远端已存在的章节经 `POST /v1/vault/batch-get` 分批拉取密文并本地对账合并；内容与远端一致的条目仅落盘干净的 `version`/`localHash` 元数据且不触发本地冗余写盘或远端重传，仅将真正存在差异或新增的条目以准确 `expectedVersion` 推云；此外双向同步在拉取阶段完成后 SHALL 立即持久化已消费的 `lastSyncedSeq`，避免推送中途中断后下次重复回退到 `bootstrap`
+
+#### Scenario: 批量增量推送与 409 乐观锁多冲突收敛
+
+- **WHEN** 本地存在已修改或新建的条目需要推送至云端
+- **THEN** 客户端按单批最多 50 项调用 `POST /v1/vault/batch`；若服务端返回 `409 CONFLICT`（兼容单条 `conflict` 与批量 `conflicts` 数组），客户端 SHALL 在单轮内一次性处理响应返回的全部冲突条目；对合并结果与远端密文等价（且无需额外重写策略守卫）的条目或远端已删除的删除操作，客户端 SHALL 直接落盘干净元数据并从当前批次移除而不再重传；仅对仍有本地新增差异的条目以远端 `version` 作为新的 `expectedVersion` 重试写入
+
+#### Scenario: 409 冲突命中远端删除墓碑时不复活过期本地数据
+
+- **WHEN** 推送 `book`、`chapter` 或 `memory` 时收到 `409 CONFLICT` 且服务端 `current.deleted === true`
+- **THEN** 若本地条目或所属书籍被标记为重建（含跨多批次延续的重建上下文）或本地修改时间严格晚于 `current.updatedAt`，客户端 SHALL 以 `current.version` 重试重建；否则客户端 MUST 接受远端删除（对书籍级联清理本地书籍、记忆、章节缓存与元数据，并丢弃同批及后续批次中该书的全部剩余操作；对单条章节或记忆清理本地数据与元数据并从当前批次移除），绝不将过期本地数据重新推回云端
+
+#### Scenario: 整书删除级联清理远端
+
+- **WHEN** 已解锁设备删除一本已入云的书籍
+- **THEN** 客户端调用 `DELETE /v1/vault/books/:bookId` 单事务级联墓碑该书及其章节与记忆，并清理本地 `cloud-sync-meta` 中对应条目
+
+### Requirement: 配额可视化与 5 GB 全站只读熔断降级
+
+当服务端因个人配额或全站 5 GB 硬熔断返回 `507 USER_QUOTA_EXCEEDED` 或 `507 GLOBAL_STORAGE_LIMIT_REACHED` 时，前端 SHALL 优雅降级为只读拉取与本地离线可编辑状态，绝不丢失本地更改。
+
+#### Scenario: 全站 5 GB 熔断触发时的写入保护
+
+- **WHEN** 推送云端收到 `507 GLOBAL_STORAGE_LIMIT_REACHED` 或 `/v1/me` 返回 `storageWritePaused = true`
+- **THEN** 云同步 Store 标记 `storageWritePaused = true` 并在设置面板展示明确提示，待推送的脏条目保留在本地队列不丢弃，且读取与删除远端数据仍可正常执行
+
+### Requirement: 单一官方后端与无冗余地址配置
+
+Tsukuyomi Cloud 前端客户端 SHALL 固定连接唯一官方后端（`https://api.tsukuyomi.rozx.moe`），设置页认证表单 MUST NOT 展示后端服务地址输入框或自建节点配置项。
+
+#### Scenario: 未登录认证表单不包含后端地址字段
+
+- **WHEN** 用户在设置页选择 Tsukuyomi Cloud 且尚未登录
+- **THEN** 认证表单仅展示登录/注册/恢复密钥模式切换、邮箱、验证码/恢复密钥（按模式）、主密码输入框与「在此设备保持解锁」开关，不展示任何后端 API 地址输入框，且所有认证与同步请求均发送至 `https://api.tsukuyomi.rozx.moe`
+
+### Requirement: N 选 1 互斥同步方式与顶栏/自动同步联动
+
+设置页「同步」标签页 SHALL 提供三选一（`不启用` / `Tsukuyomi Cloud` / `GitHub Gist`）的同步方式选择器，同一时刻仅允许一种同步方式生效，且 `syncProvider` 属于设备本地配置（MUST NOT 参与远端同步、备份导出，也不得被远端同步或快照恢复覆盖）。顶栏同步按钮、状态弹窗（`SyncStatusPanel`）与自动同步定时器（`useAutoSync`）SHALL 统一跟随当前激活的同步方式联动，所有新增文案 SHALL 同步提供 `zh-CN`、`zh-TW`、`en-US` 三语翻译并通过 `check:i18n` 校验。
+
+#### Scenario: 设置页仅展示当前选中同步方式的配置面板
+
+- **WHEN** 用户在设置页「同步」标签页在 `不启用`、`Tsukuyomi Cloud`、`GitHub Gist` 之间切换
+- **THEN** 选 `不启用` 时仅显示已关闭提示并停用 Gist 与 Cloud；选 `Tsukuyomi Cloud` 时仅显示 `CloudSyncPanel`（未登录显示登录/注册/恢复表单，已登录未解锁显示主密码解锁面板，已解锁显示账号、额度、保持解锁开关、自动同步、立即同步与设备会话）并停用 Gist；选 `GitHub Gist` 时仅显示 Gist 配置、自动同步、立即同步、清理、修订历史与删除 Gist（不再展示冗余的「启用 Gist 同步」独立开关）并安全停用 Cloud
+
+#### Scenario: 切走同步方式时保留凭证并保护云端未缓存数据完整性
+
+- **WHEN** 用户从已登录的 `Tsukuyomi Cloud` 切换至 `不启用` 或 `GitHub Gist`
+- **THEN** 系统立即锁定云端内存密钥、清除本机持久化解锁记录并注销云端钩子、将未缓存章节与未预热记忆快照至设备本地 `incomplete:*` 标记后设 `account.enabled = false`（保留账号与同步游标以便切回后输入主密码恢复），且若存在未缓存云端数据则向用户展示警告并在后续导出或 Gist 上传时阻止生成残缺快照；从 `GitHub Gist` 切走时设 `gistSync.enabled = false` 并停止 Gist 自动同步，同时保留用户名、Token 与 Gist ID
+
+#### Scenario: 顶栏状态、弹窗与自动同步随当前同步方式联动
+
+- **WHEN** 应用当前选中的同步方式为 `Tsukuyomi Cloud` 且用户已登录
+- **THEN** 应用启动时自动恢复云账号与（若启用保持解锁）本机解锁状态；未解锁时顶栏显示锁定状态且点击弹层支持直接输入主密码解锁；已解锁时顶栏显示同步/变更/同步中状态，弹层展示账户、空间配额、上次/下次同步时间与「立即云同步」按钮（不展示 Gist 专属的强制推送开关），且 `useAutoSync` 仅在已解锁、未触发 `storageWritePaused` 且自动同步间隔 > 0 时按间隔执行云同步，绝不触发 Gist 自动同步

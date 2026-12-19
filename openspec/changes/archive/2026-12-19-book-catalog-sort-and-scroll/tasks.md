@@ -26,4 +26,4 @@
 
 - [x] 4.1 运行相关 Vitest 单元与 UI 测试并确认全部通过
 - [x] 4.2 运行变更文件 ESLint、`vue-tsc`、`check:i18n` 与 Fallow 重复/复杂度检查（仓内已有与本次无关的存量问题已在交付说明中单独列出）
-- [ ] 4.3 注：当前环境未安装 `openspec` CLI，待在有 CLI 的环境运行 `openspec validate book-catalog-sort-and-scroll --strict --no-interactive`
+- [x] 4.3 运行 `bun x @fission-ai/openspec validate book-catalog-sort-and-scroll --strict --no-interactive` 确认通过
