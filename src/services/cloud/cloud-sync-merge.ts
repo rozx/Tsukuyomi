@@ -91,14 +91,53 @@ function mergeTimestampedListByBaseline<T extends { id: string }>(
   return merged;
 }
 
+export function stripAIModelsApiKeys(models: AIModel[]): AIModel[] {
+  return models.map((model) => ({
+    ...model,
+    apiKey: '',
+  }));
+}
+
+export function preserveLocalAIModelApiKeys(merged: AIModel[], local: AIModel[]): AIModel[] {
+  const localKeys = new Map<string, string>();
+  for (const model of local) {
+    localKeys.set(model.id, model.apiKey);
+  }
+  return merged.map((model) => ({
+    ...model,
+    apiKey: localKeys.get(model.id) ?? '',
+  }));
+}
+
+export function stripSettingsApiKeys(settings: AppSettings): AppSettings {
+  const {
+    tavilyApiKey: _tavily,
+    firecrawlApiKey: _firecrawl,
+    apiKeysUpdatedAt: _times,
+    ...rest
+  } = settings;
+  return rest;
+}
+
+export function preserveLocalSettingsApiKeys(merged: AppSettings, local: AppSettings): AppSettings {
+  const base = stripSettingsApiKeys(merged);
+  return {
+    ...base,
+    ...(local.tavilyApiKey !== undefined ? { tavilyApiKey: local.tavilyApiKey } : {}),
+    ...(local.firecrawlApiKey !== undefined ? { firecrawlApiKey: local.firecrawlApiKey } : {}),
+    ...(local.apiKeysUpdatedAt !== undefined ? { apiKeysUpdatedAt: local.apiKeysUpdatedAt } : {}),
+  };
+}
+
 export function mergeAIModelsForCloud(
   local: AIModel[],
   remote: AIModel[],
-  options?: MergeListOptions,
+  options?: MergeListOptions & { preserveLocalApiKeys?: boolean },
 ): AIModel[] {
-  return sortAIModelsById(
+  const merged = sortAIModelsById(
     mergeTimestampedListByBaseline(local, remote, (m) => m.lastEdited, options?.baselineIds),
   );
+  return options?.preserveLocalApiKeys ? preserveLocalAIModelApiKeys(merged, local) : merged;
 }
 
 export function mergeCoverHistoryForCloud(
@@ -111,7 +150,11 @@ export function mergeCoverHistoryForCloud(
   );
 }
 
-export function mergeSettingsForCloud(local: AppSettings, remote: AppSettings): AppSettings {
+export function mergeSettingsForCloud(
+  local: AppSettings,
+  remote: AppSettings,
+  options?: { preserveLocalApiKeys?: boolean },
+): AppSettings {
   const localTs = toEpochMs(local.lastEdited);
   const remoteTs = toEpochMs(remote.lastEdited);
   const base =
@@ -122,13 +165,14 @@ export function mergeSettingsForCloud(local: AppSettings, remote: AppSettings): 
     local.quickStartDismissed === true || remote.quickStartDismissed === true;
   // 任务默认模型、外部工具 API Key 与阅读背景均维护独立字段级时间戳，不能被整份设置的 lastEdited 覆盖；
   // quickStartDismissed 与 Gist 路径保持一致，采用单调语义（任一端关闭即为 true）。
-  return {
+  const merged: AppSettings = {
     ...base,
     ...mergeTaskModelSettings(local, remote),
-    ...mergeApiKeySettings(local, remote),
+    ...(options?.preserveLocalApiKeys ? {} : mergeApiKeySettings(local, remote)),
     ...mergeBackgroundPreference(local, remote),
     ...(quickStartDismissed ? { quickStartDismissed: true } : {}),
   };
+  return options?.preserveLocalApiKeys ? preserveLocalSettingsApiKeys(merged, local) : merged;
 }
 
 function indexBookChapters(
