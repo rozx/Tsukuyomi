@@ -8,6 +8,7 @@ import { useToastHistoryStore } from 'src/stores/toast-history';
 import { getAgentMcpKernel } from 'src/services/agent-mcp';
 import { startAgentMcpRuntime } from 'src/services/agent-mcp/runtime';
 import type { DesktopMcpAPI } from 'src/models/desktop-mcp';
+import type { RelayLinkStatus } from 'src/services/agent-mcp/relay-link';
 
 const { platformState } = vi.hoisted(() => ({
   platformState: { isElectron: false },
@@ -216,5 +217,68 @@ describe('Agent MCP boot/runtime lifecycle', () => {
 
     await settings.updateAgentMcpSettings({ webMcpEnabled: false });
     await vi.waitFor(() => expect(registered.size).toBe(0));
+  });
+
+  it('浏览器端开启 WebMCP 后未探测到中继时不注入 embed.js，探测到后按端点挂载，中继停止后再卸载', async () => {
+    Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true });
+    const relayLink = await import('src/services/agent-mcp/relay-link');
+    const relayStatus = {
+      current: { state: 'not-found', port: null } as RelayLinkStatus,
+    };
+    const checkSpy = vi
+      .spyOn(relayLink, 'checkRelayLink')
+      .mockImplementation(() => Promise.resolve({ ...relayStatus.current }));
+
+    document.head.querySelectorAll('script[data-agent-mcp-relay]').forEach((el) => el.remove());
+    document.body.querySelectorAll('[data-webmcp-relay]').forEach((el) => el.remove());
+    window.sessionStorage.clear();
+
+    const { getActiveRelayLinkMonitor } = await import('src/services/agent-mcp/runtime');
+    const settings = useSettingsStore();
+    await settings.updateAgentMcpSettings({ webMcpEnabled: true });
+
+    const { initAgentMcpBoot } = await import('src/boot/agent-mcp');
+    disposeBoot = await initAgentMcpBoot({
+      app: { config: { globalProperties: {} } },
+      router: { push: vi.fn(), currentRoute: { value: { path: '/mcp' } } },
+    });
+
+    // 1. 初始探测为 not-found：运行时已启用且工具已注册，但绝不注入 embed.js
+    await vi.waitFor(() => expect(checkSpy).toHaveBeenCalledTimes(1));
+    expect(useAgentMcpStore().webMcpRelayState).toBe('enabled');
+    expect(useAgentMcpStore().webMcpStatus.registered).toBe(true);
+    expect(document.querySelector('script[data-agent-mcp-relay]')).toBeNull();
+
+    // 2. 中继出现在默认端口：按 127.0.0.1:9333 注入 embed.js
+    relayStatus.current = { state: 'not-linked', port: 9333 };
+    await getActiveRelayLinkMonitor()?.checkNow();
+    const script = document.querySelector<HTMLScriptElement>('script[data-agent-mcp-relay]');
+    expect(script).not.toBeNull();
+    expect(script?.getAttribute('data-relay-host')).toBe('127.0.0.1');
+    expect(script?.getAttribute('data-relay-port')).toBe('9333');
+
+    // 3. 缓存记录为 IPv6 自定义端口且探测 connected：按缓存端点重挂
+    window.sessionStorage.setItem(
+      relayLink.relayEndpointStorageKey(window.location.origin),
+      JSON.stringify({ host: '::1', port: 9340 }),
+    );
+    relayStatus.current = { state: 'connected', port: 9340 };
+    await getActiveRelayLinkMonitor()?.checkNow();
+    const ipv6Script = document.querySelector<HTMLScriptElement>('script[data-agent-mcp-relay]');
+    expect(ipv6Script?.getAttribute('data-relay-host')).toBe('::1');
+    expect(ipv6Script?.getAttribute('data-relay-port')).toBe('9340');
+
+    // 4. 中继停止：卸载脚本与隐藏 iframe，但保留运行时与已注册工具
+    const frame = document.createElement('iframe');
+    frame.setAttribute('data-webmcp-relay', '1');
+    document.body.appendChild(frame);
+    relayStatus.current = { state: 'not-found', port: null };
+    await getActiveRelayLinkMonitor()?.checkNow();
+    expect(document.querySelector('script[data-agent-mcp-relay]')).toBeNull();
+    expect(document.querySelector('[data-webmcp-relay]')).toBeNull();
+    expect(useAgentMcpStore().webMcpRelayState).toBe('enabled');
+    expect(useAgentMcpStore().webMcpStatus.registered).toBe(true);
+
+    window.sessionStorage.clear();
   });
 });

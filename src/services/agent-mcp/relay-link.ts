@@ -24,6 +24,11 @@ const PROBE_TIMEOUT_MS = 6000;
 
 export type RelayLinkStatus = WebMcpRelayLinkStatus;
 
+export interface RelayEndpoint {
+  host: string;
+  port: number;
+}
+
 /** 中继脚本记录「已接入的中继地址」所用的 sessionStorage 键 */
 export function relayEndpointStorageKey(origin: string): string {
   // 后两段是中继 ID 与工作区，本应用没有配置，为空
@@ -32,7 +37,7 @@ export function relayEndpointStorageKey(origin: string): string {
 
 const ALLOWED_RELAY_HOSTS = new Set(['127.0.0.1', '::1', 'localhost']);
 
-function normalizeRelayHost(host: unknown): string {
+export function normalizeRelayHost(host: unknown): string {
   if (typeof host !== 'string') return '127.0.0.1';
   const trimmed = host
     .trim()
@@ -47,16 +52,19 @@ function formatRelayWsUrl(host: string, port: number): string {
   return `ws://${hostLiteral}:${port}`;
 }
 
-function readAcceptedEndpoint(
+/** 读取中继脚本在 sessionStorage 里记下的「已接入本机端点」；异常或无效时返回 null */
+export function readAcceptedRelayEndpoint(
   storage: Pick<Storage, 'getItem'>,
   origin: string,
-): { host: string; port: number } | null {
+): RelayEndpoint | null {
   try {
     const raw = storage.getItem(relayEndpointStorageKey(origin));
     if (!raw) return null;
     const parsed = JSON.parse(raw) as { host?: unknown; port?: unknown };
     const port = parsed.port;
-    if (typeof port !== 'number' || !Number.isInteger(port) || port <= 0) return null;
+    if (typeof port !== 'number' || !Number.isInteger(port) || port <= 0 || port > 65535) {
+      return null;
+    }
     return { host: normalizeRelayHost(parsed.host), port };
   } catch {
     return null;
@@ -83,9 +91,11 @@ export function probeRelay(
   options: {
     host?: string;
     timeoutMs?: number;
+    signal?: AbortSignal;
     createSocket?: (url: string, protocols: string[]) => ProbeSocket;
   } = {},
 ): Promise<boolean> {
+  if (options.signal?.aborted) return Promise.resolve(false);
   const createSocket = options.createSocket ?? ((url, protocols) => new WebSocket(url, protocols));
   const wsUrl = formatRelayWsUrl(options.host ?? '127.0.0.1', port);
   return new Promise((resolve) => {
@@ -97,10 +107,12 @@ export function probeRelay(
       return;
     }
     let settled = false;
+    const onAbort = (): void => finish(false);
     const finish = (found: boolean): void => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
       try {
         socket.close();
       } catch {
@@ -109,6 +121,7 @@ export function probeRelay(
       resolve(found);
     };
     const timer = setTimeout(() => finish(false), options.timeoutMs ?? PROBE_TIMEOUT_MS);
+    options.signal?.addEventListener('abort', onAbort, { once: true });
     socket.addEventListener('message', (event) => {
       if (isRelayGreeting(event.data)) finish(true);
     });
@@ -120,14 +133,22 @@ export function probeRelay(
 export async function checkRelayLink(deps: {
   origin: string;
   storage: Pick<Storage, 'getItem'>;
+  signal?: AbortSignal;
   probe?: (port: number, host?: string) => Promise<boolean>;
 }): Promise<RelayLinkStatus> {
+  if (deps.signal?.aborted) return { state: 'not-found', port: null };
   const probe =
-    deps.probe ?? ((port: number, host?: string) => probeRelay(port, host ? { host } : undefined));
-  const accepted = readAcceptedEndpoint(deps.storage, deps.origin);
+    deps.probe ??
+    ((port: number, host?: string) =>
+      probeRelay(port, {
+        ...(host ? { host } : {}),
+        ...(deps.signal ? { signal: deps.signal } : {}),
+      }));
+  const accepted = readAcceptedRelayEndpoint(deps.storage, deps.origin);
   if (accepted !== null && (await probe(accepted.port, accepted.host))) {
     return { state: 'connected', port: accepted.port };
   }
+  if (deps.signal?.aborted) return { state: 'not-found', port: null };
   // 没有接入记录，或记录里的中继已经停了：看默认端口上有没有中继
   const alreadyProbedDefault =
     accepted?.port === RELAY_DEFAULT_PORT && accepted.host === '127.0.0.1';

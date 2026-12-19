@@ -5,6 +5,7 @@ import {
   RELAY_DEFAULT_PORT,
   checkRelayLink,
   probeRelay,
+  readAcceptedRelayEndpoint,
   relayEndpointStorageKey,
 } from 'src/services/agent-mcp/relay-link';
 
@@ -218,5 +219,67 @@ describe('本机中继连接状态', () => {
     expect(status).toEqual({ state: 'not-linked', port: RELAY_DEFAULT_PORT });
     expect(probeSpy).toHaveBeenNthCalledWith(1, RELAY_DEFAULT_PORT, '::1');
     expect(probeSpy).toHaveBeenNthCalledWith(2, RELAY_DEFAULT_PORT);
+  });
+
+  it('readAcceptedRelayEndpoint 解析并规范化回环地址，异常数据时返回 null', () => {
+    expect(
+      readAcceptedRelayEndpoint(
+        storageWith({
+          [relayEndpointStorageKey(ORIGIN)]: JSON.stringify({ host: '[::1]', port: 9340 }),
+        }),
+        ORIGIN,
+      ),
+    ).toEqual({ host: '::1', port: 9340 });
+
+    expect(
+      readAcceptedRelayEndpoint(
+        storageWith({
+          [relayEndpointStorageKey(ORIGIN)]: JSON.stringify({ host: 'evil.example', port: 9340 }),
+        }),
+        ORIGIN,
+      ),
+    ).toEqual({ host: '127.0.0.1', port: 9340 });
+
+    expect(readAcceptedRelayEndpoint(storageWith({}), ORIGIN)).toBeNull();
+    expect(
+      readAcceptedRelayEndpoint(
+        storageWith({ [relayEndpointStorageKey(ORIGIN)]: JSON.stringify({ port: 0 }) }),
+        ORIGIN,
+      ),
+    ).toBeNull();
+  });
+
+  it('probeRelay 与 checkRelayLink 支持 AbortSignal 立即中止在途探测', async () => {
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const neverCreate = vi.fn(createSocket);
+    await expect(
+      probeRelay(9333, { createSocket: neverCreate, signal: preAborted.signal }),
+    ).resolves.toBe(false);
+    expect(neverCreate).not.toHaveBeenCalled();
+
+    const controller = new AbortController();
+    const pending = probeRelay(9333, { createSocket, signal: controller.signal, timeoutMs: 6000 });
+    const socket = FakeSocket.last!;
+    controller.abort();
+    await expect(pending).resolves.toBe(false);
+    expect(socket.closed).toBe(true);
+
+    // 第一段探测期间被中止时，不再继续回退探测默认端口
+    const checkAbort = new AbortController();
+    const probeSpy = vi.fn(() => {
+      checkAbort.abort();
+      return Promise.resolve(false);
+    });
+    const status = await checkRelayLink({
+      origin: ORIGIN,
+      storage: storageWith({
+        [relayEndpointStorageKey(ORIGIN)]: JSON.stringify({ host: '127.0.0.1', port: 9340 }),
+      }),
+      probe: probeSpy,
+      signal: checkAbort.signal,
+    });
+    expect(status).toEqual({ state: 'not-found', port: null });
+    expect(probeSpy).toHaveBeenCalledTimes(1);
   });
 });

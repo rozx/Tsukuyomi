@@ -11,12 +11,9 @@ import { configureAgentMcpKernelHooks, getAgentMcpKernel } from './index';
 import { createDesktopMcpBridge, type DesktopMcpBridge } from './desktop-bridge';
 import type { AgentMcpKernel } from './kernel';
 import { createWebMcpAdapter, type WebMcpAdapter, type WebMcpEnvLike } from './webmcp-adapter';
+import { readAcceptedRelayEndpoint } from './relay-link';
 import { createRelayLinkMonitor, type RelayLinkMonitor } from './relay-monitor';
-import {
-  createWebMcpRelayBridge,
-  wakeWebMcpRelayWidget,
-  type WebMcpRelayBridge,
-} from './webmcp-relay';
+import { createWebMcpRelayBridge, type WebMcpRelayBridge } from './webmcp-relay';
 import type { AgentMcpWriteNotification } from './types';
 
 export interface StartAgentMcpRuntimeOptions {
@@ -29,7 +26,7 @@ export interface StartAgentMcpRuntimeOptions {
    */
   webMcpRelay?: WebMcpRelayBridge | null;
   /**
-   * 留意本机中继是否在运行、并在它出现时叫醒中继组件的监视。缺省时随默认的中继桥接一起创建；
+   * 留意本机中继是否在运行、并在它出现时按需挂载/唤醒中继组件的监视。缺省时随默认的中继桥接一起创建；
    * 传 null 或没有中继桥接时不监视。
    */
   relayLinkMonitor?: RelayLinkMonitor | null;
@@ -69,13 +66,31 @@ export function getActiveRelayLinkMonitor(): RelayLinkMonitor | null {
 }
 
 function createDefaultRelayLinkMonitor(
+  relay: WebMcpRelayBridge,
   onChange: StartAgentMcpRuntimeOptions['onWebMcpRelayLinkChange'],
 ): RelayLinkMonitor {
+  const origin = window.location.origin;
+  // 存储被浏览器禁用时读取会抛错，由探测时的 try 兜住，这里不提前访问
+  const storage = { getItem: (key: string) => window.sessionStorage.getItem(key) };
   return createRelayLinkMonitor({
-    origin: window.location.origin,
-    // 存储被浏览器禁用时读取会抛错，由探测时的 try 兜住，这里不提前访问
-    storage: { getItem: (key) => window.sessionStorage.getItem(key) },
-    wake: wakeWebMcpRelayWidget,
+    origin,
+    storage,
+    wake: (status) => {
+      // 探测命中的是 sessionStorage 里记录的端点时，把对应主机与端口一并交给中继脚本，
+      // 避免非默认主机或端口下 widget 回退去扫 32 个端口
+      const accepted =
+        status.state === 'connected' ? readAcceptedRelayEndpoint(storage, origin) : null;
+      const endpoint =
+        accepted && accepted.port === status.port
+          ? accepted
+          : status.port !== null
+            ? { host: '127.0.0.1', port: status.port }
+            : undefined;
+      relay.attachRelay(endpoint);
+    },
+    onNotFound: () => {
+      relay.detachRelay();
+    },
     ...(typeof document !== 'undefined' ? { visibilitySource: document } : {}),
     ...(onChange ? { onChange } : {}),
   });
@@ -94,28 +109,30 @@ function createWebChannels(
 ): WebChannels {
   // 测试注入模拟宿主时没有真实的中继，除非明确传入否则不创建、也不监视
   const usesDefaultRelay = options.webMcpRelay === undefined && !options.webMcpEnv;
-  const defaultMonitor = usesDefaultRelay
-    ? createDefaultRelayLinkMonitor(options.onWebMcpRelayLinkChange)
-    : null;
+  const relay =
+    options.webMcpRelay !== undefined
+      ? options.webMcpRelay
+      : usesDefaultRelay
+        ? createWebMcpRelayBridge()
+        : null;
+  const defaultMonitor =
+    usesDefaultRelay && relay
+      ? createDefaultRelayLinkMonitor(relay, options.onWebMcpRelayLinkChange)
+      : null;
   return {
     adapter: createWebMcpAdapter({
       kernel,
       ...(options.onWebMcpStatusChange ? { onStatusChange: options.onWebMcpStatusChange } : {}),
       ...(options.webMcpEnv ? { env: options.webMcpEnv } : {}),
     }),
-    relay:
-      options.webMcpRelay !== undefined
-        ? options.webMcpRelay
-        : usesDefaultRelay
-          ? createWebMcpRelayBridge()
-          : null,
+    relay,
     monitor: options.relayLinkMonitor !== undefined ? options.relayLinkMonitor : defaultMonitor,
   };
 }
 
 /**
- * 按开关同步浏览器端通道。开启时先让 document.modelContext 存在并接上本机中继，再注册工具；
- * 关闭时先注销工具再断开中继。
+ * 按开关同步浏览器端通道。开启时先让 document.modelContext 就绪并注册工具，再启动中继探测
+ * （探测到本机中继后再按需挂载中继脚本）；关闭时先停止探测并注销工具，再清理中继与运行时。
  */
 async function syncWebChannels(
   channels: WebChannels,
@@ -126,11 +143,11 @@ async function syncWebChannels(
   if (state.isEnabled()) {
     const relayState = await relay?.enable();
     if (state.isDisposed()) return;
-    // 接通中继需要时间：期间开关被关掉的话不注册工具，按关闭处理
+    // 初始化运行时需要时间：期间开关被关掉的话不注册工具，按关闭处理
     if (state.isEnabled()) {
       if (relayState) options.onWebMcpRelayStateChange?.(relayState);
       await adapter.sync(true);
-      // 中继多半比页面晚启动：接通后持续留意它，出现时叫醒中继组件；在哪个页面都一样
+      // 探测到本机中继运行后再注入中继脚本，避免未运行中继时反复扫描 32 个本地端口
       if (relayState === 'enabled') monitor?.start();
       else monitor?.stop();
       return;

@@ -591,6 +591,8 @@ describe('useAgentMcpPage composable', () => {
       }),
       webMcpRelay: {
         enable: () => Promise.resolve('enabled' as const),
+        attachRelay: () => undefined,
+        detachRelay: () => undefined,
         disable: () => undefined,
         isEnabled: () => true,
       },
