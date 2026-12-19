@@ -497,6 +497,9 @@ export default {
       actionSucceeded: 'Action succeeded',
       passwordChanged: 'Master password updated and all other device tokens were revoked',
       recoveredSuccess: 'Master password reset with Recovery Key and vault unlocked',
+      rememberDeviceLabel: 'Stay unlocked on this device',
+      rememberDeviceHint:
+        'Automatically restores unlock after reload or restart (protected by OS keychain on desktop or a non-extractable key on web). Your master password is never sent to the server, and clicking Lock clears it immediately.',
       errors: {
         badRequest: 'Invalid request parameters. Please check your input and try again.',
         validationError: 'Some fields are invalid. Please check your email, code, and password.',

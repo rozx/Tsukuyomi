@@ -473,6 +473,9 @@ export default {
       actionSucceeded: '操作成功',
       passwordChanged: '主密码已更新，其余设备令牌已失效',
       recoveredSuccess: '已通过恢复密钥重设主密码并解锁密文库',
+      rememberDeviceLabel: '在此设备保持解锁',
+      rememberDeviceHint:
+        '开启后，刷新或重启应用时自动恢复解锁状态（桌面端通过系统钥匙串加密保存，网页端使用不可导出密钥）；主密码绝不上传至服务器，点击「锁定」将立即清除。',
       errors: {
         badRequest: '请求参数有误，请检查后重试',
         validationError: '填写的信息格式有误，请检查邮箱、验证码与密码',

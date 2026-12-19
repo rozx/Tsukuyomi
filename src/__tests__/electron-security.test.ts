@@ -655,4 +655,75 @@ describe('Electron 安全守卫', () => {
       }
     });
   });
+
+  describe('云同步 safeStorage IPC 守卫（createCloudVaultKeyHandlers）', () => {
+    it('拒绝非受信任发送者、排除 Linux basic_text 降级、仅放行 32 字节 Base64 DEK 并优雅处理解密失败', async () => {
+      const { createCloudVaultKeyHandlers } = await import('../../src-electron/safe-storage-guard');
+      let trusted = true;
+      let available = true;
+      let backend = 'gnome_libsecret';
+      let decryptShouldThrow = false;
+
+      const handlers = createCloudVaultKeyHandlers({
+        isTrusted: () => trusted,
+        safeStorage: {
+          isEncryptionAvailable: () => available,
+          getSelectedStorageBackend: () => backend,
+          encryptString: (plain) => Buffer.from(`sealed:${plain}`, 'utf8'),
+          decryptString: (buf) => {
+            if (decryptShouldThrow) throw new Error('keychain locked');
+            const text = buf.toString('utf8');
+            if (!text.startsWith('sealed:')) throw new Error('invalid');
+            return text.slice('sealed:'.length);
+          },
+        },
+      });
+
+      const dummyEvent = {};
+      const validDek = Buffer.alloc(32, 0xab).toString('base64');
+
+      // 1. 正常可用后端支持 32 字节密钥加解密往返
+      expect(handlers.isAvailable(dummyEvent)).toBe(true);
+      const sealed = handlers.encrypt(dummyEvent, validDek);
+      expect(typeof sealed).toBe('string');
+      expect(sealed).not.toContain(validDek);
+      expect(handlers.decrypt(dummyEvent, sealed!)).toBe(validDek);
+
+      // 2. 拒绝非 32 字节或非法 Base64 载荷
+      expect(() => handlers.encrypt(dummyEvent, Buffer.alloc(16, 1).toString('base64'))).toThrow();
+      expect(() => handlers.encrypt(dummyEvent, 'not!valid!base64')).toThrow();
+      expect(() => handlers.encrypt(dummyEvent, 'x'.repeat(200))).toThrow();
+
+      // 3. Linux basic_text 明文回退或不可用时报告不可用并返回 null
+      backend = 'basic_text';
+      expect(handlers.isAvailable(dummyEvent)).toBe(false);
+      expect(handlers.encrypt(dummyEvent, validDek)).toBeNull();
+      expect(handlers.decrypt(dummyEvent, sealed!)).toBeNull();
+
+      backend = 'kwallet6';
+      available = false;
+      expect(handlers.isAvailable(dummyEvent)).toBe(false);
+      available = true;
+
+      // 4. OS 钥匙串解密失败或密文损坏时返回 null（不抛未捕获异常）
+      decryptShouldThrow = true;
+      expect(handlers.decrypt(dummyEvent, sealed!)).toBeNull();
+      decryptShouldThrow = false;
+      expect(handlers.decrypt(dummyEvent, Buffer.from('garbage').toString('base64'))).toBeNull();
+
+      // 5. 非受信任发送者一律拒绝
+      trusted = false;
+      expect(() => handlers.isAvailable(dummyEvent)).toThrow(/Untrusted/i);
+      expect(() => handlers.encrypt(dummyEvent, validDek)).toThrow(/Untrusted/i);
+      expect(() => handlers.decrypt(dummyEvent, sealed!)).toThrow(/Untrusted/i);
+    });
+
+    it('electron-main.ts 注册了 registerCloudSafeStorageIpc', () => {
+      const mainSource = readFileSync(
+        resolve(__dirname, '../../src-electron/electron-main.ts'),
+        'utf8',
+      );
+      expect(mainSource).toContain('registerCloudSafeStorageIpc');
+    });
+  });
 });

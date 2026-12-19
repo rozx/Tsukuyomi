@@ -50,9 +50,12 @@ export function useCloudSyncActions() {
     }
   }
 
-  async function unlockVaultWithToast(password: string): Promise<boolean> {
+  async function unlockVaultWithToast(
+    password: string,
+    rememberDeviceUnlock?: boolean,
+  ): Promise<boolean> {
     try {
-      await cloudStore.unlockLocally(password);
+      await cloudStore.unlockLocally(password, rememberDeviceUnlock);
       void cloudStore.refreshAccountOverview().catch(() => undefined);
       return true;
     } catch (err) {

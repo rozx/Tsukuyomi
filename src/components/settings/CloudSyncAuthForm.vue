@@ -65,6 +65,14 @@
       />
     </SettingsField>
 
+    <SettingsToggleRow
+      v-model="rememberDevice"
+      input-id="cloud-auth-remember-device"
+      :label="t('syncUi.cloud.rememberDeviceLabel')"
+      :hint="t('syncUi.cloud.rememberDeviceHint')"
+      :disabled="cloudStore.isBusy"
+    />
+
     <div class="flex flex-wrap gap-2">
       <Button
         :icon="submitIcon"
@@ -83,6 +91,7 @@ import InputText from 'primevue/inputtext';
 import Password from 'primevue/password';
 import { useI18n } from 'vue-i18n';
 import SettingsField from 'src/components/settings/form/SettingsField.vue';
+import SettingsToggleRow from 'src/components/settings/form/SettingsToggleRow.vue';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { resolveAppLocale } from 'src/models/locale';
 import { formatCloudError } from 'src/services/cloud/cloud-error-format';
@@ -99,6 +108,7 @@ const emailInput = ref('');
 const otpInput = ref('');
 const passwordInput = ref('');
 const recoveryKeyInput = ref('');
+const rememberDevice = ref(true);
 const sendingOtp = ref(false);
 
 const passwordFieldLabel = computed(() =>
@@ -153,6 +163,7 @@ async function handleSubmit() {
       await cloudStore.login({
         email: emailInput.value,
         masterPassword: passwordInput.value,
+        rememberDeviceUnlock: rememberDevice.value,
       });
       passwordInput.value = '';
       void cloudStore.refreshAccountOverview().catch(() => undefined);
@@ -164,6 +175,7 @@ async function handleSubmit() {
         email: emailInput.value,
         otpCode: otpInput.value,
         masterPassword: passwordInput.value,
+        rememberDeviceUnlock: rememberDevice.value,
       });
       passwordInput.value = '';
       otpInput.value = '';
@@ -174,6 +186,7 @@ async function handleSubmit() {
       email: emailInput.value,
       recoveryKey: recoveryKeyInput.value,
       newMasterPassword: passwordInput.value,
+      rememberDeviceUnlock: rememberDevice.value,
     });
     passwordInput.value = '';
     recoveryKeyInput.value = '';

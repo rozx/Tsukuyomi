@@ -7,7 +7,15 @@ import type {
   DesktopMcpServerStatus,
   DesktopMcpStartConfig,
 } from '../src/models/desktop-mcp';
+import type { DesktopCloudVaultKeyAPI } from '../src/models/cloud-sync';
 import type { AppLocale } from '../src/models/locale';
+
+const cloudVaultKey: DesktopCloudVaultKeyAPI = {
+  isAvailable: () => ipcRenderer.invoke('cloud-vault-key:isAvailable'),
+  encrypt: (rawKeyBase64: string) => ipcRenderer.invoke('cloud-vault-key:encrypt', rawKeyBase64),
+  decrypt: (ciphertextBase64: string) =>
+    ipcRenderer.invoke('cloud-vault-key:decrypt', ciphertextBase64),
+};
 
 const updates: DesktopUpdateAPI = {
   getState: () => ipcRenderer.invoke('desktop-update:getState'),
@@ -86,6 +94,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setUiLocale: (locale: AppLocale) => ipcRenderer.invoke('interface-locale:set', locale),
   updates,
   mcp,
+  cloudVaultKey,
   /**
    * 通过 Electron 的 net 模块发起 HTTP 请求
    * 避免浏览器的 CORS 限制
