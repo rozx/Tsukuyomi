@@ -211,6 +211,9 @@ export function useMainLayoutShell() {
   });
 
   onMounted(async () => {
+    const { ensureLocalStorageMigrated } = await import('src/utils/indexed-db');
+    await ensureLocalStorageMigrated();
+
     const [{ useBooksStore }, { useAIModelsStore }, { useCoverHistoryStore }] = await Promise.all([
       import('src/stores/books'),
       import('src/stores/ai-models'),

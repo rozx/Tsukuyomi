@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted } from 'vue';
-import { migrateFromLocalStorage } from 'src/utils/indexed-db';
+import { ensureLocalStorageMigrated } from 'src/utils/indexed-db';
 import { useBooksStore } from 'src/stores/books';
 import { useAIModelsStore } from 'src/stores/ai-models';
 import { useSettingsStore } from 'src/stores/settings';
@@ -35,16 +35,8 @@ useImportNotifications();
 const stopBlockedNotice = useDatabaseBlockedNotice();
 
 onMounted(async () => {
-  // 首次运行时从 localStorage 迁移到 IndexedDB（只执行一次）
-  const hasRun = sessionStorage.getItem('indexeddb-migration-done');
-  if (!hasRun) {
-    try {
-      await migrateFromLocalStorage();
-      sessionStorage.setItem('indexeddb-migration-done', 'true');
-    } catch (error) {
-      console.error('Failed to migrate from localStorage:', error);
-    }
-  }
+  // 首次运行时从 localStorage 迁移到 IndexedDB（与 MainLayout 共享单飞完成信号，只执行一次）
+  await ensureLocalStorageMigrated();
 
   // 非阻塞式地加载所有 stores 数据
   // 不使用 await，让页面立即渲染，数据在后台加载

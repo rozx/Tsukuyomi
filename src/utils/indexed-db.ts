@@ -658,6 +658,30 @@ async function runMigrationStep(step: () => Promise<void>): Promise<void> {
   }
 }
 
+const LOCAL_STORAGE_MIGRATION_DONE_KEY = 'indexeddb-migration-done';
+let inFlightLocalStorageMigration: Promise<void> | null = null;
+
+function hasLocalStorageMigrationDoneFlag(): boolean {
+  try {
+    return (
+      typeof sessionStorage !== 'undefined' &&
+      Boolean(sessionStorage.getItem(LOCAL_STORAGE_MIGRATION_DONE_KEY))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function markLocalStorageMigrationDoneFlag(): void {
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.setItem(LOCAL_STORAGE_MIGRATION_DONE_KEY, 'true');
+    }
+  } catch {
+    // 隐私模式或受限环境无法写 sessionStorage 时忽略
+  }
+}
+
 export async function migrateFromLocalStorage(): Promise<void> {
   const db = await getDB();
   await runMigrationStep(() => migrateBooks(db));
@@ -669,6 +693,29 @@ export async function migrateFromLocalStorage(): Promise<void> {
   await runMigrationStep(() => migrateToastLastViewed(db));
   await runMigrationStep(() => migrateBookDetailsUiBackToLocalStorage(db));
   await runMigrationStep(() => migrateUiStateBackToLocalStorage(db));
+}
+
+/**
+ * 确保本会话的一次性 localStorage -> IndexedDB 迁移已完成（单飞去重）。
+ * 由 `App.vue` 与 `MainLayout` 共享等待，避免 Store 预加载在旧版数据迁完前读到空表并置 `isLoaded = true`。
+ */
+export async function ensureLocalStorageMigrated(): Promise<void> {
+  if (hasLocalStorageMigrationDoneFlag()) {
+    return;
+  }
+  if (!inFlightLocalStorageMigration) {
+    inFlightLocalStorageMigration = (async () => {
+      try {
+        await migrateFromLocalStorage();
+        markLocalStorageMigrationDoneFlag();
+      } catch (error) {
+        console.error('Failed to migrate from localStorage:', error);
+      } finally {
+        inFlightLocalStorageMigration = null;
+      }
+    })();
+  }
+  await inFlightLocalStorageMigration;
 }
 
 /**
