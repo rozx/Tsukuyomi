@@ -17,7 +17,11 @@ import {
 } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useSettingsStore } from 'src/stores/settings';
-import { EMBEDDING_SETTINGS_TAB, GENERAL_SETTINGS_TAB } from 'src/models/settings';
+import {
+  EMBEDDING_SETTINGS_TAB,
+  GENERAL_SETTINGS_TAB,
+  SYNC_SETTINGS_TAB,
+} from 'src/models/settings';
 import { useElectron } from 'src/composables/useElectron';
 import AIModelSettingsTab from 'src/components/settings/AIModelSettingsTab.vue';
 import ProxySettingsTab from 'src/components/settings/ProxySettingsTab.vue';
@@ -92,7 +96,7 @@ const SETTINGS_TAB_DEFS: readonly SettingsTabDef[] = [
   { label: 'settings.tabs.proxies', savedIndex: 1, component: ProxySettingsTab, webOnly: true },
   { label: 'settings.tabs.sites', savedIndex: 9, component: SiteMappingSettingsTab },
   { label: 'settings.tabs.apiKeys', savedIndex: 6, component: ApiKeysSettingsTab },
-  { label: 'settings.tabs.sync', savedIndex: 2, component: SyncSettingsTab },
+  { label: 'settings.tabs.sync', savedIndex: SYNC_SETTINGS_TAB, component: SyncSettingsTab },
   {
     label: 'settings.tabs.embedding',
     savedIndex: EMBEDDING_SETTINGS_TAB,
@@ -114,6 +118,7 @@ function platformTabDefs(isElectron: boolean): SettingsTabDef[] {
 /** `/settings?tab=<name>` 可直接打开的分区 */
 const QUERY_TAB_SAVED_INDEX: Readonly<Record<string, number>> = {
   embedding: EMBEDDING_SETTINGS_TAB,
+  sync: SYNC_SETTINGS_TAB,
 };
 
 export function settingsTabsFor(isElectron: boolean, locale: AppLocale = 'zh-CN'): SettingsTab[] {

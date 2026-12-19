@@ -83,12 +83,12 @@ import CloudSyncAuthForm from 'src/components/settings/CloudSyncAuthForm.vue';
 import SettingsField from 'src/components/settings/form/SettingsField.vue';
 import SettingsNote from 'src/components/settings/form/SettingsNote.vue';
 import SettingsSection from 'src/components/settings/form/SettingsSection.vue';
-import { useToastWithHistory } from 'src/composables/useToastHistory';
+import { useCloudSyncActions } from 'src/composables/useCloudSyncActions';
 import { useCloudSyncStore } from 'src/stores/cloud-sync';
 
 const { t } = useI18n();
 const cloudStore = useCloudSyncStore();
-const toast = useToastWithHistory();
+const { toast, unlockVaultWithToast } = useCloudSyncActions();
 
 const unlockPasswordInput = ref('');
 
@@ -97,17 +97,8 @@ onMounted(async () => {
 });
 
 async function handleUnlock() {
-  try {
-    await cloudStore.unlockLocally(unlockPasswordInput.value);
+  if (await unlockVaultWithToast(unlockPasswordInput.value)) {
     unlockPasswordInput.value = '';
-    void cloudStore.refreshAccountOverview().catch(() => undefined);
-  } catch (err) {
-    toast.add({
-      severity: 'error',
-      summary: t('syncUi.cloud.actionFailed'),
-      detail: err instanceof Error ? err.message : String(err),
-      life: 5000,
-    });
   }
 }
 

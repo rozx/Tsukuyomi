@@ -15,9 +15,9 @@ import type {
   ReadingBackgroundSettings,
   ProxySiteMappingEntry,
 } from 'src/models/settings';
-import type { SyncConfig } from 'src/models/sync';
+import type { SyncConfig, SyncProvider } from 'src/models/sync';
 import type { DesktopMcpStartConfig } from 'src/models/desktop-mcp';
-import { SyncType } from 'src/models/sync';
+import { SyncType, isSyncProvider } from 'src/models/sync';
 import {
   DEFAULT_AGENT_MCP_SETTINGS,
   GENERAL_SETTINGS_TAB,
@@ -29,7 +29,7 @@ import {
   pickTaskQueueMaxConcurrent,
 } from 'src/models/task-queue';
 import { generateAgentMcpToken, normalizeAgentMcpSettings } from 'src/utils/agent-mcp-settings';
-import { stripAgentMcpFromAppSettings } from 'src/utils/sync-strip';
+import { stripDeviceLocalAppSettings } from 'src/utils/sync-strip';
 import { TOMBSTONE_TTL_DAYS } from 'src/models/manifest';
 import type { AIModelDefaultTasks } from 'src/services/ai/types/ai-model';
 import {
@@ -184,8 +184,7 @@ function normalizeLoadedSettings(raw: unknown): AppSettings {
 
   // 合并记忆注入设置：用户配置优先，缺失字段使用默认值
   const rawMemoryInjection = (settings as any).memoryInjection as
-    | Partial<MemoryInjectionSettings>
-    | undefined;
+    Partial<MemoryInjectionSettings> | undefined;
   const mergedMemoryInjection: MemoryInjectionSettings = {
     ...DEFAULT_MEMORY_INJECTION,
     ...(rawMemoryInjection ?? {}),
@@ -216,6 +215,7 @@ function normalizeLoadedSettings(raw: unknown): AppSettings {
   };
 
   if (!isAppLocale(loadedSettings.uiLocale)) delete loadedSettings.uiLocale;
+  if (!isSyncProvider(loadedSettings.syncProvider)) delete loadedSettings.syncProvider;
   removeEmptyApiKeys(loadedSettings);
   return loadedSettings;
 }
@@ -432,13 +432,7 @@ export const useSettingsStore = defineStore('settings', {
     // 同步进度状态
     syncProgress: {
       stage: '' as
-        | ''
-        | 'downloading'
-        | 'uploading'
-        | 'applying'
-        | 'merging'
-        | 'preparing'
-        | 'finalizing',
+        '' | 'downloading' | 'uploading' | 'applying' | 'merging' | 'preparing' | 'finalizing',
       message: '',
       current: 0, // 当前进度
       total: 0, // 总数
@@ -768,7 +762,7 @@ export const useSettingsStore = defineStore('settings', {
         }
 
         // 深度合并 taskDefaultModels，确保不会丢失本地配置
-        // 先移除 lastEdited、proxySiteMapping、syncs 与本机 agentMcp（经单一剥离入口移除）
+        // 先移除 lastEdited、proxySiteMapping、syncs 与本机设备配置（agentMcp / syncProvider）
         const {
           lastEdited: _removed,
           proxySiteMapping: _proxyMapping,
@@ -779,7 +773,7 @@ export const useSettingsStore = defineStore('settings', {
           readingBackground: _background,
           readingBackgroundUpdatedAt: _backgroundTime,
           ...settingsWithoutSpecial
-        } = stripAgentMcpFromAppSettings(settings);
+        } = stripDeviceLocalAppSettings(settings);
         const mergedSettings: Partial<AppSettings> = {
           ...settingsWithoutSpecial,
           ...(mode === 'sync'
@@ -851,6 +845,8 @@ export const useSettingsStore = defineStore('settings', {
      *
      * 仍需保留设备本地状态：
      * - memoryInjection.embeddingModelCached
+     * - agentMcp
+     * - syncProvider
      */
     async replaceSettingsFromSyncSnapshot(settings: Partial<AppSettings>): Promise<void> {
       return serializeSettingsWrite(this, async () => {
@@ -859,8 +855,9 @@ export const useSettingsStore = defineStore('settings', {
           this.settings.memoryInjection?.embeddingModelCached ??
           DEFAULT_MEMORY_INJECTION.embeddingModelCached;
         const localAgentMcp = normalizeAgentMcpSettings(this.settings.agentMcp);
+        const localSyncProvider = this.settings.syncProvider;
 
-        const { syncs: _syncs, ...snapshotSettings } = stripAgentMcpFromAppSettings(
+        const { syncs: _syncs, ...snapshotSettings } = stripDeviceLocalAppSettings(
           settings as Partial<AppSettings> & { syncs?: SyncConfig[] },
         );
         const normalized = normalizeLoadedSettings(snapshotSettings);
@@ -872,6 +869,9 @@ export const useSettingsStore = defineStore('settings', {
           embeddingModelCached: localEmbeddingModelCached,
         };
         normalized.agentMcp = localAgentMcp;
+        if (localSyncProvider !== undefined) {
+          normalized.syncProvider = localSyncProvider;
+        }
 
         await saveSettingsToDB(normalized);
         this.settings = normalized;
@@ -881,6 +881,17 @@ export const useSettingsStore = defineStore('settings', {
         );
         await Promise.resolve();
       });
+    },
+
+    /**
+     * 设置当前设备选中的同步方式（N 选 1，设备本地状态）。
+     * 保留原 lastEdited，避免切换同步方式产生待同步的远端设置变更。
+     */
+    async setSyncProvider(provider: SyncProvider): Promise<void> {
+      await this.updateSettings((latest) => ({
+        syncProvider: provider,
+        lastEdited: latest.lastEdited,
+      }));
     },
 
     /**
@@ -1420,13 +1431,7 @@ export const useSettingsStore = defineStore('settings', {
      */
     updateSyncProgress(progress: {
       stage?:
-        | ''
-        | 'downloading'
-        | 'uploading'
-        | 'applying'
-        | 'merging'
-        | 'preparing'
-        | 'finalizing';
+        '' | 'downloading' | 'uploading' | 'applying' | 'merging' | 'preparing' | 'finalizing';
       message?: string;
       current?: number;
       total?: number;

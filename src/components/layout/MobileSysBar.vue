@@ -49,6 +49,8 @@ const syncChip = computed(() => {
       };
     case 'ok':
       return { class: 'pill sync-ok', label: i18nT('libraryUi.synced') };
+    case 'locked':
+      return { class: 'pill sync-pending', label: i18nT('libraryUi.syncLocked') };
     case 'pending':
       return { class: '', label: i18nT('libraryUi.unsynced') };
     default:

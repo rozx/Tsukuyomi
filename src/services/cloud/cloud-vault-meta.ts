@@ -192,10 +192,10 @@ export class CloudVaultMetaService {
     itemId: string;
   }): Promise<void> {
     const existing = await this.getItem(params.vaultKey);
-    // 未登录云同步且本地无该条目同步记录时，不写入无意义墓碑
+    // 未登录或已停用云同步且本地无该条目同步记录时，不写入无意义墓碑
     if (!existing) {
       const account = await this.loadAccount();
-      if (!account) return;
+      if (!account || !account.enabled) return;
     }
     await this.putItems([
       {

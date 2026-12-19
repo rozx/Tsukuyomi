@@ -6,6 +6,7 @@ export type CloudVaultItemKind = 'singleton' | 'book' | 'chapter' | 'memory';
 export type CloudSingletonName = 'settings' | 'ai_models' | 'cover_history';
 
 export const DEFAULT_CLOUD_API_ENDPOINT = 'https://api.tsukuyomi.rozx.moe';
+export const DEFAULT_CLOUD_SYNC_INTERVAL_MS = 300_000;
 export const DEFAULT_PBKDF2_ITERATIONS = 600_000;
 export const CURRENT_CIPHER_VERSION = 1;
 
@@ -169,7 +170,6 @@ export interface CloudConflictErrorBody {
  */
 export interface CloudSyncPersistedAccount {
   key: 'account';
-  apiEndpoint: string;
   email: string;
   userId: string;
   sessionId: string;
@@ -178,6 +178,8 @@ export interface CloudSyncPersistedAccount {
   refreshToken?: string;
   lastSyncedSeq: number;
   lastSyncTime: number;
+  /** 自动同步间隔（毫秒）；0 表示关闭自动同步 */
+  syncInterval?: number;
   planId: string;
   planName: string;
   quotaBytes: number;

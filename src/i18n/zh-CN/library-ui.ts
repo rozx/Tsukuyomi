@@ -183,6 +183,7 @@ export default {
     syncing: '同步中',
     synced: '已同步',
     unsynced: '未同步',
+    syncLocked: '已锁定',
     sync: '同步',
     syncStatus: '同步状态',
     changes: '{count} 项变更',
