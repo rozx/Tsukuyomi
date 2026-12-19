@@ -497,6 +497,58 @@ export default {
       actionSucceeded: 'Action succeeded',
       passwordChanged: 'Master password updated and all other device tokens were revoked',
       recoveredSuccess: 'Master password reset with Recovery Key and vault unlocked',
+      errors: {
+        badRequest: 'Invalid request parameters. Please check your input and try again.',
+        validationError: 'Some fields are invalid. Please check your email, code, and password.',
+        invalidEmail: 'Please enter a valid email address.',
+        invalidOtpFormat: 'Please enter the 6-digit verification code.',
+        unauthorized: 'Your session is no longer valid. Please sign in again.',
+        tokenExpired: 'Your session has expired. Please sign in again.',
+        tokenRevoked: 'This device session was revoked. Please sign in again.',
+        tokenReuseDetected:
+          'Suspicious token reuse was detected. You have been signed out for safety; please sign in again.',
+        forbidden:
+          'Your account does not have permission for this action or is currently suspended.',
+        notFound: 'The requested cloud record was not found.',
+        conflict: 'Cloud data was updated by another device. Please retry syncing.',
+        emailAlreadyRegistered:
+          'This email is already registered. Sign in instead or use your Recovery Key.',
+        invalidCredentials: 'Incorrect email, master password, or Recovery Key.',
+        invalidOtp: 'Incorrect verification code. Please check and try again.',
+        otpExpired: 'The verification code has expired. Please request a new one.',
+        otpCooldown: 'Please wait a moment before requesting another verification code.',
+        otpCooldownWithSeconds:
+          'Please wait {seconds} seconds before requesting another verification code.',
+        otpTooManyAttempts:
+          'Too many failed code attempts. Please request a new verification code.',
+        registrationClosed: 'New account registration is currently closed.',
+        rateLimited: 'Too many requests. Please wait a moment and try again.',
+        rateLimitedWithSeconds: 'Too many requests. Please try again in about {seconds} seconds.',
+        dailyWriteLimitExceeded: 'Daily cloud write limit reached. Please try again tomorrow.',
+        itemTooLarge: 'A single synced item exceeds the cloud size limit.',
+        userQuotaExceeded:
+          'Your cloud storage quota is full. Delete unused cloud books or upgrade your plan.',
+        globalStorageLimitReached:
+          'Cloud sync is in global read-only circuit breaker mode. Your local edits remain safe.',
+        storageFull: 'Cloud storage capacity is full and cannot accept new writes right now.',
+        emailDeliveryFailed: 'Failed to send the verification email. Please try again later.',
+        serviceUnavailable:
+          'Cloud sync service is temporarily unavailable. Please try again later.',
+        serverError: 'The cloud sync server encountered an error. Please try again later.',
+        networkError:
+          'Unable to reach the cloud sync server. Please check your network connection and try again.',
+        requestAborted: 'The cloud sync request was cancelled.',
+        sessionInvalidated: 'Cloud sync session was invalidated. Please sign in or unlock again.',
+        unlockInvalidPassword: 'Incorrect master password. Unable to unlock the local vault.',
+        decryptFailed: 'Local decryption failed. Master password or ciphertext check failed.',
+        invalidRecoveryKey: 'Invalid Recovery Key format. Please check and enter it again.',
+        unsupportedKdf:
+          'This client does not yet support the {alg} key derivation algorithm. Please update the app.',
+        notLoggedIn: 'Not signed in to a Tsukuyomi Cloud account.',
+        vaultLocked: 'Please sign in and unlock your Tsukuyomi Cloud vault first.',
+        syncInProgress: 'Cloud sync is already in progress. Please wait.',
+        unknown: 'Cloud sync failed. Please try again later.',
+      },
     },
   },
 };

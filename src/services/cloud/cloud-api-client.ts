@@ -23,13 +23,21 @@ export class CloudApiError extends Error {
   readonly status: number;
   readonly code: string;
   readonly details?: Record<string, unknown> | undefined;
+  readonly requestId?: string | undefined;
 
-  constructor(status: number, code: string, message: string, details?: Record<string, unknown>) {
+  constructor(
+    status: number,
+    code: string,
+    message: string,
+    details?: Record<string, unknown>,
+    requestId?: string,
+  ) {
     super(message);
     this.name = 'CloudApiError';
     this.status = status;
     this.code = code;
     this.details = details;
+    this.requestId = requestId;
   }
 }
 
@@ -87,9 +95,11 @@ export class CloudApiClient {
   }
 
   private async parseError(resp: Response): Promise<CloudApiError> {
+    const headerRequestId = resp.headers.get('X-Request-Id') ?? undefined;
     try {
       const data = (await resp.json()) as {
         error?: { code?: string; message?: string; details?: Record<string, unknown> };
+        requestId?: string;
       };
       if (data?.error?.code && data.error.message) {
         return new CloudApiError(
@@ -97,6 +107,7 @@ export class CloudApiClient {
           data.error.code,
           data.error.message,
           data.error.details,
+          typeof data.requestId === 'string' ? data.requestId : headerRequestId,
         );
       }
     } catch {
@@ -106,6 +117,8 @@ export class CloudApiClient {
       resp.status,
       'HTTP_ERROR',
       `Cloud API request failed (${resp.status})`,
+      undefined,
+      headerRequestId,
     );
   }
 

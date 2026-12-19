@@ -1,5 +1,6 @@
 import { gunzipSync, gzipSync } from 'fflate';
 import type { CloudKdfAlg, CloudKdfParams } from 'src/models/cloud-sync';
+import { LocalizedError } from 'src/utils/localized-error';
 
 const textEncoder = new TextEncoder();
 const textDecoder = new TextDecoder();
@@ -72,7 +73,10 @@ function decodeBase32(cleaned: string): Uint8Array {
   for (const ch of cleaned) {
     const idx = BASE32_ALPHABET.indexOf(ch);
     if (idx === -1) {
-      throw new Error('无效的恢复密钥字符');
+      throw new LocalizedError(
+        'CLOUD_INVALID_RECOVERY_KEY',
+        'syncUi.cloud.errors.invalidRecoveryKey',
+      );
     }
     value = (value << 5) | idx;
     bits += 5;
@@ -101,11 +105,17 @@ export function generateRecoveryKey(): { rawBytes: Uint8Array; formatted: string
 export function parseRecoveryKey(input: string): Uint8Array {
   const cleaned = input.toUpperCase().replace(/[^A-Z2-7]/g, '');
   if (cleaned.length < 52) {
-    throw new Error('恢复密钥长度不足');
+    throw new LocalizedError(
+      'CLOUD_INVALID_RECOVERY_KEY',
+      'syncUi.cloud.errors.invalidRecoveryKey',
+    );
   }
   const bytes = decodeBase32(cleaned);
   if (bytes.byteLength !== 32) {
-    throw new Error('恢复密钥格式不正确');
+    throw new LocalizedError(
+      'CLOUD_INVALID_RECOVERY_KEY',
+      'syncUi.cloud.errors.invalidRecoveryKey',
+    );
   }
   return bytes;
 }
@@ -117,7 +127,9 @@ export async function deriveMasterKey(
   salt: Uint8Array,
 ): Promise<Uint8Array> {
   if (kdfAlg !== 'pbkdf2-sha256') {
-    throw new Error(`当前客户端暂未内置 ${kdfAlg} KDF 实现`);
+    throw new LocalizedError('CLOUD_UNSUPPORTED_KDF', 'syncUi.cloud.errors.unsupportedKdf', {
+      alg: kdfAlg,
+    });
   }
   const iterations = 'iterations' in kdfParams ? kdfParams.iterations : 600_000;
   const baseKey = await crypto.subtle.importKey(
@@ -225,7 +237,7 @@ async function aesGcmDecrypt(
   aad?: Uint8Array,
 ): Promise<Uint8Array> {
   if (envelope.byteLength <= GCM_IV_BYTES + 16) {
-    throw new Error('密文信封长度无效');
+    throw new LocalizedError('CLOUD_DECRYPT_FAILED', 'syncUi.cloud.errors.decryptFailed');
   }
   const iv = envelope.subarray(0, GCM_IV_BYTES);
   const ciphertext = envelope.subarray(GCM_IV_BYTES);
@@ -262,7 +274,7 @@ export async function unwrapVaultKey(
 ): Promise<Uint8Array> {
   const raw = await aesGcmDecrypt(wrappingKeyBytes, base64ToBytes(wrappedVaultKeyBase64));
   if (raw.byteLength !== 32) {
-    throw new Error('解包后的 DEK 长度异常');
+    throw new LocalizedError('CLOUD_DECRYPT_FAILED', 'syncUi.cloud.errors.decryptFailed');
   }
   return raw;
 }

@@ -84,10 +84,12 @@ import Password from 'primevue/password';
 import { useI18n } from 'vue-i18n';
 import SettingsField from 'src/components/settings/form/SettingsField.vue';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
+import { resolveAppLocale } from 'src/models/locale';
+import { formatCloudError } from 'src/services/cloud/cloud-error-format';
 import { useCloudSyncStore } from 'src/stores/cloud-sync';
 import { useSettingsStore } from 'src/stores/settings';
 
-const { t } = useI18n();
+const { t, locale } = useI18n();
 const cloudStore = useCloudSyncStore();
 const settingsStore = useSettingsStore();
 const toast = useToastWithHistory();
@@ -118,10 +120,11 @@ const submitLabel = computed(() => {
 });
 
 function showError(err: unknown) {
+  console.error('[cloud-sync] auth action failed:', err);
   toast.add({
     severity: 'error',
     summary: t('syncUi.cloud.actionFailed'),
-    detail: err instanceof Error ? err.message : String(err),
+    detail: formatCloudError(err, resolveAppLocale(locale.value), 'auth'),
     life: 5000,
   });
 }

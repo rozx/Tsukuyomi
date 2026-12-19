@@ -30,6 +30,7 @@ import {
   wrapVaultKey,
 } from 'src/services/cloud/cloud-crypto';
 import { registerCloudBookDeleteHook } from 'src/services/cloud/cloud-delete-hook';
+import { formatCloudError, type CloudErrorContext } from 'src/services/cloud/cloud-error-format';
 import {
   CloudSyncEngine,
   CloudSyncSessionInvalidatedError,
@@ -44,6 +45,12 @@ import { useBooksStore } from 'src/stores/books';
 import { useContextStore } from 'src/stores/context';
 import { useCoverHistoryStore } from 'src/stores/cover-history';
 import { useSettingsStore } from 'src/stores/settings';
+import { LocalizedError } from 'src/utils/localized-error';
+
+function formatStoreError(err: unknown, context: CloudErrorContext): string {
+  const locale = useSettingsStore().uiLocale;
+  return formatCloudError(err, locale, context);
+}
 
 // 明文 DEK（vaultKey）、短期 Access Token、会话代际与共享 API 客户端仅存于模块内存闭包中，绝不落盘
 let memoryVaultKey: Uint8Array | null = null;
@@ -240,7 +247,7 @@ function getOrCreateCloudApiClient(host: CloudStoreHost): CloudApiClient {
 
 function createCloudSyncEngine(host: CloudStoreHost): CloudSyncEngine {
   if (!host.account || !memoryVaultKey) {
-    throw new Error('云端密文库未解锁');
+    throw new LocalizedError('CLOUD_VAULT_LOCKED', 'syncUi.cloud.errors.vaultLocked');
   }
   const gen = sessionGeneration;
   const uid = host.account.userId;
@@ -789,7 +796,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         await this.applyAuthSession(session, vaultKey, useCookie);
         return { recoveryKey: recovery.formatted };
       } catch (err) {
-        this.lastError = err instanceof Error ? err.message : String(err);
+        this.lastError = formatStoreError(err, 'auth');
         throw err;
       } finally {
         this.isBusy = false;
@@ -827,7 +834,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         const vaultKey = await unwrapVaultKey(session.vaultCrypto.wrappedVaultKey, wrappingKey);
         await this.applyAuthSession(session, vaultKey, useCookie);
       } catch (err) {
-        this.lastError = err instanceof Error ? err.message : String(err);
+        this.lastError = formatStoreError(err, 'auth');
         throw err;
       } finally {
         this.isBusy = false;
@@ -840,7 +847,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
      */
     async unlockLocally(masterPassword: string): Promise<void> {
       if (!this.account) {
-        throw new Error('尚未登录 Tsukuyomi Cloud 账号');
+        throw new LocalizedError('CLOUD_NOT_LOGGED_IN', 'syncUi.cloud.errors.notLoggedIn');
       }
       this.isBusy = true;
       this.lastError = null;
@@ -863,7 +870,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         bindCloudHooksForHost(this);
         await activateCloudProviderInSettings();
       } catch (err) {
-        this.lastError = err instanceof Error ? err.message : String(err);
+        this.lastError = formatStoreError(err, 'unlock');
         throw err;
       } finally {
         this.isBusy = false;
@@ -885,7 +892,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       revokeOtherSessions?: boolean;
     }): Promise<void> {
       if (!this.account || !memoryVaultKey) {
-        throw new Error('请先解锁云端密文库后再修改主密码');
+        throw new LocalizedError('CLOUD_VAULT_LOCKED', 'syncUi.cloud.errors.vaultLocked');
       }
       const gen = sessionGeneration;
       const uid = this.account.userId;
@@ -928,7 +935,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         };
         await CloudVaultMetaService.saveAccount(this.account);
       } catch (err) {
-        this.lastError = err instanceof Error ? err.message : String(err);
+        this.lastError = formatStoreError(err, 'auth');
         throw err;
       } finally {
         this.isBusy = false;
@@ -975,7 +982,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
 
         await this.applyAuthSession(session, vaultKey, useCookie);
       } catch (err) {
-        this.lastError = err instanceof Error ? err.message : String(err);
+        this.lastError = formatStoreError(err, 'auth');
         throw err;
       } finally {
         this.isBusy = false;
@@ -1062,10 +1069,10 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       pushedCount: number;
     }> {
       if (!this.account || !memoryVaultKey) {
-        throw new Error('请先登录并解锁 Tsukuyomi Cloud');
+        throw new LocalizedError('CLOUD_VAULT_LOCKED', 'syncUi.cloud.errors.vaultLocked');
       }
       if (this.isSyncing) {
-        throw new Error('云同步正在进行中');
+        throw new LocalizedError('CLOUD_SYNC_IN_PROGRESS', 'syncUi.cloud.errors.syncInProgress');
       }
       const gen = sessionGeneration;
       const uid = this.account.userId;
@@ -1112,7 +1119,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
           this.account = { ...this.account, storageWritePaused: true };
           await CloudVaultMetaService.saveAccount(this.account);
         }
-        this.lastError = err instanceof Error ? err.message : String(err);
+        this.lastError = formatStoreError(err, 'sync');
         throw err;
       } finally {
         if (sessionGeneration === gen) {
