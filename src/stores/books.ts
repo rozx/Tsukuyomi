@@ -18,6 +18,7 @@ import type { AppLocale } from 'src/models/locale';
 import type { ParagraphTranslationEdit } from 'src/services/localization/paragraph-edit';
 import type { TitleEdit } from 'src/services/localization/title-edit';
 import { buildBookFieldPatch } from 'src/services/book-field-patch';
+import { notifyCloudLocalBookDeleted } from 'src/services/cloud/cloud-delete-hook';
 
 function collectRemovedChapterIds(
   previousVolumes: Volume[] | undefined,
@@ -606,15 +607,97 @@ export const useBooksStore = defineStore('books', {
     },
 
     /**
+     * 以完整快照替换本地书籍元数据（云端拉取/合并用）：
+     * - 完整替换语义，远端已删除的可选字段（如 cover、author、description、instructions 等）会被真实清除；
+     * - 不覆写独立存储在 IndexedDB `chapter-contents` 中的章节正文，并保留内存已加载正文、清理已移除章节数据。
+     */
+    async replaceBookSnapshot(book: Novel): Promise<void> {
+      const index = this.books.findIndex((existing) => existing.id === book.id);
+      const existingBook = this.books[index];
+      if (!existingBook) {
+        await this.addBook(book);
+        return;
+      }
+      const removedChapterIds = collectRemovedChapterIds(existingBook.volumes, book.volumes);
+      const revision = await BookService.saveBook(book, {
+        saveChapterContent: false,
+        keepStoredTargetLanguage: false,
+      });
+      const stored = await BookService.getBookById(book.id);
+      const committed: CommittedBook = {
+        book: stored
+          ? withLoadedContent(stored, existingBook)
+          : withLoadedContent(book, existingBook),
+        revision,
+      };
+      await cleanupRemovedChapterData(book.id, removedChapterIds);
+      this.adoptCommittedBook(book.id, committed);
+    },
+
+    /**
+     * 将已持久化的章节正文同步回书库内存副本（云同步冲突合并/拉取写入后调用）：
+     * - 当该章节已在书库内存加载或为当前打开章节时，以新引用替换卷与章节，触发阅读页响应更新；
+     * - 同步更新 `chapter-content-loader` 内存缓存，避免冷章节膨胀书库内存的同时杜绝旧缓存读回。
+     */
+    syncChapterContentInMemory(
+      bookId: string,
+      chapterId: string,
+      paragraphs: Paragraph[],
+      options?: { forceAttach?: boolean },
+    ): void {
+      setCacheEntry(chapterId, paragraphs);
+      const bookIndex = this.books.findIndex((b) => b.id === bookId);
+      const book = bookIndex >= 0 ? this.books[bookIndex] : undefined;
+      if (!book?.volumes) return;
+      let changed = false;
+      const nextVolumes = book.volumes.map((vol) => {
+        if (!vol.chapters?.some((ch) => ch.id === chapterId)) return vol;
+        return {
+          ...vol,
+          chapters: vol.chapters.map((ch) => {
+            if (ch.id !== chapterId) return ch;
+            if (!options?.forceAttach && ch.content === undefined && !ch.contentLoaded) return ch;
+            changed = true;
+            return { ...ch, content: paragraphs, contentLoaded: true };
+          }),
+        };
+      });
+      if (changed) {
+        delete this.lastRefreshMeta[bookId];
+        this.books[bookIndex] = { ...book, volumes: nextVolumes };
+      }
+    },
+
+    /**
+     * 清除指定章节在书库内存中的缓存正文（不删除 IndexedDB 副本，供云同步标记失效后按需重载）
+     */
+    invalidateChapterContentInMemory(bookId: string, chapterId: string): void {
+      deleteCacheEntry(chapterId);
+      const book = this.books.find((b) => b.id === bookId);
+      if (!book?.volumes) return;
+      for (const vol of book.volumes) {
+        const chapter = vol.chapters?.find((ch) => ch.id === chapterId);
+        if (chapter) {
+          delete chapter.content;
+          chapter.contentLoaded = false;
+          return;
+        }
+      }
+    },
+
+    /**
      * 删除书籍
      */
-    async deleteBook(id: string): Promise<void> {
+    async deleteBook(id: string, options?: { skipCloudSync?: boolean }): Promise<void> {
       if (!this.books.some((book) => book.id === id)) return;
       await BookService.deleteBook(id, { recordDeletion: true });
       delete this.lastRefreshMeta[id];
       this.books = this.books.filter((book) => book.id !== id);
       const settingsStore = useSettingsStore();
       await settingsStore.reloadSyncConfigs();
+      if (!options?.skipCloudSync) {
+        await notifyCloudLocalBookDeleted(id);
+      }
     },
 
     /**

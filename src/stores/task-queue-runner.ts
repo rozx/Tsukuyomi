@@ -1,7 +1,7 @@
 import { TranslationService, PolishService, ProofreadingService } from 'src/services/ai';
 import { createAIProcessingStoreAdapter } from 'src/services/ai/tasks/utils/task-types';
 import { saveTaskParagraphResults } from 'src/services/agent-base/tasks/task-results';
-import { ChapterContentService } from 'src/services/chapter-content-service';
+import { loadBookChapterParagraphs } from 'src/services/agent-base/library/book-access';
 import {
   runChapterTask,
   type ChapterTaskExecutorDeps,
@@ -146,7 +146,7 @@ export const runQueueItemWithStores: TaskQueueRunner = async (item, signal, ctx)
     // 润色与校对沿用同一个任务模型（与原阅读页一致）
     getModel: (kind, book) =>
       aiModelsStore.getModelForTask(kind === 'translation' ? 'translation' : 'proofreading', book),
-    loadChapterParagraphs: (chapterId) => ChapterContentService.loadChapterContent(chapterId),
+    loadChapterParagraphs: (chapterId) => loadBookChapterParagraphs(item.bookId, chapterId),
     saveParagraphResults: async (saveCtx, results) => {
       // 原文与语言来自执行快照；基底在最新正文上提交并刷新书库（这一章的正文保持已载入）
       await saveTaskParagraphResults({

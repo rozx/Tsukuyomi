@@ -1,0 +1,2969 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { useCloudSyncStore } from 'src/stores/cloud-sync';
+import { CloudVaultMetaService } from 'src/services/cloud/cloud-vault-meta';
+import { CloudApiError } from 'src/services/cloud/cloud-api-client';
+import {
+  bytesToBase64,
+  deriveMasterKey,
+  generateRecoveryKey,
+  generateVaultKey,
+  sha256HexString,
+  splitMasterKey,
+  splitRecoveryKey,
+  wrapVaultKey,
+} from 'src/services/cloud/cloud-crypto';
+import { canonicalStringify } from 'src/utils/canonical-json';
+import {
+  loadBookChapterParagraphs,
+  loadChapterParagraphs,
+} from 'src/services/agent-base/library/book-access';
+import { runQueueItemWithStores } from 'src/stores/task-queue-runner';
+import { TranslationService } from 'src/services/ai';
+
+function jsonResp(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  });
+}
+
+function urlFromInput(input: RequestInfo | URL): string {
+  if (typeof input === 'string') return input;
+  if (input instanceof URL) return input.href;
+  return input.url;
+}
+
+function bodyToString(body: BodyInit | null | undefined): string {
+  return typeof body === 'string' ? body : '';
+}
+
+describe('useCloudSyncStore', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('registers with E2EE keys, returns one-time Recovery Key, never persists plaintext DEK, and supports lock + local unlock', async () => {
+    const store = useCloudSyncStore();
+    store.setKdfIterationsForTesting(10_000);
+
+    let receivedRegisterBody: Record<string, unknown> | null = null;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = urlFromInput(input);
+      if (url.endsWith('/v1/auth/register')) {
+        receivedRegisterBody = JSON.parse(bodyToString(init?.body)) as Record<string, unknown>;
+        return Promise.resolve(
+          jsonResp(
+            {
+              accessToken: 'acc-1',
+              accessTokenExpiresIn: 900,
+              refreshToken: 'ref-1',
+              refreshTokenExpiresAt: Date.now() + 86400_000,
+              sessionId: 'sess-1',
+              user: {
+                id: 'user-1',
+                email: 'reader@example.com',
+                role: 'user',
+                planId: 'free',
+                quotaBytes: 20_000_000,
+                storageUsedBytes: 0,
+              },
+              vaultCrypto: {
+                kdfAlg: receivedRegisterBody.kdfAlg,
+                kdfParams: receivedRegisterBody.kdfParams,
+                kdfSalt: receivedRegisterBody.kdfSalt,
+                wrappedVaultKey: receivedRegisterBody.wrappedVaultKey,
+                keyVersion: 1,
+              },
+            },
+            201,
+          ),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    const { recoveryKey } = await store.register({
+      email: 'reader@example.com',
+      otpCode: '123456',
+      masterPassword: 'my-super-secret-password',
+      deviceName: 'Test Desktop',
+    });
+
+    expect(recoveryKey).toMatch(/^[A-Z2-7]{4}(-[A-Z2-7]{4})+$/);
+    expect(store.isLoggedIn).toBe(true);
+    expect(store.isUnlocked).toBe(true);
+    expect(receivedRegisterBody).toBeTruthy();
+    // Plaintext password MUST NEVER be transmitted
+    expect(JSON.stringify(receivedRegisterBody)).not.toContain('my-super-secret-password');
+
+    // Persisted account in IndexedDB MUST NOT contain plaintext masterPassword or raw DEK
+    const persisted = await CloudVaultMetaService.loadAccount();
+    expect(persisted?.email).toBe('reader@example.com');
+    expect(JSON.stringify(persisted)).not.toContain('my-super-secret-password');
+
+    // Lock clears in-memory DEK
+    store.lockVault();
+    expect(store.isLoggedIn).toBe(true);
+    expect(store.isUnlocked).toBe(false);
+
+    // Wrong password fails local unlock
+    await expect(store.unlockLocally('wrong-password')).rejects.toThrow();
+    expect(store.isUnlocked).toBe(false);
+
+    // Correct password unlocks offline from cached wrappedVaultKey
+    await store.unlockLocally('my-super-secret-password');
+    expect(store.isUnlocked).toBe(true);
+  });
+
+  it('recovers account via Recovery Key and flags storageWritePaused on 507 breaker error', async () => {
+    const store = useCloudSyncStore();
+    store.setKdfIterationsForTesting(10_000);
+
+    const originalDek = generateVaultKey();
+    const rec = generateRecoveryKey();
+    const recSplit = await splitRecoveryKey(rec.rawBytes);
+    const recWrappedDek = await wrapVaultKey(originalDek, recSplit.recoveryWrappingKey);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = urlFromInput(input);
+      if (url.endsWith('/v1/auth/recovery/verify')) {
+        return Promise.resolve(
+          jsonResp({
+            recoveryToken: 'rec-tok-1',
+            expiresInSeconds: 300,
+            recoveryWrappedVaultKey: recWrappedDek,
+            keyVersion: 1,
+          }),
+        );
+      }
+      if (url.endsWith('/v1/auth/recovery/complete')) {
+        const body = JSON.parse(bodyToString(init?.body)) as Record<string, unknown>;
+        return Promise.resolve(
+          jsonResp({
+            accessToken: 'acc-rec',
+            accessTokenExpiresIn: 900,
+            refreshToken: 'ref-rec',
+            refreshTokenExpiresAt: Date.now() + 86400_000,
+            sessionId: 'sess-rec',
+            user: {
+              id: 'user-rec',
+              email: 'rec@example.com',
+              role: 'user',
+              planId: 'free',
+              quotaBytes: 20_000_000,
+              storageUsedBytes: 5000,
+            },
+            vaultCrypto: {
+              kdfAlg: body.kdfAlg,
+              kdfParams: body.kdfParams,
+              kdfSalt: body.newKdfSalt,
+              wrappedVaultKey: body.newWrappedVaultKey,
+              keyVersion: 2,
+            },
+          }),
+        );
+      }
+      if (url.endsWith('/v1/vault/bootstrap')) {
+        return Promise.resolve(
+          jsonResp({
+            latestSeq: 1,
+            minRetainedSeq: 0,
+            storageUsedBytes: 5000,
+            singletons: [],
+            books: [],
+          }),
+        );
+      }
+      if (url.endsWith('/v1/vault/batch')) {
+        return Promise.resolve(
+          jsonResp(
+            { error: { code: 'GLOBAL_STORAGE_LIMIT_REACHED', message: 'Breaker active' } },
+            507,
+          ),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    await store.recoverWithRecoveryKey({
+      email: 'rec@example.com',
+      recoveryKey: rec.formatted,
+      newMasterPassword: 'brand-new-password',
+    });
+    expect(store.isUnlocked).toBe(true);
+    expect(store.account?.vaultCrypto.keyVersion).toBe(2);
+
+    // Triggering sync when backend trips 507 sets storageWritePaused = true cleanly
+    await expect(store.syncNow()).rejects.toBeInstanceOf(CloudApiError);
+    expect(store.account?.storageWritePaused).toBe(true);
+
+    // Sanity check: login flow with new password matches wrapped key
+    const kdfSaltBytes = Uint8Array.from(atob(store.account!.vaultCrypto.kdfSalt), (c) =>
+      c.charCodeAt(0),
+    );
+    const derived = await deriveMasterKey(
+      'brand-new-password',
+      'pbkdf2-sha256',
+      { iterations: 10_000 },
+      kdfSaltBytes,
+    );
+    const { authKeyBase64 } = await splitMasterKey(derived);
+    expect(bytesToBase64(kdfSaltBytes)).toBe(store.account!.vaultCrypto.kdfSalt);
+    expect(authKeyBase64.length).toBeGreaterThan(20);
+  });
+
+  it('delegates fetchChapterOnDemand, fetchBookMemories, and deleteBookRemote when unlocked', async () => {
+    const store = useCloudSyncStore();
+    const dek = generateVaultKey();
+    store.account = {
+      key: 'account',
+      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+      email: 'reader@example.com',
+      userId: 'u-del',
+      sessionId: 's-1',
+      enabled: true,
+      useCookie: false,
+      lastSyncedSeq: 2,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 8000,
+      storageDriver: 'durable-object',
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256',
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    store.setUnlockedForTesting(dek, 'acc-1');
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = urlFromInput(input);
+      if (url.includes('/v1/vault/items/chapter') && init?.method === 'GET') {
+        return Promise.resolve(
+          jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404),
+        );
+      }
+      if (url.endsWith('/v1/vault/books/b1/memories')) {
+        return Promise.resolve(jsonResp({ memories: [] }));
+      }
+      if (url.endsWith('/v1/vault/books/b1') && init?.method === 'DELETE') {
+        return Promise.resolve(
+          jsonResp({
+            bookId: 'b1',
+            deletedCount: 2,
+            latestSeq: 9,
+            storageUsedBytes: 1200,
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    expect(await store.fetchChapterOnDemand('b1', 'c1')).toBeUndefined();
+    expect(await store.fetchBookMemories('b1')).toBe(0);
+    await store.deleteBookRemote('b1');
+    // deleteBookRemote MUST NOT advance pull cursor lastSyncedSeq (remains 2)
+    expect(store.account.lastSyncedSeq).toBe(2);
+    expect(store.account.storageUsedBytes).toBe(1200);
+  });
+
+  it('shares a single token refresh across concurrent actions after reload and discards stale overview responses after logout', async () => {
+    const store = useCloudSyncStore();
+    const dek = generateVaultKey();
+    store.account = {
+      key: 'account',
+      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+      email: 'reader@example.com',
+      userId: 'u-conc',
+      sessionId: 's-conc',
+      enabled: true,
+      useCookie: false,
+      refreshToken: 'rt-persisted',
+      lastSyncedSeq: 1,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 1000,
+      storageDriver: 'durable-object',
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256',
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    // Simulate post-reload state: unlocked locally with null accessToken
+    store.setUnlockedForTesting(dek, null);
+
+    let refreshCalls = 0;
+    let resolveDelayedMe!: (r: Response) => void;
+    let delayMe = false;
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = urlFromInput(input);
+      if (url.endsWith('/v1/auth/refresh')) {
+        refreshCalls += 1;
+        return Promise.resolve(
+          jsonResp({
+            accessToken: 'acc-restored',
+            accessTokenExpiresIn: 900,
+            refreshToken: 'rt-rotated',
+            refreshTokenExpiresAt: Date.now() + 86400_000,
+            sessionId: 's-conc-rotated',
+            user: {
+              id: 'u-conc',
+              email: 'reader@example.com',
+              role: 'user',
+              planId: 'free',
+              quotaBytes: 20_000_000,
+              storageUsedBytes: 1000,
+            },
+            vaultCrypto: {
+              kdfAlg: 'pbkdf2-sha256',
+              kdfParams: { iterations: 10_000 },
+              kdfSalt: 'AAAA',
+              wrappedVaultKey: 'BBBB',
+              keyVersion: 1,
+            },
+          }),
+        );
+      }
+      if (url.endsWith('/v1/me')) {
+        const resp = jsonResp({
+          user: {
+            id: 'u-conc',
+            email: 'reader@example.com',
+            role: 'user',
+            status: 'active',
+            createdAt: 1,
+          },
+          plan: {
+            id: 'free',
+            name: 'Free',
+            quotaBytes: 20_000_000,
+            maxItemBytes: 1_000_000,
+            dailyWriteOpsLimit: 2000,
+            membershipExpiresAt: null,
+          },
+          storage: {
+            driver: 'durable-object',
+            usedBytes: 2500,
+            doStorageBytes: 2500,
+            logicalContentBytes: 2000,
+            quotaBytes: 20_000_000,
+            latestSeq: 2,
+            itemCounts: { singleton: 0, book: 0, chapter: 0, memory: 0 },
+            tombstoneCount: 0,
+            dailyWriteOpsUsed: 0,
+            dailyWriteOpsLimit: 2000,
+          },
+          system: { storageWritePaused: false },
+        });
+        if (delayMe) {
+          return new Promise<Response>((resolve) => {
+            resolveDelayedMe = resolve;
+          });
+        }
+        return Promise.resolve(resp);
+      }
+      if (url.endsWith('/v1/me/sessions')) {
+        return Promise.resolve(jsonResp({ sessions: [] }));
+      }
+      if (url.includes('/v1/vault/changes')) {
+        return Promise.resolve(
+          jsonResp({
+            latestSeq: 1,
+            minRetainedSeq: 0,
+            resetRequired: false,
+            hasMore: false,
+            changes: [],
+          }),
+        );
+      }
+      if (url.endsWith('/v1/vault/batch')) {
+        return Promise.resolve(jsonResp({ latestSeq: 2, applied: [], storageUsedBytes: 2500 }));
+      }
+      if (url.endsWith('/v1/auth/logout')) {
+        return Promise.resolve(jsonResp({ ok: true }));
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    // Concurrent syncNow + refreshAccountOverview share ONE refresh call even when refresh rotates sessionId
+    await Promise.all([store.syncNow(), store.refreshAccountOverview()]);
+    expect(refreshCalls).toBe(1);
+    expect(store.account?.sessionId).toBe('s-conc-rotated');
+    expect(store.account?.storageUsedBytes).toBe(2500);
+    expect(store.lastSyncSummary).not.toBeNull();
+
+    // Trigger overview, then log out BEFORE overview resolves -> stale overview MUST be discarded
+    delayMe = true;
+    const inflightOverview = store.refreshAccountOverview();
+    await store.logout(false);
+    expect(store.account).toBeNull();
+    expect(store.isLoggedIn).toBe(false);
+
+    resolveDelayedMe(
+      jsonResp({
+        user: {
+          id: 'u-conc',
+          email: 'reader@example.com',
+          role: 'user',
+          status: 'active',
+          createdAt: 1,
+        },
+        plan: {
+          id: 'free',
+          name: 'Free',
+          quotaBytes: 20_000_000,
+          maxItemBytes: 1_000_000,
+          dailyWriteOpsLimit: 2000,
+          membershipExpiresAt: null,
+        },
+        storage: {
+          driver: 'durable-object',
+          usedBytes: 9999,
+          doStorageBytes: 9999,
+          logicalContentBytes: 9000,
+          quotaBytes: 20_000_000,
+          latestSeq: 2,
+          itemCounts: { singleton: 0, book: 0, chapter: 0, memory: 0 },
+          tombstoneCount: 0,
+          dailyWriteOpsUsed: 0,
+          dailyWriteOpsLimit: 2000,
+        },
+        system: { storageWritePaused: false },
+      }),
+    );
+    await inflightOverview;
+
+    expect(store.account).toBeNull();
+    expect(store.isLoggedIn).toBe(false);
+    expect(await CloudVaultMetaService.loadAccount()).toBeUndefined();
+  });
+
+  it('wires loadChapterWithCloudSync for on-demand chapter fetch and booksStore.deleteBook for durable remote deletion', async () => {
+    const { loadChapterWithCloudSync } =
+      await import('src/composables/book-details/useCloudChapterLoader');
+    const { useBooksStore } = await import('src/stores/books');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudBookKey, cloudChapterKey } = await import('src/models/cloud-sync');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const dek = generateVaultKey();
+    const userId = 'u-wire';
+
+    const account = {
+      key: 'account' as const,
+      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+      email: 'wire@example.com',
+      userId,
+      sessionId: 's-wire',
+      enabled: true,
+      useCookie: false,
+      lastSyncedSeq: 1,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 5000,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+    store.setUnlockedForTesting(dek, 'acc-wire');
+
+    const chKey = cloudChapterKey('book-w', 'ch-w');
+    const remoteCipher = await encryptVaultItem(dek, userId, chKey, 1, {
+      bookId: 'book-w',
+      chapterId: 'ch-w',
+      paragraphs: [
+        {
+          id: 'p1',
+          text: '云端按需正文',
+          selectedTranslationId: '',
+          translations: [],
+        },
+      ],
+    });
+
+    let remoteDeleteCalls = 0;
+    let failDelete = true;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = urlFromInput(input);
+      if (url.includes(encodeURIComponent(chKey)) && init?.method === 'GET') {
+        return Promise.resolve(
+          jsonResp({
+            item: {
+              key: chKey,
+              kind: 'chapter',
+              bookId: 'book-w',
+              itemId: 'ch-w',
+              version: 2,
+              seq: 4,
+              cipherVersion: 1,
+              ciphertextBase64: remoteCipher,
+              ciphertextSha256: 'sha-w',
+              sizeBytes: 120,
+              deleted: false,
+              updatedAt: 2000,
+            },
+          }),
+        );
+      }
+      if (url.endsWith('/v1/vault/books/book-w') && init?.method === 'DELETE') {
+        remoteDeleteCalls += 1;
+        if (failDelete) {
+          return Promise.resolve(jsonResp({ error: { code: 'OFFLINE', message: 'offline' } }, 503));
+        }
+        return Promise.resolve(
+          jsonResp({ bookId: 'book-w', deletedCount: 2, latestSeq: 8, storageUsedBytes: 100 }),
+        );
+      }
+      if (url.includes('/v1/vault/changes')) {
+        return Promise.resolve(
+          jsonResp({
+            latestSeq: 1,
+            minRetainedSeq: 0,
+            resetRequired: false,
+            hasMore: false,
+            changes: [],
+          }),
+        );
+      }
+      if (url.endsWith('/v1/vault/batch')) {
+        return Promise.resolve(jsonResp({ latestSeq: 9, applied: [], storageUsedBytes: 100 }));
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    // 1. Opening a chapter without local content fetches it on demand from cloud
+    const loadedChapter = await loadChapterWithCloudSync('book-w', {
+      id: 'ch-w',
+      title: 'Ch W',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+    });
+    expect(loadedChapter.content?.[0]?.text).toBe('云端按需正文');
+
+    // 2. Deleting a book locally persists durable deletedLocally tombstone even when remote DELETE fails offline
+    await booksStore.addBook({
+      id: 'book-w',
+      title: 'Wire Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [],
+    });
+    await booksStore.deleteBook('book-w');
+    expect(remoteDeleteCalls).toBe(1);
+    const pendingTombstone = await CloudVaultMetaService.getItem(cloudBookKey('book-w'));
+    expect(pendingTombstone?.deletedLocally).toBe(true);
+
+    // 3. Subsequent syncNow flushes the pending book cascade deletion when back online
+    failDelete = false;
+    await store.syncNow();
+    expect(remoteDeleteCalls).toBe(2);
+    const deletedMeta = await CloudVaultMetaService.getItem(cloudBookKey('book-w'));
+    expect(deletedMeta?.confirmedDeleteSeq).toBe(8);
+    expect(deletedMeta?.deletedLocally).toBe(false);
+    expect(deletedMeta?.dirty).toBe(false);
+  });
+
+  it('replaces local cover history snapshot when remote deletes covers (including empty list) without re-uploading deleted covers', async () => {
+    const { useCoverHistoryStore } = await import('src/stores/cover-history');
+    const { encryptVaultItem, sha256HexString } = await import('src/services/cloud/cloud-crypto');
+    const { cloudSingletonKey } = await import('src/models/cloud-sync');
+    const { canonicalStringify } = await import('src/utils/canonical-json');
+    const { sortCoversById } = await import('src/utils/sync-strip');
+
+    const store = useCloudSyncStore();
+    const coverStore = useCoverHistoryStore();
+    const dek = generateVaultKey();
+    const userId = 'u-cover';
+    const coverKey = cloudSingletonKey('cover_history');
+
+    const coverKeep = {
+      id: 'cov-1',
+      url: 'https://example.com/1.jpg',
+      addedAt: new Date('2026-12-01T00:00:00Z'),
+    };
+    const coverDeleted = {
+      id: 'cov-2',
+      url: 'https://example.com/2.jpg',
+      addedAt: new Date('2026-12-02T00:00:00Z'),
+    };
+    await coverStore.replaceHistory([coverKeep, coverDeleted]);
+
+    const initialHash = await sha256HexString(
+      canonicalStringify(sortCoversById([coverKeep, coverDeleted])),
+    );
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${coverKey}`,
+        vaultKey: coverKey,
+        kind: 'singleton',
+        bookId: null,
+        itemId: 'cover_history',
+        version: 1,
+        seq: 1,
+        localHash: initialHash,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    const account = {
+      key: 'account' as const,
+      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+      email: 'cover@example.com',
+      userId,
+      sessionId: 's-cover',
+      enabled: true,
+      useCookie: false,
+      lastSyncedSeq: 1,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 1024,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+    store.setUnlockedForTesting(dek, 'acc-cover');
+
+    const v2Cipher = await encryptVaultItem(dek, userId, coverKey, 1, [coverKeep]);
+    const v3Cipher = await encryptVaultItem(dek, userId, coverKey, 1, []);
+    let phase: 'v2' | 'v3' = 'v2';
+    const pushedCoverOps: unknown[] = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = urlFromInput(input);
+      if (url.includes('/v1/vault/changes')) {
+        const version = phase === 'v2' ? 2 : 3;
+        const seq = phase === 'v2' ? 2 : 3;
+        return Promise.resolve(
+          jsonResp({
+            latestSeq: seq,
+            minRetainedSeq: 0,
+            resetRequired: false,
+            hasMore: false,
+            changes: [
+              {
+                key: coverKey,
+                kind: 'singleton',
+                bookId: null,
+                itemId: 'cover_history',
+                version,
+                seq,
+                cipherVersion: 1,
+                ciphertextSha256: `sha-cov-${version}`,
+                sizeBytes: 64,
+                deleted: false,
+                updatedAt: 2000 + version,
+              },
+            ],
+          }),
+        );
+      }
+      if (url.includes(encodeURIComponent(coverKey)) && init?.method === 'GET') {
+        const version = phase === 'v2' ? 2 : 3;
+        return Promise.resolve(
+          jsonResp({
+            item: {
+              key: coverKey,
+              kind: 'singleton',
+              bookId: null,
+              itemId: 'cover_history',
+              version,
+              seq: version,
+              cipherVersion: 1,
+              ciphertextBase64: phase === 'v2' ? v2Cipher : v3Cipher,
+              ciphertextSha256: `sha-cov-${version}`,
+              sizeBytes: 64,
+              deleted: false,
+              updatedAt: 2000 + version,
+            },
+          }),
+        );
+      }
+      if (url.endsWith('/v1/vault/batch') && init?.method === 'POST') {
+        const body = JSON.parse(bodyToString(init.body)) as {
+          operations: Array<{ key: string }>;
+        };
+        for (const op of body.operations) {
+          if (op.key === coverKey) pushedCoverOps.push(op);
+        }
+        return Promise.resolve(
+          jsonResp({
+            latestSeq: 9,
+            storageUsedBytes: 1024,
+            applied: body.operations.map((op, i) => ({
+              key: op.key,
+              kind: 'singleton',
+              bookId: null,
+              itemId: op.key.split(':').at(-1)!,
+              version: 1,
+              seq: 10 + i,
+              cipherVersion: 1,
+              ciphertextSha256: 'sha',
+              sizeBytes: 50,
+              deleted: false,
+              updatedAt: 5000,
+            })),
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    // Phase 1: remote deleted cov-2 -> local store must drop cov-2 and NOT re-upload cover_history
+    await store.syncNow();
+    expect(coverStore.covers.map((c) => c.id)).toEqual(['cov-1']);
+    expect(pushedCoverOps).toHaveLength(0);
+
+    // Phase 2: remote deleted all covers ([]) -> local store must become empty and NOT re-upload
+    phase = 'v3';
+    await store.syncNow();
+    expect(coverStore.covers).toEqual([]);
+    expect(pushedCoverOps).toHaveLength(0);
+  });
+
+  it('hydrates historical book memories on book open and translation selection after bootstrap with offline fallback', async () => {
+    const { preloadBookMemoriesFromCloud } =
+      await import('src/composables/book-details/useCloudChapterLoader');
+    const { selectRelevantMemoriesForChunk } =
+      await import('src/services/agent-base/chunk/chunk-memories');
+    const { MemoryService } = await import('src/services/memory-service');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudBookKey, cloudMemoryKey } = await import('src/models/cloud-sync');
+
+    const store = useCloudSyncStore();
+    const dek = generateVaultKey();
+    const userId = 'u-mem-warm';
+    const bookId = 'book-mem-warm';
+    const memKey = cloudMemoryKey(bookId, 'm-hist');
+
+    const account = {
+      key: 'account' as const,
+      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+      email: 'memwarm@example.com',
+      userId,
+      sessionId: 's-mem-warm',
+      enabled: true,
+      useCookie: false,
+      lastSyncedSeq: 10,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 2048,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+    store.setUnlockedForTesting(dek, 'acc-mem-warm');
+
+    // Simulate post-bootstrap state: book metadata synced, memoriesHydrated = false
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${cloudBookKey(bookId)}`,
+        vaultKey: cloudBookKey(bookId),
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 10,
+        localHash: 'book-hash',
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    const remoteMemCipher = await encryptVaultItem(dek, userId, memKey, 1, {
+      id: 'm-hist',
+      bookId,
+      summary: '月咏禁咒设定',
+      content: '月咏禁咒只能在满月之夜由巫女咏唱',
+      createdAt: 1000,
+      lastAccessedAt: 1000,
+    });
+
+    let memoryFetchCalls = 0;
+    let offline = true;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = urlFromInput(input);
+      if (url.endsWith(`/v1/vault/books/${bookId}/memories`) && init?.method === 'GET') {
+        memoryFetchCalls += 1;
+        if (offline) {
+          return Promise.resolve(jsonResp({ error: { code: 'OFFLINE', message: 'offline' } }, 503));
+        }
+        return Promise.resolve(
+          jsonResp({
+            memories: [
+              {
+                key: memKey,
+                kind: 'memory',
+                bookId,
+                itemId: 'm-hist',
+                version: 1,
+                seq: 3,
+                cipherVersion: 1,
+                ciphertextBase64: remoteMemCipher,
+                ciphertextSha256: 'sha-m-hist',
+                sizeBytes: 120,
+                deleted: false,
+                updatedAt: 1000,
+              },
+            ],
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    // 1. Offline book open degrades gracefully without throwing or poisoning hydration state
+    const offlineCount = await preloadBookMemoriesFromCloud(bookId);
+    expect(offlineCount).toBe(0);
+    expect(memoryFetchCalls).toBe(1);
+
+    // 2. Once online, translation memory selection hydrates historical memories on first read
+    offline = false;
+    const selected = await selectRelevantMemoriesForChunk(
+      bookId,
+      '巫女在满月之夜开始咏唱月咏禁咒',
+      [
+        {
+          id: 't-spell',
+          name: '月咏禁咒',
+          translation: { id: 'tr-1', translation: '月咏禁咒', aiModelId: 'm1' },
+        },
+      ],
+    );
+    expect(memoryFetchCalls).toBe(2);
+    expect(selected.totalMemoryCount).toBe(1);
+    expect(selected.memories.some((m) => m.id === 'm-hist')).toBe(true);
+    const stored = await MemoryService.getAllBookMemories(bookId);
+    expect(stored.map((m) => m.id)).toEqual(['m-hist']);
+
+    // 3. Subsequent opens/reads skip redundant network requests once hydrated
+    const secondCount = await preloadBookMemoriesFromCloud(bookId);
+    expect(secondCount).toBe(0);
+    expect(memoryFetchCalls).toBe(2);
+  });
+
+  it('fetches uncached and invalidated cloud chapters via shared book-access and background task-queue-runner', async () => {
+    const { useBooksStore } = await import('src/stores/books');
+    const { useAIModelsStore } = await import('src/stores/ai-models');
+    const { ChapterContentService } = await import('src/services/chapter-content-service');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudChapterKey } = await import('src/models/cloud-sync');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const aiModelsStore = useAIModelsStore();
+    const dek = generateVaultKey();
+    const userId = 'u-bg-task';
+    const bookId = 'book-bg';
+    const ch1Id = 'ch-bg-1';
+    const ch2Id = 'ch-bg-2';
+
+    const account = {
+      key: 'account' as const,
+      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+      email: 'bgtask@example.com',
+      userId,
+      sessionId: 's-bg',
+      enabled: true,
+      useCookie: false,
+      lastSyncedSeq: 10,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 2048,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+    store.setUnlockedForTesting(dek, 'acc-bg');
+
+    await booksStore.addBook({
+      id: bookId,
+      title: 'Bootstrap Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            { id: ch1Id, title: 'Ch 1', createdAt: new Date(1000), lastEdited: new Date(1000) },
+            { id: ch2Id, title: 'Ch 2', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    });
+    await aiModelsStore.addModel({
+      id: 'm-bg',
+      name: 'Test Model',
+      provider: 'openai',
+      model: 'gpt-test',
+      temperature: 0.3,
+      maxInputTokens: 32_000,
+      maxOutputTokens: 4096,
+      apiKey: 'sk-test',
+      baseUrl: 'https://example.com',
+      enabled: true,
+      lastEdited: new Date(1000),
+      isDefault: {
+        translation: { enabled: true, temperature: 0.3 },
+        proofreading: { enabled: true, temperature: 0.3 },
+        termsTranslation: { enabled: false, temperature: 0.3 },
+        assistant: { enabled: false, temperature: 0.3 },
+      },
+    });
+
+    const ch1Key = cloudChapterKey(bookId, ch1Id);
+    const ch2Key = cloudChapterKey(bookId, ch2Id);
+    const ch1Cipher = await encryptVaultItem(dek, userId, ch1Key, 1, {
+      bookId,
+      chapterId: ch1Id,
+      paragraphs: [
+        { id: 'p-bg-1', text: '云端后台正文一', selectedTranslationId: '', translations: [] },
+      ],
+    });
+    const ch2Cipher = await encryptVaultItem(dek, userId, ch2Key, 1, {
+      bookId,
+      chapterId: ch2Id,
+      paragraphs: [
+        { id: 'p-bg-2', text: '云端批量翻译正文二', selectedTranslationId: '', translations: [] },
+      ],
+    });
+
+    // Seed stale previously-synced cached content for ch1 and mark remoteNeedsFetch = true
+    const staleCh1Paragraphs = [
+      { id: 'p-bg-1', text: '过时本地缓存', selectedTranslationId: '', translations: [] },
+    ];
+    await ChapterContentService.saveChapterContent(ch1Id, staleCh1Paragraphs, { bookId });
+    const storedStaleCh1 = (await ChapterContentService.loadChapterContent(ch1Id)) ?? [];
+    const staleCh1Hash = await sha256HexString(
+      canonicalStringify({ bookId, chapterId: ch1Id, paragraphs: storedStaleCh1 }),
+    );
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${ch1Key}`,
+        vaultKey: ch1Key,
+        kind: 'chapter',
+        bookId,
+        itemId: ch1Id,
+        version: 1,
+        remoteVersion: 2,
+        seq: 10,
+        localHash: staleCh1Hash,
+        remoteNeedsFetch: true,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = urlFromInput(input);
+      if (url.includes(encodeURIComponent(ch1Key)) && init?.method === 'GET') {
+        return Promise.resolve(
+          jsonResp({
+            item: {
+              key: ch1Key,
+              kind: 'chapter',
+              bookId,
+              itemId: ch1Id,
+              version: 2,
+              seq: 11,
+              cipherVersion: 1,
+              ciphertextBase64: ch1Cipher,
+              ciphertextSha256: 'sha-bg-1',
+              sizeBytes: 120,
+              deleted: false,
+              updatedAt: 2000,
+            },
+          }),
+        );
+      }
+      if (url.includes(encodeURIComponent(ch2Key)) && init?.method === 'GET') {
+        return Promise.resolve(
+          jsonResp({
+            item: {
+              key: ch2Key,
+              kind: 'chapter',
+              bookId,
+              itemId: ch2Id,
+              version: 1,
+              seq: 12,
+              cipherVersion: 1,
+              ciphertextBase64: ch2Cipher,
+              ciphertextSha256: 'sha-bg-2',
+              sizeBytes: 120,
+              deleted: false,
+              updatedAt: 2000,
+            },
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    // 1. Shared loader refreshes invalidated chapter and resolves bookId automatically in loadChapterParagraphs
+    const refreshed = await loadBookChapterParagraphs(bookId, ch1Id);
+    expect(refreshed?.[0]?.text).toBe('云端后台正文一');
+    const viaChapter = await loadChapterParagraphs({
+      id: ch2Id,
+      title: 'Ch 2',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+    });
+    expect(viaChapter[0]?.text).toBe('云端批量翻译正文二');
+
+    // Clear ch2 local cache so task-queue-runner must fetch it on demand from cloud
+    await ChapterContentService.deleteChapterContent(ch2Id, { bookId });
+
+    const seenTexts: string[] = [];
+    vi.spyOn(TranslationService, 'translate').mockImplementation((paragraphs) => {
+      seenTexts.push(...paragraphs.map((p) => p.text));
+      return Promise.resolve({
+        text: '',
+        paragraphTranslations: paragraphs.map((p) => ({
+          id: p.id,
+          translation: `译:${p.text}`,
+        })),
+        actions: [],
+      });
+    });
+
+    await runQueueItemWithStores(
+      {
+        id: 'q-bg-1',
+        kind: 'translation',
+        mode: 'continue',
+        origin: 'batch',
+        order: 0,
+        bookId,
+        chapterId: ch2Id,
+        status: 'running',
+        targetParagraphIds: [],
+        completedParagraphIds: [],
+        aiTaskIds: [],
+        enqueuedAt: 1000,
+      },
+      new AbortController().signal,
+      { persistItem: () => Promise.resolve() },
+    );
+
+    expect(seenTexts).toEqual(['云端批量翻译正文二']);
+  });
+
+  it('cancels in-flight syncNow on logout so delayed bootstrap response never imports old books or recreates cloud-sync-meta', async () => {
+    const { useBooksStore } = await import('src/stores/books');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudBookKey } = await import('src/models/cloud-sync');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const dek = generateVaultKey();
+    const userId = 'u-logout-race';
+    const leakedBookKey = cloudBookKey('book-leaked');
+
+    const account = {
+      key: 'account' as const,
+      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+      email: 'race@example.com',
+      userId,
+      sessionId: 's-race',
+      enabled: true,
+      useCookie: false,
+      lastSyncedSeq: 0,
+      lastSyncTime: 0,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 0,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+    store.setUnlockedForTesting(dek, 'acc-race');
+
+    const leakedCipher = await encryptVaultItem(dek, userId, leakedBookKey, 1, {
+      id: 'book-leaked',
+      title: 'Old Account Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [],
+    });
+
+    let resolveBootstrap!: (resp: Response) => void;
+    let batchCalled = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = urlFromInput(input);
+      if (url.endsWith('/v1/vault/bootstrap') && init?.method === 'GET') {
+        return new Promise<Response>((resolve) => {
+          resolveBootstrap = resolve;
+        });
+      }
+      if (url.endsWith('/v1/auth/logout') && init?.method === 'POST') {
+        return Promise.resolve(jsonResp({ ok: true }));
+      }
+      if (url.endsWith('/v1/vault/batch')) {
+        batchCalled = true;
+        return Promise.resolve(jsonResp({ latestSeq: 1, applied: [], storageUsedBytes: 0 }));
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    const inflightSync = store.syncNow();
+    await Promise.resolve();
+    await store.logout();
+
+    // Delayed bootstrap response arrives AFTER logout wiped local session & cloud-sync-meta
+    resolveBootstrap(
+      jsonResp({
+        latestSeq: 10,
+        minRetainedSeq: 0,
+        storageUsedBytes: 512,
+        singletons: [],
+        books: [
+          {
+            key: leakedBookKey,
+            kind: 'book',
+            bookId: 'book-leaked',
+            itemId: 'book-leaked',
+            version: 1,
+            seq: 10,
+            cipherVersion: 1,
+            ciphertextBase64: leakedCipher,
+            ciphertextSha256: 'sha-leak',
+            sizeBytes: 120,
+            deleted: false,
+            updatedAt: 2000,
+          },
+        ],
+      }),
+    );
+
+    await inflightSync;
+    expect(booksStore.getBookById('book-leaked')).toBeUndefined();
+    expect(await CloudVaultMetaService.listAllItems()).toEqual([]);
+    expect(await CloudVaultMetaService.loadAccount()).toBeUndefined();
+    expect(batchCalled).toBe(false);
+    expect(store.isSyncing).toBe(false);
+    expect(store.lastError).toBeNull();
+  });
+
+  it('replaces book snapshot when remote clears optional fields (cover/author/description) without re-uploading deleted fields or losing chapters', async () => {
+    const { useBooksStore } = await import('src/stores/books');
+    const { ChapterContentService } = await import('src/services/chapter-content-service');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudBookKey } = await import('src/models/cloud-sync');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const dek = generateVaultKey();
+    const userId = 'u-snap';
+    const bookId = 'book-snap';
+    const chId = 'ch-snap-1';
+
+    const account = {
+      key: 'account' as const,
+      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+      email: 'snap@example.com',
+      userId,
+      sessionId: 's-snap',
+      enabled: true,
+      useCookie: false,
+      lastSyncedSeq: 1,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 512,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+    store.setUnlockedForTesting(dek, 'acc-snap');
+
+    await booksStore.addBook({
+      id: bookId,
+      title: 'Cover Book',
+      author: 'Old Author',
+      description: 'Old Desc',
+      cover: { url: 'https://example.com/old-cover.png' },
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            { id: chId, title: 'Ch 1', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    });
+    await ChapterContentService.saveChapterContent(
+      chId,
+      [{ id: 'p1', text: '章节独立正文保留', selectedTranslationId: '', translations: [] }],
+      { bookId },
+    );
+
+    const bookKey = cloudBookKey(bookId);
+    const localStored = booksStore.getBookById(bookId)!;
+    const { stripNovelLocalFields } = await import('src/utils/sync-strip');
+    const localStripped = stripNovelLocalFields({
+      ...localStored,
+      volumes: localStored.volumes?.map((v) => ({
+        ...v,
+        chapters: v.chapters?.map(
+          ({ content: _c, contentLoaded: _cl, originalContent: _oc, ...m }) => m,
+        ),
+      })),
+    });
+    const prevHash = await sha256HexString(canonicalStringify(localStripped));
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${bookKey}`,
+        vaultKey: bookKey,
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 1,
+        localHash: prevHash,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    // Remote device A cleared cover and description (omitted in remote snapshot)
+    const remoteClearedBook = {
+      id: bookId,
+      title: 'Cover Book',
+      author: 'Old Author',
+      createdAt: new Date(1000),
+      lastEdited: new Date(2000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            { id: chId, title: 'Ch 1', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    };
+    const remoteCipher = await encryptVaultItem(dek, userId, bookKey, 1, remoteClearedBook);
+
+    const pushedBookKeys: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = urlFromInput(input);
+      if (url.includes('/v1/vault/changes')) {
+        return Promise.resolve(
+          jsonResp({
+            latestSeq: 2,
+            minRetainedSeq: 0,
+            resetRequired: false,
+            hasMore: false,
+            changes: [
+              {
+                key: bookKey,
+                kind: 'book',
+                bookId,
+                itemId: bookId,
+                version: 2,
+                seq: 2,
+                cipherVersion: 1,
+                sizeBytes: 150,
+                deleted: false,
+                updatedAt: 2000,
+              },
+            ],
+          }),
+        );
+      }
+      if (url.includes(encodeURIComponent(bookKey)) && init?.method === 'GET') {
+        return Promise.resolve(
+          jsonResp({
+            item: {
+              key: bookKey,
+              kind: 'book',
+              bookId,
+              itemId: bookId,
+              version: 2,
+              seq: 2,
+              cipherVersion: 1,
+              ciphertextBase64: remoteCipher,
+              ciphertextSha256: 'sha-clr',
+              sizeBytes: 150,
+              deleted: false,
+              updatedAt: 2000,
+            },
+          }),
+        );
+      }
+      if (url.endsWith('/v1/vault/batch')) {
+        const body = JSON.parse(bodyToString(init?.body)) as { operations: Array<{ key: string }> };
+        pushedBookKeys.push(...body.operations.filter((o) => o.key === bookKey).map((o) => o.key));
+        return Promise.resolve(
+          jsonResp({
+            latestSeq: 3,
+            storageUsedBytes: 600,
+            applied: body.operations.map((o, idx) => ({
+              key: o.key,
+              kind: o.key.startsWith('chapter:') ? 'chapter' : 'singleton',
+              bookId: o.key.startsWith('chapter:') ? bookId : null,
+              itemId: o.key.split(':').at(-1) ?? o.key,
+              version: 1,
+              seq: 3 + idx,
+              cipherVersion: 1,
+              sizeBytes: 100,
+              deleted: false,
+              updatedAt: 3000,
+            })),
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    await store.syncNow();
+
+    const updated = booksStore.getBookById(bookId);
+    expect(updated?.cover).toBeUndefined();
+    expect(updated?.description).toBeUndefined();
+    expect(updated?.author).toBe('Old Author');
+    // Independent chapter content in IndexedDB must stay intact
+    const storedCh = await ChapterContentService.loadChapterContent(chId);
+    expect(storedCh?.[0]?.text).toBe('章节独立正文保留');
+    // Book must NOT be pushed back as dirty after applying remote cleared snapshot
+    expect(pushedBookKeys).toEqual([]);
+  });
+
+  it('hydrates uncached chapters and historical memories before full backup export and aborts when cloud data is unavailable or locked', async () => {
+    const { loadBooksWithContentAndMemories } = await import('src/composables/useElectronSettings');
+    const { useBooksStore } = await import('src/stores/books');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudBookKey, cloudChapterKey, cloudMemoryKey } = await import('src/models/cloud-sync');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const dek = generateVaultKey();
+    const userId = 'u-export';
+    const bookId = 'book-export';
+    const chId = 'ch-export-1';
+    const memId = 'm-export-1';
+
+    const account = {
+      key: 'account' as const,
+      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+      email: 'export@example.com',
+      userId,
+      sessionId: 's-export',
+      enabled: true,
+      useCookie: false,
+      lastSyncedSeq: 10,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 1024,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+
+    await booksStore.addBook({
+      id: bookId,
+      title: 'Export Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            { id: chId, title: 'Ch 1', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    });
+
+    const bookKey = cloudBookKey(bookId);
+    const chKey = cloudChapterKey(bookId, chId);
+    const memKey = cloudMemoryKey(bookId, memId);
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${bookKey}`,
+        vaultKey: bookKey,
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 10,
+        memoriesHydrated: false,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    // 1. Locked vault with uncached chapter / unhydrated memories MUST abort export clearly
+    store.setUnlockedForTesting(null);
+    await expect(loadBooksWithContentAndMemories(booksStore.books)).rejects.toThrow(/解锁/);
+
+    // 2. Unlocked vault + offline/cloud error MUST abort export instead of silently exporting empty []
+    store.setUnlockedForTesting(dek, 'acc-export');
+    let failCloud = true;
+    const chCipher = await encryptVaultItem(dek, userId, chKey, 1, {
+      bookId,
+      chapterId: chId,
+      paragraphs: [
+        { id: 'p-exp', text: '云端完整导出正文', selectedTranslationId: '', translations: [] },
+      ],
+    });
+    const memCipher = await encryptVaultItem(dek, userId, memKey, 1, {
+      id: memId,
+      bookId,
+      summary: '云端完整导出记忆',
+      content: '完整历史记忆',
+      createdAt: 1000,
+      lastAccessedAt: 1000,
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      if (failCloud) {
+        return Promise.resolve(jsonResp({ error: { code: 'OFFLINE', message: 'offline' } }, 503));
+      }
+      const url = urlFromInput(input);
+      if (url.includes(encodeURIComponent(chKey)) && init?.method === 'GET') {
+        return Promise.resolve(
+          jsonResp({
+            item: {
+              key: chKey,
+              kind: 'chapter',
+              bookId,
+              itemId: chId,
+              version: 1,
+              seq: 10,
+              cipherVersion: 1,
+              ciphertextBase64: chCipher,
+              ciphertextSha256: 'sha-exp-ch',
+              sizeBytes: 120,
+              deleted: false,
+              updatedAt: 1000,
+            },
+          }),
+        );
+      }
+      if (url.endsWith(`/v1/vault/books/${encodeURIComponent(bookId)}/memories`)) {
+        return Promise.resolve(
+          jsonResp({
+            memories: [
+              {
+                key: memKey,
+                kind: 'memory',
+                bookId,
+                itemId: memId,
+                version: 1,
+                seq: 10,
+                cipherVersion: 1,
+                ciphertextBase64: memCipher,
+                ciphertextSha256: 'sha-exp-mem',
+                sizeBytes: 120,
+                deleted: false,
+                updatedAt: 1000,
+              },
+            ],
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    await expect(loadBooksWithContentAndMemories(booksStore.books)).rejects.toThrow();
+
+    // 3. Unlocked vault + cloud reachable hydrates missing chapter & memories for complete backup
+    failCloud = false;
+    const exported = await loadBooksWithContentAndMemories(booksStore.books);
+    expect(exported.novelsWithContent[0]?.volumes?.[0]?.chapters?.[0]?.content?.[0]?.text).toBe(
+      '云端完整导出正文',
+    );
+    expect(exported.memories.map((m) => m.id)).toEqual([memId]);
+  });
+
+  it('survives replayed cloud delete tombstones when user undoes online delete via restoreDeletedBook', async () => {
+    const { useBooksStore } = await import('src/stores/books');
+    const { restoreDeletedBook } = await import('src/services/agent-base/library/library');
+    const { cloudBookKey } = await import('src/models/cloud-sync');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const dek = generateVaultKey();
+    const userId = 'u-restore';
+    const bookId = 'book-restore';
+    const bookKey = cloudBookKey(bookId);
+
+    const account = {
+      key: 'account' as const,
+      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+      email: 'restore@example.com',
+      userId,
+      sessionId: 's-restore',
+      enabled: true,
+      useCookie: false,
+      lastSyncedSeq: 5,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 512,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+    store.setUnlockedForTesting(dek, 'acc-restore');
+
+    const originalBook = {
+      id: bookId,
+      title: 'Undo Target Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [],
+    };
+    await booksStore.addBook(originalBook);
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${bookKey}`,
+        vaultKey: bookKey,
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 5,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    const pushedKeys: string[] = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = urlFromInput(input);
+      if (
+        url.endsWith(`/v1/vault/books/${encodeURIComponent(bookId)}`) &&
+        init?.method === 'DELETE'
+      ) {
+        return Promise.resolve(
+          jsonResp({ bookId, deletedCount: 1, latestSeq: 7, storageUsedBytes: 0 }),
+        );
+      }
+      if (url.includes('/v1/vault/changes')) {
+        return Promise.resolve(
+          jsonResp({
+            latestSeq: 7,
+            minRetainedSeq: 0,
+            resetRequired: false,
+            hasMore: false,
+            changes: [
+              {
+                key: bookKey,
+                kind: 'book',
+                bookId,
+                itemId: bookId,
+                version: 2,
+                seq: 7,
+                cipherVersion: 1,
+                sizeBytes: 0,
+                deleted: true,
+                updatedAt: 2000,
+              },
+            ],
+          }),
+        );
+      }
+      if (url.endsWith('/v1/vault/batch')) {
+        const body = JSON.parse(bodyToString(init?.body)) as {
+          operations: Array<{ op: string; key: string; expectedVersion?: number }>;
+        };
+        pushedKeys.push(...body.operations.filter((o) => o.op === 'put').map((o) => o.key));
+        return Promise.resolve(
+          jsonResp({
+            latestSeq: 8,
+            storageUsedBytes: 256,
+            applied: body.operations.map((o, idx) => ({
+              key: o.key,
+              kind: o.key === bookKey ? 'book' : 'singleton',
+              bookId: o.key === bookKey ? bookId : null,
+              itemId: o.key.split(':').at(-1) ?? o.key,
+              version: (o.expectedVersion ?? 0) + 1,
+              seq: 8 + idx,
+              cipherVersion: 1,
+              sizeBytes: 100,
+              deleted: false,
+              updatedAt: 3000,
+            })),
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    await booksStore.deleteBook(bookId);
+    expect(booksStore.getBookById(bookId)).toBeUndefined();
+
+    // User clicks Undo in delete toast
+    expect(await restoreDeletedBook(originalBook)).toBe(true);
+    expect(booksStore.getBookById(bookId)?.title).toBe('Undo Target Book');
+
+    // Subsequent sync replays the confirmed deletion tombstone (seq 7) -> book must survive and re-upload!
+    await store.syncNow();
+    expect(booksStore.getBookById(bookId)?.title).toBe('Undo Target Book');
+    expect(pushedKeys).toContain(bookKey);
+  });
+
+  it('updates in-memory booksStore chapter content when a dirty loaded chapter merges remote translations during conflict sync', async () => {
+    const { useBooksStore } = await import('src/stores/books');
+    const { ChapterContentService } = await import('src/services/chapter-content-service');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudBookKey, cloudChapterKey } = await import('src/models/cloud-sync');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const dek = generateVaultKey();
+    const userId = 'u-ch-mem-sync';
+    const bookId = 'b-ch-mem';
+    const chId = 'ch-mem-1';
+    const bookKey = cloudBookKey(bookId);
+    const chKey = cloudChapterKey(bookId, chId);
+
+    const account = {
+      key: 'account' as const,
+      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+      email: 'mem@example.com',
+      userId,
+      sessionId: 's-mem',
+      enabled: true,
+      useCookie: false,
+      lastSyncedSeq: 1,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 200,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+    store.setUnlockedForTesting(dek, 'acc-mem');
+
+    const localParas = [
+      {
+        id: 'p1',
+        text: '原文第一段',
+        selectedTranslationId: 'tr-local',
+        translations: [{ id: 'tr-local', translation: '本地新译文', aiModelId: 'm1' }],
+      },
+    ];
+    const remoteParas = [
+      {
+        id: 'p1',
+        text: '原文第一段',
+        selectedTranslationId: 'tr-remote',
+        translations: [{ id: 'tr-remote', translation: '远端新译文', aiModelId: 'm2' }],
+      },
+    ];
+
+    await booksStore.addBook({
+      id: bookId,
+      title: 'Memory Refresh Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            {
+              id: chId,
+              title: 'Ch 1',
+              createdAt: new Date(1000),
+              lastEdited: new Date(2000),
+              content: localParas,
+              contentLoaded: true,
+            },
+          ],
+        },
+      ],
+    });
+    await ChapterContentService.saveChapterContent(chId, localParas, { bookId });
+    const chapterRefBefore = booksStore.getBookById(bookId)?.volumes?.[0]?.chapters?.[0];
+
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${bookKey}`,
+        vaultKey: bookKey,
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 1,
+        localHash: 'stale-book-hash',
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+      {
+        key: `item:${chKey}`,
+        vaultKey: chKey,
+        kind: 'chapter',
+        bookId,
+        itemId: chId,
+        version: 1,
+        seq: 1,
+        localHash: 'old-baseline-hash',
+        remoteNeedsFetch: false,
+        dirty: true,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    const remoteChapterCipher = await encryptVaultItem(dek, userId, chKey, 1, {
+      bookId,
+      chapterId: chId,
+      paragraphs: remoteParas,
+    });
+
+    let batchCalls = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = urlFromInput(input);
+      if (url.includes('/v1/vault/changes')) {
+        return Promise.resolve(
+          jsonResp({
+            latestSeq: 2,
+            minRetainedSeq: 0,
+            resetRequired: false,
+            hasMore: false,
+            changes: [
+              {
+                key: chKey,
+                kind: 'chapter',
+                bookId,
+                itemId: chId,
+                version: 2,
+                seq: 2,
+                cipherVersion: 1,
+                ciphertextSha256: 'sha-ch-v2',
+                sizeBytes: 120,
+                deleted: false,
+                updatedAt: 2000,
+              },
+            ],
+          }),
+        );
+      }
+      if (url.endsWith('/v1/vault/batch')) {
+        batchCalls += 1;
+        const body = JSON.parse(bodyToString(init?.body)) as {
+          operations: Array<{ op: string; key: string; expectedVersion?: number }>;
+        };
+        const chIdx = body.operations.findIndex((o) => o.key === chKey);
+        if (batchCalls === 1 && chIdx >= 0) {
+          return Promise.resolve(
+            jsonResp(
+              {
+                error: { code: 'CONFLICT', message: 'version conflict' },
+                conflict: {
+                  index: chIdx,
+                  key: chKey,
+                  current: {
+                    key: chKey,
+                    kind: 'chapter',
+                    bookId,
+                    itemId: chId,
+                    version: 2,
+                    seq: 2,
+                    cipherVersion: 1,
+                    ciphertextBase64: remoteChapterCipher,
+                    ciphertextSha256: 'sha-ch-v2',
+                    sizeBytes: 120,
+                    deleted: false,
+                    updatedAt: 2000,
+                  },
+                },
+              },
+              409,
+            ),
+          );
+        }
+        return Promise.resolve(
+          jsonResp({
+            latestSeq: 3,
+            storageUsedBytes: 300,
+            applied: body.operations.map((o, idx) => ({
+              key: o.key,
+              kind: o.key.startsWith('chapter:')
+                ? 'chapter'
+                : o.key.startsWith('book:')
+                  ? 'book'
+                  : 'singleton',
+              bookId: o.key.startsWith('singleton:') ? null : bookId,
+              itemId: o.key.split(':').at(-1) ?? o.key,
+              version: (o.expectedVersion ?? 0) + 1,
+              seq: 3 + idx,
+              cipherVersion: 1,
+              ciphertextSha256: `sha-applied-${idx}`,
+              sizeBytes: 120,
+              deleted: false,
+              updatedAt: 3000,
+            })),
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    await store.syncNow();
+
+    const chapterAfter = booksStore.getBookById(bookId)?.volumes?.[0]?.chapters?.[0];
+    expect(chapterAfter).not.toBe(chapterRefBefore);
+    const inMemoryTransIds = chapterAfter?.content?.[0]?.translations.map((t) => t.id) ?? [];
+    expect(inMemoryTransIds).toEqual(expect.arrayContaining(['tr-local', 'tr-remote']));
+
+    // Returning to reading view passes booksStore's in-memory content into loadBookChapterParagraphs
+    const loadedForReader = await loadBookChapterParagraphs(bookId, chId, chapterAfter?.content);
+    expect(loadedForReader?.[0]?.translations.map((t) => t.id)).toEqual(
+      expect.arrayContaining(['tr-local', 'tr-remote']),
+    );
+  });
+
+  it('re-reads committed chapter content after cloud hydration even when the export caller passed stale inline chapter.content', async () => {
+    const { useBooksStore } = await import('src/stores/books');
+    const { loadBooksWithContentAndMemories } = await import('src/composables/useElectronSettings');
+    const { ChapterContentService } = await import('src/services/chapter-content-service');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudBookKey, cloudChapterKey } = await import('src/models/cloud-sync');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const dek = generateVaultKey();
+    const userId = 'u-exp-stale-ref';
+    const bookId = 'b-exp-stale-ref';
+    const chId = 'ch-exp-stale-ref';
+    const bookKey = cloudBookKey(bookId);
+    const chKey = cloudChapterKey(bookId, chId);
+
+    const account = {
+      key: 'account' as const,
+      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+      email: 'exp-stale@example.com',
+      userId,
+      sessionId: 's-exp-stale',
+      enabled: true,
+      useCookie: false,
+      lastSyncedSeq: 2,
+      lastSyncTime: 2000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 200,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+    store.setUnlockedForTesting(dek, 'acc-exp-stale');
+
+    const staleLocalParas = [
+      {
+        id: 'p1',
+        text: '原文段落',
+        selectedTranslationId: 'tr-local',
+        translations: [{ id: 'tr-local', translation: '旧本地译文', aiModelId: 'm1' }],
+      },
+    ];
+    const remoteParas = [
+      {
+        id: 'p1',
+        text: '原文段落',
+        selectedTranslationId: 'tr-remote',
+        translations: [{ id: 'tr-remote', translation: '远端最新译文', aiModelId: 'm2' }],
+      },
+    ];
+
+    await booksStore.addBook({
+      id: bookId,
+      title: 'Stale Ref Export Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            {
+              id: chId,
+              title: 'Ch 1',
+              createdAt: new Date(1000),
+              lastEdited: new Date(1000),
+              content: staleLocalParas,
+              contentLoaded: true,
+            },
+          ],
+        },
+      ],
+    });
+    await ChapterContentService.saveChapterContent(chId, staleLocalParas, { bookId });
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${bookKey}`,
+        vaultKey: bookKey,
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 1,
+        memoriesHydrated: true,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+      {
+        key: `item:${chKey}`,
+        vaultKey: chKey,
+        kind: 'chapter',
+        bookId,
+        itemId: chId,
+        version: 1,
+        remoteVersion: 2,
+        seq: 2,
+        remoteNeedsFetch: true,
+        dirty: true,
+        deletedLocally: false,
+        updatedAt: 2000,
+      },
+    ]);
+
+    const remoteCipher = await encryptVaultItem(dek, userId, chKey, 1, {
+      bookId,
+      chapterId: chId,
+      paragraphs: remoteParas,
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = urlFromInput(input);
+      if (url.includes(encodeURIComponent(chKey))) {
+        return Promise.resolve(
+          jsonResp({
+            item: {
+              key: chKey,
+              kind: 'chapter',
+              bookId,
+              itemId: chId,
+              version: 2,
+              seq: 2,
+              cipherVersion: 1,
+              ciphertextBase64: remoteCipher,
+              ciphertextSha256: 'sha-exp-v2',
+              sizeBytes: 120,
+              deleted: false,
+              updatedAt: 2000,
+            },
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    // Capture the books array with stale inline chapter.content before hydration runs
+    const capturedBooks = [...booksStore.books];
+    const { novelsWithContent } = await loadBooksWithContentAndMemories(capturedBooks);
+    const exportedTransIds =
+      novelsWithContent[0]?.volumes?.[0]?.chapters?.[0]?.content?.[0]?.translations.map(
+        (t) => t.id,
+      ) ?? [];
+    expect(exportedTransIds).toEqual(expect.arrayContaining(['tr-local', 'tr-remote']));
+  });
+
+  it('hydrates uncached cloud chapters and memories before Gist upload and aborts when cloud vault is locked', async () => {
+    const { useBooksStore } = await import('src/stores/books');
+    const { useSettingsStore } = await import('src/stores/settings');
+    const { useSyncExecutor } = await import('src/composables/useSyncExecutor');
+    const { GistSyncService } = await import('src/services/gist-sync-service');
+    const { SyncType } = await import('src/models/sync');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudBookKey, cloudChapterKey, cloudMemoryKey } = await import('src/models/cloud-sync');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const settingsStore = useSettingsStore();
+    const dek = generateVaultKey();
+    const userId = 'u-gist-hydrate';
+    const bookId = 'b-gist-hydrate';
+    const chId = 'ch-gist-1';
+    const memId = 'm-gist-1';
+    const bookKey = cloudBookKey(bookId);
+    const chKey = cloudChapterKey(bookId, chId);
+    const memKey = cloudMemoryKey(bookId, memId);
+
+    const account = {
+      key: 'account' as const,
+      apiEndpoint: 'https://api.tsukuyomi.rozx.moe',
+      email: 'gist-hydrate@example.com',
+      userId,
+      sessionId: 's-gist-hydrate',
+      enabled: true,
+      useCookie: false,
+      lastSyncedSeq: 1,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 200,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+
+    // Book metadata exists locally after metadata-only bootstrap, but chapter body & memory are NOT cached locally
+    await booksStore.addBook({
+      id: bookId,
+      title: 'Gist Hydrate Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            { id: chId, title: 'Ch 1', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    });
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${bookKey}`,
+        vaultKey: bookKey,
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 1,
+        memoriesHydrated: false,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    await settingsStore.loadSettings();
+    const gistConfig = {
+      enabled: true,
+      lastSyncTime: 0,
+      syncInterval: 0,
+      syncType: SyncType.Gist,
+      syncParams: { username: 'rozx', gistId: '' },
+      secret: 'ghp_test',
+      apiEndpoint: '',
+    };
+    await settingsStore.updateGistSync(gistConfig);
+
+    const uploadedBundles: Array<{ novels: unknown[]; memories: unknown[] }> = [];
+    const uploadSpy = vi
+      .spyOn(GistSyncService.prototype, 'uploadToGist')
+      .mockImplementation((_cfg, data) => {
+        uploadedBundles.push({
+          novels: data.novels,
+          memories: data.memories ?? [],
+        });
+        return Promise.resolve({
+          success: true,
+          gistId: 'gist-new-1',
+          remoteETag: '"etag-1"',
+          entries: {},
+        });
+      });
+
+    const executor = useSyncExecutor();
+    const lockedErrors: string[] = [];
+
+    // 1. Vault is locked -> Gist upload MUST abort without calling uploadToGist
+    store.lockVault();
+    const lockedRes = await executor.executeSync({
+      messagePrefix: '',
+      isManualRetrieval: false,
+      configOverride: settingsStore.gistSync,
+      onError: (_title, detail) => {
+        lockedErrors.push(detail);
+      },
+    });
+    expect(lockedRes.success).toBe(false);
+    expect(uploadSpy).not.toHaveBeenCalled();
+    expect(lockedErrors.length).toBeGreaterThan(0);
+
+    // 2. Unlock vault -> Gist upload hydrates uncached chapter & memory before uploading
+    store.setUnlockedForTesting(dek, 'acc-gist-hydrate');
+    const chCipher = await encryptVaultItem(dek, userId, chKey, 1, {
+      bookId,
+      chapterId: chId,
+      paragraphs: [
+        {
+          id: 'p-cloud-1',
+          text: '云端未缓存正文',
+          selectedTranslationId: 't1',
+          translations: [{ id: 't1', translation: '云端未缓存译文', aiModelId: 'm1' }],
+        },
+      ],
+    });
+    const memCipher = await encryptVaultItem(dek, userId, memKey, 1, {
+      id: memId,
+      bookId,
+      summary: '云端历史记忆',
+      content: '完整记忆内容',
+      createdAt: 1000,
+      lastAccessedAt: 1000,
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = urlFromInput(input);
+      if (url.includes(encodeURIComponent(chKey))) {
+        return Promise.resolve(
+          jsonResp({
+            item: {
+              key: chKey,
+              kind: 'chapter',
+              bookId,
+              itemId: chId,
+              version: 1,
+              seq: 2,
+              cipherVersion: 1,
+              ciphertextBase64: chCipher,
+              ciphertextSha256: 'sha-gh-ch',
+              sizeBytes: 120,
+              deleted: false,
+              updatedAt: 1000,
+            },
+          }),
+        );
+      }
+      if (url.includes(`/v1/vault/books/${encodeURIComponent(bookId)}/memories`)) {
+        return Promise.resolve(
+          jsonResp({
+            memories: [
+              {
+                key: memKey,
+                kind: 'memory',
+                bookId,
+                itemId: memId,
+                version: 1,
+                seq: 3,
+                cipherVersion: 1,
+                ciphertextBase64: memCipher,
+                ciphertextSha256: 'sha-gh-mem',
+                sizeBytes: 120,
+                deleted: false,
+                updatedAt: 1000,
+              },
+            ],
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    const unlockedRes = await executor.executeSync({
+      messagePrefix: '',
+      isManualRetrieval: false,
+      configOverride: settingsStore.gistSync,
+      onError: (_title, detail) => {
+        throw new Error(`Unexpected Gist sync error: ${detail}`);
+      },
+    });
+    expect(unlockedRes.success).toBe(true);
+    expect(uploadSpy).toHaveBeenCalledTimes(1);
+    const uploadedNovel = uploadedBundles[0]?.novels[0] as
+      { volumes?: Array<{ chapters?: Array<{ content?: Array<{ text: string }> }> }> } | undefined;
+    expect(uploadedNovel?.volumes?.[0]?.chapters?.[0]?.content?.[0]?.text).toBe('云端未缓存正文');
+    expect((uploadedBundles[0]?.memories as Array<{ id: string }>).map((m) => m.id)).toContain(
+      memId,
+    );
+  });
+
+  it('preserves memoriesHydrated=false when book push fails so subsequent snapshot export still hydrates cloud memories', async () => {
+    const { useBooksStore } = await import('src/stores/books');
+    const { ChapterContentService } = await import('src/services/chapter-content-service');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudBookKey, cloudChapterKey, cloudMemoryKey, cloudMetaItemStoreKey } =
+      await import('src/models/cloud-sync');
+    const { loadBooksWithContentAndMemories } = await import('src/composables/useElectronSettings');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const dek = generateVaultKey();
+    const userId = 'u-dirty-mem-flag';
+    const bookId = 'b-dirty-mem-flag';
+    const chId = 'c-dirty-mem-flag';
+    const memId = 'm-dirty-mem-flag';
+    const bookKey = cloudBookKey(bookId);
+    const chKey = cloudChapterKey(bookId, chId);
+    const memKey = cloudMemoryKey(bookId, memId);
+
+    store.account = {
+      key: 'account',
+      apiEndpoint: 'https://api.tsukuyomi.test',
+      email: 'dirty-mem@example.com',
+      userId,
+      sessionId: 'sess-dirty-mem',
+      enabled: true,
+      useCookie: false,
+      refreshToken: 'rt-dirty-mem',
+      lastSyncedSeq: 1,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 50_000_000,
+      storageUsedBytes: 1024,
+      storageDriver: 'durable-object',
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256',
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    await CloudVaultMetaService.saveAccount(store.account);
+    store.setUnlockedForTesting(dek, 'acc-dirty-mem');
+
+    const book = {
+      id: bookId,
+      title: '书库改名后的标题',
+      author: '作者',
+      createdAt: new Date(1000),
+      lastEdited: new Date(2000),
+      volumes: [
+        {
+          id: 'v1',
+          title: '第一卷',
+          chapters: [
+            { id: chId, title: '第一章', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    };
+    await booksStore.addBook(book);
+    await ChapterContentService.saveChapterContent(
+      chId,
+      [{ id: 'p1', text: '已有正文', selectedTranslationId: '', translations: [] }],
+      { bookId },
+    );
+
+    // 模拟刚完成 bootstrap 的书籍状态：memoriesHydrated 仍为 false，书名改动导致 localHash 变化
+    await CloudVaultMetaService.putItems([
+      {
+        key: cloudMetaItemStoreKey(bookKey),
+        vaultKey: bookKey,
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 1,
+        localHash: 'stale-hash-before-rename',
+        bookVolumeIds: ['v1'],
+        bookChapterIds: [chId],
+        remoteNeedsFetch: false,
+        memoriesHydrated: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+      {
+        key: cloudMetaItemStoreKey(chKey),
+        vaultKey: chKey,
+        kind: 'chapter',
+        bookId,
+        itemId: chId,
+        version: 1,
+        seq: 1,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    const memCipher = await encryptVaultItem(dek, userId, memKey, 1, {
+      id: memId,
+      bookId,
+      summary: '远端历史记忆',
+      content: '上传失败后仍需补齐的记忆内容',
+      createdAt: 1000,
+      lastAccessedAt: 1000,
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = urlFromInput(input);
+      if (url.includes('/v1/vault/changes')) {
+        return Promise.resolve(
+          jsonResp({
+            latestSeq: 1,
+            minRetainedSeq: 0,
+            resetRequired: false,
+            hasMore: false,
+            changes: [],
+          }),
+        );
+      }
+      if (url.includes('/v1/vault/batch')) {
+        return Promise.resolve(
+          jsonResp({ error: { code: 'QUOTA_EXCEEDED', message: 'quota exceeded' } }, 402),
+        );
+      }
+      if (url.includes(`/v1/vault/books/${encodeURIComponent(bookId)}/memories`)) {
+        return Promise.resolve(
+          jsonResp({
+            memories: [
+              {
+                key: memKey,
+                kind: 'memory',
+                bookId,
+                itemId: memId,
+                version: 1,
+                seq: 1,
+                cipherVersion: 1,
+                ciphertextBase64: memCipher,
+                ciphertextSha256: 'sha-dirty-mem',
+                sizeBytes: 120,
+                deleted: false,
+                updatedAt: 1000,
+              },
+            ],
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    // 1. 推送改名后的书籍元数据失败（模拟配额/网络错误）
+    await expect(store.syncNow()).rejects.toThrow();
+
+    // 2. 已落盘的脏书籍状态必须保留 memoriesHydrated = false
+    const persistedBookMeta = await CloudVaultMetaService.getItem(bookKey);
+    expect(persistedBookMeta?.dirty).toBe(true);
+    expect(persistedBookMeta?.memoriesHydrated).toBe(false);
+
+    // 3. 随后构建完整导出快照仍会从云端补齐该书历史记忆
+    const exported = await loadBooksWithContentAndMemories([book]);
+    expect(exported.memories.map((m) => m.id)).toContain(memId);
+  });
+
+  it('preserves local incompleteness markers across logout so export and Gist upload abort for uncached books until re-logged-in and hydrated', async () => {
+    const { useBooksStore } = await import('src/stores/books');
+    const { useSettingsStore } = await import('src/stores/settings');
+    const { ChapterContentService } = await import('src/services/chapter-content-service');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudBookKey, cloudChapterKey, cloudMemoryKey, cloudMetaItemStoreKey } =
+      await import('src/models/cloud-sync');
+    const { loadBooksWithContentAndMemories } = await import('src/composables/useElectronSettings');
+    const { loadHydratedNovelForSnapshot } =
+      await import('src/composables/useCloudSnapshotHydration');
+    const { useSyncExecutor } = await import('src/composables/useSyncExecutor');
+    const { GistSyncService } = await import('src/services/gist-sync-service');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const settingsStore = useSettingsStore();
+    const dek = generateVaultKey();
+    const userId = 'u-logout-incomplete';
+    const incompleteBookId = 'b-logout-incomplete';
+    const completeBookId = 'b-logout-complete';
+    const chIncompleteId = 'c-logout-incomplete';
+    const chCompleteId = 'c-logout-complete';
+    const memId = 'm-logout-incomplete';
+
+    const incompleteBookKey = cloudBookKey(incompleteBookId);
+    const completeBookKey = cloudBookKey(completeBookId);
+    const chIncompleteKey = cloudChapterKey(incompleteBookId, chIncompleteId);
+    const chCompleteKey = cloudChapterKey(completeBookId, chCompleteId);
+    const memKey = cloudMemoryKey(incompleteBookId, memId);
+
+    const account = {
+      key: 'account' as const,
+      apiEndpoint: 'https://api.tsukuyomi.test',
+      email: 'logout-incomplete@example.com',
+      userId,
+      sessionId: 'sess-logout-inc',
+      enabled: true,
+      useCookie: false,
+      refreshToken: 'rt-logout-inc',
+      lastSyncedSeq: 2,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 50_000_000,
+      storageUsedBytes: 1024,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+    store.setUnlockedForTesting(dek, 'acc-logout-inc');
+
+    const incompleteBook = {
+      id: incompleteBookId,
+      title: '未缓存完整书',
+      author: '作者A',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: '第一卷',
+          chapters: [
+            {
+              id: chIncompleteId,
+              title: '未缓存章',
+              createdAt: new Date(1000),
+              lastEdited: new Date(1000),
+            },
+          ],
+        },
+      ],
+    };
+    const completeBook = {
+      id: completeBookId,
+      title: '已完整缓存书',
+      author: '作者B',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v2',
+          title: '第一卷',
+          chapters: [
+            {
+              id: chCompleteId,
+              title: '已缓存章',
+              createdAt: new Date(1000),
+              lastEdited: new Date(1000),
+            },
+          ],
+        },
+      ],
+    };
+    await booksStore.addBook(incompleteBook);
+    await booksStore.addBook(completeBook);
+    await ChapterContentService.saveChapterContent(
+      chCompleteId,
+      [{ id: 'p-complete', text: '完整本地正文', selectedTranslationId: '', translations: [] }],
+      { bookId: completeBookId },
+    );
+
+    await CloudVaultMetaService.putItems([
+      {
+        key: cloudMetaItemStoreKey(incompleteBookKey),
+        vaultKey: incompleteBookKey,
+        kind: 'book',
+        bookId: incompleteBookId,
+        itemId: incompleteBookId,
+        version: 1,
+        seq: 1,
+        bookVolumeIds: ['v1'],
+        bookChapterIds: [chIncompleteId],
+        remoteNeedsFetch: false,
+        memoriesHydrated: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+      {
+        key: cloudMetaItemStoreKey(completeBookKey),
+        vaultKey: completeBookKey,
+        kind: 'book',
+        bookId: completeBookId,
+        itemId: completeBookId,
+        version: 1,
+        seq: 1,
+        bookVolumeIds: ['v2'],
+        bookChapterIds: [chCompleteId],
+        remoteNeedsFetch: false,
+        memoriesHydrated: true,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+      {
+        key: cloudMetaItemStoreKey(chCompleteKey),
+        vaultKey: chCompleteKey,
+        kind: 'chapter',
+        bookId: completeBookId,
+        itemId: chCompleteId,
+        version: 1,
+        seq: 1,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = urlFromInput(input);
+      if (url.endsWith('/v1/auth/logout')) {
+        return Promise.resolve(jsonResp({ ok: true }));
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    // 1. 登出云同步：账号与条目游标应被清空，但未缓存书籍的本地完整性标记必须保留
+    await store.logout(false);
+    expect(await CloudVaultMetaService.loadAccount()).toBeUndefined();
+    expect(await CloudVaultMetaService.listAllItems()).toEqual([]);
+
+    // 2. 登出后对未缓存书籍执行完整备份、单书导出、Gist 上传均必须明确中止
+    await expect(loadBooksWithContentAndMemories([incompleteBook])).rejects.toThrow();
+    await expect(loadHydratedNovelForSnapshot(incompleteBook)).rejects.toThrow();
+
+    const uploadSpy = vi
+      .spyOn(GistSyncService.prototype, 'uploadToGist')
+      .mockResolvedValue({ success: true, gistId: 'g1' });
+    await settingsStore.updateGistSync({
+      enabled: true,
+      secret: 'ghp_test',
+      syncParams: {},
+    });
+    const executor = useSyncExecutor();
+    const gistErrors: string[] = [];
+    const gistRes = await executor.executeSync({
+      messagePrefix: '',
+      isManualRetrieval: false,
+      configOverride: settingsStore.gistSync,
+      onError: (_t, detail) => {
+        gistErrors.push(detail);
+      },
+    });
+    expect(gistRes.success).toBe(false);
+    expect(uploadSpy).not.toHaveBeenCalled();
+    expect(gistErrors.length).toBeGreaterThan(0);
+
+    // 3. 已完整缓存的书单独导出不受影响
+    const completeSnapshot = await loadHydratedNovelForSnapshot(completeBook);
+    expect(completeSnapshot.volumes?.[0]?.chapters?.[0]?.content?.[0]?.text).toBe('完整本地正文');
+
+    // 4. 重新登录并解锁后（即使尚未再次 syncNow），快照补齐可拉齐缺章与历史记忆并清除标记
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+    store.setUnlockedForTesting(dek, 'acc-logout-relogin');
+
+    const chCipher = await encryptVaultItem(dek, userId, chIncompleteKey, 1, {
+      bookId: incompleteBookId,
+      chapterId: chIncompleteId,
+      paragraphs: [
+        {
+          id: 'p-relogin',
+          text: '重登补齐正文',
+          selectedTranslationId: '',
+          translations: [],
+        },
+      ],
+    });
+    const memCipher = await encryptVaultItem(dek, userId, memKey, 1, {
+      id: memId,
+      bookId: incompleteBookId,
+      summary: '重登补齐记忆',
+      content: '重登补齐记忆正文',
+      createdAt: 1000,
+      lastAccessedAt: 1000,
+    });
+    fetchSpy.mockImplementation((input) => {
+      const url = urlFromInput(input);
+      if (url.includes(encodeURIComponent(chIncompleteKey))) {
+        return Promise.resolve(
+          jsonResp({
+            item: {
+              key: chIncompleteKey,
+              kind: 'chapter',
+              bookId: incompleteBookId,
+              itemId: chIncompleteId,
+              version: 1,
+              seq: 2,
+              cipherVersion: 1,
+              ciphertextBase64: chCipher,
+              ciphertextSha256: 'sha-relogin-ch',
+              sizeBytes: 120,
+              deleted: false,
+              updatedAt: 1000,
+            },
+          }),
+        );
+      }
+      if (url.includes(`/v1/vault/books/${encodeURIComponent(incompleteBookId)}/memories`)) {
+        return Promise.resolve(
+          jsonResp({
+            memories: [
+              {
+                key: memKey,
+                kind: 'memory',
+                bookId: incompleteBookId,
+                itemId: memId,
+                version: 1,
+                seq: 3,
+                cipherVersion: 1,
+                ciphertextBase64: memCipher,
+                ciphertextSha256: 'sha-relogin-mem',
+                sizeBytes: 120,
+                deleted: false,
+                updatedAt: 1000,
+              },
+            ],
+          }),
+        );
+      }
+      if (url.endsWith('/v1/auth/logout')) {
+        return Promise.resolve(jsonResp({ ok: true }));
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    const hydratedExport = await loadBooksWithContentAndMemories([incompleteBook]);
+    expect(
+      hydratedExport.novelsWithContent[0]?.volumes?.[0]?.chapters?.[0]?.content?.[0]?.text,
+    ).toBe('重登补齐正文');
+    expect(hydratedExport.memories.map((m) => m.id)).toContain(memId);
+
+    // 5. 补齐完成后再次登出，因全部章节与记忆均已落地，导出应当放行
+    await store.logout(false);
+    const offlineExport = await loadBooksWithContentAndMemories([incompleteBook]);
+    expect(
+      offlineExport.novelsWithContent[0]?.volumes?.[0]?.chapters?.[0]?.content?.[0]?.text,
+    ).toBe('重登补齐正文');
+  });
+
+  it('keeps incomplete markers and aborts export when switching to another account or when chapter fetch returns 404', async () => {
+    const { useBooksStore } = await import('src/stores/books');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudBookKey, cloudChapterKey, cloudMemoryKey, cloudMetaItemStoreKey } =
+      await import('src/models/cloud-sync');
+    const { loadBooksWithContentAndMemories } = await import('src/composables/useElectronSettings');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const dekA = generateVaultKey();
+    const dekB = generateVaultKey();
+    const userA = 'u-owner-a';
+    const userB = 'u-owner-b';
+    const bookId = 'b-owner-a';
+    const chId = 'c-owner-a';
+    const memId = 'm-owner-a';
+    const bookKey = cloudBookKey(bookId);
+    const chKey = cloudChapterKey(bookId, chId);
+    const memKey = cloudMemoryKey(bookId, memId);
+
+    const makeAccount = (userId: string, email: string) => ({
+      key: 'account' as const,
+      apiEndpoint: 'https://api.tsukuyomi.test',
+      email,
+      userId,
+      sessionId: `sess-${userId}`,
+      enabled: true,
+      useCookie: false,
+      refreshToken: `rt-${userId}`,
+      lastSyncedSeq: 1,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 50_000_000,
+      storageUsedBytes: 1024,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    });
+
+    const accountA = makeAccount(userA, 'a@example.com');
+    const accountB = makeAccount(userB, 'b@example.com');
+    store.account = accountA;
+    await CloudVaultMetaService.saveAccount(accountA);
+    store.setUnlockedForTesting(dekA, 'acc-a');
+
+    const book = {
+      id: bookId,
+      title: '账号A的未缓存书',
+      author: '作者A',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: '第一卷',
+          chapters: [
+            { id: chId, title: '第一章', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    };
+    await booksStore.addBook(book);
+    await CloudVaultMetaService.putItems([
+      {
+        key: cloudMetaItemStoreKey(bookKey),
+        vaultKey: bookKey,
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 1,
+        bookVolumeIds: ['v1'],
+        bookChapterIds: [chId],
+        remoteNeedsFetch: false,
+        memoriesHydrated: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input) => {
+      const url = urlFromInput(input);
+      if (url.endsWith('/v1/auth/logout')) {
+        return Promise.resolve(jsonResp({ ok: true }));
+      }
+      if (url.includes(`/v1/vault/books/${encodeURIComponent(bookId)}/memories`)) {
+        return Promise.resolve(jsonResp({ memories: [] }));
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    // 1. 账号 A 登出：保留归属账号 A 的不完整标记
+    await store.logout(false);
+
+    // 2. 登录不含该书的账号 B 并尝试导出：必须直接拒绝且保留原标记（不得把 B 的 404 当作补齐成功）
+    store.account = accountB;
+    await CloudVaultMetaService.saveAccount(accountB);
+    store.setUnlockedForTesting(dekB, 'acc-b');
+
+    await expect(loadBooksWithContentAndMemories([book])).rejects.toThrow();
+    // 即使账号 B 直接按需拉取章节或记忆，也不得清除账号 A 的不完整标记
+    await store.fetchChapterOnDemand(bookId, chId);
+    await store.ensureBookMemoriesHydrated(bookId);
+    const markersUnderB = await CloudVaultMetaService.listIncompleteBooks();
+    expect(markersUnderB).toHaveLength(1);
+    expect(markersUnderB[0]?.bookId).toBe(bookId);
+    expect(markersUnderB[0]?.ownerUserId).toBe(userA);
+    expect(markersUnderB[0]?.memoriesMissing).toBe(true);
+    expect(markersUnderB[0]?.pendingChapterIds).toContain(chId);
+
+    // 账号 B 登出后原归属标记仍保持账号 A
+    await store.logout(false);
+    const markersAfterBLogout = await CloudVaultMetaService.listIncompleteBooks();
+    expect(markersAfterBLogout[0]?.ownerUserId).toBe(userA);
+
+    // 3. 切回账号 A 但章节在远端返回 404：必须中止导出并保留缺章标记，不得输出空正文
+    store.account = accountA;
+    await CloudVaultMetaService.saveAccount(accountA);
+    store.setUnlockedForTesting(dekA, 'acc-a-2');
+
+    await expect(loadBooksWithContentAndMemories([book])).rejects.toThrow();
+    const markersAfter404 = await CloudVaultMetaService.listIncompleteBooks();
+    expect(markersAfter404).toHaveLength(1);
+    expect(markersAfter404[0]?.pendingChapterIds).toContain(chId);
+
+    // 4. 账号 A 远端正文与记忆均可正常拉取时，导出成功并清除不完整标记
+    const chCipher = await encryptVaultItem(dekA, userA, chKey, 1, {
+      bookId,
+      chapterId: chId,
+      paragraphs: [
+        { id: 'p-a1', text: '账号A完整正文', selectedTranslationId: '', translations: [] },
+      ],
+    });
+    const memCipher = await encryptVaultItem(dekA, userA, memKey, 1, {
+      id: memId,
+      bookId,
+      summary: '账号A记忆',
+      content: '账号A历史记忆',
+      createdAt: 1000,
+      lastAccessedAt: 1000,
+    });
+    fetchSpy.mockImplementation((input) => {
+      const url = urlFromInput(input);
+      if (url.includes(encodeURIComponent(chKey))) {
+        return Promise.resolve(
+          jsonResp({
+            item: {
+              key: chKey,
+              kind: 'chapter',
+              bookId,
+              itemId: chId,
+              version: 1,
+              seq: 2,
+              cipherVersion: 1,
+              ciphertextBase64: chCipher,
+              ciphertextSha256: 'sha-a-ch',
+              sizeBytes: 120,
+              deleted: false,
+              updatedAt: 1000,
+            },
+          }),
+        );
+      }
+      if (url.includes(`/v1/vault/books/${encodeURIComponent(bookId)}/memories`)) {
+        return Promise.resolve(
+          jsonResp({
+            memories: [
+              {
+                key: memKey,
+                kind: 'memory',
+                bookId,
+                itemId: memId,
+                version: 1,
+                seq: 3,
+                cipherVersion: 1,
+                ciphertextBase64: memCipher,
+                ciphertextSha256: 'sha-a-mem',
+                sizeBytes: 120,
+                deleted: false,
+                updatedAt: 1000,
+              },
+            ],
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404));
+    });
+
+    const exported = await loadBooksWithContentAndMemories([book]);
+    expect(exported.novelsWithContent[0]?.volumes?.[0]?.chapters?.[0]?.content?.[0]?.text).toBe(
+      '账号A完整正文',
+    );
+    expect(await CloudVaultMetaService.listIncompleteBooks()).toEqual([]);
+  });
+});

@@ -1,0 +1,317 @@
+import { gunzipSync, gzipSync } from 'fflate';
+import type { CloudKdfAlg, CloudKdfParams } from 'src/models/cloud-sync';
+
+const textEncoder = new TextEncoder();
+const textDecoder = new TextDecoder();
+
+const AUTH_INFO = 'tsukuyomi-auth-v1';
+const WRAP_INFO = 'tsukuyomi-wrap-v1';
+const RECOVERY_AUTH_INFO = 'tsukuyomi-recovery-auth-v1';
+const RECOVERY_WRAP_INFO = 'tsukuyomi-recovery-wrap-v1';
+
+const BASE32_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+const GCM_IV_BYTES = 12;
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return copy.buffer;
+}
+
+export function bytesToBase64(bytes: Uint8Array): string {
+  let binary = '';
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const chunk = bytes.subarray(i, i + chunkSize);
+    binary += String.fromCharCode(...chunk);
+  }
+  return btoa(binary);
+}
+
+export function base64ToBytes(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export function randomCryptoBytes(length: number): Uint8Array {
+  const buf = new Uint8Array(length);
+  crypto.getRandomValues(buf);
+  return buf;
+}
+
+export function generateVaultKey(): Uint8Array {
+  return randomCryptoBytes(32);
+}
+
+function encodeBase32(bytes: Uint8Array): string {
+  let bits = 0;
+  let value = 0;
+  let output = '';
+  for (const byte of bytes) {
+    value = (value << 8) | byte;
+    bits += 8;
+    while (bits >= 5) {
+      output += BASE32_ALPHABET[(value >>> (bits - 5)) & 31];
+      bits -= 5;
+    }
+  }
+  if (bits > 0) {
+    output += BASE32_ALPHABET[(value << (5 - bits)) & 31];
+  }
+  return output;
+}
+
+function decodeBase32(cleaned: string): Uint8Array {
+  let bits = 0;
+  let value = 0;
+  const bytes: number[] = [];
+  for (const ch of cleaned) {
+    const idx = BASE32_ALPHABET.indexOf(ch);
+    if (idx === -1) {
+      throw new Error('无效的恢复密钥字符');
+    }
+    value = (value << 5) | idx;
+    bits += 5;
+    if (bits >= 8) {
+      bytes.push((value >>> (bits - 8)) & 0xff);
+      bits -= 8;
+    }
+  }
+  return new Uint8Array(bytes);
+}
+
+export function formatRecoveryKey(rawBytes: Uint8Array): string {
+  const b32 = encodeBase32(rawBytes);
+  const groups: string[] = [];
+  for (let i = 0; i < b32.length; i += 4) {
+    groups.push(b32.slice(i, i + 4));
+  }
+  return groups.join('-');
+}
+
+export function generateRecoveryKey(): { rawBytes: Uint8Array; formatted: string } {
+  const rawBytes = randomCryptoBytes(32);
+  return { rawBytes, formatted: formatRecoveryKey(rawBytes) };
+}
+
+export function parseRecoveryKey(input: string): Uint8Array {
+  const cleaned = input.toUpperCase().replace(/[^A-Z2-7]/g, '');
+  if (cleaned.length < 52) {
+    throw new Error('恢复密钥长度不足');
+  }
+  const bytes = decodeBase32(cleaned);
+  if (bytes.byteLength !== 32) {
+    throw new Error('恢复密钥格式不正确');
+  }
+  return bytes;
+}
+
+export async function deriveMasterKey(
+  password: string,
+  kdfAlg: CloudKdfAlg,
+  kdfParams: CloudKdfParams,
+  salt: Uint8Array,
+): Promise<Uint8Array> {
+  if (kdfAlg !== 'pbkdf2-sha256') {
+    throw new Error(`当前客户端暂未内置 ${kdfAlg} KDF 实现`);
+  }
+  const iterations = 'iterations' in kdfParams ? kdfParams.iterations : 600_000;
+  const baseKey = await crypto.subtle.importKey(
+    'raw',
+    toArrayBuffer(textEncoder.encode(password)),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveBits'],
+  );
+  const derived = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: toArrayBuffer(salt),
+      iterations,
+      hash: 'SHA-256',
+    },
+    baseKey,
+    256,
+  );
+  return new Uint8Array(derived);
+}
+
+async function hkdfDerive32(secretBytes: Uint8Array, info: string): Promise<Uint8Array> {
+  const ikm = await crypto.subtle.importKey(
+    'raw',
+    toArrayBuffer(secretBytes),
+    { name: 'HKDF' },
+    false,
+    ['deriveBits'],
+  );
+  const bits = await crypto.subtle.deriveBits(
+    {
+      name: 'HKDF',
+      hash: 'SHA-256',
+      salt: new Uint8Array(32),
+      info: toArrayBuffer(textEncoder.encode(info)),
+    },
+    ikm,
+    256,
+  );
+  return new Uint8Array(bits);
+}
+
+export async function splitMasterKey(masterKeyBytes: Uint8Array): Promise<{
+  authKeyBase64: string;
+  wrappingKey: Uint8Array;
+}> {
+  const [authKey, wrappingKey] = await Promise.all([
+    hkdfDerive32(masterKeyBytes, AUTH_INFO),
+    hkdfDerive32(masterKeyBytes, WRAP_INFO),
+  ]);
+  return {
+    authKeyBase64: bytesToBase64(authKey),
+    wrappingKey,
+  };
+}
+
+export async function splitRecoveryKey(recoveryKeyBytes: Uint8Array): Promise<{
+  recoveryAuthKeyBase64: string;
+  recoveryWrappingKey: Uint8Array;
+}> {
+  const [authKey, wrappingKey] = await Promise.all([
+    hkdfDerive32(recoveryKeyBytes, RECOVERY_AUTH_INFO),
+    hkdfDerive32(recoveryKeyBytes, RECOVERY_WRAP_INFO),
+  ]);
+  return {
+    recoveryAuthKeyBase64: bytesToBase64(authKey),
+    recoveryWrappingKey: wrappingKey,
+  };
+}
+
+async function aesGcmEncrypt(
+  keyBytes: Uint8Array,
+  plaintext: Uint8Array,
+  aad?: Uint8Array,
+): Promise<Uint8Array> {
+  const key = await crypto.subtle.importKey(
+    'raw',
+    toArrayBuffer(keyBytes),
+    { name: 'AES-GCM' },
+    false,
+    ['encrypt'],
+  );
+  const iv = randomCryptoBytes(GCM_IV_BYTES);
+  const ciphertext = new Uint8Array(
+    await crypto.subtle.encrypt(
+      {
+        name: 'AES-GCM',
+        iv: toArrayBuffer(iv),
+        ...(aad ? { additionalData: toArrayBuffer(aad) } : {}),
+      },
+      key,
+      toArrayBuffer(plaintext),
+    ),
+  );
+  const combined = new Uint8Array(GCM_IV_BYTES + ciphertext.byteLength);
+  combined.set(iv, 0);
+  combined.set(ciphertext, GCM_IV_BYTES);
+  return combined;
+}
+
+async function aesGcmDecrypt(
+  keyBytes: Uint8Array,
+  envelope: Uint8Array,
+  aad?: Uint8Array,
+): Promise<Uint8Array> {
+  if (envelope.byteLength <= GCM_IV_BYTES + 16) {
+    throw new Error('密文信封长度无效');
+  }
+  const iv = envelope.subarray(0, GCM_IV_BYTES);
+  const ciphertext = envelope.subarray(GCM_IV_BYTES);
+  const key = await crypto.subtle.importKey(
+    'raw',
+    toArrayBuffer(keyBytes),
+    { name: 'AES-GCM' },
+    false,
+    ['decrypt'],
+  );
+  const plain = await crypto.subtle.decrypt(
+    {
+      name: 'AES-GCM',
+      iv: toArrayBuffer(iv),
+      ...(aad ? { additionalData: toArrayBuffer(aad) } : {}),
+    },
+    key,
+    toArrayBuffer(ciphertext),
+  );
+  return new Uint8Array(plain);
+}
+
+export async function wrapVaultKey(
+  vaultKeyBytes: Uint8Array,
+  wrappingKeyBytes: Uint8Array,
+): Promise<string> {
+  const envelope = await aesGcmEncrypt(wrappingKeyBytes, vaultKeyBytes);
+  return bytesToBase64(envelope);
+}
+
+export async function unwrapVaultKey(
+  wrappedVaultKeyBase64: string,
+  wrappingKeyBytes: Uint8Array,
+): Promise<Uint8Array> {
+  const raw = await aesGcmDecrypt(wrappingKeyBytes, base64ToBytes(wrappedVaultKeyBase64));
+  if (raw.byteLength !== 32) {
+    throw new Error('解包后的 DEK 长度异常');
+  }
+  return raw;
+}
+
+function makeItemAad(userId: string, vaultKey: string, cipherVersion: number): Uint8Array {
+  return textEncoder.encode(`${userId}:${vaultKey}:v${cipherVersion}`);
+}
+
+/**
+ * 加密单条云端密文项：JSON → UTF-8 → gzip → AES-256-GCM（AAD 绑定 userId:key:v<cipherVersion>）→ Base64
+ */
+export async function encryptVaultItem(
+  vaultKeyBytes: Uint8Array,
+  userId: string,
+  itemKey: string,
+  cipherVersion: number,
+  payload: unknown,
+): Promise<string> {
+  const compressed = gzipSync(textEncoder.encode(JSON.stringify(payload)));
+  const envelope = await aesGcmEncrypt(
+    vaultKeyBytes,
+    compressed,
+    makeItemAad(userId, itemKey, cipherVersion),
+  );
+  return bytesToBase64(envelope);
+}
+
+/**
+ * 解密单条云端密文项：Base64 → AES-256-GCM（校验 AAD + Tag）→ gunzip → UTF-8 → JSON
+ */
+export async function decryptVaultItem<T>(
+  vaultKeyBytes: Uint8Array,
+  userId: string,
+  itemKey: string,
+  cipherVersion: number,
+  ciphertextBase64: string,
+): Promise<T> {
+  const compressed = await aesGcmDecrypt(
+    vaultKeyBytes,
+    base64ToBytes(ciphertextBase64),
+    makeItemAad(userId, itemKey, cipherVersion),
+  );
+  const jsonText = textDecoder.decode(gunzipSync(compressed));
+  return JSON.parse(jsonText) as T;
+}
+
+export async function sha256HexString(input: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', toArrayBuffer(textEncoder.encode(input)));
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}

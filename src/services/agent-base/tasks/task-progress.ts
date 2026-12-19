@@ -1,10 +1,13 @@
 import type { AppLocale } from 'src/models/locale';
 import type { Chapter, Novel, Paragraph } from 'src/models/novel';
-import { ChapterContentService } from 'src/services/chapter-content-service';
 import { ChapterService } from 'src/services/chapter-service';
 import { getLanguageTranslation, getNameTranslation } from 'src/services/localization/selection';
 import { walkBookChapters } from 'src/utils/book-chapters';
-import { loadStoredBook } from '../library/book-access';
+import {
+  loadBookChapterParagraphs,
+  loadChapterParagraphsById,
+  loadStoredBook,
+} from '../library/book-access';
 
 /**
  * 基底 · 站内翻译 / 润色 / 校对任务推进时要读的数据：提交一批译文前取出要对照的段落
@@ -15,10 +18,10 @@ import { loadStoredBook } from '../library/book-access';
 
 // ---- 提交译文前取出要对照的段落 ----
 
-/** 确保章节的 content 字段已加载（按需从存储读取并回填） */
-async function ensureChapterContentLoaded(chapter: Chapter): Promise<void> {
+/** 确保章节的 content 字段已加载（按需从云端/本地存储读取并回填） */
+async function ensureChapterContentLoaded(bookId: string, chapter: Chapter): Promise<void> {
   if (chapter.content === undefined) {
-    const content = await ChapterContentService.loadChapterContent(chapter.id);
+    const content = await loadBookChapterParagraphs(bookId, chapter.id);
     chapter.content = content || [];
     chapter.contentLoaded = true;
   }
@@ -33,7 +36,7 @@ async function collectParagraphsAcrossBook(
   const paragraphs: Paragraph[] = [];
   for (const { chapter } of walkBookChapters(book)) {
     if (foundIds.size === wantedIds.size) break;
-    await ensureChapterContentLoaded(chapter);
+    await ensureChapterContentLoaded(book.id, chapter);
     for (const paragraph of chapter.content ?? []) {
       if (wantedIds.has(paragraph.id)) {
         paragraphs.push(paragraph);
@@ -78,7 +81,7 @@ export async function loadSubmissionParagraphs(params: {
   }
   const found = ChapterService.findChapterById(book, chapterId);
   if (!found) return { book, paragraphs: [], issue: 'CHAPTER_NOT_FOUND' };
-  await ensureChapterContentLoaded(found.chapter);
+  await ensureChapterContentLoaded(bookId, found.chapter);
   return { book, paragraphs: found.chapter.content ?? [] };
 }
 
@@ -113,6 +116,7 @@ function hasTitleTranslation(chapter: Pick<Chapter, 'title'>, language: AppLocal
  * 没有分块信息时无法判断，交给存储里的译文去检查。
  */
 async function checkAgainstSubmitted(
+  bookId: string,
   chapterId: string,
   submitted: ReadonlyMap<string, string>,
   chunk: ReviewChunk | undefined,
@@ -121,7 +125,7 @@ async function checkAgainstSubmitted(
   if (idsToCheck.length === 0) return null;
 
   // 空段落不需要翻译，要靠段落原文区分空与非空
-  const content = await ChapterContentService.loadChapterContent(chapterId);
+  const content = await loadBookChapterParagraphs(bookId, chapterId);
   if (content) {
     const textById = new Map(content.map((paragraph) => [paragraph.id, paragraph.text]));
     const missing = idsToCheck.filter((id) => {
@@ -145,11 +149,12 @@ async function checkAgainstSubmitted(
 
 /** 用存储里的译文检查：分块只看本块的段落，否则看整章 */
 async function checkAgainstStored(
+  bookId: string,
   chapterId: string,
   language: AppLocale,
   chunk: Pick<ReviewChunk, 'allowedParagraphIds'> | undefined,
 ): Promise<ReviewBlocker | null> {
-  const stored = await ChapterContentService.loadChapterContent(chapterId);
+  const stored = await loadBookChapterParagraphs(bookId, chapterId);
   const content =
     stored && chunk
       ? stored.filter((paragraph) => chunk.allowedParagraphIds.has(paragraph.id))
@@ -197,11 +202,11 @@ export async function findTranslationReviewBlocker(params: {
 
   // 分块优先用本次已提交的译文；全章或没有提交记录时看存储里的译文
   if (submitted && submitted.size > 0) {
-    const blocker = await checkAgainstSubmitted(chapterId, submitted, chunk);
+    const blocker = await checkAgainstSubmitted(bookId, chapterId, submitted, chunk);
     if (blocker) return blocker;
   }
   if (!submitted || !chunk) {
-    return checkAgainstStored(chapterId, language, chunk);
+    return checkAgainstStored(bookId, chapterId, language, chunk);
   }
   return null;
 }
@@ -213,7 +218,7 @@ export async function findTranslationReviewBlocker(params: {
  * 章节没有正文记录或没有非空段落时为 undefined。
  */
 export async function findFirstNonEmptyParagraphId(chapterId: string): Promise<string | undefined> {
-  const content = await ChapterContentService.loadChapterContent(chapterId);
+  const content = await loadChapterParagraphsById(chapterId);
   return content?.find((paragraph) => !!paragraph?.text?.trim())?.id;
 }
 
@@ -232,8 +237,11 @@ export async function loadStoredTranslations(params: {
   if (!book) return null;
   const found = ChapterService.findChapterById(book, params.chapterId);
   if (!found) return null;
-  const content =
-    found.chapter.content || (await ChapterContentService.loadChapterContent(params.chapterId));
+  const content = await loadBookChapterParagraphs(
+    params.bookId,
+    params.chapterId,
+    found.chapter.content,
+  );
   if (!content) return null;
 
   const byId = new Map(content.map((paragraph) => [paragraph.id, paragraph]));

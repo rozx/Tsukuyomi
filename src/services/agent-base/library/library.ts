@@ -118,8 +118,7 @@ export interface NewBookInput {
 }
 
 export type CreateBookResult =
-  | { ok: false; reason: 'TITLE_REQUIRED' | ChapterDraftProblem }
-  | { ok: true; book: Novel };
+  { ok: false; reason: 'TITLE_REQUIRED' | ChapterDraftProblem } | { ok: true; book: Novel };
 
 /** 在书库里新建一本书，可同时带上第一卷的章节 */
 export async function createBookWithChapters(input: NewBookInput): Promise<CreateBookResult> {
@@ -232,6 +231,8 @@ export async function restoreDeletedBook(book: Novel): Promise<boolean> {
   const booksStore = useBooksStore();
   if (booksStore.getBookById(book.id)) return false;
   await booksStore.addBook(book);
+  const { notifyCloudLocalBookRestored } = await import('src/services/cloud/cloud-delete-hook');
+  await notifyCloudLocalBookRestored(book.id);
   return true;
 }
 

@@ -4,8 +4,8 @@ import { useAIModelsStore } from 'src/stores/ai-models';
 import { useBooksStore } from 'src/stores/books';
 import { useCoverHistoryStore } from 'src/stores/cover-history';
 import { useSettingsStore } from 'src/stores/settings';
+import { loadHydratedNovelsForSnapshot } from 'src/composables/useCloudSnapshotHydration';
 import { SettingsService } from 'src/services/settings-service';
-import { ChapterContentService } from 'src/services/chapter-content-service';
 import { MemoryService } from 'src/services/memory-service';
 import { SyncDataService } from 'src/services/sync-data-service';
 import { isElectron } from 'src/utils/platform';
@@ -16,12 +16,12 @@ import type { Novel } from 'src/models/novel';
 /**
  * 汇总导出所需的所有书籍数据：带章节内容的 novels + 扁平 memories。
  * 被 SPA 端（ImportExportTab.vue）与 Electron 端（useElectronSettings）共用，避免重复样板。
+ * 若已启用 Tsukuyomi Cloud，会先补齐尚未缓存或已失效的云端章节正文与历史记忆并重新从存储读取最新正文；无法补齐时明确中止。
  */
 export async function loadBooksWithContentAndMemories(
   books: Novel[],
 ): Promise<{ novelsWithContent: Novel[]; memories: Memory[] }> {
-  // 加载所有书籍的章节内容
-  const novelsWithContent = await ChapterContentService.loadAllChapterContentsForNovels(books);
+  const novelsWithContent = await loadHydratedNovelsForSnapshot(books);
 
   // 使用批量加载方法加载所有 Memory 数据
   const bookIds = books.map((book) => book.id);

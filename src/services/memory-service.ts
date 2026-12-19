@@ -12,6 +12,8 @@ import { rerankPassages } from './local-reranker';
 import type { ScoredMemory } from 'src/services/memory-scoring';
 import { splitTextForEmbedding } from 'src/utils/embedding-text-segments';
 import { isLocalEmbeddingEffectivelyEnabled } from 'src/utils/local-embedding';
+import { cloudMemoryKey } from 'src/models/cloud-sync';
+import { CloudVaultMetaService } from 'src/services/cloud/cloud-vault-meta';
 
 type MemoryStore = MemoryWriteStore;
 type MemoryBookIdIndex = IDBPIndex<
@@ -115,8 +117,7 @@ async function rerankMemorySearch(queryText: string, pool: SearchHit[]) {
 
 /** createMemoryWithId 的可选时间戳参数 */
 type MemoryTimestamps =
-  | { createdAt?: number; lastAccessedAt?: number; updatedAt?: number }
-  | undefined;
+  { createdAt?: number; lastAccessedAt?: number; updatedAt?: number } | undefined;
 
 /**
  * createMemoryWithId 更新分支：把传入时间戳与既有记录合并。
@@ -1000,7 +1001,11 @@ export class MemoryService {
   /**
    * 删除 Memory
    */
-  static async deleteMemory(bookId: string, memoryId: string): Promise<void> {
+  static async deleteMemory(
+    bookId: string,
+    memoryId: string,
+    options?: { skipCloudTombstone?: boolean },
+  ): Promise<void> {
     if (!bookId) {
       throw new LocalizedError('BOOK_ID_REQUIRED', 'aiEntityFeedback.bookRequired');
     }
@@ -1034,6 +1039,20 @@ export class MemoryService {
       } catch {
         // 记录删除记录失败不应阻止删除操作本身
         console.warn(`[MemoryService] 记录 Memory ${memoryId} 的删除记录失败`);
+      }
+
+      // 同步记录 Tsukuyomi Cloud 记忆删除墓碑，供增量云同步删除远端记录
+      if (!options?.skipCloudTombstone) {
+        try {
+          await CloudVaultMetaService.markItemDeletedLocally({
+            vaultKey: cloudMemoryKey(bookId, memoryId),
+            kind: 'memory',
+            bookId,
+            itemId: memoryId,
+          });
+        } catch {
+          // 记录云端删除墓碑失败不应阻止本地删除操作
+        }
       }
 
       // 清除缓存

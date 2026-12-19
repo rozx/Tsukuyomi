@@ -42,6 +42,10 @@ import {
   useAdaptiveGridPagination,
 } from 'src/composables/shared/useAdaptiveGridPagination';
 import { useLocalEmbeddingEnabled } from 'src/composables/useLocalEmbeddingEnabled';
+import {
+  isCloudSyncUnlocked,
+  preloadBookMemoriesFromCloud,
+} from 'src/composables/book-details/useCloudChapterLoader';
 const { t, locale } = useI18n();
 
 const props = defineProps<{
@@ -232,6 +236,9 @@ const loadMemories = async () => {
 
   isLoading.value = true;
   try {
+    if (isCloudSyncUnlocked()) {
+      await preloadBookMemoriesFromCloud(props.book.id);
+    }
     const allMemories = await MemoryService.getAllMemories(props.book.id);
     if (request === listRequest) memories.value = allMemories;
   } catch (error) {

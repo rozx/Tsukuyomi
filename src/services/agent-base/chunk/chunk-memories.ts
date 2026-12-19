@@ -15,10 +15,20 @@ import {
   type ScoredMemory,
 } from 'src/services/memory-scoring';
 import { EmbeddingService } from 'src/services/embedding-service';
+import { useCloudSyncStore } from 'src/stores/cloud-sync';
 import { useSettingsStore } from 'src/stores/settings';
 import { splitTextForRecallQuery } from 'src/utils/embedding-text-segments';
 import type { RecallEntity } from 'src/services/memory-evidence';
 import { MEMORY_EMBEDDING_VERSION } from 'src/utils/memory-embedding-lookup';
+
+function getUnlockedCloudSyncStore(): ReturnType<typeof useCloudSyncStore> | null {
+  try {
+    const store = useCloudSyncStore();
+    return store.isUnlocked ? store : null;
+  } catch {
+    return null;
+  }
+}
 
 /**
  * 翻译基底 · 一块原文带出哪些记忆。站内翻译的自动注入、界面上的预览、外部 Agent 的翻译块
@@ -68,6 +78,10 @@ export async function selectRecentMemoriesWithinBudget(
   bookId: string,
   count: number,
 ): Promise<Memory[]> {
+  const cloudStore = getUnlockedCloudSyncStore();
+  if (cloudStore) {
+    await cloudStore.ensureBookMemoriesHydrated(bookId);
+  }
   return budgetFallbackMemories(
     await MemoryService.getRecentMemories(bookId, count, 'lastAccessedAt', false),
   );
@@ -273,6 +287,10 @@ async function selectMemoriesByScore(
   if (!bookId || !chunkText) return empty;
 
   const chunkEntities = buildChunkEntities(existingTerms, existingCharacters, targetLanguage);
+  const cloudStore = getUnlockedCloudSyncStore();
+  if (cloudStore) {
+    await cloudStore.ensureBookMemoriesHydrated(bookId);
+  }
   const allMemories = await MemoryService.getAllBookMemories(bookId);
   if (allMemories.length === 0) return empty;
   const semanticContextEmbeddings = semanticQueryContext?.trim()
