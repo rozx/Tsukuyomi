@@ -1584,7 +1584,8 @@ export class CloudSyncEngine {
     const meta = await CloudVaultMetaService.getItem(key);
     const localCached = await this.adapter.loadChapterContent(bookId, chapterId);
 
-    if (localCached && meta && !meta.remoteNeedsFetch) {
+    const forceRemote = options?.forceRemote === true;
+    if (!forceRemote && localCached && meta && !meta.remoteNeedsFetch) {
       return localCached;
     }
 
@@ -1598,7 +1599,7 @@ export class CloudSyncEngine {
         chapterId,
         meta,
         hasLocalCached,
-        forceRemote: options?.forceRemote === true,
+        forceRemote,
         pendingIncomplete,
       })
     ) {

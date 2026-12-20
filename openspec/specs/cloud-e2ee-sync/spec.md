@@ -125,7 +125,7 @@
 #### Scenario: 缺失正文章节 404 去重与导出补齐强制核验
 
 - **WHEN** 本地 IndexedDB 不存在某章正文且普通按需读取（如翻译读取上一章上下文或查看未抓取正文的网文章节）向远端核验收到 `404 not_found`
-- **THEN** 若该章不属于当前账号的 `incomplete:<bookId>` 待补齐清单，客户端 SHALL 在当前会话同步周期内记住该章远端缺失状态，同一同步周期内后续普通读取直接返回 `undefined` 而不再重复发 `GET 404`；下一次完成远端增量拉取（`pullChanges` / `bootstrapFromCloud`）或会话重置后自动清除该缺失缓存；此外，若所属书籍未处于冷启动待对账态（`bookMeta.chaptersReconciled !== false`）且 `bookMeta.bookChapterIds` 不包含该章且未命中 `incomplete` 标记，直接返回 `undefined`；导出/备份补齐路径（`ensureFullLocalDataForExport`）SHALL 始终绕过会话缺失缓存执行真实远端核验
+- **THEN** 若该章不属于当前账号的 `incomplete:<bookId>` 待补齐清单，客户端 SHALL 在当前会话同步周期内记住该章远端缺失状态，同一同步周期内后续普通读取直接返回 `undefined` 而不再重复发 `GET 404`；下一次完成远端增量拉取（`pullChanges` / `bootstrapFromCloud`）或会话重置后自动清除该缺失缓存；此外，若所属书籍未处于冷启动待对账态（`bookMeta.chaptersReconciled !== false`）且 `bookMeta.bookChapterIds` 不包含该章且未命中 `incomplete` 标记，直接返回 `undefined`；导出/备份补齐路径（`ensureFullLocalDataForExport`）SHALL 始终绕过本地缓存短路与会话缺失缓存执行真实远端核验
 
 #### Scenario: 同章并发按需拉取单飞去重
 

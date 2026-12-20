@@ -5705,4 +5705,101 @@ describe('CloudSyncEngine (Cloud-Backed Local-First)', () => {
     expect(await engine.fetchChapterOnDemand(bookId, tocChId)).toBeUndefined();
     expect(getItemSpy).toHaveBeenCalledTimes(3);
   });
+
+  it('bypasses 404-persisted local cache meta when forceRemote is true so export hydration fetches newly uploaded remote chapters', async () => {
+    const userId = 'u-force-remote-incomplete';
+    const vaultKey = generateVaultKey();
+    const bookId = 'book-force-inc';
+    const chId = 'ch-force-inc';
+    const chKey = cloudChapterKey(bookId, chId);
+
+    const staleLocalParas: Paragraph[] = [
+      {
+        id: 'p1',
+        text: '原文一',
+        selectedTranslationId: 't-old',
+        translations: [{ id: 't-old', translation: '旧本地译文', aiModelId: 'm1' }],
+      },
+    ];
+    const remoteFreshParas: Paragraph[] = [
+      {
+        id: 'p1',
+        text: '原文一',
+        selectedTranslationId: 't-new',
+        translations: [
+          { id: 't-old', translation: '旧本地译文', aiModelId: 'm1' },
+          { id: 't-new', translation: '他端新上传完整译文', aiModelId: 'm2' },
+        ],
+      },
+    ];
+    const remoteCipher = await encryptVaultItem(vaultKey, userId, chKey, 1, {
+      bookId,
+      chapterId: chId,
+      paragraphs: remoteFreshParas,
+    });
+
+    const state = createMemoryAdapter({
+      chapters: {
+        [chId]: staleLocalParas,
+      },
+    });
+
+    await CloudVaultMetaService.putIncompleteBooks([
+      {
+        key: `incomplete:${bookId}`,
+        bookId,
+        ownerUserId: userId,
+        memoriesMissing: false,
+        pendingChapterIds: [chId],
+        updatedAt: 1000,
+      },
+    ]);
+
+    let remoteAvailable = false;
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    const getItemSpy = vi.spyOn(api, 'getItem').mockImplementation(() => {
+      if (!remoteAvailable) {
+        return Promise.resolve({ status: 'not_found' as const });
+      }
+      return Promise.resolve({
+        status: 'ok' as const,
+        etag: '"v1-fresh"',
+        item: {
+          key: chKey,
+          kind: 'chapter' as const,
+          bookId,
+          itemId: chId,
+          version: 1,
+          seq: 5,
+          cipherVersion: 1,
+          ciphertextBase64: remoteCipher,
+          ciphertextSha256: 'sha-v1',
+          sizeBytes: 256,
+          deleted: false,
+          updatedAt: 2000,
+        },
+      });
+    });
+
+    const engine = new CloudSyncEngine({ api, adapter: state.adapter, userId, vaultKey });
+
+    // 1. 普通读取首次远端核验遇 404：写入 version=0, remoteNeedsFetch=false 且保留 incomplete 标记
+    const firstRead = await engine.fetchChapterOnDemand(bookId, chId);
+    expect(firstRead?.[0]?.selectedTranslationId).toBe('t-old');
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+    expect((await CloudVaultMetaService.getItem(chKey))?.remoteNeedsFetch).toBe(false);
+    expect((await CloudVaultMetaService.getIncompleteBook(bookId))?.pendingChapterIds).toEqual([
+      chId,
+    ]);
+
+    // 2. 随后另一设备上传了完整章节；导出路径传 { forceRemote: true } 必须绕过本地缓存短路重新核验远端
+    remoteAvailable = true;
+    const hydrated = await engine.fetchChapterOnDemand(bookId, chId, { forceRemote: true });
+    expect(getItemSpy).toHaveBeenCalledTimes(2);
+    expect(hydrated?.[0]?.translations.some((t) => t.translation === '他端新上传完整译文')).toBe(
+      true,
+    );
+    expect((await CloudVaultMetaService.getItem(chKey))?.version).toBe(1);
+    expect(await CloudVaultMetaService.getIncompleteBook(bookId)).toBeUndefined();
+  });
 });
