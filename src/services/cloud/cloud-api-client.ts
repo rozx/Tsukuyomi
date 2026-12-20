@@ -44,14 +44,27 @@ export class CloudApiError extends Error {
   }
 }
 
+export const DEFAULT_ACCESS_TOKEN_REFRESH_BUFFER_MS = 60_000;
+
+export interface CloudSessionRefreshMeta {
+  accessTokenExpiresAt: number | null;
+  accessTokenTtlMs: number | null;
+}
+
 export interface CloudApiClientOptions {
   baseUrl: string;
   accessToken?: string | null;
+  accessTokenExpiresAt?: number | null;
+  accessTokenTtlMs?: number | null;
+  refreshBufferMs?: number;
   refreshToken?: string | null;
   useCookie?: boolean;
   signal?: AbortSignal;
   fetchImpl?: CloudFetchFn;
-  onSessionRefreshed?: (session: CloudAuthSessionResponse) => void | Promise<void>;
+  onSessionRefreshed?: (
+    session: CloudAuthSessionResponse,
+    meta?: CloudSessionRefreshMeta,
+  ) => void | Promise<void>;
   onAuthInvalidated?: (error: CloudApiError) => void | Promise<void>;
 }
 
@@ -78,27 +91,131 @@ export type CloudBatchClientResult =
 
 type CloudFetchInit = RequestInit & { auth?: boolean; allowStatuses?: number[] };
 
+function normalizeTimestampMs(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) ? value : null;
+}
+
+function normalizeNonNegativeMs(value: number | null | undefined): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function parseJwtTiming(token: string): { expiresAt: number; ttlMs: number | null } | null {
+  const parts = token.split('.');
+  if (parts.length !== 3 || !parts[1]) return null;
+  try {
+    const normalized = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padLen = (4 - (normalized.length % 4)) % 4;
+    const json = atob(normalized + '='.repeat(padLen));
+    const payload = JSON.parse(json) as { exp?: unknown; iat?: unknown };
+    if (typeof payload.exp !== 'number' || !Number.isFinite(payload.exp)) {
+      return null;
+    }
+    const expiresAt = payload.exp * 1000;
+    const ttlMs =
+      typeof payload.iat === 'number' && Number.isFinite(payload.iat) && payload.exp >= payload.iat
+        ? (payload.exp - payload.iat) * 1000
+        : null;
+    return { expiresAt, ttlMs };
+  } catch {
+    return null;
+  }
+}
+
 export class CloudApiClient {
   private readonly baseUrl: string;
-  private accessToken: string | null;
+  private accessToken: string | null = null;
+  private accessTokenExpiresAt: number | null = null;
+  private accessTokenTtlMs: number | null = null;
+  private readonly refreshBufferMs: number;
   private refreshToken: string | null;
   private readonly useCookie: boolean;
   private readonly signal: AbortSignal | undefined;
   private readonly fetchImpl: CloudFetchFn;
   private readonly onSessionRefreshed?:
-    ((session: CloudAuthSessionResponse) => void | Promise<void>) | undefined;
+    | ((session: CloudAuthSessionResponse, meta?: CloudSessionRefreshMeta) => void | Promise<void>)
+    | undefined;
   private readonly onAuthInvalidated?: ((error: CloudApiError) => void | Promise<void>) | undefined;
   private activeRefreshPromise: Promise<CloudAuthSessionResponse> | null = null;
 
   constructor(options: CloudApiClientOptions) {
     this.baseUrl = options.baseUrl.replace(/\/+$/, '');
-    this.accessToken = options.accessToken ?? null;
+    this.refreshBufferMs =
+      normalizeNonNegativeMs(options.refreshBufferMs) ?? DEFAULT_ACCESS_TOKEN_REFRESH_BUFFER_MS;
+    this.initAccessToken(
+      options.accessToken ?? null,
+      options.accessTokenExpiresAt,
+      options.accessTokenTtlMs,
+    );
     this.refreshToken = options.refreshToken ?? null;
     this.useCookie = options.useCookie ?? false;
     this.signal = options.signal;
     this.fetchImpl = options.fetchImpl ?? ((input, init) => fetch(input, init));
     this.onSessionRefreshed = options.onSessionRefreshed;
     this.onAuthInvalidated = options.onAuthInvalidated;
+  }
+
+  private initAccessToken(
+    token: string | null,
+    expiresAt?: number | null,
+    ttlMs?: number | null,
+  ): void {
+    this.accessToken = token;
+    if (!token) {
+      this.accessTokenExpiresAt = null;
+      this.accessTokenTtlMs = null;
+      return;
+    }
+    const explicitExpiresAt = normalizeTimestampMs(expiresAt);
+    const explicitTtlMs = normalizeNonNegativeMs(ttlMs);
+    if (explicitExpiresAt !== null) {
+      this.accessTokenExpiresAt = explicitExpiresAt;
+      this.accessTokenTtlMs = explicitTtlMs;
+      return;
+    }
+    const parsed = parseJwtTiming(token);
+    this.accessTokenExpiresAt = parsed?.expiresAt ?? null;
+    this.accessTokenTtlMs = explicitTtlMs ?? parsed?.ttlMs ?? null;
+  }
+
+  private applyIssuedAccessToken(
+    token: string,
+    expiresInSeconds: number | undefined,
+    issuedAtMs: number,
+  ): void {
+    if (typeof expiresInSeconds === 'number' && Number.isFinite(expiresInSeconds)) {
+      const ttlMs = Math.max(0, expiresInSeconds * 1000);
+      this.accessToken = token;
+      this.accessTokenTtlMs = ttlMs;
+      this.accessTokenExpiresAt = issuedAtMs + ttlMs;
+      return;
+    }
+    this.initAccessToken(token, null, null);
+  }
+
+  private getEffectiveRefreshBufferMs(): number {
+    if (this.accessTokenTtlMs === null) {
+      return this.refreshBufferMs;
+    }
+    return Math.min(this.refreshBufferMs, Math.floor(this.accessTokenTtlMs / 2));
+  }
+
+  private isAccessTokenExpired(nowMs = Date.now()): boolean {
+    return this.accessTokenExpiresAt !== null && nowMs >= this.accessTokenExpiresAt;
+  }
+
+  private isAccessTokenExpiringSoon(nowMs = Date.now()): boolean {
+    if (this.accessTokenExpiresAt === null) {
+      return false;
+    }
+    return nowMs >= this.accessTokenExpiresAt - this.getEffectiveRefreshBufferMs();
+  }
+
+  private hasRefreshCredential(): boolean {
+    return Boolean(this.refreshToken || this.useCookie);
+  }
+
+  private isTerminalRefreshError(err: unknown): err is CloudApiError {
+    return err instanceof CloudApiError && (err.status === 401 || err.status === 403);
   }
 
   private async parseError(resp: Response): Promise<CloudApiError> {
@@ -147,7 +264,7 @@ export class CloudApiClient {
       !isRetry &&
       err.status === 401 &&
       err.code === 'TOKEN_EXPIRED' &&
-      Boolean(this.refreshToken || this.useCookie)
+      this.hasRefreshCredential()
     );
   }
 
@@ -164,10 +281,39 @@ export class CloudApiClient {
     try {
       await this.refreshSessionSingleFlight();
     } catch (refreshErr) {
-      if (!this.signal?.aborted && refreshErr instanceof CloudApiError && this.onAuthInvalidated) {
+      if (
+        !this.signal?.aborted &&
+        this.isTerminalRefreshError(refreshErr) &&
+        this.onAuthInvalidated
+      ) {
         await this.onAuthInvalidated(refreshErr);
       }
       throw refreshErr;
+    }
+  }
+
+  private async ensureFreshAccessToken(effectiveSignal?: AbortSignal): Promise<void> {
+    if (
+      effectiveSignal?.aborted ||
+      !this.hasRefreshCredential() ||
+      (this.accessToken && !this.isAccessTokenExpiringSoon())
+    ) {
+      return;
+    }
+    const canFallbackToCurrentToken = Boolean(this.accessToken) && !this.isAccessTokenExpired();
+    try {
+      await this.refreshOrInvalidate();
+    } catch (refreshErr) {
+      if (
+        effectiveSignal?.aborted ||
+        !canFallbackToCurrentToken ||
+        this.isTerminalRefreshError(refreshErr) ||
+        this.isAccessTokenExpired()
+      ) {
+        throw refreshErr;
+      }
+      // 临期预刷新遭遇瞬时故障（网络抖动/5xx/429）且当前令牌尚未真正过期时，
+      // 保留本地会话并回退使用当前仍有效的 Access Token 完成本次请求。
     }
   }
 
@@ -176,17 +322,12 @@ export class CloudApiClient {
     init: CloudFetchInit = {},
     isRetry = false,
   ): Promise<Response> {
-    if (
-      !this.signal?.aborted &&
-      init.auth &&
-      !isRetry &&
-      !this.accessToken &&
-      (this.refreshToken || this.useCookie)
-    ) {
-      await this.refreshOrInvalidate();
+    const effectiveSignal = init.signal ?? this.signal;
+    if (init.auth && !isRetry) {
+      await this.ensureFreshAccessToken(effectiveSignal);
     }
 
-    const effectiveSignal = init.signal ?? this.signal;
+    const sentAccessToken = this.accessToken;
     const resp = await this.fetchImpl(`${this.baseUrl}${path}`, {
       ...init,
       headers: this.buildRequestHeaders(init),
@@ -200,9 +341,15 @@ export class CloudApiClient {
 
     const err = await this.parseError(resp);
 
-    // 单飞自动刷新：并发请求同时遇到 TOKEN_EXPIRED 时仅发起一次 /v1/auth/refresh
+    // 兜底自动刷新：若令牌已被同行并发请求刷新且未临期则直接重放，否则单飞刷新后重放
     if (this.canAutoRefresh(err, init, isRetry)) {
-      await this.refreshOrInvalidate();
+      const alreadyRefreshed =
+        Boolean(this.accessToken) &&
+        this.accessToken !== sentAccessToken &&
+        !this.isAccessTokenExpiringSoon();
+      if (!alreadyRefreshed) {
+        await this.refreshOrInvalidate();
+      }
       return this.doFetch(path, init, true);
     }
 
@@ -218,16 +365,20 @@ export class CloudApiClient {
       return this.activeRefreshPromise;
     }
     this.activeRefreshPromise = (async () => {
+      const startedAt = Date.now();
       const session = await this.refresh({
         ...(this.refreshToken ? { refreshToken: this.refreshToken } : {}),
         useCookie: this.useCookie,
       });
-      this.accessToken = session.accessToken;
+      this.applyIssuedAccessToken(session.accessToken, session.accessTokenExpiresIn, startedAt);
       if (session.refreshToken) {
         this.refreshToken = session.refreshToken;
       }
       if (this.onSessionRefreshed) {
-        await this.onSessionRefreshed(session);
+        await this.onSessionRefreshed(session, {
+          accessTokenExpiresAt: this.accessTokenExpiresAt,
+          accessTokenTtlMs: this.accessTokenTtlMs,
+        });
       }
       return session;
     })().finally(() => {
@@ -313,9 +464,16 @@ export class CloudApiClient {
   }
 
   async logout(payload: { refreshToken?: string; all?: boolean } = {}): Promise<void> {
+    const hasRefreshCredential = Boolean(payload.refreshToken || this.useCookie);
+    const useAuth = payload.all
+      ? Boolean(this.accessToken || this.hasRefreshCredential())
+      : hasRefreshCredential
+        ? Boolean(this.accessToken && !this.isAccessTokenExpiringSoon())
+        : Boolean(this.accessToken);
+
     await this.doFetch('/v1/auth/logout', {
       method: 'POST',
-      auth: Boolean(this.accessToken),
+      auth: useAuth,
       body: JSON.stringify(payload),
     });
   }
@@ -329,16 +487,19 @@ export class CloudApiClient {
     newWrappedVaultKey: string;
     revokeOtherSessions?: boolean;
   }): Promise<{ keyVersion: number; accessToken: string; accessTokenExpiresIn: number }> {
+    const startedAt = Date.now();
     const resp = await this.doFetch('/v1/auth/password/change', {
       method: 'POST',
       auth: true,
       body: JSON.stringify(payload),
     });
-    return (await resp.json()) as {
+    const result = (await resp.json()) as {
       keyVersion: number;
       accessToken: string;
       accessTokenExpiresIn: number;
     };
+    this.applyIssuedAccessToken(result.accessToken, result.accessTokenExpiresIn, startedAt);
+    return result;
   }
 
   async verifyRecoveryKey(payload: {

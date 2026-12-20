@@ -94,6 +94,15 @@ export class CloudVaultMetaService {
     await this.deleteIncompleteBooks([bookId]);
   }
 
+  static async getIncompleteBook(
+    bookId: string,
+  ): Promise<CloudLocalIncompleteBookState | undefined> {
+    const db = await getDB();
+    const record = await db.get('cloud-sync-meta', cloudIncompleteBookKey(bookId));
+    if (!record || !isIncompleteRecord(record)) return undefined;
+    return record;
+  }
+
   static async listIncompleteBooks(): Promise<CloudLocalIncompleteBookState[]> {
     const db = await getDB();
     const all = await db.getAll('cloud-sync-meta');

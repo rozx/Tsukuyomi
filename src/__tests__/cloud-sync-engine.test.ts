@@ -5237,4 +5237,472 @@ describe('CloudSyncEngine (Cloud-Backed Local-First)', () => {
     expect(uploadedOps[0]?.key).toBe(chKey);
     expect(uploadedOps[0]?.expectedVersion).toBe(5);
   });
+
+  it('short-circuits fetchChapterOnDemand with zero network calls for unsynced local chapters in local or reconciled books', async () => {
+    const userId = 'u-local-short-circuit';
+    const vaultKey = generateVaultKey();
+    const localParas: Paragraph[] = [
+      { id: 'p1', text: '本地新章原文', selectedTranslationId: '', translations: [] },
+    ];
+    const localBookId = 'book-brand-new';
+    const remoteBookId = 'book-reconciled';
+    const recreatedBookId = 'book-recreated';
+
+    const state = createMemoryAdapter({
+      books: [
+        {
+          id: localBookId,
+          title: 'Local Only Book',
+          createdAt: new Date(1000),
+          lastEdited: new Date(1000),
+          volumes: [
+            {
+              id: 'v1',
+              title: 'V1',
+              chapters: [
+                {
+                  id: 'ch-local',
+                  title: 'Ch Local',
+                  createdAt: new Date(1000),
+                  lastEdited: new Date(1000),
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: remoteBookId,
+          title: 'Reconciled Book',
+          createdAt: new Date(1000),
+          lastEdited: new Date(2000),
+          volumes: [
+            {
+              id: 'v1',
+              title: 'V1',
+              chapters: [
+                {
+                  id: 'ch-old',
+                  title: 'Ch Old',
+                  createdAt: new Date(1000),
+                  lastEdited: new Date(1000),
+                },
+                {
+                  id: 'ch-new',
+                  title: 'Ch New',
+                  createdAt: new Date(2000),
+                  lastEdited: new Date(2000),
+                },
+              ],
+            },
+          ],
+        },
+        {
+          id: recreatedBookId,
+          title: 'Recreated Book',
+          createdAt: new Date(1000),
+          lastEdited: new Date(3000),
+          volumes: [
+            {
+              id: 'v1',
+              title: 'V1',
+              chapters: [
+                {
+                  id: 'ch-rec',
+                  title: 'Ch Rec',
+                  createdAt: new Date(1000),
+                  lastEdited: new Date(3000),
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      chapters: {
+        'ch-local': localParas,
+        'ch-new': localParas,
+        'ch-rec': localParas,
+      },
+    });
+
+    await CloudVaultMetaService.putItems([
+      {
+        key: cloudMetaItemStoreKey(cloudBookKey(remoteBookId)),
+        vaultKey: cloudBookKey(remoteBookId),
+        kind: 'book',
+        bookId: remoteBookId,
+        itemId: remoteBookId,
+        version: 2,
+        seq: 10,
+        bookVolumeIds: ['v1'],
+        bookChapterIds: ['ch-old'],
+        chaptersReconciled: true,
+        memoriesHydrated: true,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+      {
+        key: cloudMetaItemStoreKey(cloudBookKey(recreatedBookId)),
+        vaultKey: cloudBookKey(recreatedBookId),
+        kind: 'book',
+        bookId: recreatedBookId,
+        itemId: recreatedBookId,
+        version: 3,
+        seq: 12,
+        bookVolumeIds: ['v1'],
+        bookChapterIds: ['ch-rec'],
+        recreatedLocally: true,
+        remoteNeedsFetch: false,
+        dirty: true,
+        deletedLocally: false,
+        updatedAt: 3000,
+      },
+    ]);
+
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    const getItemSpy = vi.spyOn(api, 'getItem').mockResolvedValue({ status: 'not_found' });
+    const engine = new CloudSyncEngine({ api, adapter: state.adapter, userId, vaultKey });
+
+    // 1. 纯本地新书（无 bookMeta）：零网络请求直接返回本地正文
+    expect(await engine.fetchChapterOnDemand(localBookId, 'ch-local')).toEqual(localParas);
+    // 2. 已对账远端书中的本地新增章节（不在 bookChapterIds 中）：连续读取多次均零网络请求
+    expect(await engine.fetchChapterOnDemand(remoteBookId, 'ch-new')).toEqual(localParas);
+    expect(await engine.fetchChapterOnDemand(remoteBookId, 'ch-new')).toEqual(localParas);
+    // 3. 撤销删除待重建书籍中的章节：零网络请求
+    expect(await engine.fetchChapterOnDemand(recreatedBookId, 'ch-rec')).toEqual(localParas);
+    // 4. 增量拉取/旧元数据书籍（chaptersReconciled 为 undefined，未处于待对账态）中的新增本地章节：零网络请求
+    await CloudVaultMetaService.putItems([
+      {
+        key: cloudMetaItemStoreKey(cloudBookKey(remoteBookId)),
+        vaultKey: cloudBookKey(remoteBookId),
+        kind: 'book',
+        bookId: remoteBookId,
+        itemId: remoteBookId,
+        version: 2,
+        seq: 10,
+        bookVolumeIds: ['v1'],
+        bookChapterIds: ['ch-old'],
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+    expect(await engine.fetchChapterOnDemand(remoteBookId, 'ch-new')).toEqual(localParas);
+    expect(getItemSpy).not.toHaveBeenCalled();
+  });
+
+  it('persists verified version=0 state on 404 for locally cached chapters in remote TOC so repeated reads stop hitting cloud and push/pull still converge', async () => {
+    const userId = 'u-toc-404-cache';
+    const vaultKey = generateVaultKey();
+    const bookId = 'book-toc-404';
+    const chId = 'ch-toc-1';
+    const chKey = cloudChapterKey(bookId, chId);
+    const localParas: Paragraph[] = [
+      { id: 'p1', text: '刚从源站抓下来的正文', selectedTranslationId: '', translations: [] },
+    ];
+
+    const state = createMemoryAdapter({
+      books: [
+        {
+          id: bookId,
+          title: 'Web TOC Book',
+          createdAt: new Date(1000),
+          lastEdited: new Date(2000),
+          volumes: [
+            {
+              id: 'v1',
+              title: 'V1',
+              chapters: [
+                {
+                  id: chId,
+                  title: 'Ch TOC',
+                  createdAt: new Date(1000),
+                  lastEdited: new Date(2000),
+                },
+              ],
+            },
+          ],
+        },
+      ],
+      chapters: { [chId]: localParas },
+    });
+
+    // 远端书籍目录已包含 chId，但云端从未存过该章正文
+    await CloudVaultMetaService.putItems([
+      {
+        key: cloudMetaItemStoreKey(cloudBookKey(bookId)),
+        vaultKey: cloudBookKey(bookId),
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 5,
+        bookVolumeIds: ['v1'],
+        bookChapterIds: [chId],
+        chaptersReconciled: true,
+        memoriesHydrated: true,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    const getItemSpy = vi.spyOn(api, 'getItem').mockResolvedValue({ status: 'not_found' });
+    const engine = new CloudSyncEngine({ api, adapter: state.adapter, userId, vaultKey });
+
+    // 第一次核验：因 chId 已在远端目录中，需核验一次以防漏拉他端译文
+    expect(await engine.fetchChapterOnDemand(bookId, chId)).toEqual(localParas);
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    // 收到 404 后落盘 version: 0, remoteNeedsFetch: false, dirty: true
+    const verifiedMeta = await CloudVaultMetaService.getItem(chKey);
+    expect(verifiedMeta?.version).toBe(0);
+    expect(verifiedMeta?.remoteNeedsFetch).toBe(false);
+    expect(verifiedMeta?.dirty).toBe(true);
+
+    // 后续翻译过程中反复读取：全部命中本地短路，不再触发 404
+    expect(await engine.fetchChapterOnDemand(bookId, chId)).toEqual(localParas);
+    expect(await engine.fetchChapterOnDemand(bookId, chId)).toEqual(localParas);
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    // 若推送前他端抢先上传了 v1，pullChanges 必须将 version=0 条目翻回 remoteNeedsFetch=true 并在下次按需拉取时合并
+    vi.spyOn(api, 'getChanges').mockResolvedValueOnce({
+      latestSeq: 9,
+      minRetainedSeq: 0,
+      resetRequired: false,
+      hasMore: false,
+      changes: [
+        {
+          key: chKey,
+          kind: 'chapter',
+          bookId,
+          itemId: chId,
+          version: 1,
+          seq: 9,
+          cipherVersion: 1,
+          ciphertextSha256: 'sha-remote-v1',
+          sizeBytes: 150,
+          deleted: false,
+          updatedAt: 2200,
+        },
+      ],
+    });
+    await engine.pullChanges(5);
+    const pendingAfterPull = await CloudVaultMetaService.getItem(chKey);
+    expect(pendingAfterPull?.remoteNeedsFetch).toBe(true);
+    expect(pendingAfterPull?.remoteVersion).toBe(1);
+    expect(pendingAfterPull?.dirty).toBe(true);
+
+    // 还原回 404 核验状态再验证下次同步推送仍以 expectedVersion: 0 正常上传
+    await CloudVaultMetaService.putItems([verifiedMeta!]);
+    const uploadedChapterOps: CloudBatchOperation[] = [];
+    vi.spyOn(api, 'batchOps').mockImplementation((ops) => {
+      uploadedChapterOps.push(...ops.filter((o) => o.key === chKey));
+      return Promise.resolve({
+        status: 'ok' as const,
+        latestSeq: 20,
+        storageUsedBytes: 400,
+        applied: ops.map((o, idx) => ({
+          key: o.key,
+          kind: o.key.startsWith('chapter:')
+            ? ('chapter' as const)
+            : o.key.startsWith('book:')
+              ? ('book' as const)
+              : ('singleton' as const),
+          bookId: o.key.startsWith('singleton:') ? null : bookId,
+          itemId: o.key.split(':').at(-1) ?? o.key,
+          version: (o.expectedVersion ?? 0) + 1,
+          seq: 15 + idx,
+          cipherVersion: 1,
+          ciphertextSha256: `sha-${idx}`,
+          sizeBytes: 120,
+          deleted: false,
+          updatedAt: 2500,
+        })),
+      });
+    });
+
+    await engine.pushLocalSnapshot();
+    expect(uploadedChapterOps).toHaveLength(1);
+    expect(uploadedChapterOps[0]).toMatchObject({ op: 'put', key: chKey, expectedVersion: 0 });
+  });
+
+  it('still checks cloud once for locally cached chapter when book chapters are unreconciled or chapter is pending in current user incomplete marker', async () => {
+    const userId = 'u-incomplete-check';
+    const vaultKey = generateVaultKey();
+    const bookA = 'book-unreconciled';
+    const chA = 'ch-unrec';
+    const bookB = 'book-incomplete-owner';
+    const chB = 'ch-inc';
+    const staleParas: Paragraph[] = [
+      { id: 'p1', text: '旧本地缓存', selectedTranslationId: '', translations: [] },
+    ];
+    const freshRemoteParas: Paragraph[] = [
+      {
+        id: 'p1',
+        text: '旧本地缓存',
+        selectedTranslationId: 'tr-remote',
+        translations: [{ id: 'tr-remote', translation: '远端最新译文', aiModelId: 'm1' }],
+      },
+    ];
+    const chBKey = cloudChapterKey(bookB, chB);
+    const chBCipher = await encryptVaultItem(vaultKey, userId, chBKey, 1, {
+      bookId: bookB,
+      chapterId: chB,
+      paragraphs: freshRemoteParas,
+    });
+
+    const state = createMemoryAdapter({
+      chapters: {
+        [chA]: staleParas,
+        [chB]: staleParas,
+      },
+    });
+
+    // bookA: 冷启动后尚未完成 chaptersReconciled
+    await CloudVaultMetaService.putItems([
+      {
+        key: cloudMetaItemStoreKey(cloudBookKey(bookA)),
+        vaultKey: cloudBookKey(bookA),
+        kind: 'book',
+        bookId: bookA,
+        itemId: bookA,
+        version: 1,
+        seq: 1,
+        bookVolumeIds: ['v1'],
+        bookChapterIds: [],
+        chaptersReconciled: false,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+    // bookB: 无 bookMeta（刚重新登录未同步），但存在归属当前账号的 incomplete 缺章标记
+    await CloudVaultMetaService.putIncompleteBooks([
+      {
+        key: `incomplete:${bookB}`,
+        bookId: bookB,
+        ownerUserId: userId,
+        memoriesMissing: false,
+        pendingChapterIds: [chB],
+        updatedAt: 1000,
+      },
+    ]);
+
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    const getItemSpy = vi.spyOn(api, 'getItem').mockImplementation((key) => {
+      if (key === chBKey) {
+        return Promise.resolve({
+          status: 'ok' as const,
+          etag: '"v2-sha"',
+          item: {
+            key: chBKey,
+            kind: 'chapter' as const,
+            bookId: bookB,
+            itemId: chB,
+            version: 2,
+            seq: 8,
+            cipherVersion: 1,
+            ciphertextBase64: chBCipher,
+            ciphertextSha256: 'sha-v2',
+            sizeBytes: 200,
+            deleted: false,
+            updatedAt: 2000,
+          },
+        });
+      }
+      return Promise.resolve({ status: 'not_found' as const });
+    });
+
+    const engine = new CloudSyncEngine({ api, adapter: state.adapter, userId, vaultKey });
+
+    // bookA 未对账：核验一次 404 后落盘，第二次不再打网
+    expect(await engine.fetchChapterOnDemand(bookA, chA)).toEqual(staleParas);
+    expect(await engine.fetchChapterOnDemand(bookA, chA)).toEqual(staleParas);
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    // bookB 命中当前账号 incomplete 标记：不得短路，必须拉取远端最新译文并清理标记
+    const loadedB = await engine.fetchChapterOnDemand(bookB, chB);
+    expect(loadedB?.[0]?.translations[0]?.translation).toBe('远端最新译文');
+    expect(getItemSpy).toHaveBeenCalledTimes(2);
+    expect(await CloudVaultMetaService.getIncompleteBook(bookB)).toBeUndefined();
+  });
+
+  it('deduplicates repeated 404s for missing-body chapters via knownAbsentChapterKeys, resets on pull/bootstrap, and honors forceRemote', async () => {
+    const userId = 'u-missing-absent';
+    const vaultKey = generateVaultKey();
+    const bookId = 'book-unfetched';
+    const tocChId = 'ch-toc-empty';
+    const localNewChId = 'ch-local-empty';
+    const tocChKey = cloudChapterKey(bookId, tocChId);
+
+    const state = createMemoryAdapter();
+    await CloudVaultMetaService.putItems([
+      {
+        key: cloudMetaItemStoreKey(cloudBookKey(bookId)),
+        vaultKey: cloudBookKey(bookId),
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 3,
+        bookVolumeIds: ['v1'],
+        bookChapterIds: [tocChId],
+        chaptersReconciled: true,
+        memoriesHydrated: true,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    const absentKeys = new Set<string>();
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    const getItemSpy = vi.spyOn(api, 'getItem').mockResolvedValue({ status: 'not_found' });
+    vi.spyOn(api, 'getChanges').mockResolvedValue({
+      latestSeq: 4,
+      minRetainedSeq: 0,
+      resetRequired: false,
+      hasMore: false,
+      changes: [],
+    });
+
+    const engine = new CloudSyncEngine({
+      api,
+      adapter: state.adapter,
+      userId,
+      vaultKey,
+      knownAbsentChapterKeys: absentKeys,
+    });
+
+    // 不在已对账远端目录中的本地空章：直接返回 undefined，0 次网络请求
+    expect(await engine.fetchChapterOnDemand(bookId, localNewChId)).toBeUndefined();
+    expect(getItemSpy).not.toHaveBeenCalled();
+
+    // 在远端目录中的未下载正文空章：第 1 次 404 后记录至 absentKeys，第 2 次不再请求
+    expect(await engine.fetchChapterOnDemand(bookId, tocChId)).toBeUndefined();
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+    expect(absentKeys.has(tocChKey)).toBe(true);
+
+    expect(await engine.fetchChapterOnDemand(bookId, tocChId)).toBeUndefined();
+    expect(getItemSpy).toHaveBeenCalledTimes(1);
+
+    // 导出补齐传 forceRemote: true 时必须绕过 absentKeys 强制核验
+    expect(
+      await engine.fetchChapterOnDemand(bookId, tocChId, { forceRemote: true }),
+    ).toBeUndefined();
+    expect(getItemSpy).toHaveBeenCalledTimes(2);
+
+    // 执行 pullChanges 后清空 absentKeys，允许新一轮重新探测
+    await engine.pullChanges(3);
+    expect(absentKeys.size).toBe(0);
+    expect(await engine.fetchChapterOnDemand(bookId, tocChId)).toBeUndefined();
+    expect(getItemSpy).toHaveBeenCalledTimes(3);
+  });
 });
