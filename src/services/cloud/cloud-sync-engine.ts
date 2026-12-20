@@ -98,6 +98,8 @@ export interface CloudSyncEngineOptions {
   getSyncPolicy?: () => CloudSyncPolicy;
   /** 远端下发了更新的云同步策略或执行清除后回调持久化 */
   onSyncPolicyUpdated?: (policy: CloudSyncPolicy) => void | Promise<void>;
+  /** 可选会话级内存集合：记录当前同步周期内已确认远端 404 的无正文缺失章节键，避免重复打网 */
+  knownAbsentChapterKeys?: Set<string>;
 }
 
 export interface CloudSyncPullResult {
@@ -471,6 +473,7 @@ export class CloudSyncEngine {
   private readonly getSyncPolicyFn: () => CloudSyncPolicy;
   private readonly onSyncPolicyUpdatedFn?:
     ((policy: CloudSyncPolicy) => void | Promise<void>) | undefined;
+  private readonly knownAbsentChapterKeys: Set<string>;
   private policyOverride: CloudSyncPolicy | null = null;
 
   constructor(options: CloudSyncEngineOptions) {
@@ -481,6 +484,7 @@ export class CloudSyncEngine {
     this.isSessionActive = options.isSessionActive ?? (() => true);
     this.getSyncPolicyFn = options.getSyncPolicy ?? (() => DEFAULT_CLOUD_SYNC_POLICY);
     this.onSyncPolicyUpdatedFn = options.onSyncPolicyUpdated;
+    this.knownAbsentChapterKeys = options.knownAbsentChapterKeys ?? new Set<string>();
   }
 
   private getEffectivePolicy(): CloudSyncPolicy {
@@ -1244,6 +1248,7 @@ export class CloudSyncEngine {
 
     await this.putMetaItemsChecked(metaUpdates);
     await this.deleteMetaItemsChecked(keysToRemove);
+    this.knownAbsentChapterKeys.clear();
     // 必须在 remoteNeedsFetch = true 持久化提交之后再通知页面重载，避免读到旧状态
     await this.notifyInvalidatedChapters(revalidated.chaptersToInvalidate);
 
@@ -1481,19 +1486,123 @@ export class CloudSyncEngine {
       }
     }
 
+    this.knownAbsentChapterKeys.clear();
     return { latestSeq, appliedCount, invalidatedChapters };
   }
 
+  private async isChapterPendingIncomplete(bookId: string, chapterId: string): Promise<boolean> {
+    const incomplete = await CloudVaultMetaService.getIncompleteBook(bookId);
+    if (!incomplete) return false;
+    if (incomplete.ownerUserId && incomplete.ownerUserId !== this.userId) return false;
+    return incomplete.pendingChapterIds.includes(chapterId);
+  }
+
+  private isChapterKnownAbsentFromBookMeta(
+    bookMeta: CloudVaultItemSyncState | undefined,
+    chapterId: string,
+    hasLocalCached: boolean,
+  ): boolean {
+    if (hasLocalCached && (!bookMeta || bookMeta.version === 0 || bookMeta.recreatedLocally)) {
+      return true;
+    }
+    return Boolean(
+      bookMeta &&
+      bookMeta.version > 0 &&
+      !bookMeta.recreatedLocally &&
+      bookMeta.chaptersReconciled !== false &&
+      Array.isArray(bookMeta.bookChapterIds) &&
+      !bookMeta.bookChapterIds.includes(chapterId),
+    );
+  }
+
+  private async canSkipRemoteChapterFetch(params: {
+    key: string;
+    bookId: string;
+    chapterId: string;
+    meta: CloudVaultItemSyncState | undefined;
+    hasLocalCached: boolean;
+    forceRemote: boolean;
+    pendingIncomplete: boolean;
+  }): Promise<boolean> {
+    if (params.forceRemote || params.meta?.remoteNeedsFetch || params.pendingIncomplete) {
+      return false;
+    }
+    if (!params.hasLocalCached && this.knownAbsentChapterKeys.has(params.key)) {
+      return true;
+    }
+    if (params.meta) return false;
+    const bookMeta = await CloudVaultMetaService.getItem(cloudBookKey(params.bookId));
+    this.assertSessionActive();
+    return this.isChapterKnownAbsentFromBookMeta(bookMeta, params.chapterId, params.hasLocalCached);
+  }
+
+  private async recordChapterNotFound(params: {
+    key: string;
+    bookId: string;
+    chapterId: string;
+    meta: CloudVaultItemSyncState | undefined;
+    hasLocalCached: boolean;
+    pendingIncomplete: boolean;
+  }): Promise<void> {
+    if (params.meta) {
+      const { remoteVersion: _rv, ...cleanedMeta } = params.meta;
+      await this.putMetaItemsChecked([{ ...cleanedMeta, remoteNeedsFetch: false }]);
+    } else if (params.hasLocalCached) {
+      // 本地已有正文但远端尚未建档：落盘 version=0 已核验状态，避免后续高频读取（如翻译工具循环）重复触发 404
+      await this.putMetaItemsChecked([
+        {
+          key: cloudMetaItemStoreKey(params.key),
+          vaultKey: params.key,
+          kind: 'chapter',
+          bookId: params.bookId,
+          itemId: params.chapterId,
+          version: 0,
+          seq: 0,
+          remoteNeedsFetch: false,
+          dirty: true,
+          deletedLocally: false,
+          updatedAt: Date.now(),
+        },
+      ]);
+    }
+    if (!params.hasLocalCached && !params.pendingIncomplete) {
+      this.knownAbsentChapterKeys.add(params.key);
+    }
+  }
+
   /**
-   * 按章按需懒加载：若本地热缓存缺失或已被标记 `remoteNeedsFetch`，从远端拉取（附带 ETag）并合并写入本地缓存。
+   * 按章按需懒加载：若本地热缓存缺失或已被标记 `remoteNeedsFetch`，从远端拉取（附带 ETag）并合并写入本地缓存；
+   * 对确定尚未入云的本地章节直接短路，并在 404 后记录已核验状态避免重复打网。
    */
-  async fetchChapterOnDemand(bookId: string, chapterId: string): Promise<Paragraph[] | undefined> {
+  async fetchChapterOnDemand(
+    bookId: string,
+    chapterId: string,
+    options?: { forceRemote?: boolean },
+  ): Promise<Paragraph[] | undefined> {
     this.assertSessionActive();
     const key = cloudChapterKey(bookId, chapterId);
     const meta = await CloudVaultMetaService.getItem(key);
     const localCached = await this.adapter.loadChapterContent(bookId, chapterId);
 
-    if (localCached && meta && !meta.remoteNeedsFetch) {
+    const forceRemote = options?.forceRemote === true;
+    if (!forceRemote && localCached && meta && !meta.remoteNeedsFetch) {
+      return localCached;
+    }
+
+    const pendingIncomplete = await this.isChapterPendingIncomplete(bookId, chapterId);
+    this.assertSessionActive();
+    const hasLocalCached = localCached !== undefined;
+    if (
+      await this.canSkipRemoteChapterFetch({
+        key,
+        bookId,
+        chapterId,
+        meta,
+        hasLocalCached,
+        forceRemote,
+        pendingIncomplete,
+      })
+    ) {
       return localCached;
     }
 
@@ -1501,23 +1610,29 @@ export class CloudSyncEngine {
     const res = await this.api.getItem(key, meta?.etag);
     this.assertSessionActive();
     if (res.status === 'not_modified') {
+      this.knownAbsentChapterKeys.delete(key);
       if (meta) {
         const { remoteVersion: _rv, ...cleanedMeta } = meta;
         await this.putMetaItemsChecked([{ ...cleanedMeta, remoteNeedsFetch: false }]);
       }
-      if (localCached !== undefined) {
+      if (hasLocalCached) {
         await CloudVaultMetaService.markIncompleteChapterHydrated(bookId, chapterId, this.userId);
       }
       return localCached;
     }
     if (res.status === 'not_found') {
-      if (meta) {
-        const { remoteVersion: _rv, ...cleanedMeta } = meta;
-        await this.putMetaItemsChecked([{ ...cleanedMeta, remoteNeedsFetch: false }]);
-      }
+      await this.recordChapterNotFound({
+        key,
+        bookId,
+        chapterId,
+        meta,
+        hasLocalCached,
+        pendingIncomplete,
+      });
       return localCached;
     }
 
+    this.knownAbsentChapterKeys.delete(key);
     const applied = await this.decryptAndApplyRecord(res.item, meta);
     await this.putMetaItemsChecked([
       toSyncState(res.item, {
@@ -2679,6 +2794,7 @@ export class CloudSyncEngine {
             deletedLocally: false,
           }),
         );
+        this.knownAbsentChapterKeys.delete(meta.key);
       }
     }
 

@@ -3831,4 +3831,637 @@ describe('useCloudSyncStore', () => {
     expect(changesSinceArg).toBe('42');
     expect(store.memoryBootstrapTick).toBe(initialTick + 1);
   });
+
+  it('deduplicates concurrent fetchChapterOnDemand calls (single-flight), suppresses repeated 404s within a sync cycle, and avoids 404s on repeated local translation reads', async () => {
+    const { useBooksStore } = await import('src/stores/books');
+    const { ChapterContentService } = await import('src/services/chapter-content-service');
+    const { cloudBookKey, cloudChapterKey, cloudMetaItemStoreKey } =
+      await import('src/models/cloud-sync');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const dek = generateVaultKey();
+    const userId = 'u-single-flight';
+    const bookId = 'book-sf-1';
+    const localNewChId = 'ch-local-new';
+    const remoteEmptyChId = 'ch-remote-empty';
+
+    store.account = {
+      key: 'account',
+      email: 'sf@example.com',
+      userId,
+      sessionId: 'sess-sf',
+      enabled: true,
+      useCookie: false,
+      refreshToken: 'rt-sf',
+      lastSyncedSeq: 10,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 50_000_000,
+      storageUsedBytes: 1024,
+      storageDriver: 'durable-object',
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256',
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    await CloudVaultMetaService.saveAccount(store.account);
+    store.setUnlockedForTesting(dek, 'acc-sf');
+
+    await booksStore.addBook({
+      id: bookId,
+      title: 'Translation Book',
+      createdAt: new Date(1000),
+      lastEdited: new Date(2000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            {
+              id: remoteEmptyChId,
+              title: 'Prev Empty',
+              createdAt: new Date(1000),
+              lastEdited: new Date(1000),
+            },
+            {
+              id: localNewChId,
+              title: 'New Local',
+              createdAt: new Date(2000),
+              lastEdited: new Date(2000),
+            },
+          ],
+        },
+      ],
+    });
+    const localNewParas = [
+      { id: 'p1', text: '翻译中的新章节段落', selectedTranslationId: '', translations: [] },
+    ];
+    await ChapterContentService.saveChapterContent(localNewChId, localNewParas, { bookId });
+
+    // 书籍已完成冷启动对账，远端目录只有 remoteEmptyChId，不含刚新建的 localNewChId
+    await CloudVaultMetaService.putItems([
+      {
+        key: cloudMetaItemStoreKey(cloudBookKey(bookId)),
+        vaultKey: cloudBookKey(bookId),
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 2,
+        seq: 10,
+        bookVolumeIds: ['v1'],
+        bookChapterIds: [remoteEmptyChId],
+        chaptersReconciled: true,
+        memoriesHydrated: true,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    let chapterGetCount = 0;
+    let releaseFirstGet: (() => void) | null = null;
+    const firstGetGate = new Promise<void>((resolve) => {
+      releaseFirstGet = resolve;
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = urlFromInput(input);
+      if (url.includes('/v1/vault/items/chapter') && init?.method === 'GET') {
+        chapterGetCount += 1;
+        if (chapterGetCount === 1) {
+          await firstGetGate;
+        }
+        return jsonResp(
+          {
+            error: {
+              code: 'NOT_FOUND',
+              message: 'Vault item not found',
+              details: { key: cloudChapterKey(bookId, remoteEmptyChId) },
+            },
+          },
+          404,
+        );
+      }
+      if (url.includes('/v1/vault/changes')) {
+        return jsonResp({
+          latestSeq: 10,
+          minRetainedSeq: 0,
+          resetRequired: false,
+          hasMore: false,
+          changes: [],
+        });
+      }
+      if (url.endsWith('/v1/vault/batch') && init?.method === 'POST') {
+        const body = JSON.parse(bodyToString(init.body)) as { operations: Array<{ key: string }> };
+        return jsonResp({
+          latestSeq: 12,
+          storageUsedBytes: 2048,
+          applied: body.operations.map((o, idx) => ({
+            key: o.key,
+            kind: o.key.startsWith('chapter:')
+              ? 'chapter'
+              : o.key.startsWith('book:')
+                ? 'book'
+                : 'singleton',
+            bookId: o.key.startsWith('singleton:') ? null : bookId,
+            itemId: o.key.split(':').at(-1) ?? o.key,
+            version: 1,
+            seq: 11 + idx,
+            cipherVersion: 1,
+            ciphertextSha256: `sha-${idx}`,
+            sizeBytes: 128,
+            deleted: false,
+            updatedAt: Date.now(),
+          })),
+        });
+      }
+      return jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404);
+    });
+
+    // 1. 翻译热路径连续多次读尚未推云的本地新增章：零次远端 GET 404
+    for (let i = 0; i < 5; i += 1) {
+      const paras = await loadBookChapterParagraphs(bookId, localNewChId);
+      expect(paras?.[0]?.text).toBe('翻译中的新章节段落');
+    }
+    expect(chapterGetCount).toBe(0);
+
+    // 2. 同一缺失正文章节并发发起 3 次按需拉取：单飞合并为 1 次 GET
+    const p1 = store.fetchChapterOnDemand(bookId, remoteEmptyChId);
+    const p2 = store.fetchChapterOnDemand(bookId, remoteEmptyChId);
+    const p3 = store.fetchChapterOnDemand(bookId, remoteEmptyChId);
+    releaseFirstGet!();
+    expect(await Promise.all([p1, p2, p3])).toEqual([undefined, undefined, undefined]);
+    expect(chapterGetCount).toBe(1);
+
+    // 3. 同一同步周期内再次读取该缺失章：直接命中内存缺失缓存，不再重复 404
+    expect(await loadBookChapterParagraphs(bookId, remoteEmptyChId)).toBeUndefined();
+    expect(chapterGetCount).toBe(1);
+
+    // 4. syncNow() 拉取完成后清空缺失缓存，下次读取重新向远端核验
+    await store.syncNow();
+    expect(await store.fetchChapterOnDemand(bookId, remoteEmptyChId)).toBeUndefined();
+    expect(chapterGetCount).toBe(2);
+  });
+
+  it('tracks access token expiry across login, refresh, changeMasterPassword, and logout to proactively refresh before 401', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const baseTime = 1_700_100_000_000;
+    vi.setSystemTime(baseTime);
+    try {
+      const store = useCloudSyncStore();
+      store.setKdfIterationsForTesting(10_000);
+
+      const saltBytes = new Uint8Array(16).fill(9);
+      const saltB64 = bytesToBase64(saltBytes);
+      const dek = generateVaultKey();
+      const masterKey = await deriveMasterKey(
+        'StrongPass123!',
+        'pbkdf2-sha256',
+        { iterations: 10_000 },
+        saltBytes,
+      );
+      const { wrappingKey } = await splitMasterKey(masterKey);
+      let currentWrappedVaultKey = await wrapVaultKey(dek, wrappingKey);
+      let currentKdfSalt = saltB64;
+      let currentKeyVersion = 1;
+
+      let refreshCount = 0;
+      let business401Count = 0;
+      const businessAuthHistory: string[] = [];
+      const logoutCalls: Array<{ auth: string | null; all: boolean | undefined }> = [];
+
+      vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+        const url = urlFromInput(input);
+        const auth = new Headers(init?.headers).get('Authorization');
+
+        if (url.endsWith('/v1/auth/kdf-params')) {
+          return Promise.resolve(
+            jsonResp({
+              kdfAlg: 'pbkdf2-sha256',
+              kdfParams: { iterations: 10_000 },
+              kdfSalt: currentKdfSalt,
+            }),
+          );
+        }
+
+        if (url.endsWith('/v1/auth/login')) {
+          return Promise.resolve(
+            jsonResp({
+              accessToken: 'acc-login',
+              accessTokenExpiresIn: 900,
+              refreshToken: 'rt-login',
+              refreshTokenExpiresAt: Date.now() + 86400_000,
+              sessionId: 'sess-login',
+              user: {
+                id: 'u-proactive',
+                email: 'proactive@example.com',
+                role: 'user',
+                planId: 'free',
+                quotaBytes: 20_000_000,
+                storageUsedBytes: 0,
+              },
+              vaultCrypto: {
+                kdfAlg: 'pbkdf2-sha256',
+                kdfParams: { iterations: 10_000 },
+                kdfSalt: currentKdfSalt,
+                wrappedVaultKey: currentWrappedVaultKey,
+                keyVersion: currentKeyVersion,
+              },
+            }),
+          );
+        }
+
+        if (url.endsWith('/v1/auth/refresh')) {
+          refreshCount += 1;
+          return Promise.resolve(
+            jsonResp({
+              accessToken: `acc-refreshed-${refreshCount}`,
+              accessTokenExpiresIn: 900,
+              refreshToken: `rt-refreshed-${refreshCount}`,
+              refreshTokenExpiresAt: Date.now() + 86400_000,
+              sessionId: `sess-refreshed-${refreshCount}`,
+              user: {
+                id: 'u-proactive',
+                email: 'proactive@example.com',
+                role: 'user',
+                planId: 'free',
+                quotaBytes: 20_000_000,
+                storageUsedBytes: 0,
+              },
+              vaultCrypto: {
+                kdfAlg: 'pbkdf2-sha256',
+                kdfParams: { iterations: 10_000 },
+                kdfSalt: currentKdfSalt,
+                wrappedVaultKey: currentWrappedVaultKey,
+                keyVersion: currentKeyVersion,
+              },
+            }),
+          );
+        }
+
+        if (url.endsWith('/v1/auth/password/change')) {
+          const body = JSON.parse(bodyToString(init?.body)) as {
+            newKdfSalt: string;
+            newWrappedVaultKey: string;
+          };
+          currentKdfSalt = body.newKdfSalt;
+          currentWrappedVaultKey = body.newWrappedVaultKey;
+          currentKeyVersion += 1;
+          return Promise.resolve(
+            jsonResp({
+              keyVersion: currentKeyVersion,
+              accessToken: 'acc-pwd-changed',
+              accessTokenExpiresIn: 900,
+            }),
+          );
+        }
+
+        if (url.endsWith('/v1/auth/logout')) {
+          const body = JSON.parse(bodyToString(init?.body)) as { all?: boolean };
+          logoutCalls.push({ auth, all: body.all });
+          return Promise.resolve(jsonResp({ ok: true }));
+        }
+
+        if (url.endsWith('/v1/me')) {
+          businessAuthHistory.push(auth ?? 'none');
+          if (auth === 'Bearer acc-login' && Date.now() >= baseTime + 900_000) {
+            business401Count += 1;
+            return Promise.resolve(
+              jsonResp(
+                { error: { code: 'TOKEN_EXPIRED', message: 'Access token has expired' } },
+                401,
+              ),
+            );
+          }
+          return Promise.resolve(
+            jsonResp({
+              user: {
+                id: 'u-proactive',
+                email: 'proactive@example.com',
+                role: 'user',
+                status: 'active',
+              },
+              plan: { id: 'free', name: 'Free', quotaBytes: 20_000_000 },
+              storage: { usedBytes: 0, driver: 'durable-object' },
+              system: { storageWritePaused: false },
+            }),
+          );
+        }
+
+        if (url.endsWith('/v1/vault/bootstrap')) {
+          businessAuthHistory.push(auth ?? 'none');
+          if (auth === 'Bearer acc-login' && Date.now() >= baseTime + 900_000) {
+            business401Count += 1;
+            return Promise.resolve(
+              jsonResp(
+                { error: { code: 'TOKEN_EXPIRED', message: 'Access token has expired' } },
+                401,
+              ),
+            );
+          }
+          return Promise.resolve(
+            jsonResp({
+              latestSeq: 1,
+              minRetainedSeq: 0,
+              storageUsedBytes: 0,
+              singletons: [],
+              books: [],
+            }),
+          );
+        }
+
+        if (url.endsWith('/v1/vault/changes') || url.includes('/v1/vault/changes?')) {
+          businessAuthHistory.push(auth ?? 'none');
+          return Promise.resolve(
+            jsonResp({
+              latestSeq: 1,
+              minRetainedSeq: 0,
+              resetRequired: false,
+              hasMore: false,
+              changes: [],
+            }),
+          );
+        }
+
+        if (url.endsWith('/v1/vault/batch')) {
+          const body = JSON.parse(bodyToString(init?.body)) as {
+            operations: Array<{ key: string }>;
+          };
+          return Promise.resolve(
+            jsonResp({
+              latestSeq: 2,
+              storageUsedBytes: 128,
+              applied: body.operations.map((o, idx) => ({
+                key: o.key,
+                kind: 'singleton',
+                bookId: null,
+                itemId: o.key.split(':').at(-1) ?? o.key,
+                version: 1,
+                seq: 2 + idx,
+                cipherVersion: 1,
+                ciphertextSha256: `sha-${idx}`,
+                sizeBytes: 64,
+                deleted: false,
+                updatedAt: Date.now(),
+              })),
+            }),
+          );
+        }
+
+        if (url.endsWith('/v1/me/sessions')) {
+          return Promise.resolve(jsonResp({ sessions: [] }));
+        }
+
+        return Promise.resolve(
+          jsonResp({ error: { code: 'NOT_FOUND', message: 'not found' } }, 404),
+        );
+      });
+
+      // 1. 登录并记录 900s 过期时间
+      await store.login({
+        email: 'proactive@example.com',
+        masterPassword: 'StrongPass123!',
+      });
+
+      // 2. 5 分钟时直接复用 acc-login，不刷新
+      vi.setSystemTime(baseTime + 5 * 60_000);
+      await store.refreshAccountOverview();
+      expect(refreshCount).toBe(0);
+      expect(businessAuthHistory.at(-1)).toBe('Bearer acc-login');
+
+      // 3. 14 分 10 秒（距过期仅剩 50s）时，并发触发 syncNow + refreshAccountOverview：单飞预刷新 1 次且 0 次 401
+      vi.setSystemTime(baseTime + 14 * 60_000 + 10_000);
+      await Promise.all([store.syncNow(), store.refreshAccountOverview()]);
+      expect(refreshCount).toBe(1);
+      expect(business401Count).toBe(0);
+      expect(businessAuthHistory.at(-1)).toBe('Bearer acc-refreshed-1');
+      expect(store.account?.refreshToken).toBe('rt-refreshed-1');
+
+      // 4. 修改主密码后记录新令牌 acc-pwd-changed 及新的 900s 过期时间
+      const pwdChangeTime = baseTime + 18 * 60_000;
+      vi.setSystemTime(pwdChangeTime);
+      await store.changeMasterPassword({
+        currentMasterPassword: 'StrongPass123!',
+        newMasterPassword: 'NewStrongPass456!',
+      });
+
+      // 改密后 10 分钟（仍在 900s 内）直接用 acc-pwd-changed，不触发刷新
+      vi.setSystemTime(pwdChangeTime + 10 * 60_000);
+      await store.refreshAccountOverview();
+      expect(refreshCount).toBe(1);
+      expect(businessAuthHistory.at(-1)).toBe('Bearer acc-pwd-changed');
+
+      // 改密后 14 分 10 秒进入预刷新窗口，自动刷新为 acc-refreshed-2
+      const secondRefreshTime = pwdChangeTime + 14 * 60_000 + 10_000;
+      vi.setSystemTime(secondRefreshTime);
+      await store.refreshAccountOverview();
+      expect(refreshCount).toBe(2);
+      expect(businessAuthHistory.at(-1)).toBe('Bearer acc-refreshed-2');
+
+      // 5. 切走同步方式（deactivateForProviderSwitch）应清空内存令牌与过期状态；切回后本地解锁重新走缺失预刷新
+      await store.deactivateForProviderSwitch();
+      await store.activateForProviderSwitch();
+      await store.unlockLocally('NewStrongPass456!');
+      await store.refreshAccountOverview();
+      expect(refreshCount).toBe(3);
+      expect(businessAuthHistory.at(-1)).toBe('Bearer acc-refreshed-3');
+
+      // 6. 推进 14 分 30 秒至临期，单设备 logout(false) 不刷新也不携带过期 Bearer
+      vi.setSystemTime(secondRefreshTime + 14 * 60_000 + 30_000);
+      await store.logout(false);
+      expect(refreshCount).toBe(3);
+      expect(logoutCalls.at(-1)).toEqual({ auth: null, all: false });
+
+      // 7. 重新登录并推进至过期后执行全设备 logout(true)：先预刷新拿新 Bearer 再登出
+      const reloginTime = secondRefreshTime + 20 * 60_000;
+      vi.setSystemTime(reloginTime);
+      await store.login({
+        email: 'proactive@example.com',
+        masterPassword: 'NewStrongPass456!',
+      });
+      vi.setSystemTime(reloginTime + 14 * 60_000 + 30_000);
+      await store.logout(true);
+      expect(refreshCount).toBe(4);
+      expect(logoutCalls.at(-1)).toEqual({ auth: 'Bearer acc-refreshed-4', all: true });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('records token expiry on register and recoverWithRecoveryKey for proactive pre-flight refresh', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    const baseTime = 1_700_200_000_000;
+    vi.setSystemTime(baseTime);
+    try {
+      const store = useCloudSyncStore();
+      store.setKdfIterationsForTesting(10_000);
+
+      let refreshCount = 0;
+      let savedRecoveryWrapped = '';
+      const seenMeAuth: Array<string | null> = [];
+
+      vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+        const url = urlFromInput(input);
+        const auth = new Headers(init?.headers).get('Authorization');
+
+        if (url.endsWith('/v1/auth/register')) {
+          const body = JSON.parse(bodyToString(init?.body)) as Record<string, unknown>;
+          savedRecoveryWrapped =
+            typeof body.recoveryWrappedVaultKey === 'string' ? body.recoveryWrappedVaultKey : '';
+          return Promise.resolve(
+            jsonResp(
+              {
+                accessToken: 'acc-reg',
+                accessTokenExpiresIn: 900,
+                refreshToken: 'rt-reg',
+                refreshTokenExpiresAt: Date.now() + 86400_000,
+                sessionId: 'sess-reg',
+                user: {
+                  id: 'u-reg',
+                  email: 'reg@example.com',
+                  role: 'user',
+                  planId: 'free',
+                  quotaBytes: 20_000_000,
+                  storageUsedBytes: 0,
+                },
+                vaultCrypto: {
+                  kdfAlg: body.kdfAlg,
+                  kdfParams: body.kdfParams,
+                  kdfSalt: body.kdfSalt,
+                  wrappedVaultKey: body.wrappedVaultKey,
+                  keyVersion: 1,
+                },
+              },
+              201,
+            ),
+          );
+        }
+
+        if (url.endsWith('/v1/auth/recovery/verify')) {
+          return Promise.resolve(
+            jsonResp({
+              recoveryToken: 'rec-tok',
+              expiresInSeconds: 300,
+              recoveryWrappedVaultKey: savedRecoveryWrapped,
+              keyVersion: 1,
+            }),
+          );
+        }
+
+        if (url.endsWith('/v1/auth/recovery/complete')) {
+          const body = JSON.parse(bodyToString(init?.body)) as Record<string, unknown>;
+          return Promise.resolve(
+            jsonResp({
+              accessToken: 'acc-rec-new',
+              accessTokenExpiresIn: 900,
+              refreshToken: 'rt-rec-new',
+              refreshTokenExpiresAt: Date.now() + 86400_000,
+              sessionId: 'sess-rec-new',
+              user: {
+                id: 'u-reg',
+                email: 'reg@example.com',
+                role: 'user',
+                planId: 'free',
+                quotaBytes: 20_000_000,
+                storageUsedBytes: 0,
+              },
+              vaultCrypto: {
+                kdfAlg: body.kdfAlg,
+                kdfParams: body.kdfParams,
+                kdfSalt: body.newKdfSalt,
+                wrappedVaultKey: body.newWrappedVaultKey,
+                keyVersion: 2,
+              },
+            }),
+          );
+        }
+
+        if (url.endsWith('/v1/auth/refresh')) {
+          refreshCount += 1;
+          return Promise.resolve(
+            jsonResp({
+              accessToken: `acc-post-refresh-${refreshCount}`,
+              accessTokenExpiresIn: 900,
+              refreshToken: `rt-post-refresh-${refreshCount}`,
+              refreshTokenExpiresAt: Date.now() + 86400_000,
+              sessionId: `sess-r-${refreshCount}`,
+              user: {
+                id: 'u-reg',
+                email: 'reg@example.com',
+                role: 'user',
+                planId: 'free',
+                quotaBytes: 20_000_000,
+                storageUsedBytes: 0,
+              },
+              vaultCrypto: {
+                kdfAlg: 'pbkdf2-sha256',
+                kdfParams: { iterations: 10_000 },
+                kdfSalt: 'AAAA',
+                wrappedVaultKey: 'BBBB',
+                keyVersion: 1,
+              },
+            }),
+          );
+        }
+
+        if (url.endsWith('/v1/me')) {
+          seenMeAuth.push(auth);
+          return Promise.resolve(
+            jsonResp({
+              user: { id: 'u-reg', email: 'reg@example.com', role: 'user', status: 'active' },
+              plan: { id: 'free', name: 'Free', quotaBytes: 20_000_000 },
+              storage: { usedBytes: 0, driver: 'durable-object' },
+              system: { storageWritePaused: false },
+            }),
+          );
+        }
+
+        if (url.endsWith('/v1/me/sessions')) {
+          return Promise.resolve(jsonResp({ sessions: [] }));
+        }
+
+        return Promise.resolve(jsonResp({}, 404));
+      });
+
+      const { recoveryKey } = await store.register({
+        email: 'reg@example.com',
+        otpCode: '123456',
+        masterPassword: 'InitialStrongPassword1!',
+      });
+
+      // 注册后 14 分 10 秒触发预刷新
+      vi.setSystemTime(baseTime + 14 * 60_000 + 10_000);
+      await store.refreshAccountOverview();
+      expect(refreshCount).toBe(1);
+      expect(seenMeAuth.at(-1)).toBe('Bearer acc-post-refresh-1');
+
+      // Recovery Key 恢复后重置为新 900s 过期时间
+      const recoveryTime = baseTime + 20 * 60_000;
+      vi.setSystemTime(recoveryTime);
+      await store.recoverWithRecoveryKey({
+        email: 'reg@example.com',
+        recoveryKey,
+        newMasterPassword: 'RecoveredStrongPassword2!',
+      });
+
+      vi.setSystemTime(recoveryTime + 10 * 60_000);
+      await store.refreshAccountOverview();
+      expect(refreshCount).toBe(1);
+      expect(seenMeAuth.at(-1)).toBe('Bearer acc-rec-new');
+
+      vi.setSystemTime(recoveryTime + 14 * 60_000 + 10_000);
+      await store.refreshAccountOverview();
+      expect(refreshCount).toBe(2);
+      expect(seenMeAuth.at(-1)).toBe('Bearer acc-post-refresh-2');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

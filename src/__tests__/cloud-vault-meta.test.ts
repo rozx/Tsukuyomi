@@ -79,4 +79,32 @@ describe('CloudVaultMetaService', () => {
     expect(await CloudVaultMetaService.getItem('chapter:b1:c1')).toBeUndefined();
     expect(await CloudVaultMetaService.getItem('chapter:b2:c9')).toEqual(ch2);
   });
+
+  it('reads single incomplete book state by bookId via getIncompleteBook', async () => {
+    expect(await CloudVaultMetaService.getIncompleteBook('missing-book')).toBeUndefined();
+
+    await CloudVaultMetaService.putIncompleteBooks([
+      {
+        key: 'incomplete:b-inc',
+        bookId: 'b-inc',
+        ownerUserId: 'u-1',
+        memoriesMissing: true,
+        pendingChapterIds: ['ch-1', 'ch-2'],
+        updatedAt: 2000,
+      },
+    ]);
+
+    const loaded = await CloudVaultMetaService.getIncompleteBook('b-inc');
+    expect(loaded).toEqual({
+      key: 'incomplete:b-inc',
+      bookId: 'b-inc',
+      ownerUserId: 'u-1',
+      memoriesMissing: true,
+      pendingChapterIds: ['ch-1', 'ch-2'],
+      updatedAt: 2000,
+    });
+
+    await CloudVaultMetaService.deleteIncompleteBooks(['b-inc']);
+    expect(await CloudVaultMetaService.getIncompleteBook('b-inc')).toBeUndefined();
+  });
 });

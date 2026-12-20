@@ -57,9 +57,11 @@ function formatStoreError(err: unknown, context: CloudErrorContext): string {
   return formatCloudError(err, locale, context);
 }
 
-// 解包后的 DEK（常规会话以不可导出 CryptoKey 持有）、短期 Access Token、会话代际与共享 API 客户端存于模块内存闭包中
+// 解包后的 DEK（常规会话以不可导出 CryptoKey 持有）、短期 Access Token 及其过期元数据、会话代际与共享 API 客户端存于模块内存闭包中
 let memoryVaultKey: CloudVaultKey | null = null;
 let memoryAccessToken: string | null = null;
+let memoryAccessTokenExpiresAt: number | null = null;
+let memoryAccessTokenTtlMs: number | null = null;
 let kdfIterationsOverride: number | null = null;
 let sessionGeneration = 0;
 let inFlightInitialize: Promise<void> | null = null;
@@ -67,10 +69,73 @@ let sharedSessionClient: { key: string; client: CloudApiClient } | null = null;
 let sessionAbortController = new AbortController();
 const hydratedMemoryBookIds = new Set<string>();
 const inFlightMemoryHydrations = new Map<string, Promise<number>>();
+const knownAbsentChapterKeys = new Set<string>();
+const inFlightChapterFetches = new Map<string, Promise<Paragraph[] | undefined>>();
+
+function clearMemoryAccessToken(): void {
+  memoryAccessToken = null;
+  memoryAccessTokenExpiresAt = null;
+  memoryAccessTokenTtlMs = null;
+}
+
+function setMemoryAccessTokenFromIssued(
+  token: string,
+  expiresInSeconds?: number,
+  issuedAtMs: number = Date.now(),
+): void {
+  memoryAccessToken = token;
+  if (typeof expiresInSeconds === 'number' && Number.isFinite(expiresInSeconds)) {
+    const ttlMs = Math.max(0, expiresInSeconds * 1000);
+    memoryAccessTokenTtlMs = ttlMs;
+    memoryAccessTokenExpiresAt = issuedAtMs + ttlMs;
+  } else {
+    memoryAccessTokenExpiresAt = null;
+    memoryAccessTokenTtlMs = null;
+  }
+}
+
+function buildPersistedAccountFromSession(
+  session: CloudAuthSessionResponse,
+  previousAccount: CloudSyncPersistedAccount | null,
+  useCookie: boolean,
+  rememberDeviceUnlock: boolean,
+): CloudSyncPersistedAccount {
+  const prevSameUser =
+    previousAccount !== null && previousAccount.userId === session.user.id ? previousAccount : null;
+  return {
+    key: 'account',
+    email: session.user.email,
+    userId: session.user.id,
+    sessionId: session.sessionId,
+    enabled: true,
+    useCookie,
+    ...(session.refreshToken ? { refreshToken: session.refreshToken } : {}),
+    lastSyncedSeq: prevSameUser?.lastSyncedSeq ?? 0,
+    lastSyncTime: prevSameUser?.lastSyncTime ?? 0,
+    syncInterval: prevSameUser?.syncInterval ?? DEFAULT_CLOUD_SYNC_INTERVAL_MS,
+    ...(prevSameUser?.syncApiKeys !== undefined ? { syncApiKeys: prevSameUser.syncApiKeys } : {}),
+    ...(prevSameUser?.syncApiKeysUpdatedAt !== undefined
+      ? { syncApiKeysUpdatedAt: prevSameUser.syncApiKeysUpdatedAt }
+      : {}),
+    rememberDeviceUnlock,
+    planId: session.user.planId,
+    planName: session.user.planId,
+    quotaBytes: session.user.quotaBytes,
+    storageUsedBytes: session.user.storageUsedBytes,
+    storageDriver: previousAccount?.storageDriver ?? 'durable-object',
+    storageWritePaused: false,
+    vaultCrypto: session.vaultCrypto,
+  };
+}
 
 function resetMemoryHydrationState(): void {
   hydratedMemoryBookIds.clear();
   inFlightMemoryHydrations.clear();
+}
+
+function resetChapterFetchState(): void {
+  knownAbsentChapterKeys.clear();
+  inFlightChapterFetches.clear();
 }
 
 function resetSharedClient(): void {
@@ -78,6 +143,7 @@ function resetSharedClient(): void {
   sessionAbortController = new AbortController();
   sharedSessionClient = null;
   resetMemoryHydrationState();
+  resetChapterFetchState();
 }
 
 function detectPlatform(): CloudPlatform {
@@ -252,12 +318,20 @@ function getOrCreateCloudApiClient(host: CloudStoreHost): CloudApiClient {
   const client = new CloudApiClient({
     baseUrl,
     accessToken: memoryAccessToken,
+    accessTokenExpiresAt: memoryAccessTokenExpiresAt,
+    accessTokenTtlMs: memoryAccessTokenTtlMs,
     refreshToken: host.account?.refreshToken ?? null,
     useCookie: host.account?.useCookie ?? false,
     signal: sessionAbortController.signal,
-    onSessionRefreshed: async (session) => {
+    onSessionRefreshed: async (session, meta) => {
       if (!isSameSession(host, gen, host.account?.userId)) return;
-      memoryAccessToken = session.accessToken;
+      if (meta) {
+        memoryAccessToken = session.accessToken;
+        memoryAccessTokenExpiresAt = meta.accessTokenExpiresAt;
+        memoryAccessTokenTtlMs = meta.accessTokenTtlMs;
+      } else {
+        setMemoryAccessTokenFromIssued(session.accessToken, session.accessTokenExpiresIn);
+      }
       if (host.account) {
         host.account = {
           ...host.account,
@@ -306,6 +380,7 @@ function createCloudSyncEngine(host: CloudStoreHost): CloudSyncEngine {
       };
       await CloudVaultMetaService.saveAccount(host.account);
     },
+    knownAbsentChapterKeys,
   });
 }
 
@@ -619,7 +694,7 @@ async function hydrateCloudBookForExport(
   const hydratedChapterIds: string[] = [];
   for (const chapterId of chapterIds) {
     assertStillActive();
-    const fetched = await engine.fetchChapterOnDemand(book.id, chapterId);
+    const fetched = await engine.fetchChapterOnDemand(book.id, chapterId, { forceRemote: true });
     assertStillActive();
     if (fetched === undefined) {
       throw new Error(
@@ -795,12 +870,18 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
     },
 
     /** 测试辅助：直接注入内存解锁态用于 UI/集成单测 */
-    setUnlockedForTesting(vaultKey: CloudVaultKey | null, accessToken: string | null = null): void {
+    setUnlockedForTesting(
+      vaultKey: CloudVaultKey | null,
+      accessToken: string | null = null,
+      accessTokenExpiresAt: number | null = null,
+    ): void {
       sessionGeneration += 1;
       inFlightInitialize = null;
       resetSharedClient();
       memoryVaultKey = vaultKey;
       memoryAccessToken = accessToken;
+      memoryAccessTokenExpiresAt = accessToken ? accessTokenExpiresAt : null;
+      memoryAccessTokenTtlMs = null;
       this.isUnlocked = vaultKey !== null;
       if (vaultKey !== null) {
         bindCloudHooksForHost(this);
@@ -891,7 +972,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       resetSharedClient();
       unbindCloudHooks();
       memoryVaultKey = null;
-      memoryAccessToken = null;
+      clearMemoryAccessToken();
       this.isUnlocked = false;
       this.isSyncing = false;
       await CloudDeviceKeyService.clear();
@@ -944,6 +1025,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       vaultKey: Uint8Array,
       useCookie: boolean,
       rememberDeviceUnlock?: boolean,
+      issuedAtMs: number = Date.now(),
     ): Promise<void> {
       const sameUser = this.account !== null && this.account.userId === session.user.id;
       const remember =
@@ -955,36 +1037,13 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       const nonExtractableKey = await importNonExtractableVaultKey(vaultKey);
       if (sessionGeneration !== gen) return;
       memoryVaultKey = nonExtractableKey;
-      memoryAccessToken = session.accessToken;
-      const nextAccount: CloudSyncPersistedAccount = {
-        key: 'account',
-        email: session.user.email,
-        userId: session.user.id,
-        sessionId: session.sessionId,
-        enabled: true,
+      setMemoryAccessTokenFromIssued(session.accessToken, session.accessTokenExpiresIn, issuedAtMs);
+      const nextAccount = buildPersistedAccountFromSession(
+        session,
+        this.account,
         useCookie,
-        ...(session.refreshToken ? { refreshToken: session.refreshToken } : {}),
-        lastSyncedSeq: sameUser ? this.account!.lastSyncedSeq : 0,
-        lastSyncTime: sameUser ? this.account!.lastSyncTime : 0,
-        syncInterval:
-          sameUser && this.account?.syncInterval !== undefined
-            ? this.account.syncInterval
-            : DEFAULT_CLOUD_SYNC_INTERVAL_MS,
-        ...(sameUser && this.account?.syncApiKeys !== undefined
-          ? { syncApiKeys: this.account.syncApiKeys }
-          : {}),
-        ...(sameUser && this.account?.syncApiKeysUpdatedAt !== undefined
-          ? { syncApiKeysUpdatedAt: this.account.syncApiKeysUpdatedAt }
-          : {}),
-        rememberDeviceUnlock: remember,
-        planId: session.user.planId,
-        planName: session.user.planId,
-        quotaBytes: session.user.quotaBytes,
-        storageUsedBytes: session.user.storageUsedBytes,
-        storageDriver: this.account?.storageDriver ?? 'durable-object',
-        storageWritePaused: false,
-        vaultCrypto: session.vaultCrypto,
-      };
+        remember,
+      );
       this.account = nextAccount;
       this.isUnlocked = true;
       this.isInitialized = true;
@@ -1039,6 +1098,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
 
           const useCookie = params.useCookie ?? false;
           const api = getOrCreateCloudApiClient(this);
+          const requestStartedAt = Date.now();
           const session = await api.register({
             email: params.email.trim(),
             otpCode: params.otpCode.trim(),
@@ -1057,7 +1117,13 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
 
           // 在切换登录态（会卸载注册表单子组件）前将一次性 Recovery Key 交给持久态 Store
           this.pendingRecoveryKey = recovery.formatted;
-          await this.applyAuthSession(session, vaultKey, useCookie, params.rememberDeviceUnlock);
+          await this.applyAuthSession(
+            session,
+            vaultKey,
+            useCookie,
+            params.rememberDeviceUnlock,
+            requestStartedAt,
+          );
           return { recoveryKey: recovery.formatted };
         });
       });
@@ -1083,6 +1149,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         const { authKeyBase64, wrappingKey } = await splitMasterKey(masterKey);
 
         const useCookie = params.useCookie ?? false;
+        const requestStartedAt = Date.now();
         const session = await api.login({
           email: params.email.trim(),
           authKey: authKeyBase64,
@@ -1094,7 +1161,13 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
 
         const vaultKey = await unwrapVaultKey(session.vaultCrypto.wrappedVaultKey, wrappingKey);
         await withZeroedBytes(vaultKey, () =>
-          this.applyAuthSession(session, vaultKey, useCookie, params.rememberDeviceUnlock),
+          this.applyAuthSession(
+            session,
+            vaultKey,
+            useCookie,
+            params.rememberDeviceUnlock,
+            requestStartedAt,
+          ),
         );
       });
     },
@@ -1187,6 +1260,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         );
 
         const api = getOrCreateCloudApiClient(this);
+        const requestStartedAt = Date.now();
         const res = await api.changePassword({
           currentAuthKey,
           kdfAlg: 'pbkdf2-sha256',
@@ -1198,7 +1272,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         });
 
         if (!isSameSession(this, gen, uid) || !this.account) return;
-        memoryAccessToken = res.accessToken;
+        setMemoryAccessTokenFromIssued(res.accessToken, res.accessTokenExpiresIn, requestStartedAt);
         resetSharedClient();
         this.account = {
           ...this.account,
@@ -1243,6 +1317,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
           const wrapped = await deriveAndWrapMasterKey(params.newMasterPassword, vaultKey);
 
           const useCookie = params.useCookie ?? false;
+          const requestStartedAt = Date.now();
           const session = await api.completeRecovery({
             recoveryToken: challenge.recoveryToken,
             kdfAlg: 'pbkdf2-sha256',
@@ -1255,7 +1330,13 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
             useCookie,
           });
 
-          await this.applyAuthSession(session, vaultKey, useCookie, params.rememberDeviceUnlock);
+          await this.applyAuthSession(
+            session,
+            vaultKey,
+            useCookie,
+            params.rememberDeviceUnlock,
+            requestStartedAt,
+          );
         });
       });
     },
@@ -1311,6 +1392,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
             return res;
           }
           resetMemoryHydrationState();
+          resetChapterFetchState();
           await CloudVaultMetaService.clearItemsOnly();
           if (!isSameSession(this, gen, uid) || !this.account) {
             return res;
@@ -1379,6 +1461,8 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         ? {
             baseUrl: DEFAULT_CLOUD_API_ENDPOINT,
             accessToken: memoryAccessToken,
+            accessTokenExpiresAt: memoryAccessTokenExpiresAt,
+            accessTokenTtlMs: memoryAccessTokenTtlMs,
             refreshToken: this.account.refreshToken ?? null,
             useCookie: this.account.useCookie,
           }
@@ -1407,7 +1491,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       resetSharedClient();
       unbindCloudHooks();
       memoryVaultKey = null;
-      memoryAccessToken = null;
+      clearMemoryAccessToken();
       this.account = null;
       this.isUnlocked = false;
       this.isBusy = false;
@@ -1516,14 +1600,28 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       if (!this.account || !memoryVaultKey) return undefined;
       const gen = sessionGeneration;
       const uid = this.account.userId;
-      try {
-        return await createCloudSyncEngine(this).fetchChapterOnDemand(bookId, chapterId);
-      } catch (err) {
-        if (err instanceof CloudSyncSessionInvalidatedError || !isSameSession(this, gen, uid)) {
-          return undefined;
+      const inflightKey = `${gen}:${cloudChapterKey(bookId, chapterId)}`;
+      const existingTask = inFlightChapterFetches.get(inflightKey);
+      if (existingTask) return existingTask;
+
+      let task: Promise<Paragraph[] | undefined> | null = null;
+      task = (async () => {
+        try {
+          return await createCloudSyncEngine(this).fetchChapterOnDemand(bookId, chapterId);
+        } catch (err) {
+          if (err instanceof CloudSyncSessionInvalidatedError || !isSameSession(this, gen, uid)) {
+            return undefined;
+          }
+          throw err;
+        } finally {
+          if (inFlightChapterFetches.get(inflightKey) === task) {
+            inFlightChapterFetches.delete(inflightKey);
+          }
         }
-        throw err;
-      }
+      })();
+
+      inFlightChapterFetches.set(inflightKey, task);
+      return task;
     },
 
     async fetchBookMemories(bookId: string): Promise<number> {
