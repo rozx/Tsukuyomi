@@ -38,8 +38,8 @@
     <div class="flex flex-wrap gap-2">
       <Button
         icon="pi pi-cloud-upload"
-        :loading="cloudStore.isSyncing"
-        :disabled="cloudStore.isHydratingExport"
+        :loading="syncNowLoading"
+        :disabled="cacheAllDisabled"
         :label="t('syncUi.cloud.syncNowBtn')"
         @click="handleSyncNow"
       />
@@ -362,6 +362,7 @@ const cloudStore = useCloudSyncStore();
 const { toast, storageSummaryText, showCloudError, syncNowWithToast } = useCloudSyncActions();
 
 const cacheProgress = ref<CloudExportHydrationProgress | null>(null);
+const syncNowLoading = computed(() => cloudStore.isSyncing && !cloudStore.isHydratingExport);
 const cacheAllDisabled = computed(
   () => cloudStore.isSyncing || cloudStore.isBusy || cloudStore.isHydratingExport,
 );

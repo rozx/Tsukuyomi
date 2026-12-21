@@ -116,8 +116,8 @@
         :label="t('syncUi.cloud.syncNowBtn')"
         icon="pi pi-cloud-upload"
         class="w-full"
-        :disabled="cloudStore.isSyncing"
-        :loading="cloudStore.isSyncing"
+        :disabled="cloudStore.isSyncing || cloudStore.isHydratingExport"
+        :loading="cloudStore.isSyncing && !cloudStore.isHydratingExport"
         @click="syncNowWithToast"
       />
       <div class="flex items-center gap-2">
@@ -128,7 +128,7 @@
           outlined
           size="small"
           class="flex-1"
-          :disabled="cloudStore.isSyncing"
+          :disabled="cloudStore.isSyncing || cloudStore.isHydratingExport"
           @click="cloudStore.lockVault()"
         />
         <Button

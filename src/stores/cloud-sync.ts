@@ -913,6 +913,7 @@ function parseTurnstileConfig(turnstile: CloudTurnstileConfig | undefined): Clou
 
 type CloudSyncExclusiveHost = CloudStoreHost & {
   isSyncing: boolean;
+  isHydratingExport: boolean;
   lastError: string | null;
 };
 
@@ -924,7 +925,7 @@ async function runExclusiveVaultTask<T>(
   if (!host.account || !memoryVaultKey) {
     throw new LocalizedError('CLOUD_VAULT_LOCKED', 'syncUi.cloud.errors.vaultLocked');
   }
-  if (host.isSyncing) {
+  if (host.isSyncing || host.isHydratingExport) {
     throw new LocalizedError('CLOUD_SYNC_IN_PROGRESS', 'syncUi.cloud.errors.syncInProgress');
   }
   const gen = sessionGeneration;
@@ -973,7 +974,7 @@ async function runPasswordConfirmedCloudAction<T>(
   if (!host.account) {
     throw new LocalizedError('CLOUD_NOT_LOGGED_IN', 'syncUi.cloud.errors.notLoggedIn');
   }
-  if (host.isSyncing || host.isBusy) {
+  if (host.isSyncing || host.isBusy || host.isHydratingExport) {
     throw new LocalizedError('CLOUD_SYNC_IN_PROGRESS', 'syncUi.cloud.errors.syncInProgress');
   }
   const gen = sessionGeneration;
@@ -2064,11 +2065,78 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       return foreignBookIds;
     },
 
+    async runUnlockedExportHydration(
+      books: Novel[],
+      options?: EnsureCloudExportOptions,
+    ): Promise<{ hydratedChapterIds: Set<string>; hydratedMemoryBookIds: Set<string> }> {
+      if (!this.account || !this.isUnlocked || !memoryVaultKey) {
+        throw new Error('云端密文库会话已锁定或退出，无法补齐完整备份数据');
+      }
+      if (this.isSyncing || this.isBusy || this.isHydratingExport) {
+        throw new LocalizedError('CLOUD_SYNC_IN_PROGRESS', 'syncUi.cloud.errors.syncInProgress');
+      }
+
+      const hydratedChapterIds = new Set<string>();
+      const hydratedMemoryBookIds = new Set<string>();
+      const gen = sessionGeneration;
+      const uid = this.account.userId;
+
+      // 与 syncNow / purgeRemoteApiKeys / 危险操作共用 isSyncing 互斥锁，
+      // 防止并发同步推进游标或与批量补齐交替写入旧版本章节正文。
+      this.isSyncing = true;
+      this.isHydratingExport = true;
+      try {
+        const { metaMap, incompleteMap, existingLocalIds } =
+          await this.loadExportCompletenessSnapshot(books);
+        if (!isSameSession(this, gen, uid) || !memoryVaultKey) {
+          throw new Error('云端密文库会话已锁定或退出，无法补齐完整备份数据');
+        }
+
+        const foreignBookIds = await this.resolveForeignIncompleteBookIdsForExport(
+          books,
+          uid,
+          metaMap,
+          incompleteMap,
+          existingLocalIds,
+          options,
+        );
+
+        const engine = createCloudSyncEngine(this);
+        options?.onProgress?.({ phase: 'checking', completed: 0, total: books.length });
+        for (const [index, book] of books.entries()) {
+          if (!foreignBookIds.has(book.id)) {
+            const { hydratedChapterIds: fetchedIds, hydratedMemories } =
+              await hydrateCloudBookForExport(
+                this,
+                engine,
+                book,
+                metaMap,
+                incompleteMap,
+                existingLocalIds,
+                gen,
+                uid,
+                options?.onProgress,
+              );
+            if (hydratedMemories) hydratedMemoryBookIds.add(book.id);
+            for (const chId of fetchedIds) hydratedChapterIds.add(chId);
+          }
+          options?.onProgress?.({ phase: 'checking', completed: index + 1, total: books.length });
+        }
+        await this.refreshIncompleteBookCount();
+        return { hydratedChapterIds, hydratedMemoryBookIds };
+      } finally {
+        if (sessionGeneration === gen) {
+          this.isHydratingExport = false;
+          this.isSyncing = false;
+        }
+      }
+    },
+
     /**
      * 导出完整备份或构建 Gist 上传快照前校验并补齐云端尚未缓存或已失效的章节正文与历史记忆：
      * - 未启用/已登出云同步或未解锁且存在未完整数据时，默认抛出结构化 `CloudIncompleteDataError` 供界面引导确认；
      *   传入 `allowLocalOnly: true` 时放行仅使用本机已有数据，并支持通过 `clearIncompleteMarkers: true` 同步清除残留标记；
-     * - 已解锁时按书走 `listBookChapters` + `batch-get` 批量补齐缺失/失效章节与未预热记忆并清理同账号完整性标记。
+     * - 已解锁时与 `syncNow()` 共用互斥锁，按书走 `listBookChapters` + `batch-get` 批量补齐缺失/失效章节与未预热记忆并清理同账号完整性标记。
      */
     async ensureFullLocalDataForExport(
       books: Novel[],
@@ -2077,6 +2145,10 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       const hydratedChapterIds = new Set<string>();
       const hydratedMemoryBookIds = new Set<string>();
       if (books.length === 0) return { hydratedChapterIds, hydratedMemoryBookIds };
+
+      if (this.account?.enabled && this.isUnlocked && memoryVaultKey) {
+        return this.runUnlockedExportHydration(books, options);
+      }
 
       const { persisted, metaMap, incompleteMap, existingLocalIds } =
         await this.loadExportCompletenessSnapshot(books);
@@ -2115,47 +2187,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         return { hydratedChapterIds, hydratedMemoryBookIds };
       }
 
-      const gen = sessionGeneration;
-      const uid = this.account.userId;
-      const foreignBookIds = await this.resolveForeignIncompleteBookIdsForExport(
-        books,
-        uid,
-        metaMap,
-        incompleteMap,
-        existingLocalIds,
-        options,
-      );
-
-      const engine = createCloudSyncEngine(this);
-      this.isHydratingExport = true;
-      try {
-        options?.onProgress?.({ phase: 'checking', completed: 0, total: books.length });
-        for (const [index, book] of books.entries()) {
-          if (!foreignBookIds.has(book.id)) {
-            const { hydratedChapterIds: fetchedIds, hydratedMemories } =
-              await hydrateCloudBookForExport(
-                this,
-                engine,
-                book,
-                metaMap,
-                incompleteMap,
-                existingLocalIds,
-                gen,
-                uid,
-                options?.onProgress,
-              );
-            if (hydratedMemories) hydratedMemoryBookIds.add(book.id);
-            for (const chId of fetchedIds) hydratedChapterIds.add(chId);
-          }
-          options?.onProgress?.({ phase: 'checking', completed: index + 1, total: books.length });
-        }
-        await this.refreshIncompleteBookCount();
-        return { hydratedChapterIds, hydratedMemoryBookIds };
-      } finally {
-        if (sessionGeneration === gen) {
-          this.isHydratingExport = false;
-        }
-      }
+      return this.runUnlockedExportHydration(books, options);
     },
   },
 });

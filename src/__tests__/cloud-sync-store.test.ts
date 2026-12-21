@@ -5368,4 +5368,195 @@ describe('useCloudSyncStore', () => {
     await SyncDataService.importSettingsSnapshot({ memories: [] }, 'op-memories-only');
     expect(await CloudVaultMetaService.listIncompleteBooks()).toEqual([]);
   });
+
+  it('shares the sync mutex between export hydration and syncNow so neither can run concurrently', async () => {
+    const { useBooksStore } = await import('src/stores/books');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { cloudBookKey, cloudChapterKey, cloudMetaItemStoreKey } =
+      await import('src/models/cloud-sync');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const dek = generateVaultKey();
+    const userId = 'u-mutex-export';
+    const bookId = 'b-mutex-export';
+    const chId = 'c-mutex-1';
+    const chKey = cloudChapterKey(bookId, chId);
+
+    const account = {
+      key: 'account' as const,
+      email: 'mutex@example.com',
+      userId,
+      sessionId: 's-mutex',
+      enabled: true,
+      useCookie: false,
+      lastSyncedSeq: 1,
+      lastSyncTime: 1000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 128,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+    store.setUnlockedForTesting(dek, 'acc-mutex');
+
+    await booksStore.addBook({
+      id: bookId,
+      title: '互斥测试书',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            { id: chId, title: 'C1', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    });
+    await CloudVaultMetaService.putItems([
+      {
+        key: cloudMetaItemStoreKey(cloudBookKey(bookId)),
+        vaultKey: cloudBookKey(bookId),
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 1,
+        remoteNeedsFetch: false,
+        dirty: false,
+        memoriesHydrated: true,
+        chaptersReconciled: true,
+        remoteChapterIds: [chId],
+        updatedAt: 1000,
+      },
+    ]);
+
+    const chCipher = await encryptVaultItem(dek, userId, chKey, 1, {
+      bookId,
+      chapterId: chId,
+      paragraphs: [{ id: 'p-m1', text: '正文', selectedTranslationId: '', translations: [] }],
+    });
+
+    let releaseHydrationFetch!: () => void;
+    const hydrationFetchGate = new Promise<void>((resolve) => {
+      releaseHydrationFetch = resolve;
+    });
+    let hydrationFetchEntered!: () => void;
+    const hydrationFetchStarted = new Promise<void>((resolve) => {
+      hydrationFetchEntered = resolve;
+    });
+
+    let releaseSyncChanges!: () => void;
+    const syncChangesGate = new Promise<void>((resolve) => {
+      releaseSyncChanges = resolve;
+    });
+    let syncChangesEntered!: () => void;
+    const syncChangesStarted = new Promise<void>((resolve) => {
+      syncChangesEntered = resolve;
+    });
+
+    let changesCallCount = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = urlFromInput(input);
+      if (url.endsWith(`/v1/vault/books/${bookId}/chapters`)) {
+        hydrationFetchEntered();
+        await hydrationFetchGate;
+        return jsonResp({
+          chapters: [
+            {
+              key: chKey,
+              kind: 'chapter',
+              bookId,
+              itemId: chId,
+              version: 1,
+              seq: 2,
+              cipherVersion: 1,
+              ciphertextSha256: 'sha-mutex-1',
+              sizeBytes: 64,
+              deleted: false,
+              updatedAt: 2000,
+            },
+          ],
+        });
+      }
+      if (url.endsWith('/v1/vault/batch-get') && init?.method === 'POST') {
+        return jsonResp({
+          items: [
+            {
+              key: chKey,
+              kind: 'chapter',
+              bookId,
+              itemId: chId,
+              version: 1,
+              seq: 2,
+              cipherVersion: 1,
+              ciphertextBase64: chCipher,
+              ciphertextSha256: 'sha-mutex-1',
+              sizeBytes: 64,
+              deleted: false,
+              updatedAt: 2000,
+            },
+          ],
+          missingKeys: [],
+        });
+      }
+      if (url.includes('/v1/vault/changes')) {
+        changesCallCount += 1;
+        syncChangesEntered();
+        await syncChangesGate;
+        return jsonResp({
+          latestSeq: 1,
+          minRetainedSeq: 0,
+          resetRequired: false,
+          hasMore: false,
+          changes: [],
+        });
+      }
+      if (url.endsWith('/v1/vault/batch') && init?.method === 'POST') {
+        return jsonResp({ latestSeq: 2, storageUsedBytes: 128, applied: [] });
+      }
+      return jsonResp({}, 404);
+    });
+
+    // 1. 批量补齐进行中：isSyncing 与 isHydratingExport 均为 true，阻止并发 syncNow 与二次补齐
+    const hydratePromise = store.hydrateAllCloudDataToLocal(booksStore.books);
+    await hydrationFetchStarted;
+    expect(store.isHydratingExport).toBe(true);
+    expect(store.isSyncing).toBe(true);
+    await expect(store.syncNow()).rejects.toMatchObject({ code: 'CLOUD_SYNC_IN_PROGRESS' });
+    await expect(store.ensureFullLocalDataForExport(booksStore.books)).rejects.toMatchObject({
+      code: 'CLOUD_SYNC_IN_PROGRESS',
+    });
+    expect(changesCallCount).toBe(0);
+
+    releaseHydrationFetch();
+    await hydratePromise;
+    expect(store.isHydratingExport).toBe(false);
+    expect(store.isSyncing).toBe(false);
+
+    // 2. syncNow 进行中：阻止并发导出补齐
+    const syncPromise = store.syncNow();
+    await syncChangesStarted;
+    expect(store.isSyncing).toBe(true);
+    await expect(store.ensureFullLocalDataForExport(booksStore.books)).rejects.toMatchObject({
+      code: 'CLOUD_SYNC_IN_PROGRESS',
+    });
+
+    releaseSyncChanges();
+    await syncPromise;
+    expect(store.isSyncing).toBe(false);
+    expect(store.isHydratingExport).toBe(false);
+  });
 });
