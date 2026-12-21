@@ -1305,10 +1305,18 @@ export class CloudSyncEngine {
         | undefined;
       if (rec.kind === 'book') {
         const bookId = rec.bookId ?? rec.itemId;
-        const memoriesHydrated =
-          data.bookMemoryCounts !== undefined ? (data.bookMemoryCounts[bookId] ?? 0) === 0 : false;
-        const zeroRemoteChapters =
-          data.bookChapterCounts !== undefined && (data.bookChapterCounts[bookId] ?? 0) === 0;
+        const memCount =
+          data.bookMemoryCounts !== undefined &&
+          Object.prototype.hasOwnProperty.call(data.bookMemoryCounts, bookId)
+            ? (data.bookMemoryCounts[bookId] ?? 0)
+            : 0;
+        const chCount =
+          data.bookChapterCounts !== undefined &&
+          Object.prototype.hasOwnProperty.call(data.bookChapterCounts, bookId)
+            ? (data.bookChapterCounts[bookId] ?? 0)
+            : 0;
+        const memoriesHydrated = data.bookMemoryCounts !== undefined ? memCount === 0 : false;
+        const zeroRemoteChapters = data.bookChapterCounts !== undefined && chCount === 0;
         bookOverride = {
           memoriesHydrated,
           chaptersReconciled: zeroRemoteChapters,

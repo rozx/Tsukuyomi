@@ -1933,16 +1933,24 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       }
     },
 
-    async loadExportCompletenessSnapshot(): Promise<{
+    async loadExportCompletenessSnapshot(books: readonly Novel[]): Promise<{
       persisted: CloudSyncPersistedAccount | null;
       metaMap: Map<string, CloudVaultItemSyncState>;
       incompleteMap: Map<string, CloudLocalIncompleteBookState>;
       existingLocalIds: Set<string>;
     }> {
+      const targetChapterIds: string[] = [];
+      for (const book of books) {
+        for (const vol of book.volumes ?? []) {
+          for (const ch of vol.chapters ?? []) {
+            targetChapterIds.push(ch.id);
+          }
+        }
+      }
       const [persisted, maps, existingLocalIds] = await Promise.all([
         this.account ? Promise.resolve(this.account) : CloudVaultMetaService.loadAccount(),
         loadExportCompletenessMaps(),
-        ChapterContentService.getExistingChapterContentIds(),
+        ChapterContentService.getExistingChapterContentIds(targetChapterIds),
       ]);
       return {
         persisted: persisted ?? null,
@@ -1962,7 +1970,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
         return { bookCount: 0, chapterCount: 0, memoryBookCount: 0, bookTitles: [], bookIds: [] };
       }
       const { persisted, metaMap, incompleteMap, existingLocalIds } =
-        await this.loadExportCompletenessSnapshot();
+        await this.loadExportCompletenessSnapshot(books);
 
       if (!persisted?.enabled) {
         return buildIncompleteSummary(books, metaMap, incompleteMap, existingLocalIds, true);
@@ -2071,7 +2079,7 @@ export const useCloudSyncStore = defineStore('cloud-sync', {
       if (books.length === 0) return { hydratedChapterIds, hydratedMemoryBookIds };
 
       const { persisted, metaMap, incompleteMap, existingLocalIds } =
-        await this.loadExportCompletenessSnapshot();
+        await this.loadExportCompletenessSnapshot(books);
 
       if (!persisted?.enabled) {
         const summary = buildIncompleteSummary(

@@ -135,10 +135,10 @@
 #### Scenario: 导出与快照补齐使用远端章节清单差分与 batch-get 批量拉取并批量落盘
 
 - **WHEN** 已解锁设备调用 `ensureFullLocalDataForExport(books)`（用于全量备份导出、单书导出、Gist 上传前补齐或切换前全量缓存）
-- **THEN** 客户端 SHALL 使用单事务键存在性检查确定本地已存正文的章节，并按书先调用 `GET /v1/vault/books/:bookId/chapters` 获取云端实际活跃章节元数据：
+- **THEN** 客户端 SHALL 使用单事务可读性校验确定本地已存且可解析正文的章节（空内容或损坏 JSON 记录视作缺失并进入补齐或中止），并按书先调用 `GET /v1/vault/books/:bookId/chapters` 获取云端实际活跃章节元数据：
   - 若某章不在云端活跃章节清单中（如未抓取正文的目录章或空白章），客户端 SHALL 跳过网络下载且不报错中止，并清理该章残留的 `remoteNeedsFetch` 与同账号 `incomplete` 标记；
-  - 若某章在本地已有正文且本地同步记录的 `version`（及可得时的 `ciphertextSha256` / `etag`）与云端一致，客户端 SHALL 跳过密文下载，仅清除 `remoteNeedsFetch` 与同账号 `incomplete` 标记；
-  - 对云端存在且本地缺失或版本落后的章节，客户端 SHALL 通过 `POST /v1/vault/batch-get`（单批最多 50 项并处理 `truncatedKeys`）分批拉取密文、与本地漂移正文按需合并、按批单事务批量写入 IndexedDB 并统一触发单次派生维护，同时持久化 `etag` 与 `ciphertextSha256` 并向调用方汇报章节补齐进度；
+  - 若某章在本地已有可解析正文且本地同步记录的 `version`（及可得时的 `ciphertextSha256` / `etag`）与云端一致，客户端 SHALL 跳过密文下载，仅清除 `remoteNeedsFetch` 与同账号 `incomplete` 标记；
+  - 对云端存在且本地缺失、损坏或版本落后的章节，客户端 SHALL 通过 `POST /v1/vault/batch-get`（单批最多 50 项并处理 `truncatedKeys`）分批拉取密文、与本地漂移正文按需合并、按批单事务批量写入 IndexedDB 并统一触发单次派生维护，同时持久化 `etag` 与 `ciphertextSha256` 并向调用方汇报章节补齐进度；
   - 若服务端返回 404 不支持 `/chapters` 或 `/batch-get`，客户端 SHALL 平滑降级至单条 `GET /v1/vault/items/:key` 拉取
 
 #### Scenario: 推送与对账持久化密文摘要与远端章节清单
@@ -148,8 +148,8 @@
 
 #### Scenario: 完整性标记精准快照、可刷新清理且跨账号严格隔离
 
-- **WHEN** 系统执行 `deactivateForProviderSwitch`、`clearLocalSession` 或 `clearRemoteVault` 前快照 `incomplete:<bookId>`，或执行整库备份导入 / Gist 快照完整恢复
-- **THEN** 对于属于当前账号的书籍，客户端 SHALL 仅将真正需要从云端补齐的章节（`remoteNeedsFetch = true`、已确认入云但本地无正文的章节、或尚未获悉远端章节清单时的云端目录缺正文项）与 `memoriesHydrated === false` 记入 `incomplete:<bookId>`，绝不将本地未上云的空章节误记为未完整；若同账号下某书当前已全部完整，客户端 SHALL 删除该书过期的 `incomplete:<bookId>` 标记而非永久保留；归属其他账号（`ownerUserId` 不匹配）的 `incomplete:<bookId>` 标记 MUST 继续保留不被误清；导入含 `novels` 的完整备份或 Gist 快照完整恢复对应书籍后，客户端 SHALL 自动清理对应书籍的残留 `incomplete:<bookId>` 标记
+- **WHEN** 系统执行 `deactivateForProviderSwitch`、`clearLocalSession` 或 `clearRemoteVault` 前快照 `incomplete:<bookId>`，或执行设置快照导入 / Gist 快照完整恢复
+- **THEN** 对于属于当前账号的书籍，客户端 SHALL 仅将真正需要从云端补齐的章节（`remoteNeedsFetch = true`、已确认入云但本地无有效正文的章节、或尚未获悉远端章节清单时的云端目录缺正文项）与 `memoriesHydrated === false` 记入 `incomplete:<bookId>`，绝不将本地未上云的空章节误记为未完整；若同账号下某书当前已全部完整，客户端 SHALL 删除该书过期的 `incomplete:<bookId>` 标记而非永久保留；归属其他账号（`ownerUserId` 不匹配）的 `incomplete:<bookId>` 标记 MUST 继续保留不被误清；导入快照或 Gist 完整恢复后，客户端 SHALL 按实际恢复的数据分区清理 `incomplete:<bookId>` 标记（导入 `novels` 但省略 `memories` 时清空残留章节缺失并移除已删书籍标记，同时为仍留在书库中的书籍保留 `memoriesMissing: true`）
 
 #### Scenario: 同章并发按需拉取单飞去重
 

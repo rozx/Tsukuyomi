@@ -47,6 +47,7 @@ import { getErrorMessage } from 'src/utils/error-message';
 import { LocalizedError } from 'src/utils/localized-error';
 import { chapterStructureHash } from 'src/utils/chapter-structure-hash';
 import { getChapterBaselines, recordStructureBaselines } from 'src/services/sync-chapter-baselines';
+import type { CloudLocalIncompleteBookState } from 'src/models/cloud-sync';
 import { CloudVaultMetaService } from 'src/services/cloud/cloud-vault-meta';
 
 /** 取数组或缺省值，null/undefined 视为空数组 */
@@ -1004,19 +1005,68 @@ export class SyncDataService {
       throw error;
     }
     await SyncDataService.discardFinishedRestoreReceipts();
-    if (data.novels !== undefined) {
-      await SyncDataService.clearStaleCloudIncompleteMarkers();
+    if (data.novels !== undefined || data.memories !== undefined) {
+      await SyncDataService.reconcileCloudIncompleteMarkersAfterImport({
+        novelsRestored: data.novels !== undefined,
+        ...(data.novels !== undefined
+          ? { restoredBookIds: new Set(data.novels.map((book) => book.id)) }
+          : {}),
+        memoriesRestored: data.memories !== undefined,
+      });
     }
   }
 
   /**
-   * 整份书库导入或修订快照恢复完成后，本地书库已替换为完整副本，清理残留的云端 `incomplete:*` 标记。
+   * 按实际恢复的数据分区清理残留的云端 `incomplete:*` 标记：
+   * - 恢复了 `novels`：清空保留书籍的 `pendingChapterIds`，并删除已不在新书库中的书籍标记；
+   *   若快照省略了 `memories`，仍在书库中的书籍保留其 `memoriesMissing` 状态。
+   * - 恢复了 `memories`：清除 `memoriesMissing`；若该书已无缺失章节，一并删除标记。
    */
-  private static async clearStaleCloudIncompleteMarkers(): Promise<void> {
+  private static async reconcileCloudIncompleteMarkersAfterImport(options: {
+    novelsRestored: boolean;
+    restoredBookIds?: ReadonlySet<string>;
+    memoriesRestored: boolean;
+  }): Promise<void> {
+    if (!options.novelsRestored && !options.memoriesRestored) return;
     try {
       const existing = await CloudVaultMetaService.listIncompleteBooks();
-      if (existing.length > 0) {
-        await CloudVaultMetaService.deleteIncompleteBooks(existing.map((rec) => rec.bookId));
+      if (existing.length === 0) return;
+
+      const toPut: CloudLocalIncompleteBookState[] = [];
+      const toDelete: string[] = [];
+      const now = Date.now();
+
+      for (const rec of existing) {
+        if (
+          options.novelsRestored &&
+          options.restoredBookIds &&
+          !options.restoredBookIds.has(rec.bookId)
+        ) {
+          toDelete.push(rec.bookId);
+          continue;
+        }
+        const nextPending = options.novelsRestored ? [] : rec.pendingChapterIds;
+        const nextMemoriesMissing = options.memoriesRestored ? false : rec.memoriesMissing;
+        if (!nextMemoriesMissing && nextPending.length === 0) {
+          toDelete.push(rec.bookId);
+        } else if (
+          nextMemoriesMissing !== rec.memoriesMissing ||
+          nextPending.length !== rec.pendingChapterIds.length
+        ) {
+          toPut.push({
+            ...rec,
+            memoriesMissing: nextMemoriesMissing,
+            pendingChapterIds: nextPending,
+            updatedAt: now,
+          });
+        }
+      }
+
+      if (toPut.length > 0) {
+        await CloudVaultMetaService.putIncompleteBooks(toPut);
+      }
+      if (toDelete.length > 0) {
+        await CloudVaultMetaService.deleteIncompleteBooks(toDelete);
       }
     } catch (error) {
       console.warn('[SyncDataService] 清理残留云端未完整标记失败:', error);
@@ -2178,7 +2228,10 @@ export class SyncDataService {
         completeRestoreOperation(completed.store, 'snapshot', operationId, signature),
       );
       await SyncDataService.discardFinishedRestoreReceipts();
-      await SyncDataService.clearStaleCloudIncompleteMarkers();
+      await SyncDataService.reconcileCloudIncompleteMarkersAfterImport({
+        novelsRestored: true,
+        memoriesRestored: true,
+      });
     } catch (error) {
       console.error('[SyncDataService] 覆盖快照时发生错误，正在回滚:', error);
       await SyncDataService.rollbackWithBackupOrThrow(

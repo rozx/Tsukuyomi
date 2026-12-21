@@ -80,7 +80,7 @@ export class ChapterContentService {
   }
 
   /**
-   * 单事务检查指定（或全部）章节在独立存储中是否存在正文（零 JSON 反序列化、不污染 LRU 缓存）。
+   * 单事务检查指定（或全部）章节在独立存储中是否存在且正文可正常解析（不污染 LRU 缓存）。
    */
   static async getExistingChapterContentIds(chapterIds?: readonly string[]): Promise<Set<string>> {
     return loaderGetExistingChapterContentIds(chapterIds);

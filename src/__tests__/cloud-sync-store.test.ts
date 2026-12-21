@@ -5042,4 +5042,330 @@ describe('useCloudSyncStore', () => {
     expect(uploadSpy).toHaveBeenCalledTimes(1);
     expect(await CloudVaultMetaService.listIncompleteBooks()).toEqual([]);
   });
+
+  it('treats empty or corrupt chapter-contents records as unreadable during export (blocks when locked, re-hydrates and repairs when unlocked)', async () => {
+    const { useBooksStore } = await import('src/stores/books');
+    const { ChapterContentService } = await import('src/services/chapter-content-service');
+    const { loadHydratedNovelsForSnapshot } =
+      await import('src/composables/useCloudSnapshotHydration');
+    const { encryptVaultItem } = await import('src/services/cloud/cloud-crypto');
+    const { getDB } = await import('src/utils/indexed-db');
+    const { CloudIncompleteDataError, cloudBookKey, cloudChapterKey, cloudMetaItemStoreKey } =
+      await import('src/models/cloud-sync');
+
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    const dek = generateVaultKey();
+    const userId = 'u-corrupt-export';
+    const bookId = 'b-corrupt-export';
+    const chCorruptId = 'c-corrupt-json';
+    const chEmptyId = 'c-empty-content';
+
+    const account = {
+      key: 'account' as const,
+      email: 'corrupt@example.com',
+      userId,
+      sessionId: 's-corrupt',
+      enabled: true,
+      useCookie: false,
+      lastSyncedSeq: 2,
+      lastSyncTime: 2000,
+      planId: 'free',
+      planName: 'Free',
+      quotaBytes: 20_000_000,
+      storageUsedBytes: 256,
+      storageDriver: 'durable-object' as const,
+      storageWritePaused: false,
+      vaultCrypto: {
+        kdfAlg: 'pbkdf2-sha256' as const,
+        kdfParams: { iterations: 10_000 },
+        kdfSalt: 'AAAA',
+        wrappedVaultKey: 'BBBB',
+        keyVersion: 1,
+      },
+    };
+    store.account = account;
+    await CloudVaultMetaService.saveAccount(account);
+
+    await booksStore.addBook({
+      id: bookId,
+      title: '含损坏本地缓存的书',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: 'V1',
+          chapters: [
+            {
+              id: chCorruptId,
+              title: '损坏 JSON 章',
+              createdAt: new Date(1000),
+              lastEdited: new Date(1000),
+            },
+            {
+              id: chEmptyId,
+              title: '空字符串章',
+              createdAt: new Date(1000),
+              lastEdited: new Date(1000),
+            },
+          ],
+        },
+      ],
+    });
+
+    // 元数据均显示 remoteNeedsFetch: false，但 chapter-contents 存有损坏 JSON 与空内容
+    const chCorruptKey = cloudChapterKey(bookId, chCorruptId);
+    const chEmptyKey = cloudChapterKey(bookId, chEmptyId);
+    await CloudVaultMetaService.putItems([
+      {
+        key: cloudMetaItemStoreKey(cloudBookKey(bookId)),
+        vaultKey: cloudBookKey(bookId),
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 1,
+        remoteNeedsFetch: false,
+        dirty: false,
+        memoriesHydrated: true,
+        chaptersReconciled: true,
+        remoteChapterIds: [chCorruptId, chEmptyId],
+        updatedAt: 1000,
+      },
+      {
+        key: cloudMetaItemStoreKey(chCorruptKey),
+        vaultKey: chCorruptKey,
+        kind: 'chapter',
+        bookId,
+        itemId: chCorruptId,
+        version: 1,
+        seq: 2,
+        ciphertextSha256: 'sha-corrupt-1',
+        remoteNeedsFetch: false,
+        dirty: false,
+        updatedAt: 1000,
+      },
+      {
+        key: cloudMetaItemStoreKey(chEmptyKey),
+        vaultKey: chEmptyKey,
+        kind: 'chapter',
+        bookId,
+        itemId: chEmptyId,
+        version: 1,
+        seq: 2,
+        ciphertextSha256: 'sha-empty-1',
+        remoteNeedsFetch: false,
+        dirty: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    const db = await getDB();
+    const tx = db.transaction('chapter-contents', 'readwrite');
+    await tx.store.put({
+      bookId,
+      chapterId: chCorruptId,
+      content: '{broken-json',
+      lastModified: new Date().toISOString(),
+    });
+    await tx.store.put({
+      bookId,
+      chapterId: chEmptyId,
+      content: '',
+      lastModified: new Date().toISOString(),
+    });
+    await tx.done;
+    ChapterContentService.clearAllCache();
+
+    // 1. 锁库态下不得视为已完整缓存，必须抛出 CloudIncompleteDataError
+    let lockedErr: unknown;
+    try {
+      await store.ensureFullLocalDataForExport(booksStore.books);
+    } catch (err) {
+      lockedErr = err;
+    }
+    expect(lockedErr).toBeInstanceOf(CloudIncompleteDataError);
+    expect((lockedErr as InstanceType<typeof CloudIncompleteDataError>).reason).toBe(
+      'cloud_locked',
+    );
+    expect((lockedErr as InstanceType<typeof CloudIncompleteDataError>).summary.chapterCount).toBe(
+      2,
+    );
+
+    // 2. 解锁后应从云端 batch-get 拉取并修复损坏记录，最终导出含完整正文
+    store.setUnlockedForTesting(dek, 'acc-corrupt');
+    const repairedCorruptCipher = await encryptVaultItem(dek, userId, chCorruptKey, 1, {
+      bookId,
+      chapterId: chCorruptId,
+      paragraphs: [
+        { id: 'p-repaired-1', text: '云端修复正文1', selectedTranslationId: '', translations: [] },
+      ],
+    });
+    const repairedEmptyCipher = await encryptVaultItem(dek, userId, chEmptyKey, 1, {
+      bookId,
+      chapterId: chEmptyId,
+      paragraphs: [
+        { id: 'p-repaired-2', text: '云端修复正文2', selectedTranslationId: '', translations: [] },
+      ],
+    });
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input, init) => {
+      const url = urlFromInput(input);
+      if (url.endsWith(`/v1/vault/books/${bookId}/chapters`)) {
+        return Promise.resolve(
+          jsonResp({
+            chapters: [
+              {
+                key: chCorruptKey,
+                kind: 'chapter',
+                bookId,
+                itemId: chCorruptId,
+                version: 1,
+                seq: 2,
+                cipherVersion: 1,
+                ciphertextSha256: 'sha-corrupt-1',
+                sizeBytes: 64,
+                deleted: false,
+                updatedAt: 2000,
+              },
+              {
+                key: chEmptyKey,
+                kind: 'chapter',
+                bookId,
+                itemId: chEmptyId,
+                version: 1,
+                seq: 2,
+                cipherVersion: 1,
+                ciphertextSha256: 'sha-empty-1',
+                sizeBytes: 64,
+                deleted: false,
+                updatedAt: 2000,
+              },
+            ],
+          }),
+        );
+      }
+      if (url.endsWith('/v1/vault/batch-get') && init?.method === 'POST') {
+        return Promise.resolve(
+          jsonResp({
+            items: [
+              {
+                key: chCorruptKey,
+                kind: 'chapter',
+                bookId,
+                itemId: chCorruptId,
+                version: 1,
+                seq: 2,
+                cipherVersion: 1,
+                ciphertextBase64: repairedCorruptCipher,
+                ciphertextSha256: 'sha-corrupt-1',
+                sizeBytes: 64,
+                deleted: false,
+                updatedAt: 2000,
+              },
+              {
+                key: chEmptyKey,
+                kind: 'chapter',
+                bookId,
+                itemId: chEmptyId,
+                version: 1,
+                seq: 2,
+                cipherVersion: 1,
+                ciphertextBase64: repairedEmptyCipher,
+                ciphertextSha256: 'sha-empty-1',
+                sizeBytes: 64,
+                deleted: false,
+                updatedAt: 2000,
+              },
+            ],
+            missingKeys: [],
+          }),
+        );
+      }
+      return Promise.resolve(jsonResp({}, 404));
+    });
+
+    const exported = await loadHydratedNovelsForSnapshot(booksStore.books);
+    const chapters = exported[0]?.volumes?.[0]?.chapters ?? [];
+    expect(chapters[0]?.content?.[0]?.text).toBe('云端修复正文1');
+    expect(chapters[1]?.content?.[0]?.text).toBe('云端修复正文2');
+  });
+
+  it('preserves memoriesMissing incomplete markers for retained books when importing a settings snapshot without memories', async () => {
+    const { SyncDataService } = await import('src/services/sync-data-service');
+    const { useBooksStore } = await import('src/stores/books');
+    const { CloudIncompleteDataError } = await import('src/models/cloud-sync');
+
+    await CloudVaultMetaService.putIncompleteBooks([
+      {
+        key: 'incomplete:b-keep-mem',
+        bookId: 'b-keep-mem',
+        ownerUserId: 'u-old',
+        memoriesMissing: true,
+        pendingChapterIds: ['c-1'],
+        updatedAt: 500,
+      },
+      {
+        key: 'incomplete:b-keep-ch-only',
+        bookId: 'b-keep-ch-only',
+        ownerUserId: 'u-old',
+        memoriesMissing: false,
+        pendingChapterIds: ['c-2'],
+        updatedAt: 500,
+      },
+      {
+        key: 'incomplete:b-removed',
+        bookId: 'b-removed',
+        ownerUserId: 'u-old',
+        memoriesMissing: true,
+        pendingChapterIds: [],
+        updatedAt: 500,
+      },
+    ]);
+
+    // 导入仅含 novels（省略 memories）的快照：
+    // - b-removed 已从书库移除 -> 删除标记
+    // - b-keep-ch-only 仅缺章节且已随 novels 恢复 -> 删除标记
+    // - b-keep-mem 仍留在书库且 memories 未恢复 -> 清空 pendingChapterIds，但必须保留 memoriesMissing: true
+    await SyncDataService.importSettingsSnapshot(
+      {
+        novels: [
+          {
+            id: 'b-keep-mem',
+            title: '保留记忆缺失标记的书',
+            createdAt: new Date(1000),
+            lastEdited: new Date(1000),
+            volumes: [],
+          },
+          {
+            id: 'b-keep-ch-only',
+            title: '仅缺章节已恢复的书',
+            createdAt: new Date(1000),
+            lastEdited: new Date(1000),
+            volumes: [],
+          },
+        ],
+      },
+      'op-novels-without-memories',
+    );
+
+    const remaining = await CloudVaultMetaService.listIncompleteBooks();
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.bookId).toBe('b-keep-mem');
+    expect(remaining[0]?.ownerUserId).toBe('u-old');
+    expect(remaining[0]?.memoriesMissing).toBe(true);
+    expect(remaining[0]?.pendingChapterIds).toEqual([]);
+
+    // 停用 Cloud 态下导出仍须阻断并提示记忆未完整
+    const store = useCloudSyncStore();
+    const booksStore = useBooksStore();
+    await expect(store.ensureFullLocalDataForExport(booksStore.books)).rejects.toBeInstanceOf(
+      CloudIncompleteDataError,
+    );
+
+    // 后续导入包含 memories 分区的快照后，memoriesMissing 才应被清理
+    await SyncDataService.importSettingsSnapshot({ memories: [] }, 'op-memories-only');
+    expect(await CloudVaultMetaService.listIncompleteBooks()).toEqual([]);
+  });
 });

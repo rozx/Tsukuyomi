@@ -175,6 +175,19 @@ export async function loadChapterContentsBatch(
   }
 }
 
+function parseChapterContentRaw(
+  chapterId: string,
+  raw: string | undefined,
+): Paragraph[] | undefined {
+  if (!raw) return undefined;
+  try {
+    return normalizeChapterLanguages(JSON.parse(raw));
+  } catch (error) {
+    console.error(`Failed to load chapter content for ${chapterId}:`, error);
+    return undefined;
+  }
+}
+
 /**
  * 整本 / 整库读取（同步、备份等一次过的遍历）：单事务读出，不写入缓存。
  *
@@ -194,23 +207,15 @@ export async function readChapterContentsUncached(
   }
   if (uncachedIds.length === 0) return result;
 
-  const parse = (chapterId: string, raw: string | undefined): Paragraph[] | undefined => {
-    if (!raw) return undefined;
-    try {
-      return normalizeChapterLanguages(JSON.parse(raw));
-    } catch (error) {
-      console.error(`Failed to load chapter content for ${chapterId}:`, error);
-      return undefined;
-    }
-  };
-
   const db = await getDB();
   try {
     const tx = db.transaction('chapter-contents', 'readonly');
     // 每章在自己的读取回调里解析：几百上千章不会攒成一整段不让出主线程的解析
     const contents = await Promise.all(
       uncachedIds.map((chapterId) =>
-        tx.store.get(chapterId).then((record) => parse(chapterId, record?.content)),
+        tx.store
+          .get(chapterId)
+          .then((record) => parseChapterContentRaw(chapterId, record?.content)),
       ),
     );
     await tx.done;
@@ -219,7 +224,7 @@ export async function readChapterContentsUncached(
     console.error('Failed to batch load chapter contents:', error);
     for (const chapterId of uncachedIds) {
       const record = await db.get('chapter-contents', chapterId).catch(() => undefined);
-      result.set(chapterId, parse(chapterId, record?.content));
+      result.set(chapterId, parseChapterContentRaw(chapterId, record?.content));
     }
   }
   return result;
@@ -232,10 +237,55 @@ export function peekCacheEntry(chapterId: string): CacheValue | undefined {
   return contentCache.get(chapterId);
 }
 
+async function verifyChapterIdsReadable(
+  chapterIds: readonly string[],
+  existing: Set<string>,
+): Promise<void> {
+  const db = await getDB();
+  try {
+    const tx = db.transaction('chapter-contents', 'readonly');
+    const readableFlags = await Promise.all(
+      chapterIds.map((chapterId) =>
+        tx.store
+          .get(chapterId)
+          .then((record) => parseChapterContentRaw(chapterId, record?.content) !== undefined),
+      ),
+    );
+    await tx.done;
+    for (let i = 0; i < chapterIds.length; i++) {
+      if (readableFlags[i]) existing.add(chapterIds[i]!);
+    }
+  } catch (error) {
+    console.error('Failed to verify chapter contents readability:', error);
+    for (const chapterId of chapterIds) {
+      const record = await db.get('chapter-contents', chapterId).catch(() => undefined);
+      if (parseChapterContentRaw(chapterId, record?.content) !== undefined) {
+        existing.add(chapterId);
+      }
+    }
+  }
+}
+
+async function scanAllReadableChapterIds(existing: Set<string>): Promise<void> {
+  const db = await getDB();
+  const tx = db.transaction('chapter-contents', 'readonly');
+  let cursor = await tx.store.openCursor();
+  while (cursor) {
+    const id = String(cursor.key);
+    const cached = contentCache.get(id);
+    if (cached !== undefined) {
+      if (cached !== null) existing.add(id);
+    } else if (parseChapterContentRaw(id, cursor.value?.content) !== undefined) {
+      existing.add(id);
+    }
+    cursor = await cursor.continue();
+  }
+  await tx.done;
+}
+
 /**
- * 单事务检查章节正文记录是否存在（不做 JSON 反序列化，也不污染 LRU 缓存）。
- * - 传入 `chapterIds` 且数量较少（≤ 50）时按 key 定向查询；
- * - 省略 `chapterIds` 或数量较大时用单次 `getAllKeys()` 扫描全部键后按需过滤。
+ * 单事务检查章节正文记录是否存在且可正常解析（不写入 LRU 缓存，校验后立即丢弃解析对象以避免大书库常驻内存）。
+ * 若记录缺失、content 为空或 JSON/结构损坏，均不计入返回集合。
  */
 export async function getExistingChapterContentIds(
   chapterIds?: readonly string[],
@@ -243,47 +293,27 @@ export async function getExistingChapterContentIds(
   const existing = new Set<string>();
   if (chapterIds && chapterIds.length === 0) return existing;
 
-  const missingFromCache: string[] = [];
-  if (chapterIds) {
-    for (const id of chapterIds) {
-      const cached = contentCache.get(id);
-      if (cached) {
-        existing.add(id);
-      } else if (cached === undefined) {
-        missingFromCache.push(id);
-      }
-      // cached === null 表示已知不存在，跳过 DB 查询
-    }
-    if (missingFromCache.length === 0) return existing;
-  }
-
-  const db = await getDB();
-  const tx = db.transaction('chapter-contents', 'readonly');
-  if (chapterIds && missingFromCache.length <= 50) {
-    const keys = await Promise.all(missingFromCache.map((id) => tx.store.getKey(id)));
-    await tx.done;
-    for (let i = 0; i < missingFromCache.length; i++) {
-      if (keys[i] !== undefined) {
-        existing.add(missingFromCache[i]!);
-      }
-    }
-    return existing;
-  }
-
-  const allKeys = await tx.store.getAllKeys();
-  await tx.done;
   if (!chapterIds) {
-    for (const key of allKeys) {
-      existing.add(String(key));
-    }
+    await scanAllReadableChapterIds(existing);
     return existing;
   }
-  const dbKeySet = new Set(allKeys.map((key) => String(key)));
-  for (const id of missingFromCache) {
-    if (dbKeySet.has(id)) {
+
+  const missingFromCache: string[] = [];
+  const seen = new Set<string>();
+  for (const id of chapterIds) {
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const cached = contentCache.get(id);
+    if (cached) {
       existing.add(id);
+    } else if (cached === undefined) {
+      missingFromCache.push(id);
     }
+    // cached === null 表示已知不存在或不可读，跳过 DB 查询
   }
+  if (missingFromCache.length === 0) return existing;
+
+  await verifyChapterIdsReadable(missingFromCache, existing);
   return existing;
 }
 
