@@ -1,13 +1,16 @@
 import { computed } from 'vue';
 import { storeToRefs } from 'pinia';
 import { v4 } from 'uuid';
+import { CloudIncompleteDataError } from 'src/models/cloud-sync';
 import { SettingsService } from 'src/services/settings-service';
 import { SETTINGS_IMPORT_STAGES, SyncDataService } from 'src/services/sync-data-service';
 import { stripDeviceLocalAppSettings } from 'src/utils/sync-strip';
 import { loadBooksWithContentAndMemories } from 'src/composables/useElectronSettings';
+import { confirmIncompleteLocalFallback } from 'src/composables/useCloudIncompletePrompt';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { useAIModelsStore } from 'src/stores/ai-models';
 import { useBooksStore } from 'src/stores/books';
+import { useCloudSyncStore } from 'src/stores/cloud-sync';
 import { useCoverHistoryStore } from 'src/stores/cover-history';
 import { useSettingsStore } from 'src/stores/settings';
 import { useSettingsTransferStore } from 'src/stores/settings-transfer';
@@ -66,11 +69,15 @@ export function useSettingsImportExport() {
   const toast = useToastWithHistory();
   const aiModelsStore = useAIModelsStore();
   const booksStore = useBooksStore();
+  const cloudStore = useCloudSyncStore();
   const coverHistoryStore = useCoverHistoryStore();
   const settingsStore = useSettingsStore();
-  const t = (key: MessageKey) => translateText(settingsStore.uiLocale, key);
+  const t = (key: MessageKey, values?: Record<string, string | number>) =>
+    translateText(settingsStore.uiLocale, key, values);
 
-  const { busy, stage, lastResult, memoryCount } = storeToRefs(useSettingsTransferStore());
+  const { busy, stage, exportProgress, lastResult, memoryCount } = storeToRefs(
+    useSettingsTransferStore(),
+  );
 
   const currentData = computed<CurrentDataSummary>(() => ({
     models: aiModelsStore.models.length,
@@ -94,13 +101,39 @@ export function useSettingsImportExport() {
   }
   void refreshMemoryCount();
 
-  /** 导入按阶段估算 0–100（不到 100，完成后清空）；导出无法估算时为 null（不确定进度） */
+  /** 导入按阶段估算 0–100；导出若正处于云端批量补齐则展示确定进度，否则为 null（不确定进度） */
   const progress = computed<number | null>(() => {
+    if (busy.value === 'export' && exportProgress.value && exportProgress.value.total > 0) {
+      return Math.min(
+        100,
+        Math.round((exportProgress.value.completed / exportProgress.value.total) * 100),
+      );
+    }
     const index = stage.value ? IMPORT_FLOW.indexOf(stage.value) : -1;
     if (index < 0) return null;
     return Math.round(((index + 1) / (IMPORT_FLOW.length + 1)) * 100);
   });
-  const statusText = computed(() => (stage.value ? t(STAGE_TEXT[stage.value]) : ''));
+
+  const statusText = computed(() => {
+    if (busy.value === 'export' && exportProgress.value) {
+      const p = exportProgress.value;
+      if (p.phase === 'memories') {
+        return t('settingsUi.importExport.stage.hydratingMemories', { book: p.bookTitle ?? '' });
+      }
+      if (p.phase === 'chapters') {
+        return t('settingsUi.importExport.stage.hydratingChapters', {
+          book: p.bookTitle ?? '',
+          completed: p.completed,
+          total: p.total,
+        });
+      }
+      return t('settingsUi.importExport.stage.hydratingChecking', {
+        completed: p.completed,
+        total: p.total,
+      });
+    }
+    return stage.value ? t(STAGE_TEXT[stage.value]) : '';
+  });
 
   /** 结束一次操作：留下结果状态并弹出 toast；detail 缺省时用通用说明 */
   function finish(kind: SettingsTransferResult['kind'], ok: boolean, detail?: string): void {
@@ -122,12 +155,14 @@ export function useSettingsImportExport() {
   async function run(kind: 'import' | 'export', work: () => Promise<void>): Promise<void> {
     if (busy.value) return;
     busy.value = kind;
+    exportProgress.value = null;
     lastResult.value = null;
     try {
       await work();
     } finally {
       busy.value = null;
       stage.value = null;
+      exportProgress.value = null;
     }
   }
 
@@ -149,9 +184,33 @@ export function useSettingsImportExport() {
       } finally {
         // 成功会替换 Memory，失败会回滚：两种情况都重新统计
         void refreshMemoryCount();
+        void cloudStore.refreshIncompleteBookCount();
       }
       finish('import', true, result.message);
     });
+  }
+
+  async function loadExportPayloadWithConfirm() {
+    const onProgress = (next: NonNullable<typeof exportProgress.value>) => {
+      exportProgress.value = next;
+    };
+    try {
+      return await loadBooksWithContentAndMemories(booksStore.books, { onProgress });
+    } catch (error) {
+      if (!(error instanceof CloudIncompleteDataError)) {
+        throw error;
+      }
+      exportProgress.value = null;
+      const decision = await confirmIncompleteLocalFallback(error, 'export');
+      if (!decision.proceed) {
+        return null;
+      }
+      return loadBooksWithContentAndMemories(booksStore.books, {
+        allowLocalOnly: true,
+        clearIncompleteMarkers: decision.clearMarkers,
+        onProgress,
+      });
+    }
   }
 
   function exportSettings(): Promise<void> {
@@ -159,9 +218,12 @@ export function useSettingsImportExport() {
       stage.value = 'exporting';
       let result: Awaited<ReturnType<typeof SettingsService.exportSettings>>;
       try {
-        const { novelsWithContent, memories } = await loadBooksWithContentAndMemories(
-          booksStore.books,
-        );
+        const loaded = await loadExportPayloadWithConfirm();
+        if (!loaded) {
+          return;
+        }
+        exportProgress.value = null;
+        const { novelsWithContent, memories } = loaded;
         const exportableAppSettings = stripDeviceLocalAppSettings(settingsStore.getAllSettings());
         result = await SettingsService.exportSettings(
           {

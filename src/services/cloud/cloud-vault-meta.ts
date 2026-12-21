@@ -181,13 +181,24 @@ export class CloudVaultMetaService {
     chapterId: string,
     ownerUserId?: string,
   ): Promise<void> {
+    await this.markIncompleteChaptersHydrated(bookId, [chapterId], ownerUserId);
+  }
+
+  static async markIncompleteChaptersHydrated(
+    bookId: string,
+    chapterIds: ReadonlyArray<string>,
+    ownerUserId?: string,
+  ): Promise<void> {
+    if (chapterIds.length === 0) return;
+    const removeSet = new Set(chapterIds);
     await this.updateIncompleteBook(
       bookId,
       (existing) => {
-        if (!existing.pendingChapterIds.includes(chapterId)) return null;
+        const nextPending = existing.pendingChapterIds.filter((id) => !removeSet.has(id));
+        if (nextPending.length === existing.pendingChapterIds.length) return null;
         return {
           memoriesMissing: existing.memoriesMissing,
-          pendingChapterIds: existing.pendingChapterIds.filter((id) => id !== chapterId),
+          pendingChapterIds: nextPending,
         };
       },
       ownerUserId,

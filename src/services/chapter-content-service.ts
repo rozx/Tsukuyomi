@@ -4,6 +4,8 @@ import {
   loadChapterContent as loaderLoadChapterContent,
   loadChapterContentsBatch as loaderLoadChapterContentsBatch,
   readChapterContentsUncached,
+  getExistingChapterContentIds as loaderGetExistingChapterContentIds,
+  peekCacheEntry,
   setCacheEntry,
   deleteCacheEntry,
   clearCache as loaderClearCache,
@@ -11,6 +13,8 @@ import {
 
 import { LibraryPersistence } from './library-persistence';
 import { maintainLibraryChanges } from './chapter-content-maintenance';
+
+const BULK_CACHE_FILL_MAX_CHAPTERS = 20;
 
 /**
  * 章节内容服务类
@@ -51,6 +55,35 @@ export class ChapterContentService {
     setCacheEntry(chapterId, content);
     if (changed) await maintainLibraryChanges(new Map([[options.bookId, [chapterId]]]));
     return changed || options.skipIfUnchanged !== true;
+  }
+
+  /**
+   * 批量保存同一本书的多个章节正文（单事务写入 + 单次派生维护，避免大书库同步/导出补齐时的事务与索引重建风暴）。
+   * 超过 20 章时仅刷新原本已在热缓存中的章节，不冲刷正在阅读的 LRU 缓存。
+   */
+  static async bulkSaveChapterContent(
+    bookId: string,
+    chapters: ReadonlyArray<{ chapterId: string; content: Paragraph[] }>,
+  ): Promise<string[]> {
+    if (chapters.length === 0) return [];
+    const changedIds = await LibraryPersistence.saveChaptersBatch(await getDB(), bookId, chapters);
+    const fillAll = chapters.length <= BULK_CACHE_FILL_MAX_CHAPTERS;
+    for (const { chapterId, content } of chapters) {
+      if (fillAll || peekCacheEntry(chapterId) !== undefined) {
+        setCacheEntry(chapterId, content);
+      }
+    }
+    if (changedIds.length > 0) {
+      await maintainLibraryChanges(new Map([[bookId, changedIds]]));
+    }
+    return changedIds;
+  }
+
+  /**
+   * 单事务检查指定（或全部）章节在独立存储中是否存在正文（零 JSON 反序列化、不污染 LRU 缓存）。
+   */
+  static async getExistingChapterContentIds(chapterIds?: readonly string[]): Promise<Set<string>> {
+    return loaderGetExistingChapterContentIds(chapterIds);
   }
 
   /**

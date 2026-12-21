@@ -18,6 +18,9 @@ import BookVolumesTree from './BookVolumesTree.vue';
 import BookCoverPanel from './BookCoverPanel.vue';
 import TranslatableInput from '../translation/TranslatableInput.vue';
 import TranslatableChips from '../translation/TranslatableChips.vue';
+import { CloudIncompleteDataError } from 'src/models/cloud-sync';
+import type { EnsureCloudExportOptions } from 'src/stores/cloud-sync';
+import { confirmIncompleteLocalFallback } from 'src/composables/useCloudIncompletePrompt';
 import { loadHydratedNovelForSnapshot } from 'src/composables/useCloudSnapshotHydration';
 import { MemoryService } from 'src/services/memory-service';
 import { SettingsService } from 'src/services/settings-service';
@@ -239,11 +242,11 @@ const buildEditModeBaseNovel = (): Novel => {
 };
 
 // 解析导出数据来源：编辑模式先补齐云端未缓存正文与记忆再加载完整书籍数据，添加模式使用表单数据
-const resolveExportData = async (): Promise<Novel> => {
+const resolveExportData = async (options?: EnsureCloudExportOptions): Promise<Novel> => {
   if (props.mode === 'edit' && props.book) {
     // 用当前表单值覆盖 props.book，避免丢失对话框里未保存的标题/描述/标签/封面/卷章节改动
     const baseNovel = buildEditModeBaseNovel();
-    return loadHydratedNovelForSnapshot(baseNovel);
+    return loadHydratedNovelForSnapshot(baseNovel, options);
   }
   return buildAddModeExportData();
 };
@@ -263,7 +266,22 @@ const downloadNovelExport = (novel: Novel, memories: readonly Memory[]) => {
 // 导出 JSON
 const handleExportJson = async () => {
   try {
-    const exportData = await resolveExportData();
+    let exportData: Novel;
+    try {
+      exportData = await resolveExportData();
+    } catch (error) {
+      if (!(error instanceof CloudIncompleteDataError)) {
+        throw error;
+      }
+      const decision = await confirmIncompleteLocalFallback(error, 'book-export');
+      if (!decision.proceed) {
+        return;
+      }
+      exportData = await resolveExportData({
+        allowLocalOnly: true,
+        clearIncompleteMarkers: decision.clearMarkers,
+      });
+    }
 
     // 加载书籍的记忆数据
     const memories = exportData.id ? await MemoryService.getAllMemories(exportData.id) : [];

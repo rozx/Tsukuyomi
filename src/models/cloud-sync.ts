@@ -120,6 +120,8 @@ export interface CloudBootstrapResponse {
   singletons: CloudVaultItemRecord[];
   books: CloudVaultItemRecord[];
   bookTombstones?: CloudVaultItemMeta[];
+  bookChapterCounts?: Record<string, number>;
+  bookMemoryCounts?: Record<string, number>;
 }
 
 export interface CloudChangesResponse {
@@ -266,6 +268,8 @@ export interface CloudVaultItemSyncState {
   remoteVersion?: number;
   seq: number;
   etag?: string;
+  /** 远端最新密文 SHA-256 摘要，用于在批量清单差分与导出核验时零字节跳过未变更章节 */
+  ciphertextSha256?: string;
   localHash?: string;
   /** 仅用于 chapter 条目：上次已同步基线的正文结构指纹（仅段落 ID + 原文文本，不含译文），用于合并前裁决正文结构 */
   chapterSourceHash?: string;
@@ -273,6 +277,8 @@ export interface CloudVaultItemSyncState {
   bookVolumeIds?: string[];
   /** 仅用于 book 条目：上次已同步基线的章节 ID 清单，用于目录合并时区分删章与新增 */
   bookChapterIds?: string[];
+  /** 仅用于 book 条目：已知在云端活跃存在的章节 ID 清单（空数组表示云端 0 章节正文，undefined 表示尚未获悉） */
+  remoteChapterIds?: string[];
   /** 仅用于列表型 singleton（ai_models / cover_history）：上次已同步基线的条目 ID 清单，用于合并时保留删除意图 */
   listItemIds?: string[];
   /** 远端已有新版本，但该章节尚未下载到本地热缓存（打开时按需拉取） */
@@ -309,11 +315,50 @@ export interface CloudLocalIncompleteBookState {
   updatedAt: number;
 }
 
+export type CloudExportHydrationPhase = 'checking' | 'memories' | 'chapters';
+
+export interface CloudExportHydrationProgress {
+  phase: CloudExportHydrationPhase;
+  bookTitle?: string;
+  completed: number;
+  total: number;
+}
+
+export type CloudIncompleteReason = 'cloud_disabled' | 'cloud_locked' | 'different_account';
+
+export interface CloudIncompleteSummary {
+  bookCount: number;
+  chapterCount: number;
+  memoryBookCount: number;
+  bookTitles: string[];
+  bookIds: string[];
+}
+
+export class CloudIncompleteDataError extends Error {
+  readonly reason: CloudIncompleteReason;
+  readonly summary: CloudIncompleteSummary;
+
+  constructor(reason: CloudIncompleteReason, summary: CloudIncompleteSummary, message: string) {
+    super(message);
+    this.name = 'CloudIncompleteDataError';
+    this.reason = reason;
+    this.summary = summary;
+  }
+}
+
 export type CloudSyncMetaRecord =
   | CloudSyncPersistedAccount
   | CloudDeviceUnlockRecord
   | CloudVaultItemSyncState
   | CloudLocalIncompleteBookState;
+
+export function makeCanonicalVaultEtag(
+  version: number,
+  sha256: string | null | undefined,
+): string | undefined {
+  if (version <= 0) return undefined;
+  return sha256 ? `"v${version}-${sha256.slice(0, 16)}"` : `"v${version}"`;
+}
 
 export function cloudSingletonKey(name: CloudSingletonName): string {
   return `singleton:${name}`;

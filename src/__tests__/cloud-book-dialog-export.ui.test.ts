@@ -8,6 +8,8 @@ import { createMemoryHistory, createRouter } from 'vue-router';
 import PrimeVue from 'primevue/config';
 import type { Novel } from 'src/models/novel';
 import BookDialog from 'src/components/dialogs/BookDialog.vue';
+import CloudIncompleteConfirmDialog from 'src/components/dialogs/CloudIncompleteConfirmDialog.vue';
+import { useCloudIncompletePromptState } from 'src/composables/useCloudIncompletePrompt';
 import { SettingsService } from 'src/services/settings-service';
 import { useCloudSyncStore } from 'src/stores/cloud-sync';
 import { CloudVaultMetaService } from 'src/services/cloud/cloud-vault-meta';
@@ -37,6 +39,7 @@ const t = (key: string) => i18n.global.t(key);
 let app: App | undefined;
 
 afterEach(() => {
+  useCloudIncompletePromptState().cancelPrompt();
   app?.unmount();
   app = undefined;
   document.body.innerHTML = '';
@@ -72,7 +75,11 @@ async function mountEditDialog(book: Novel) {
   await router.push('/books');
   app = createApp(
     defineComponent({
-      setup: () => () => h(BookDialog, { visible: true, mode: 'edit', book }),
+      setup: () => () =>
+        h('div', [
+          h(BookDialog, { visible: true, mode: 'edit', book }),
+          h(CloudIncompleteConfirmDialog),
+        ]),
     }),
   );
   app.use(router).use(i18n).use(PrimeVue);
@@ -92,7 +99,7 @@ function clickExportButton() {
 }
 
 describe('BookDialog 单书 JSON 导出与云端数据补齐', () => {
-  it('云密文库锁定时中止单书导出，解锁后先补齐未缓存章节正文与历史记忆再导出', async () => {
+  it('云密文库锁定时弹出确认弹窗（取消不导出、确认仅导出本机），解锁后先补齐未缓存章节正文与历史记忆再导出', async () => {
     const cloudStore = useCloudSyncStore();
     const dek = generateVaultKey();
     const userId = 'u-book-dialog-export';
@@ -174,13 +181,40 @@ describe('BookDialog 单书 JSON 导出与云端数据补齐', () => {
 
     await mountEditDialog(book);
 
-    // 1. 密文库锁定时导出应中止，不生成残缺文件
+    // 1. 密文库锁定时弹出未完整确认弹窗：用户点击取消则中止导出，不生成残缺文件
+    const promptState = useCloudIncompletePromptState();
     cloudStore.lockVault();
     clickExportButton();
     await vi.waitFor(() => {
-      expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({ severity: 'error' }));
+      expect(promptState.activePrompt.value?.mode).toBe('fallback');
+      expect(
+        document.querySelector<HTMLButtonElement>('[data-testid="cloud-incomplete-cancel-btn"]'),
+      ).not.toBeNull();
+    });
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="cloud-incomplete-cancel-btn"]')!
+      .click();
+    await vi.waitFor(() => {
+      expect(promptState.activePrompt.value).toBeNull();
     });
     expect(downloadSpy).not.toHaveBeenCalled();
+
+    // 1b. 用户在弹窗确认"仅使用本机已有数据"时允许降级导出
+    clickExportButton();
+    await vi.waitFor(() => {
+      expect(promptState.activePrompt.value?.mode).toBe('fallback');
+      expect(
+        document.querySelector<HTMLButtonElement>('[data-testid="cloud-incomplete-proceed-btn"]'),
+      ).not.toBeNull();
+    });
+    document
+      .querySelector<HTMLButtonElement>('[data-testid="cloud-incomplete-proceed-btn"]')!
+      .click();
+    await vi.waitFor(() => {
+      expect(downloadSpy).toHaveBeenCalledTimes(1);
+    });
+    downloadSpy.mockClear();
+    downloaded.length = 0;
 
     // 2. 解锁后先补齐云端章节正文与历史记忆，再导出完整单书 JSON
     toastAdd.mockClear();

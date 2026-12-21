@@ -196,6 +196,9 @@ export default {
         settings: 'Importing app and sync settings…',
         finalize: 'Finishing the import…',
         exporting: 'Packaging data for export…',
+        hydratingChecking: 'Checking cloud chapter completeness ({completed}/{total})…',
+        hydratingMemories: 'Fetching memories for “{book}”…',
+        hydratingChapters: 'Batch-downloading chapters for “{book}” ({completed}/{total})…',
       },
       finishedAt: 'Finished at {time}',
       current: {

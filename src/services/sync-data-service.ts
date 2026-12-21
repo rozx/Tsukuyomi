@@ -47,6 +47,7 @@ import { getErrorMessage } from 'src/utils/error-message';
 import { LocalizedError } from 'src/utils/localized-error';
 import { chapterStructureHash } from 'src/utils/chapter-structure-hash';
 import { getChapterBaselines, recordStructureBaselines } from 'src/services/sync-chapter-baselines';
+import { CloudVaultMetaService } from 'src/services/cloud/cloud-vault-meta';
 
 /** 取数组或缺省值，null/undefined 视为空数组 */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -1003,6 +1004,23 @@ export class SyncDataService {
       throw error;
     }
     await SyncDataService.discardFinishedRestoreReceipts();
+    if (data.novels !== undefined) {
+      await SyncDataService.clearStaleCloudIncompleteMarkers();
+    }
+  }
+
+  /**
+   * 整份书库导入或修订快照恢复完成后，本地书库已替换为完整副本，清理残留的云端 `incomplete:*` 标记。
+   */
+  private static async clearStaleCloudIncompleteMarkers(): Promise<void> {
+    try {
+      const existing = await CloudVaultMetaService.listIncompleteBooks();
+      if (existing.length > 0) {
+        await CloudVaultMetaService.deleteIncompleteBooks(existing.map((rec) => rec.bookId));
+      }
+    } catch (error) {
+      console.warn('[SyncDataService] 清理残留云端未完整标记失败:', error);
+    }
   }
 
   /**
@@ -2160,6 +2178,7 @@ export class SyncDataService {
         completeRestoreOperation(completed.store, 'snapshot', operationId, signature),
       );
       await SyncDataService.discardFinishedRestoreReceipts();
+      await SyncDataService.clearStaleCloudIncompleteMarkers();
     } catch (error) {
       console.error('[SyncDataService] 覆盖快照时发生错误，正在回滚:', error);
       await SyncDataService.rollbackWithBackupOrThrow(

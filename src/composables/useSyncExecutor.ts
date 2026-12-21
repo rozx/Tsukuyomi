@@ -9,7 +9,9 @@ import { useToastWithHistory } from 'src/composables/useToastHistory';
 import {
   ensureCloudDataHydratedForSnapshot,
   stripChapterContentByIds,
+  type CloudSnapshotHydrationResult,
 } from 'src/composables/useCloudSnapshotHydration';
+import { CloudIncompleteDataError } from 'src/models/cloud-sync';
 import { useAIModelsStore } from 'src/stores/ai-models';
 import { useBooksStore } from 'src/stores/books';
 import { useCoverHistoryStore } from 'src/stores/cover-history';
@@ -101,6 +103,12 @@ export interface SyncExecutorOptions {
   onSuccess?: (summary: string, detail: string) => void;
   /** 可选的配置覆盖（用于设置页面传入的临时配置） */
   configOverride?: SyncConfig;
+  /**
+   * 遇到未完整云端数据标记时的交互确认回调（仅手动 Gist 同步传入；后台自动同步不传，始终安全中止）。
+   */
+  onIncompleteCloudData?: (
+    error: CloudIncompleteDataError,
+  ) => Promise<{ proceed: boolean; clearMarkers: boolean }>;
 }
 
 /**
@@ -424,17 +432,47 @@ export function useSyncExecutor() {
     return { tombstones, memoryTombstonesByBook };
   };
 
+  const hydrateCloudForGistUpload = async (
+    books: Novel[],
+    onIncompleteCloudData?: SyncExecutorOptions['onIncompleteCloudData'],
+  ): Promise<
+    | { status: 'ok'; result: CloudSnapshotHydrationResult; allowLocalOnly: boolean }
+    | { status: 'cancelled' }
+  > => {
+    try {
+      const result = await ensureCloudDataHydratedForSnapshot(books);
+      return { status: 'ok', result, allowLocalOnly: false };
+    } catch (error) {
+      if (!(error instanceof CloudIncompleteDataError) || !onIncompleteCloudData) {
+        throw error;
+      }
+      const decision = await onIncompleteCloudData(error);
+      if (!decision.proceed) {
+        return { status: 'cancelled' };
+      }
+      const result = await ensureCloudDataHydratedForSnapshot(books, {
+        allowLocalOnly: true,
+        clearIncompleteMarkers: decision.clearMarkers,
+      });
+      return { status: 'ok', result, allowLocalOnly: true };
+    }
+  };
+
   const loadBooksAndMemoriesForBundle = async (
     freshConfig: SyncConfig,
     localState: SyncLocalState | undefined,
     options: {
       incremental?: boolean;
       preHydratedChapterIds?: ReadonlySet<string>;
+      allowLocalOnly?: boolean;
     },
   ) => {
     // 若同时启用了 Tsukuyomi Cloud，先补齐尚未缓存或已失效的云端章节正文与历史记忆；
-    // 密文库锁定或网络不可用时直接抛错中止，避免上传残缺书库或用空正文覆盖既有 Gist。
-    const newlyHydrated = await ensureCloudDataHydratedForSnapshot(toRaw(booksStore.books));
+    // 密文库锁定或网络不可用时默认抛错中止，仅在用户手动确认 allowLocalOnly 后降级放行。
+    const newlyHydrated = await ensureCloudDataHydratedForSnapshot(
+      toRaw(booksStore.books),
+      options.allowLocalOnly ? { allowLocalOnly: true } : undefined,
+    );
     const hydratedChapterIds = new Set([
       ...(options.preHydratedChapterIds ?? []),
       ...newlyHydrated.hydratedChapterIds,
@@ -481,6 +519,8 @@ export function useSyncExecutor() {
       incremental?: boolean;
       /** 进入 buildLocalSyncBundle 前已补齐过的云端章节 ID 集合 */
       preHydratedChapterIds?: ReadonlySet<string>;
+      /** 用户已确认仅基于本机已有数据继续 Gist 同步 */
+      allowLocalOnly?: boolean;
     } = {},
   ) => {
     const keepSerialized = options.keepSerialized ?? true;
@@ -1219,9 +1259,19 @@ export function useSyncExecutor() {
     });
     const latestConfig = resolveConfig(configOverride);
     const knownHashes = latestConfig.knownRemoteHashes ?? {};
-    let preHydrated: Awaited<ReturnType<typeof ensureCloudDataHydratedForSnapshot>>;
+    let preHydrated: CloudSnapshotHydrationResult;
+    let allowLocalOnly = false;
     try {
-      preHydrated = await ensureCloudDataHydratedForSnapshot(toRaw(booksStore.books));
+      const outcome = await hydrateCloudForGistUpload(
+        toRaw(booksStore.books),
+        options.onIncompleteCloudData,
+      );
+      if (outcome.status === 'cancelled') {
+        settingsStore.resetSyncProgress();
+        return { status: 'done', result: { success: false, restorableItems } };
+      }
+      preHydrated = outcome.result;
+      allowLocalOnly = outcome.allowLocalOnly;
     } catch (error) {
       const errorMsg = errText(error, 'uploadUnknown');
       console.error('[useSyncExecutor] 补齐云端数据失败:', errorMsg);
@@ -1255,6 +1305,7 @@ export function useSyncExecutor() {
       bundle = await buildLocalSyncBundle(latestConfig, localState, {
         incremental: canScanIncrementally(latestConfig, activeDownload, scanRecordsUsable),
         preHydratedChapterIds: preHydrated.hydratedChapterIds,
+        allowLocalOnly,
       });
     } catch (error) {
       const errorMsg = errText(error, 'uploadUnknown');
@@ -1585,9 +1636,21 @@ export function useSyncExecutor() {
     const syncSnapshotTime = Date.now();
     let bundle: Awaited<ReturnType<typeof buildLocalSyncBundle>>;
     try {
+      const hydrationOutcome = await hydrateCloudForGistUpload(
+        toRaw(booksStore.books),
+        options.onIncompleteCloudData,
+      );
+      if (hydrationOutcome.status === 'cancelled') {
+        settingsStore.resetSyncProgress();
+        return { success: false, restorableItems: [] };
+      }
       // 强制推送会改写书籍并整库覆盖远端：旧的扫描结果一律作废
       await invalidateBookScans();
-      bundle = await buildLocalSyncBundle(config, undefined, { keepSerialized: false });
+      bundle = await buildLocalSyncBundle(config, undefined, {
+        keepSerialized: false,
+        preHydratedChapterIds: hydrationOutcome.result.hydratedChapterIds,
+        allowLocalOnly: hydrationOutcome.allowLocalOnly,
+      });
       const prepared = await BookService.prepareForceBooks(
         bundle.novelsWithContent,
         remoteBooks,

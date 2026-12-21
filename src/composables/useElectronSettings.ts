@@ -4,6 +4,8 @@ import { useAIModelsStore } from 'src/stores/ai-models';
 import { useBooksStore } from 'src/stores/books';
 import { useCoverHistoryStore } from 'src/stores/cover-history';
 import { useSettingsStore } from 'src/stores/settings';
+import { CloudIncompleteDataError } from 'src/models/cloud-sync';
+import { confirmIncompleteLocalFallback } from 'src/composables/useCloudIncompletePrompt';
 import { loadHydratedNovelsForSnapshot } from 'src/composables/useCloudSnapshotHydration';
 import { SettingsService } from 'src/services/settings-service';
 import { MemoryService } from 'src/services/memory-service';
@@ -12,6 +14,7 @@ import { isElectron } from 'src/utils/platform';
 import { stripDeviceLocalAppSettings } from 'src/utils/sync-strip';
 import type { Memory } from 'src/models/memory';
 import type { Novel } from 'src/models/novel';
+import type { EnsureCloudExportOptions } from 'src/stores/cloud-sync';
 
 /**
  * 汇总导出所需的所有书籍数据：带章节内容的 novels + 扁平 memories。
@@ -20,8 +23,9 @@ import type { Novel } from 'src/models/novel';
  */
 export async function loadBooksWithContentAndMemories(
   books: Novel[],
+  options?: EnsureCloudExportOptions,
 ): Promise<{ novelsWithContent: Novel[]; memories: Memory[] }> {
-  const novelsWithContent = await loadHydratedNovelsForSnapshot(books);
+  const novelsWithContent = await loadHydratedNovelsForSnapshot(books, options);
 
   // 使用批量加载方法加载所有 Memory 数据
   const bookIds = books.map((book) => book.id);
@@ -42,9 +46,23 @@ export function useElectronSettings() {
   // 处理导出设置请求
   const handleExportRequest = async (filePath: string) => {
     try {
-      const { novelsWithContent, memories } = await loadBooksWithContentAndMemories(
-        booksStore.books,
-      );
+      let loaded: { novelsWithContent: Novel[]; memories: Memory[] };
+      try {
+        loaded = await loadBooksWithContentAndMemories(booksStore.books);
+      } catch (error) {
+        if (!(error instanceof CloudIncompleteDataError)) {
+          throw error;
+        }
+        const decision = await confirmIncompleteLocalFallback(error, 'export');
+        if (!decision.proceed) {
+          return;
+        }
+        loaded = await loadBooksWithContentAndMemories(booksStore.books, {
+          allowLocalOnly: true,
+          clearIncompleteMarkers: decision.clearMarkers,
+        });
+      }
+      const { novelsWithContent, memories } = loaded;
 
       // 获取当前设置（剥离本机 MCP 与同步方式等设备本地配置，避免随备份文件外泄）
       const exportableAppSettings = stripDeviceLocalAppSettings(settingsStore.settings);

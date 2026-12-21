@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
 import { ref } from 'vue';
+import type { CloudExportHydrationProgress } from 'src/models/cloud-sync';
 import type { SettingsImportStage } from 'src/services/sync-data-service';
 
 export type SettingsTransferStage = 'reading' | SettingsImportStage | 'exporting';
@@ -22,8 +23,9 @@ export interface SettingsTransferResult {
 export const useSettingsTransferStore = defineStore('settings-transfer', () => {
   const busy = ref<SettingsTransferResult['kind'] | null>(null);
   const stage = ref<SettingsTransferStage | null>(null);
+  const exportProgress = ref<CloudExportHydrationProgress | null>(null);
   const lastResult = ref<SettingsTransferResult | null>(null);
   /** 本机 Memory 总数（导入会整体替换）；统计中或出错时为 null */
   const memoryCount = ref<number | null>(null);
-  return { busy, stage, lastResult, memoryCount };
+  return { busy, stage, exportProgress, lastResult, memoryCount };
 });

@@ -39,8 +39,18 @@
       <Button
         icon="pi pi-cloud-upload"
         :loading="cloudStore.isSyncing"
+        :disabled="cloudStore.isHydratingExport"
         :label="t('syncUi.cloud.syncNowBtn')"
         @click="handleSyncNow"
+      />
+      <Button
+        severity="secondary"
+        icon="pi pi-cloud-download"
+        :loading="cloudStore.isHydratingExport"
+        :disabled="cacheAllDisabled"
+        :label="t('syncUi.cloud.cacheAllBtn')"
+        data-testid="cloud-cache-all-btn"
+        @click="handleCacheAllLocal"
       />
       <Button
         severity="secondary"
@@ -73,6 +83,22 @@
         :label="t('syncUi.cloud.logoutAllBtn')"
         @click="emit('logout', true)"
       />
+    </div>
+
+    <div
+      v-if="cacheProgress"
+      class="space-y-1.5 rounded-lg border border-primary-500/30 bg-primary-500/10 p-3"
+      role="status"
+      aria-live="polite"
+      data-testid="cloud-cache-all-progress"
+    >
+      <ProgressBar
+        :value="cacheProgressValue"
+        :mode="cacheProgressMode"
+        :show-value="false"
+        style="height: 0.375rem"
+      />
+      <p class="text-xs text-moon/85">{{ cacheProgressText }}</p>
     </div>
 
     <div class="space-y-3 pt-2 border-t border-white/10">
@@ -312,11 +338,17 @@ import ProgressBar from 'primevue/progressbar';
 import { useI18n } from 'vue-i18n';
 import SettingsField from 'src/components/settings/form/SettingsField.vue';
 import SettingsToggleRow from 'src/components/settings/form/SettingsToggleRow.vue';
+import {
+  computeCloudHydrationProgressPercent,
+  formatCloudHydrationProgressText,
+} from 'src/composables/useCloudIncompletePrompt';
 import { useCloudSyncActions } from 'src/composables/useCloudSyncActions';
+import type { CloudExportHydrationProgress } from 'src/models/cloud-sync';
 import {
   getMasterPasswordReasonI18nKey,
   validateMasterPassword,
 } from 'src/services/cloud/cloud-password';
+import { useBooksStore } from 'src/stores/books';
 import { useCloudSyncStore } from 'src/stores/cloud-sync';
 import { LocalizedError } from 'src/utils/localized-error';
 
@@ -325,8 +357,22 @@ const emit = defineEmits<{
 }>();
 
 const { t, locale } = useI18n();
+const booksStore = useBooksStore();
 const cloudStore = useCloudSyncStore();
 const { toast, storageSummaryText, showCloudError, syncNowWithToast } = useCloudSyncActions();
+
+const cacheProgress = ref<CloudExportHydrationProgress | null>(null);
+const cacheAllDisabled = computed(
+  () => cloudStore.isSyncing || cloudStore.isBusy || cloudStore.isHydratingExport,
+);
+const cacheProgressPercent = computed(() =>
+  computeCloudHydrationProgressPercent(cacheProgress.value),
+);
+const cacheProgressValue = computed(() => cacheProgressPercent.value ?? undefined);
+const cacheProgressMode = computed(() =>
+  cacheProgressPercent.value === null ? 'indeterminate' : 'determinate',
+);
+const cacheProgressText = computed(() => formatCloudHydrationProgressText(cacheProgress.value, t));
 
 const showChangePassword = ref(false);
 const currentPwdInput = ref('');
@@ -387,6 +433,31 @@ const lastSyncText = computed(() => {
 });
 
 const handleSyncNow = () => syncNowWithToast();
+
+async function handleCacheAllLocal() {
+  if (cloudStore.isHydratingExport || cloudStore.isSyncing || cloudStore.isBusy) return;
+  cacheProgress.value = { phase: 'checking', completed: 0, total: booksStore.books.length };
+  try {
+    const res = await cloudStore.hydrateAllCloudDataToLocal(booksStore.books, (p) => {
+      cacheProgress.value = p;
+    });
+    const chapters = res.hydratedChapterIds.size;
+    const memories = res.hydratedMemoryBookIds.size;
+    toast.add({
+      severity: 'success',
+      summary: t('syncUi.cloud.cacheAllSucceeded'),
+      detail:
+        chapters === 0 && memories === 0
+          ? t('syncUi.cloud.cacheAllAlreadyComplete')
+          : t('syncUi.cloud.cacheAllSummary', { chapters, memories }),
+      life: 4500,
+    });
+  } catch (err) {
+    showCloudError(err);
+  } finally {
+    cacheProgress.value = null;
+  }
+}
 
 async function handleRefreshOverview() {
   try {

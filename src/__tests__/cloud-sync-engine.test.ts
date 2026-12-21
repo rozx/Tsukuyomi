@@ -5802,4 +5802,519 @@ describe('CloudSyncEngine (Cloud-Backed Local-First)', () => {
     expect((await CloudVaultMetaService.getItem(chKey))?.version).toBe(1);
     expect(await CloudVaultMetaService.getIncompleteBook(bookId)).toBeUndefined();
   });
+
+  it('bootstrapFromCloud marks zero-memory books hydrated and zero-chapter books reconciled when server provides counts', async () => {
+    const userId = 'u-boot-counts';
+    const vaultKey = generateVaultKey();
+    const bookEmptyId = 'b-empty';
+    const bookRichId = 'b-rich';
+
+    const bookEmpty: Novel = {
+      id: bookEmptyId,
+      title: '空记忆空章节书',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: '第一卷',
+          chapters: [
+            {
+              id: 'ch-unfetched',
+              title: '未爬章节',
+              createdAt: new Date(1000),
+              lastEdited: new Date(1000),
+            },
+          ],
+        },
+      ],
+    };
+    const bookRich: Novel = {
+      id: bookRichId,
+      title: '有章节有记忆书',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v2',
+          title: '第一卷',
+          chapters: [
+            {
+              id: 'ch-rich-1',
+              title: '第一章',
+              createdAt: new Date(1000),
+              lastEdited: new Date(1000),
+            },
+          ],
+        },
+      ],
+    };
+
+    const bookEmptyCipher = await encryptVaultItem(
+      vaultKey,
+      userId,
+      cloudBookKey(bookEmptyId),
+      1,
+      bookEmpty,
+    );
+    const bookRichCipher = await encryptVaultItem(
+      vaultKey,
+      userId,
+      cloudBookKey(bookRichId),
+      1,
+      bookRich,
+    );
+
+    const state = createMemoryAdapter();
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    vi.spyOn(api, 'bootstrap').mockResolvedValue({
+      latestSeq: 12,
+      minRetainedSeq: 0,
+      storageUsedBytes: 2048,
+      singletons: [],
+      books: [
+        {
+          key: cloudBookKey(bookEmptyId),
+          kind: 'book',
+          bookId: bookEmptyId,
+          itemId: bookEmptyId,
+          version: 1,
+          seq: 1,
+          cipherVersion: 1,
+          ciphertextBase64: bookEmptyCipher,
+          ciphertextSha256: 'sha-empty-book',
+          sizeBytes: 200,
+          deleted: false,
+          updatedAt: 1000,
+        },
+        {
+          key: cloudBookKey(bookRichId),
+          kind: 'book',
+          bookId: bookRichId,
+          itemId: bookRichId,
+          version: 1,
+          seq: 2,
+          cipherVersion: 1,
+          ciphertextBase64: bookRichCipher,
+          ciphertextSha256: 'sha-rich-book',
+          sizeBytes: 200,
+          deleted: false,
+          updatedAt: 1000,
+        },
+      ],
+      bookTombstones: [],
+      bookChapterCounts: { [bookRichId]: 1 },
+      bookMemoryCounts: { [bookRichId]: 2 },
+    });
+
+    const engine = new CloudSyncEngine({ api, adapter: state.adapter, userId, vaultKey });
+    await engine.bootstrapFromCloud();
+
+    const emptyMeta = await CloudVaultMetaService.getItem(cloudBookKey(bookEmptyId));
+    expect(emptyMeta?.memoriesHydrated).toBe(true);
+    expect(emptyMeta?.chaptersReconciled).toBe(true);
+    expect(emptyMeta?.remoteChapterIds).toEqual([]);
+
+    const richMeta = await CloudVaultMetaService.getItem(cloudBookKey(bookRichId));
+    expect(richMeta?.memoriesHydrated).toBe(false);
+    expect(richMeta?.chaptersReconciled).toBe(false);
+    expect(richMeta?.remoteChapterIds).toBeUndefined();
+  });
+
+  it('persists ciphertextSha256, canonical etag, and remoteChapterIds on batch push so empty chapters are not treated as remote', async () => {
+    const userId = 'u-push-meta';
+    const vaultKey = generateVaultKey();
+    const bookId = 'b-push-meta';
+    const chFilledId = 'ch-filled';
+    const chBlankId = 'ch-blank';
+
+    const book: Novel = {
+      id: bookId,
+      title: '半爬网文',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: '第一卷',
+          chapters: [
+            {
+              id: chFilledId,
+              title: '已抓正文',
+              createdAt: new Date(1000),
+              lastEdited: new Date(1000),
+            },
+            {
+              id: chBlankId,
+              title: '未抓目录',
+              createdAt: new Date(1000),
+              lastEdited: new Date(1000),
+            },
+          ],
+        },
+      ],
+    };
+
+    const state = createMemoryAdapter({
+      books: [book],
+      chapters: {
+        [chFilledId]: [
+          { id: 'p1', text: '已抓正文内容', selectedTranslationId: '', translations: [] },
+        ],
+      },
+    });
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    vi.spyOn(api, 'batchOps').mockImplementation((ops) => {
+      let seq = 0;
+      return Promise.resolve({
+        status: 'ok' as const,
+        latestSeq: ops.length,
+        storageUsedBytes: 1024,
+        applied: ops.map((op) => {
+          seq += 1;
+          const parts = op.key.split(':');
+          const kind = parts[0] as 'singleton' | 'book' | 'chapter' | 'memory';
+          return {
+            key: op.key,
+            kind,
+            bookId: kind === 'singleton' ? null : (parts[1] ?? null),
+            itemId: kind === 'chapter' || kind === 'memory' ? (parts[2] ?? '') : (parts[1] ?? ''),
+            version: 1,
+            seq,
+            cipherVersion: 1,
+            ciphertextSha256: `sha1234567890abcdef-${seq}`,
+            sizeBytes: 128,
+            deleted: op.op === 'delete',
+            updatedAt: 2000,
+          };
+        }),
+      });
+    });
+
+    const engine = new CloudSyncEngine({ api, adapter: state.adapter, userId, vaultKey });
+    await engine.pushLocalSnapshot();
+
+    const chMeta = await CloudVaultMetaService.getItem(cloudChapterKey(bookId, chFilledId));
+    expect(chMeta?.ciphertextSha256).toMatch(/^sha1234567890abcdef-/);
+    expect(chMeta?.etag).toBe(`"v1-${chMeta!.ciphertextSha256!.slice(0, 16)}"`);
+
+    const bookMeta = await CloudVaultMetaService.getItem(cloudBookKey(bookId));
+    expect(bookMeta?.remoteChapterIds).toEqual([chFilledId]);
+    expect(bookMeta?.remoteChapterIds).not.toContain(chBlankId);
+  });
+
+  it('hydrateBookChaptersForExport uses listBookChapters + batch-get, skips up-to-date and remote-absent chapters, handles truncation, and batches local writes', async () => {
+    const userId = 'u-batch-export';
+    const vaultKey = generateVaultKey();
+    const bookId = 'b-batch-export';
+    const chUpToDate = 'ch-fresh';
+    const chAbsentRemote = 'ch-absent-remote';
+    const chMissing1 = 'ch-miss-1';
+    const chMissing2 = 'ch-miss-2';
+    const chStale = 'ch-stale';
+
+    const book: Novel = {
+      id: bookId,
+      title: '大书库导出测试',
+      createdAt: new Date(1000),
+      lastEdited: new Date(1000),
+      volumes: [
+        {
+          id: 'v1',
+          title: '第一卷',
+          chapters: [
+            {
+              id: chUpToDate,
+              title: '最新章',
+              createdAt: new Date(1000),
+              lastEdited: new Date(1000),
+            },
+            {
+              id: chAbsentRemote,
+              title: '未爬空章',
+              createdAt: new Date(1000),
+              lastEdited: new Date(1000),
+            },
+            {
+              id: chMissing1,
+              title: '缺章1',
+              createdAt: new Date(1000),
+              lastEdited: new Date(1000),
+            },
+            {
+              id: chMissing2,
+              title: '缺章2',
+              createdAt: new Date(1000),
+              lastEdited: new Date(1000),
+            },
+            { id: chStale, title: '过期章', createdAt: new Date(1000), lastEdited: new Date(1000) },
+          ],
+        },
+      ],
+    };
+
+    const freshParas: Paragraph[] = [
+      { id: 'pf', text: '本地已最新', selectedTranslationId: '', translations: [] },
+    ];
+    const staleOldParas: Paragraph[] = [
+      { id: 'ps', text: '本地旧版', selectedTranslationId: '', translations: [] },
+    ];
+    const staleNewParas: Paragraph[] = [
+      { id: 'ps', text: '远端新版', selectedTranslationId: '', translations: [] },
+    ];
+    const miss1Paras: Paragraph[] = [
+      { id: 'pm1', text: '远端缺章1', selectedTranslationId: '', translations: [] },
+    ];
+    const miss2Paras: Paragraph[] = [
+      { id: 'pm2', text: '远端缺章2', selectedTranslationId: '', translations: [] },
+    ];
+
+    const state = createMemoryAdapter({
+      books: [book],
+      chapters: {
+        [chUpToDate]: freshParas,
+        [chStale]: staleOldParas,
+      },
+    });
+    const bulkSaveCalls: Array<{ bookId: string; count: number }> = [];
+    state.adapter.saveChapterContentsBatch = (targetBookId, chapters) => {
+      bulkSaveCalls.push({ bookId: targetBookId, count: chapters.length });
+      for (const ch of chapters) {
+        state.chapters.set(ch.chapterId, ch.paragraphs);
+      }
+      return Promise.resolve();
+    };
+    state.adapter.getExistingChapterContentIds = () =>
+      Promise.resolve(new Set(state.chapters.keys()));
+
+    // 模拟 bootstrap 后 chUpToDate 被标了 remoteNeedsFetch=true，但版本号和 sha256 与云端一致
+    await CloudVaultMetaService.putItems([
+      {
+        key: `item:${cloudBookKey(bookId)}`,
+        vaultKey: cloudBookKey(bookId),
+        kind: 'book',
+        bookId,
+        itemId: bookId,
+        version: 1,
+        seq: 1,
+        remoteNeedsFetch: false,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+      {
+        key: `item:${cloudChapterKey(bookId, chUpToDate)}`,
+        vaultKey: cloudChapterKey(bookId, chUpToDate),
+        kind: 'chapter',
+        bookId,
+        itemId: chUpToDate,
+        version: 2,
+        seq: 2,
+        ciphertextSha256: 'sha-fresh-v2-abcdef01',
+        etag: '"v2-sha-fresh-v2-abc"',
+        remoteNeedsFetch: true,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+      {
+        key: `item:${cloudChapterKey(bookId, chStale)}`,
+        vaultKey: cloudChapterKey(bookId, chStale),
+        kind: 'chapter',
+        bookId,
+        itemId: chStale,
+        version: 1,
+        seq: 3,
+        ciphertextSha256: 'sha-stale-v1',
+        remoteNeedsFetch: true,
+        dirty: false,
+        deletedLocally: false,
+        updatedAt: 1000,
+      },
+    ]);
+
+    const miss1Key = cloudChapterKey(bookId, chMissing1);
+    const miss2Key = cloudChapterKey(bookId, chMissing2);
+    const staleKey = cloudChapterKey(bookId, chStale);
+
+    const miss1Cipher = await encryptVaultItem(vaultKey, userId, miss1Key, 1, {
+      bookId,
+      chapterId: chMissing1,
+      paragraphs: miss1Paras,
+    });
+    const miss2Cipher = await encryptVaultItem(vaultKey, userId, miss2Key, 1, {
+      bookId,
+      chapterId: chMissing2,
+      paragraphs: miss2Paras,
+    });
+    const staleCipher = await encryptVaultItem(vaultKey, userId, staleKey, 1, {
+      bookId,
+      chapterId: chStale,
+      paragraphs: staleNewParas,
+    });
+
+    const api = new CloudApiClient({ baseUrl: 'https://api.example.com', accessToken: 't' });
+    const getItemSpy = vi.spyOn(api, 'getItem');
+    const listSpy = vi.spyOn(api, 'listBookChapters').mockResolvedValue([
+      {
+        key: cloudChapterKey(bookId, chUpToDate),
+        kind: 'chapter',
+        bookId,
+        itemId: chUpToDate,
+        version: 2,
+        seq: 2,
+        cipherVersion: 1,
+        ciphertextSha256: 'sha-fresh-v2-abcdef01',
+        sizeBytes: 100,
+        deleted: false,
+        updatedAt: 1000,
+      },
+      {
+        key: miss1Key,
+        kind: 'chapter',
+        bookId,
+        itemId: chMissing1,
+        version: 1,
+        seq: 4,
+        cipherVersion: 1,
+        ciphertextSha256: 'sha-miss1-v1-12345678',
+        sizeBytes: 100,
+        deleted: false,
+        updatedAt: 1000,
+      },
+      {
+        key: miss2Key,
+        kind: 'chapter',
+        bookId,
+        itemId: chMissing2,
+        version: 1,
+        seq: 5,
+        cipherVersion: 1,
+        ciphertextSha256: 'sha-miss2-v1-12345678',
+        sizeBytes: 100,
+        deleted: false,
+        updatedAt: 1000,
+      },
+      {
+        key: staleKey,
+        kind: 'chapter',
+        bookId,
+        itemId: chStale,
+        version: 2,
+        seq: 6,
+        cipherVersion: 1,
+        ciphertextSha256: 'sha-stale-v2-12345678',
+        sizeBytes: 100,
+        deleted: false,
+        updatedAt: 2000,
+      },
+    ]);
+
+    // 模拟第一次 batch-get 因字节预算截断，返回前 2 条 + truncatedKeys=[staleKey]
+    const batchCalls: string[][] = [];
+    vi.spyOn(api, 'batchGetItems').mockImplementation((keys) => {
+      batchCalls.push([...keys]);
+      if (batchCalls.length === 1) {
+        return Promise.resolve({
+          supported: true as const,
+          items: [
+            {
+              key: miss1Key,
+              kind: 'chapter' as const,
+              bookId,
+              itemId: chMissing1,
+              version: 1,
+              seq: 4,
+              cipherVersion: 1,
+              ciphertextBase64: miss1Cipher,
+              ciphertextSha256: 'sha-miss1-v1-12345678',
+              sizeBytes: 100,
+              deleted: false,
+              updatedAt: 1000,
+            },
+            {
+              key: miss2Key,
+              kind: 'chapter' as const,
+              bookId,
+              itemId: chMissing2,
+              version: 1,
+              seq: 5,
+              cipherVersion: 1,
+              ciphertextBase64: miss2Cipher,
+              ciphertextSha256: 'sha-miss2-v1-12345678',
+              sizeBytes: 100,
+              deleted: false,
+              updatedAt: 1000,
+            },
+          ],
+          missingKeys: [],
+          truncatedKeys: [staleKey],
+        });
+      }
+      return Promise.resolve({
+        supported: true as const,
+        items: [
+          {
+            key: staleKey,
+            kind: 'chapter' as const,
+            bookId,
+            itemId: chStale,
+            version: 2,
+            seq: 6,
+            cipherVersion: 1,
+            ciphertextBase64: staleCipher,
+            ciphertextSha256: 'sha-stale-v2-12345678',
+            sizeBytes: 100,
+            deleted: false,
+            updatedAt: 2000,
+          },
+        ],
+        missingKeys: [],
+      });
+    });
+
+    const metaList = await CloudVaultMetaService.listAllItems();
+    const metaMap = new Map(metaList.map((m) => [m.vaultKey, m]));
+    const progressEvents: Array<{ completed: number; total: number }> = [];
+
+    const engine = new CloudSyncEngine({ api, adapter: state.adapter, userId, vaultKey });
+    const result = await engine.hydrateBookChaptersForExport(book, {
+      metaMap,
+      onProgress: (p) => progressEvents.push(p),
+    });
+
+    // 零单条 GET /items 请求：全部走 listBookChapters + batch-get
+    expect(listSpy).toHaveBeenCalledTimes(1);
+    expect(getItemSpy).not.toHaveBeenCalled();
+    expect(batchCalls).toEqual([[miss1Key, miss2Key, staleKey], [staleKey]]);
+
+    // chUpToDate 与 chAbsentRemote 均未下载，仅下载了 3 个真实缺失/过期章节
+    expect(result.hydratedChapterIds.sort()).toEqual([chMissing1, chMissing2, chStale].sort());
+    expect(result.remoteChapterIds?.sort()).toEqual(
+      [chUpToDate, chMissing1, chMissing2, chStale].sort(),
+    );
+    expect(state.chapters.get(chMissing1)?.[0]?.text).toBe('远端缺章1');
+    expect(state.chapters.get(chMissing2)?.[0]?.text).toBe('远端缺章2');
+    expect(state.chapters.get(chStale)?.[0]?.text).toBe('远端新版');
+    expect(state.chapters.get(chAbsentRemote)).toBeUndefined();
+
+    // 批量写盘被按批次调用而非逐章调用
+    expect(bulkSaveCalls).toEqual([
+      { bookId, count: 2 },
+      { bookId, count: 1 },
+    ]);
+    // 进度有更新至 3/3
+    expect(progressEvents.at(-1)).toEqual({ completed: 3, total: 3 });
+
+    // chUpToDate 的 remoteNeedsFetch 已被清为 false，且 bookMeta.remoteChapterIds 已持久化
+    expect(
+      (await CloudVaultMetaService.getItem(cloudChapterKey(bookId, chUpToDate)))?.remoteNeedsFetch,
+    ).toBe(false);
+    expect((await CloudVaultMetaService.getItem(miss1Key))?.ciphertextSha256).toBe(
+      'sha-miss1-v1-12345678',
+    );
+    expect(
+      (await CloudVaultMetaService.getItem(cloudBookKey(bookId)))?.remoteChapterIds?.sort(),
+    ).toEqual([chUpToDate, chMissing1, chMissing2, chStale].sort());
+  });
 });

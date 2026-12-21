@@ -9,6 +9,7 @@ import type { Novel } from 'src/models/novel';
 import type { Memory } from 'src/models/memory';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
 import { notifyManualSyncCompleted } from 'src/composables/useAutoSync';
+import { confirmIncompleteLocalFallback } from 'src/composables/useCloudIncompletePrompt';
 import { useSyncExecutor } from 'src/composables/useSyncExecutor';
 import type { SyncConfig } from 'src/models/sync';
 import { localizedErrorMessage } from 'src/utils/localized-error';
@@ -43,6 +44,8 @@ export function useGistSync() {
     messagePrefix: '',
     isManualRetrieval: true,
     ...(config ? { configOverride: config } : {}),
+    onIncompleteCloudData: (error: Parameters<typeof confirmIncompleteLocalFallback>[0]) =>
+      confirmIncompleteLocalFallback(error, 'gist-sync'),
     onError: (summary: string, detail: string) => {
       toast.add({
         severity: 'error',

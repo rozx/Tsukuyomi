@@ -233,6 +233,61 @@ export function peekCacheEntry(chapterId: string): CacheValue | undefined {
 }
 
 /**
+ * 单事务检查章节正文记录是否存在（不做 JSON 反序列化，也不污染 LRU 缓存）。
+ * - 传入 `chapterIds` 且数量较少（≤ 50）时按 key 定向查询；
+ * - 省略 `chapterIds` 或数量较大时用单次 `getAllKeys()` 扫描全部键后按需过滤。
+ */
+export async function getExistingChapterContentIds(
+  chapterIds?: readonly string[],
+): Promise<Set<string>> {
+  const existing = new Set<string>();
+  if (chapterIds && chapterIds.length === 0) return existing;
+
+  const missingFromCache: string[] = [];
+  if (chapterIds) {
+    for (const id of chapterIds) {
+      const cached = contentCache.get(id);
+      if (cached) {
+        existing.add(id);
+      } else if (cached === undefined) {
+        missingFromCache.push(id);
+      }
+      // cached === null 表示已知不存在，跳过 DB 查询
+    }
+    if (missingFromCache.length === 0) return existing;
+  }
+
+  const db = await getDB();
+  const tx = db.transaction('chapter-contents', 'readonly');
+  if (chapterIds && missingFromCache.length <= 50) {
+    const keys = await Promise.all(missingFromCache.map((id) => tx.store.getKey(id)));
+    await tx.done;
+    for (let i = 0; i < missingFromCache.length; i++) {
+      if (keys[i] !== undefined) {
+        existing.add(missingFromCache[i]!);
+      }
+    }
+    return existing;
+  }
+
+  const allKeys = await tx.store.getAllKeys();
+  await tx.done;
+  if (!chapterIds) {
+    for (const key of allKeys) {
+      existing.add(String(key));
+    }
+    return existing;
+  }
+  const dbKeySet = new Set(allKeys.map((key) => String(key)));
+  for (const id of missingFromCache) {
+    if (dbKeySet.has(id)) {
+      existing.add(id);
+    }
+  }
+  return existing;
+}
+
+/**
  * 写入缓存（由 chapter-content-service 的写路径调用以保持一致）
  */
 export function setCacheEntry(chapterId: string, content: Paragraph[]): void {

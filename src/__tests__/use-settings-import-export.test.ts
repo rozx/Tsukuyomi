@@ -390,3 +390,119 @@ describe('切换选项卡（组件卸载后重新挂载）', () => {
     expect(after.currentData.value.memories).toBe(0);
   });
 });
+
+describe('导出云端补齐进度与未完整数据降级确认', () => {
+  it('导出收到云端批量补齐进度回调时切换为确定进度并更新阶段文案，打包前复位', async () => {
+    const load = deferred<{ novelsWithContent: never[]; memories: never[] }>();
+    let reportProgress:
+      | ((p: {
+          phase: 'checking' | 'memories' | 'chapters';
+          bookTitle?: string;
+          completed: number;
+          total: number;
+        }) => void)
+      | undefined;
+    vi.spyOn(electronSettings, 'loadBooksWithContentAndMemories').mockImplementation(
+      (_books, options) => {
+        reportProgress = options?.onProgress;
+        return load.promise;
+      },
+    );
+    vi.spyOn(SettingsService, 'exportSettings').mockResolvedValue({ success: true });
+
+    const s = useSettingsImportExport();
+    const running = s.exportSettings();
+    await flush();
+    expect(reportProgress).toBeDefined();
+
+    reportProgress?.({ phase: 'checking', completed: 1, total: 2 });
+    expect(s.progress.value).toBe(50);
+    expect(s.statusText.value).toContain('1/2');
+
+    reportProgress?.({ phase: 'memories', bookTitle: '测试书', completed: 0, total: 1 });
+    expect(s.statusText.value).toContain('测试书');
+
+    reportProgress?.({ phase: 'chapters', bookTitle: '测试书', completed: 3, total: 4 });
+    expect(s.progress.value).toBe(75);
+    expect(s.statusText.value).toContain('3/4');
+
+    load.resolve({ novelsWithContent: [], memories: [] });
+    await running;
+    expect(s.busy.value).toBeNull();
+    expect(s.progress.value).toBeNull();
+  });
+
+  it('导出遇到 CloudIncompleteDataError 时等待确认，勾选清除标记后携带 allowLocalOnly 与 clearIncompleteMarkers 重试', async () => {
+    const { CloudIncompleteDataError } = await import('src/models/cloud-sync');
+    const { useCloudIncompletePromptState } =
+      await import('src/composables/useCloudIncompletePrompt');
+    const loadSpy = vi
+      .spyOn(electronSettings, 'loadBooksWithContentAndMemories')
+      .mockRejectedValueOnce(
+        new CloudIncompleteDataError(
+          'cloud_disabled',
+          {
+            bookCount: 1,
+            chapterCount: 3,
+            memoryBookCount: 1,
+            bookTitles: ['未完整书'],
+            bookIds: ['b1'],
+          },
+          '未登录云同步',
+        ),
+      )
+      .mockResolvedValueOnce({ novelsWithContent: [], memories: [] });
+    vi.spyOn(SettingsService, 'exportSettings').mockResolvedValue({ success: true });
+
+    const s = useSettingsImportExport();
+    const promptState = useCloudIncompletePromptState();
+    const running = s.exportSettings();
+    await flush();
+
+    expect(promptState.activePrompt.value?.mode).toBe('fallback');
+    promptState.clearMarkersChecked.value = true;
+    promptState.confirmFallback();
+
+    await running;
+    expect(loadSpy).toHaveBeenCalledTimes(2);
+    expect(loadSpy.mock.calls[1]?.[1]).toMatchObject({
+      allowLocalOnly: true,
+      clearIncompleteMarkers: true,
+    });
+    expect(toastAdd).toHaveBeenCalledWith(expect.objectContaining({ severity: 'success' }));
+  });
+
+  it('用户在未完整确认弹窗点击取消时静默结束，不报错误提示也不写入失败结果', async () => {
+    const { CloudIncompleteDataError } = await import('src/models/cloud-sync');
+    const { useCloudIncompletePromptState } =
+      await import('src/composables/useCloudIncompletePrompt');
+    vi.spyOn(electronSettings, 'loadBooksWithContentAndMemories').mockRejectedValueOnce(
+      new CloudIncompleteDataError(
+        'cloud_locked',
+        {
+          bookCount: 1,
+          chapterCount: 2,
+          memoryBookCount: 0,
+          bookTitles: ['锁定书'],
+          bookIds: ['b2'],
+        },
+        '密文库已锁定',
+      ),
+    );
+    const exportSpy = vi.spyOn(SettingsService, 'exportSettings');
+
+    const s = useSettingsImportExport();
+    const promptState = useCloudIncompletePromptState();
+    const running = s.exportSettings();
+    await flush();
+
+    expect(promptState.activePrompt.value?.mode).toBe('fallback');
+    promptState.cancelPrompt();
+
+    await running;
+    expect(exportSpy).not.toHaveBeenCalled();
+    expect(toastAdd).not.toHaveBeenCalled();
+    expect(s.lastResult.value).toBeNull();
+    expect(s.busy.value).toBeNull();
+  });
+});

@@ -1,6 +1,6 @@
 import type { Novel } from 'src/models/novel';
 import { ChapterContentService } from 'src/services/chapter-content-service';
-import { useCloudSyncStore } from 'src/stores/cloud-sync';
+import { useCloudSyncStore, type EnsureCloudExportOptions } from 'src/stores/cloud-sync';
 
 export interface CloudSnapshotHydrationResult {
   hydratedChapterIds: Set<string>;
@@ -13,6 +13,7 @@ export interface CloudSnapshotHydrationResult {
  */
 export async function ensureCloudDataHydratedForSnapshot(
   books: Novel[],
+  options?: EnsureCloudExportOptions,
 ): Promise<CloudSnapshotHydrationResult> {
   const empty: CloudSnapshotHydrationResult = {
     hydratedChapterIds: new Set(),
@@ -25,7 +26,7 @@ export async function ensureCloudDataHydratedForSnapshot(
   } catch {
     return empty;
   }
-  return cloudStore.ensureFullLocalDataForExport(books);
+  return cloudStore.ensureFullLocalDataForExport(books, options);
 }
 
 /**
@@ -59,8 +60,11 @@ export function stripChapterContentByIds(books: Novel[], chapterIds: ReadonlySet
 /**
  * 补齐云端数据后从已提交存储构建含全部章节正文的书籍快照（导出与 Gist 同步共用）。
  */
-export async function loadHydratedNovelsForSnapshot(books: Novel[]): Promise<Novel[]> {
-  const { hydratedChapterIds } = await ensureCloudDataHydratedForSnapshot(books);
+export async function loadHydratedNovelsForSnapshot(
+  books: Novel[],
+  options?: EnsureCloudExportOptions,
+): Promise<Novel[]> {
+  const { hydratedChapterIds } = await ensureCloudDataHydratedForSnapshot(books, options);
   const booksForLoad = stripChapterContentByIds(books, hydratedChapterIds);
   return ChapterContentService.loadAllChapterContentsForNovels(booksForLoad);
 }
@@ -68,6 +72,9 @@ export async function loadHydratedNovelsForSnapshot(books: Novel[]): Promise<Nov
 /**
  * 单本书版本的快照补齐与正文加载（单书 JSON 导出等场景复用）。
  */
-export async function loadHydratedNovelForSnapshot(novel: Novel): Promise<Novel> {
-  return (await loadHydratedNovelsForSnapshot([novel]))[0]!;
+export async function loadHydratedNovelForSnapshot(
+  novel: Novel,
+  options?: EnsureCloudExportOptions,
+): Promise<Novel> {
+  return (await loadHydratedNovelsForSnapshot([novel], options))[0]!;
 }

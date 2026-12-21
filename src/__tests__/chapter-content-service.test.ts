@@ -734,4 +734,41 @@ describe('ChapterContentService', () => {
       await ChapterContentService.loadChapterContent(chapterId2);
     });
   });
+
+  describe('getExistingChapterContentIds & bulkSaveChapterContent', () => {
+    it('应该批量保存章节内容并单事务查询存在的章节键而不污染 LRU 缓存', async () => {
+      ChapterContentService.clearAllCache();
+
+      const batch = Array.from({ length: 25 }, (_, i) => ({
+        chapterId: `bulk-ch-${i + 1}`,
+        content: [createTestParagraph(`bulk-p-${i + 1}`)],
+      }));
+
+      const changedIds = await ChapterContentService.bulkSaveChapterContent(TEST_BOOK_ID, batch);
+      expect(changedIds).toHaveLength(25);
+
+      // 重复写入相同内容不应再次标记为变更
+      const secondChanged = await ChapterContentService.bulkSaveChapterContent(TEST_BOOK_ID, batch);
+      expect(secondChanged).toEqual([]);
+
+      // 清理缓存后使用键存在性查询（不反序列化全文）
+      ChapterContentService.clearAllCache();
+      const existingSubset = await ChapterContentService.getExistingChapterContentIds([
+        'bulk-ch-1',
+        'bulk-ch-25',
+        'bulk-ch-missing',
+      ]);
+      expect(existingSubset.has('bulk-ch-1')).toBe(true);
+      expect(existingSubset.has('bulk-ch-25')).toBe(true);
+      expect(existingSubset.has('bulk-ch-missing')).toBe(false);
+
+      const allExisting = await ChapterContentService.getExistingChapterContentIds();
+      expect(allExisting.size).toBe(25);
+      expect(allExisting.has('bulk-ch-12')).toBe(true);
+
+      // 验证正文已真实落盘
+      const loaded = await ChapterContentService.loadChapterContent('bulk-ch-10');
+      expect(loaded?.[0]?.id).toBe('bulk-p-10');
+    });
+  });
 });
