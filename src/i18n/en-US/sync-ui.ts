@@ -304,7 +304,12 @@ export default {
       gistDesc: 'Sync to a private GitHub Gist using a personal token with revision restore',
       switchedSummary: 'Sync method switched',
       cloudIncompleteWarning:
-        'Tsukuyomi Cloud is now locked. Some books still have uncached cloud chapters or memories, so backup exports and Gist uploads will be blocked until you switch back and unlock to finish hydrating them.',
+        'Tsukuyomi Cloud is now locked. Some books still have uncached cloud chapters or memories, so backup exports and Gist uploads will ask for confirmation until you switch back and unlock to finish hydrating them.',
+      incompleteBannerTitle: '{count} book(s) still have stale cloud incompleteness markers',
+      incompleteBannerDesc:
+        'If your local library is already complete (or you no longer need to hydrate from Tsukuyomi Cloud), clear these markers to avoid repeated prompts during export or Gist sync.',
+      clearIncompleteBtn: 'Clear stale markers',
+      clearIncompleteDone: 'Cleared stale incompleteness markers',
     },
     time: {
       never: 'Never',
@@ -551,6 +556,41 @@ export default {
       rememberDeviceLabel: 'Stay unlocked on this device',
       rememberDeviceHint:
         'Automatically restores unlock after reload or restart (protected by OS keychain on desktop or a non-extractable key on web). Your master password is never sent to the server, and clicking Lock clears it immediately.',
+      cacheAllBtn: 'Cache All Cloud Data Locally',
+      cacheAllSucceeded: 'All cloud data is now cached locally',
+      cacheAllSummary: 'Hydrated {chapters} chapter(s) and memories for {memories} book(s)',
+      cacheAllAlreadyComplete: 'All cloud chapters and memories are already cached locally',
+      incompleteDialog: {
+        eyebrow: 'CLOUD · SYNC',
+        switchHeader: 'Uncached cloud data detected before switching',
+        switchDesc:
+          '{books} book(s) still have uncached cloud data ({chapters} chapter(s), memories for {memories} book(s)). After switching away from Tsukuyomi Cloud, uncached data will not be included in local backups or GitHub Gist sync.',
+        switchHydrateBtn: 'Hydrate All & Switch',
+        switchDirectBtn: 'Switch Directly (Local Data Only)',
+        fallbackHeaderExport: 'Some books have uncached cloud data',
+        fallbackHeaderGist: 'Uncached cloud markers detected before Gist sync',
+        reasonDisabled:
+          'You are not signed in to Tsukuyomi Cloud, so uncached cloud content cannot be fetched automatically.',
+        reasonLocked:
+          'Your Tsukuyomi Cloud vault is currently locked, so uncached cloud content cannot be fetched automatically.',
+        reasonDifferentAccount:
+          'These incompleteness markers belong to a different Tsukuyomi Cloud account and cannot be hydrated by the current account.',
+        summaryLine:
+          'Affects {books} book(s) · {chapters} uncached chapter(s) · memories for {memories} book(s)',
+        booksListMore: 'and {count} more',
+        fallbackHintExport:
+          'Continuing will export only locally cached chapters and memories without altering remote data.',
+        fallbackHintGist:
+          'Continuing will sync to Gist using only locally available data. If your local library is already complete, consider clearing the stale markers below.',
+        clearMarkersLabel:
+          'Also clear stale incompleteness markers for these books (stop asking again)',
+        proceedLocalBtn: 'Continue with Local Data Only',
+        cancelBtn: 'Cancel',
+        hydratingFailed: 'Failed to hydrate cloud data: {error}',
+        progressChecking: 'Checking books ({completed}/{total})…',
+        progressMemories: 'Fetching memories for “{book}”…',
+        progressChapters: 'Downloading chapters for “{book}” ({completed}/{total})…',
+      },
       errors: {
         badRequest: 'Invalid request parameters. Please check your input and try again.',
         validationError: 'Some fields are invalid. Please check your email, code, and password.',

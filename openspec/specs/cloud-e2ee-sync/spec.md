@@ -90,12 +90,17 @@
 
 ### Requirement: Cloud-Backed Local-First 密文同步引擎
 
-前端 SHALL 维护设备本地 IndexedDB `cloud-sync-meta` 仓库记录每条远端实体的 `version`、`seq`、`etag`、本地哈希与脏状态，实现冷启动 `bootstrap`、单调 `seq` 增量拉取、按章按需懒加载、按书预热记忆与批量推送；本地纯设备字段（`embeddings`、`full-text-indexes`、`task-queue`、`agentMcp`、`syncs`、`syncProvider`、`lastOpenedSettingsTab`、`memoryInjection.embeddingModelCached` 等）MUST NOT 上传至云端，也不得在写入时污染 `settings.lastEdited`。
+前端 SHALL 维护设备本地 IndexedDB `cloud-sync-meta` 仓库记录每条远端实体的 `version`、`seq`、`etag`、`ciphertextSha256`、本地哈希与脏状态，以及书籍已知远端章节集合（`remoteChapterIds`），实现冷启动 `bootstrap`、单调 `seq` 增量拉取、按章按需懒加载、按书预热记忆、批量推送以及批量导出补齐；本地纯设备字段（`embeddings`、`full-text-indexes`、`task-queue`、`agentMcp`、`syncs`、`syncProvider`、`lastOpenedSettingsTab`、`memoryInjection.embeddingModelCached` 等）MUST NOT 上传至云端，也不得在写入时污染 `settings.lastEdited`。
 
 #### Scenario: 新设备冷启动仅拉取元数据与单件配置
 
 - **WHEN** `lastSyncedSeq === 0` 的已解锁设备执行冷启动拉取
 - **THEN** 客户端调用 `GET /v1/vault/bootstrap`，解密并合并 `singleton:settings`、`singleton:ai_models`、`singleton:cover_history` 与所有 `book:<bookId>` 元数据，记录 `latestSeq`，而不一次性下载所有章节正文
+
+#### Scenario: 新设备冷启动利用服务端计数跳过零记忆与零章节冗余探测
+
+- **WHEN** `lastSyncedSeq === 0` 的已解锁设备执行 `bootstrapFromCloud()`，且后端返回 `bookChapterCounts` 与 `bookMemoryCounts`
+- **THEN** 对 `bookMemoryCounts` 中不存在或计数为 0 的书籍，客户端 SHALL 直接标记 `memoriesHydrated = true`；对 `bookChapterCounts` 中不存在或计数为 0 的书籍，客户端 SHALL 直接标记 `chaptersReconciled = true` 且 `remoteChapterIds = []`；当老版本后端未返回计数字段时，客户端 SHALL 回退保持 `memoriesHydrated = false` 与 `chaptersReconciled = false`
 
 #### Scenario: 新设备冷启动不因设备本地操作覆盖远端设置
 
@@ -126,6 +131,25 @@
 
 - **WHEN** 本地 IndexedDB 不存在某章正文且普通按需读取（如翻译读取上一章上下文或查看未抓取正文的网文章节）向远端核验收到 `404 not_found`
 - **THEN** 若该章不属于当前账号的 `incomplete:<bookId>` 待补齐清单，客户端 SHALL 在当前会话同步周期内记住该章远端缺失状态，同一同步周期内后续普通读取直接返回 `undefined` 而不再重复发 `GET 404`；下一次完成远端增量拉取（`pullChanges` / `bootstrapFromCloud`）或会话重置后自动清除该缺失缓存；此外，若所属书籍未处于冷启动待对账态（`bookMeta.chaptersReconciled !== false`）且 `bookMeta.bookChapterIds` 不包含该章且未命中 `incomplete` 标记，直接返回 `undefined`；导出/备份补齐路径（`ensureFullLocalDataForExport`）SHALL 始终绕过本地缓存短路与会话缺失缓存执行真实远端核验
+
+#### Scenario: 导出与快照补齐使用远端章节清单差分与 batch-get 批量拉取并批量落盘
+
+- **WHEN** 已解锁设备调用 `ensureFullLocalDataForExport(books)`（用于全量备份导出、单书导出、Gist 上传前补齐或切换前全量缓存）
+- **THEN** 客户端 SHALL 使用单事务可读性校验确定本地已存且可解析正文的章节（空内容或损坏 JSON 记录视作缺失并进入补齐或中止），并按书先调用 `GET /v1/vault/books/:bookId/chapters` 获取云端实际活跃章节元数据：
+  - 若某章不在云端活跃章节清单中（如未抓取正文的目录章或空白章），客户端 SHALL 跳过网络下载且不报错中止，并清理该章残留的 `remoteNeedsFetch` 与同账号 `incomplete` 标记；
+  - 若某章在本地已有可解析正文且本地同步记录的 `version`（及可得时的 `ciphertextSha256` / `etag`）与云端一致，客户端 SHALL 跳过密文下载，仅清除 `remoteNeedsFetch` 与同账号 `incomplete` 标记；
+  - 对云端存在且本地缺失、损坏或版本落后的章节，客户端 SHALL 通过 `POST /v1/vault/batch-get`（单批最多 50 项并处理 `truncatedKeys`）分批拉取密文、与本地漂移正文按需合并、按批单事务批量写入 IndexedDB 并统一触发单次派生维护，同时持久化 `etag` 与 `ciphertextSha256` 并向调用方汇报章节补齐进度；
+  - 若服务端返回 404 不支持 `/chapters` 或 `/batch-get`，客户端 SHALL 平滑降级至单条 `GET /v1/vault/items/:key` 拉取
+
+#### Scenario: 推送与对账持久化密文摘要与远端章节清单
+
+- **WHEN** 客户端完成批量推送（`POST /v1/vault/batch`）、冷启动对账（`batch-get`）或增量变更消费
+- **THEN** 客户端 SHALL 在 `cloud-sync-meta` 中同步记录条目的 `ciphertextSha256` 与规范 `etag`，并维护书籍的 `remoteChapterIds`（推送成功或远端新增章节时纳入，删除时移除），避免后续 `bootstrap` 复核或导出补齐时因缺少校验摘要而重复下载已有密文
+
+#### Scenario: 完整性标记精准快照、可刷新清理且跨账号严格隔离
+
+- **WHEN** 系统执行 `deactivateForProviderSwitch`、`clearLocalSession` 或 `clearRemoteVault` 前快照 `incomplete:<bookId>`，或执行设置快照导入 / Gist 快照完整恢复
+- **THEN** 对于属于当前账号的书籍，客户端 SHALL 仅将真正需要从云端补齐的章节（`remoteNeedsFetch = true`、已确认入云但本地无有效正文的章节、或尚未获悉远端章节清单时的云端目录缺正文项）与 `memoriesHydrated === false` 记入 `incomplete:<bookId>`，绝不将本地未上云的空章节误记为未完整；若同账号下某书当前已全部完整，客户端 SHALL 删除该书过期的 `incomplete:<bookId>` 标记而非永久保留；归属其他账号（`ownerUserId` 不匹配）的 `incomplete:<bookId>` 标记 MUST 继续保留不被误清；导入快照或 Gist 完整恢复后，客户端 SHALL 按实际恢复的数据分区清理 `incomplete:<bookId>` 标记（导入 `novels` 但省略 `memories` 时清空残留章节缺失并移除已删书籍标记，同时为仍留在书库中的书籍保留 `memoriesMissing: true`）
 
 #### Scenario: 同章并发按需拉取单飞去重
 
@@ -182,7 +206,19 @@ Tsukuyomi Cloud 前端客户端 SHALL 固定连接唯一官方后端（`https://
 #### Scenario: 切走同步方式时保留凭证并保护云端未缓存数据完整性
 
 - **WHEN** 用户从已登录的 `Tsukuyomi Cloud` 切换至 `不启用` 或 `GitHub Gist`
-- **THEN** 系统立即锁定云端内存密钥、清除本机持久化解锁记录并注销云端钩子、将未缓存章节与未预热记忆快照至设备本地 `incomplete:*` 标记后设 `account.enabled = false`（保留账号与同步游标以便切回后输入主密码恢复），且若存在未缓存云端数据则向用户展示警告并在后续导出或 Gist 上传时阻止生成残缺快照；从 `GitHub Gist` 切走时设 `gistSync.enabled = false` 并停止 Gist 自动同步，同时保留用户名、Token 与 Gist ID
+- **THEN** 系统立即锁定云端内存密钥、清除本机持久化解锁记录并注销云端钩子、将精准计算后的未缓存章节与未预热记忆快照至设备本地 `incomplete:*` 标记后设 `account.enabled = false`（保留账号与同步游标以便切回后输入主密码恢复），且若存在未缓存云端数据则向用户展示警告；从 `GitHub Gist` 切走时设 `gistSync.enabled = false` 并停止 Gist 自动同步，同时保留用户名、Token 与 Gist ID
+
+#### Scenario: 从已解锁 Tsukuyomi Cloud 切走时发现真实未缓存云端数据提供弹窗选择
+
+- **WHEN** 用户在设置页将同步方式从已解锁的 `Tsukuyomi Cloud` 切换至 `不启用` 或 `GitHub Gist`
+- **THEN** 系统 SHALL 先核验本机是否存在真实的未缓存云端章节或未预热记忆（必要时按书调用轻量 `GET /v1/vault/books/:bookId/chapters` 核实）：
+  - 若无真实缺失数据，系统 SHALL 直接安全停用云同步并完成切换（不写入任何 `incomplete:*` 标记也不弹冗余警告）；
+  - 若存在真实缺失数据，系统 SHALL 弹出交互确认对话框展示受影响书籍/章节/记忆摘要，提供「批量拉齐后再切换」（执行批量拉取并展示实时进度，拉齐并清空 `incomplete:*` 后自动完成切换）、「直接切换（仅保留本机已有数据）」（锁定云密钥、写入精确 `incomplete:*` 并切换）与「取消」三个选项
+
+#### Scenario: 非 Cloud 或锁库状态下导出或手动 Gist 同步遇到未完整标记支持用户确认后继续
+
+- **WHEN** 当前未启用 Tsukuyomi Cloud、云端密文库已锁定或存在归属他账号的 `incomplete:*` 标记，且用户手动触发全量数据导出、单书 JSON 导出或手动 Gist 同步/强制推送
+- **THEN** 底层 `ensureFullLocalDataForExport` 在默认参数下 SHALL 抛出包含缺漏摘要的结构化 `CloudIncompleteDataError`（保障后台自动同步不会静默上传残缺快照）；手动 UI 入口捕获该错误后 SHALL 弹出确认对话框展示缺漏书籍与数量，允许用户选择「仍然继续（仅使用本机已有数据）」（并可选勾选「同时清除残留的未完整标记」以解除后续重复提示）或「取消」；此外，设置页在非 Cloud 模式下若检测到本机存在残留 `incomplete:*` 标记，SHALL 展示可见提示并提供一键清除残留标记操作
 
 #### Scenario: 顶栏状态、弹窗与自动同步随当前同步方式联动
 

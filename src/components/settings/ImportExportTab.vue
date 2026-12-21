@@ -101,7 +101,12 @@ const handleFileSelect = createFileSelectHandler(importFromFile);
         aria-live="polite"
         data-testid="settings-export-status"
       >
-        <ProgressBar mode="indeterminate" style="height: 0.375rem" />
+        <ProgressBar
+          :value="progress ?? undefined"
+          :mode="progress === null ? 'indeterminate' : 'determinate'"
+          :show-value="false"
+          style="height: 0.375rem"
+        />
         <p class="text-xs text-moon/80">{{ statusText }}</p>
       </div>
       <ImportExportResult

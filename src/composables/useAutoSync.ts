@@ -243,8 +243,8 @@ export function useAutoSync() {
     if (!account?.enabled || !cloudStore.isUnlocked || account.storageWritePaused) {
       return true;
     }
-    if (syncLock || cloudStore.isSyncing || cloudStore.isBusy) {
-      console.warn('[useAutoSync] 云同步已在进行中，跳过此次自动同步');
+    if (syncLock || cloudStore.isSyncing || cloudStore.isHydratingExport || cloudStore.isBusy) {
+      console.warn('[useAutoSync] 云同步或导出补齐已在进行中，跳过此次自动同步');
       return true;
     }
 

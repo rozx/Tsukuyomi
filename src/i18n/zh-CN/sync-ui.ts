@@ -288,7 +288,12 @@ export default {
       gistDesc: '使用个人 GitHub Token 同步至私有 Gist，支持修订历史恢复',
       switchedSummary: '已切换同步方式',
       cloudIncompleteWarning:
-        'Tsukuyomi Cloud 已锁定；部分书籍仍有未缓存的云端章节或记忆，在切回云同步并解锁补齐前，导出备份或 Gist 同步会被阻止以避免数据残缺。',
+        'Tsukuyomi Cloud 已锁定；部分书籍仍有未缓存的云端章节或记忆，在切回云同步并解锁补齐前，导出备份或 Gist 同步会提示确认以避免静默遗漏数据。',
+      incompleteBannerTitle: '发现 {count} 本书保留有旧的云端未完整标记',
+      incompleteBannerDesc:
+        '若您确认本机数据已完整（或不再需要从 Tsukuyomi Cloud 补齐），可直接清除残留标记，避免导出或 Gist 同步时反复提示。',
+      clearIncompleteBtn: '清除残留标记',
+      clearIncompleteDone: '已清除残留的未完整标记',
     },
     time: {
       never: '从未',
@@ -523,6 +528,36 @@ export default {
       rememberDeviceLabel: '在此设备保持解锁',
       rememberDeviceHint:
         '开启后，刷新或重启应用时自动恢复解锁状态（桌面端通过系统钥匙串加密保存，网页端使用不可导出密钥）；主密码绝不上传至服务器，点击「锁定」将立即清除。',
+      cacheAllBtn: '缓存全部云端数据到本地',
+      cacheAllSucceeded: '云端数据已全部缓存到本地',
+      cacheAllSummary: '本次补齐 {chapters} 章正文与 {memories} 本书的历史记忆',
+      cacheAllAlreadyComplete: '本机已包含全部云端章节与记忆，无需额外下载',
+      incompleteDialog: {
+        eyebrow: 'CLOUD · SYNC',
+        switchHeader: '切换前检测到云端未缓存数据',
+        switchDesc:
+          '检测到 {books} 本书仍有云端内容未缓存到本机（{chapters} 章正文、{memories} 本书的历史记忆）。切换离 Tsukuyomi Cloud 后，未缓存的内容不会随本地备份或 GitHub Gist 同步。',
+        switchHydrateBtn: '批量拉齐后再切换',
+        switchDirectBtn: '直接切换（仅保留本机已有数据）',
+        fallbackHeaderExport: '部分书籍存在未缓存的云端数据',
+        fallbackHeaderGist: 'Gist 同步前检测到未完整标记',
+        reasonDisabled: '当前未登录 Tsukuyomi Cloud，无法自动补齐云端未缓存的内容。',
+        reasonLocked: 'Tsukuyomi Cloud 密文库当前已锁定，无法自动补齐云端未缓存的内容。',
+        reasonDifferentAccount:
+          '以下书籍的未缓存标记归属于其他 Tsukuyomi Cloud 账号，当前登录账号无法代为补齐。',
+        summaryLine: '涉及 {books} 本书 · {chapters} 章未缓存正文 · {memories} 本书的历史记忆',
+        booksListMore: '等共 {count} 本书',
+        fallbackHintExport: '继续导出将只包含本机已缓存的章节与记忆，不会影响远端数据。',
+        fallbackHintGist:
+          '继续同步将仅基于本机已有数据与 Gist 合并上传；若您确认本机已是完整书库，建议同时勾选清除残留标记。',
+        clearMarkersLabel: '同时清除这些书籍的残留未完整标记（之后不再重复提示）',
+        proceedLocalBtn: '仍然继续（仅使用本机已有数据）',
+        cancelBtn: '取消',
+        hydratingFailed: '批量拉齐云端数据失败：{error}',
+        progressChecking: '正在校验书籍清单 ({completed}/{total})…',
+        progressMemories: '正在拉取「{book}」的历史记忆…',
+        progressChapters: '正在批量下载「{book}」章节 ({completed}/{total})…',
+      },
       errors: {
         badRequest: '请求参数有误，请检查后重试',
         validationError: '填写的信息格式有误，请检查邮箱、验证码与密码',

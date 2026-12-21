@@ -7,12 +7,14 @@ import InputNumber from 'primevue/inputnumber';
 import { useConfirm } from 'primevue/useconfirm';
 import ConfirmDialog from 'primevue/confirmdialog';
 import { useToastWithHistory } from 'src/composables/useToastHistory';
+import { useBooksStore } from 'src/stores/books';
 import { useCloudSyncStore } from 'src/stores/cloud-sync';
 import { useSettingsStore } from 'src/stores/settings';
 import { GistSyncService } from 'src/services/gist-sync-service';
 import { SyncDataService, type RestorableItem } from 'src/services/sync-data-service';
 import type { SyncConfig, SyncProvider } from 'src/models/sync';
 import { useAutoSync } from 'src/composables/useAutoSync';
+import { confirmProviderSwitchWithIncomplete } from 'src/composables/useCloudIncompletePrompt';
 import { useSyncProvider } from 'src/composables/useSyncProvider';
 import { useGistSync } from 'src/composables/useGistUploadWithConflictCheck';
 import { useForceSync } from 'src/composables/useForceSync';
@@ -39,15 +41,23 @@ const props = defineProps<{
   visible: boolean;
 }>();
 
+const booksStore = useBooksStore();
 const settingsStore = useSettingsStore();
 const cloudStore = useCloudSyncStore();
 const toast = useToastWithHistory();
 const confirm = useConfirm();
 const { stopAutoSync, setupAutoSync } = useAutoSync();
 const { activeProvider, isSyncBusy, selectProvider } = useSyncProvider();
+const isInspectingSwitch = ref(false);
+const isClearingIncomplete = ref(false);
+const providerSwitchDisabled = computed(() => isSyncBusy.value || isInspectingSwitch.value);
+const showStaleIncompleteBanner = computed(
+  () => activeProvider.value !== 'cloud' && cloudStore.incompleteBookCount > 0,
+);
 
 onMounted(() => {
   void cloudStore.initialize();
+  void cloudStore.refreshIncompleteBookCount();
 });
 
 const providerOptions = computed(() => [
@@ -539,6 +549,7 @@ watch(
   (isVisible) => {
     if (!isVisible) return;
     void cloudStore.initialize();
+    void cloudStore.refreshIncompleteBookCount();
     applyGistConfigToForm(settingsStore.gistSync);
     // 加载修订历史
     if (gistId.value && gistEnabled.value) {
@@ -548,8 +559,52 @@ watch(
   { immediate: true },
 );
 
-const handleSelectProvider = async (next: SyncProvider) => {
+const handleClearIncompleteMarkers = async () => {
+  if (isClearingIncomplete.value) return;
+  isClearingIncomplete.value = true;
   try {
+    await cloudStore.clearIncompleteMarkers();
+    toast.add({
+      severity: 'success',
+      summary: t('syncUi.cloud.actionSucceeded'),
+      detail: t('syncUi.provider.clearIncompleteDone'),
+      life: 3000,
+    });
+  } catch (error) {
+    toast.add({
+      severity: 'error',
+      summary: t('syncUi.cloud.actionFailed'),
+      detail: formatCloudError(error, resolveAppLocale(locale.value), 'general'),
+      life: 5000,
+    });
+  } finally {
+    isClearingIncomplete.value = false;
+  }
+};
+
+const handleSelectProvider = async (next: SyncProvider) => {
+  if (isSyncBusy.value || isInspectingSwitch.value) return;
+  if (activeProvider.value === next && settingsStore.settings?.syncProvider === next) return;
+
+  try {
+    let promptedSwitchDialog = false;
+    if (activeProvider.value === 'cloud' && cloudStore.isUnlocked && next !== 'cloud') {
+      isInspectingSwitch.value = true;
+      let summary;
+      try {
+        summary = await cloudStore.inspectUncachedCloudDataForSwitch(booksStore.books);
+      } finally {
+        isInspectingSwitch.value = false;
+      }
+      if (summary.bookCount > 0) {
+        promptedSwitchDialog = true;
+        const decision = await confirmProviderSwitchWithIncomplete(summary, async (onProgress) => {
+          await cloudStore.hydrateAllCloudDataToLocal(booksStore.books, onProgress);
+        });
+        if (decision === 'cancel') return;
+      }
+    }
+
     const res = await selectProvider(next);
     if (!res.switched) return;
     if (next === 'gist') {
@@ -558,7 +613,7 @@ const handleSelectProvider = async (next: SyncProvider) => {
         void loadRevisions();
       }
     }
-    if (res.hadUncachedCloudData) {
+    if (res.hadUncachedCloudData && !promptedSwitchDialog) {
       toast.add({
         severity: 'warn',
         summary: t('syncUi.provider.switchedSummary'),
@@ -630,6 +685,7 @@ const revertToRevision = (version: string, event?: Event) => {
             // 完全覆盖：SyncDataService 内部会清空所有已同步数据、按快照写回，
             // 并清空删除记录。恢复模式下不弹出"恢复已删除项"对话框。
             yield SyncDataService.overwriteFromSnapshot(result.data);
+            void cloudStore.refreshIncompleteBookCount();
 
             yield settingsStore.updateLastSyncTime();
             gistLastSyncTime.value = Date.now();
@@ -1023,7 +1079,7 @@ const deleteGist = () => {
           class="sync-provider-card"
           :data-sync-provider="option.id"
           :aria-checked="activeProvider === option.id"
-          :disabled="isSyncBusy"
+          :disabled="providerSwitchDisabled"
           @click="handleSelectProvider(option.id)"
         >
           <div class="sync-provider-head">
@@ -1040,6 +1096,32 @@ const deleteGist = () => {
         </button>
       </div>
     </SettingsSection>
+
+    <!-- 切离云同步后的残留未完整标记提示与一键清除 -->
+    <div
+      v-if="showStaleIncompleteBanner"
+      class="rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 space-y-2 text-xs"
+      data-testid="sync-stale-incomplete-banner"
+    >
+      <div class="font-medium text-amber-200">
+        {{ t('syncUi.provider.incompleteBannerTitle', { count: cloudStore.incompleteBookCount }) }}
+      </div>
+      <p class="text-moon/75 leading-relaxed">
+        {{ t('syncUi.provider.incompleteBannerDesc') }}
+      </p>
+      <div>
+        <Button
+          size="small"
+          severity="warn"
+          outlined
+          icon="pi pi-eraser"
+          :loading="isClearingIncomplete"
+          :label="t('syncUi.provider.clearIncompleteBtn')"
+          data-testid="sync-clear-incomplete-btn"
+          @click="handleClearIncompleteMarkers"
+        />
+      </div>
+    </div>
 
     <!-- 不启用同步 -->
     <SettingsNote v-if="activeProvider === 'none'">

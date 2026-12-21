@@ -734,4 +734,90 @@ describe('ChapterContentService', () => {
       await ChapterContentService.loadChapterContent(chapterId2);
     });
   });
+
+  describe('getExistingChapterContentIds & bulkSaveChapterContent', () => {
+    it('应该批量保存章节内容并单事务查询存在的章节键而不污染 LRU 缓存', async () => {
+      ChapterContentService.clearAllCache();
+
+      const batch = Array.from({ length: 25 }, (_, i) => ({
+        chapterId: `bulk-ch-${i + 1}`,
+        content: [createTestParagraph(`bulk-p-${i + 1}`)],
+      }));
+
+      const changedIds = await ChapterContentService.bulkSaveChapterContent(TEST_BOOK_ID, batch);
+      expect(changedIds).toHaveLength(25);
+
+      // 重复写入相同内容不应再次标记为变更
+      const secondChanged = await ChapterContentService.bulkSaveChapterContent(TEST_BOOK_ID, batch);
+      expect(secondChanged).toEqual([]);
+
+      // 清理缓存后使用键存在性查询（不反序列化全文）
+      ChapterContentService.clearAllCache();
+      const existingSubset = await ChapterContentService.getExistingChapterContentIds([
+        'bulk-ch-1',
+        'bulk-ch-25',
+        'bulk-ch-missing',
+      ]);
+      expect(existingSubset.has('bulk-ch-1')).toBe(true);
+      expect(existingSubset.has('bulk-ch-25')).toBe(true);
+      expect(existingSubset.has('bulk-ch-missing')).toBe(false);
+
+      const allExisting = await ChapterContentService.getExistingChapterContentIds();
+      expect(allExisting.size).toBe(25);
+      expect(allExisting.has('bulk-ch-12')).toBe(true);
+
+      // 验证正文已真实落盘
+      const loaded = await ChapterContentService.loadChapterContent('bulk-ch-10');
+      expect(loaded?.[0]?.id).toBe('bulk-p-10');
+    });
+
+    it('应该排除 content 为空、损坏 JSON 或非数组结构的章节记录', async () => {
+      ChapterContentService.clearAllCache();
+      await ChapterContentService.saveChapterContent('valid-ch', [createTestParagraph('valid-p')], {
+        bookId: TEST_BOOK_ID,
+      });
+
+      const db = await getDB();
+      const tx = db.transaction('chapter-contents', 'readwrite');
+      await tx.store.put({
+        bookId: TEST_BOOK_ID,
+        chapterId: 'empty-ch',
+        content: '',
+        lastModified: new Date().toISOString(),
+      });
+      await tx.store.put({
+        bookId: TEST_BOOK_ID,
+        chapterId: 'corrupt-json-ch',
+        content: '{not-valid-json',
+        lastModified: new Date().toISOString(),
+      });
+      await tx.store.put({
+        bookId: TEST_BOOK_ID,
+        chapterId: 'non-array-ch',
+        content: '{"not":"an-array"}',
+        lastModified: new Date().toISOString(),
+      });
+      await tx.done;
+
+      ChapterContentService.clearAllCache();
+      const subset = await ChapterContentService.getExistingChapterContentIds([
+        'valid-ch',
+        'empty-ch',
+        'corrupt-json-ch',
+        'non-array-ch',
+        'absent-ch',
+      ]);
+      expect(subset.has('valid-ch')).toBe(true);
+      expect(subset.has('empty-ch')).toBe(false);
+      expect(subset.has('corrupt-json-ch')).toBe(false);
+      expect(subset.has('non-array-ch')).toBe(false);
+      expect(subset.has('absent-ch')).toBe(false);
+
+      const all = await ChapterContentService.getExistingChapterContentIds();
+      expect(all.has('valid-ch')).toBe(true);
+      expect(all.has('empty-ch')).toBe(false);
+      expect(all.has('corrupt-json-ch')).toBe(false);
+      expect(all.has('non-array-ch')).toBe(false);
+    });
+  });
 });

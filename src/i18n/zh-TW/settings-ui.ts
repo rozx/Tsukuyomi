@@ -188,6 +188,9 @@ export default {
         settings: '正在匯入應用設定與同步設定…',
         finalize: '正在完成匯入…',
         exporting: '正在打包匯出資料…',
+        hydratingChecking: '正在驗證雲端章節完整性 ({completed}/{total})…',
+        hydratingMemories: '正在拉取「{book}」的歷史記憶…',
+        hydratingChapters: '正在批次下載「{book}」章節 ({completed}/{total})…',
       },
       finishedAt: '{time} 完成',
       current: {

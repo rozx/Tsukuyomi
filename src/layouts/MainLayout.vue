@@ -23,6 +23,7 @@ import MainLayoutDesktop from './main-layout/MainLayoutDesktop.vue';
 import MainLayoutTablet from './main-layout/MainLayoutTablet.vue';
 import MainLayoutMobile from './main-layout/MainLayoutMobile.vue';
 import AskUserDialog from 'src/components/dialogs/AskUserDialog.vue';
+import CloudIncompleteConfirmDialog from 'src/components/dialogs/CloudIncompleteConfirmDialog.vue';
 import QuickStartGuideDialog from 'src/components/dialogs/QuickStartGuideDialog.vue';
 import Toast from 'primevue/toast';
 import ConfirmDialog from 'primevue/confirmdialog';
@@ -91,6 +92,7 @@ const variantComponent = computed(() => {
   <!-- 强制推送确认对话框：挂在 MainLayout 确保 SyncStatusPanel 关闭后仍能弹出 -->
   <ConfirmDialog group="force-sync" />
   <AskUserDialog />
+  <CloudIncompleteConfirmDialog />
   <QuickStartGuideDialog :visible="quickStartGuideVisible" @dismiss="dismissQuickStartGuide" />
   <TaskCenter />
   <BatchEmbeddingsTestQueryDialog

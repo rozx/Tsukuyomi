@@ -842,6 +842,54 @@ export class LibraryPersistence {
     });
   }
 
+  static async saveChaptersBatch(
+    db: IDBPDatabase<TsukuyomiDB>,
+    bookId: string,
+    chapters: ReadonlyArray<{ chapterId: string; content: Paragraph[] }>,
+  ): Promise<string[]> {
+    if (chapters.length === 0) return [];
+    const nowIso = new Date().toISOString();
+    const prepared = chapters.map(({ chapterId, content }) => {
+      const normalized = normalizeChapterLanguages(content);
+      return {
+        record: {
+          bookId,
+          chapterId,
+          content: canonicalStringify(normalized),
+          lastModified: nowIso,
+        } satisfies ChapterRecord,
+        revisions: collectParagraphRevisions(normalized),
+      };
+    });
+    const allRevisions = prepared.flatMap((entry) => entry.revisions);
+
+    return transaction(db, async (tx) => {
+      await observeSyncRevisions(tx.objectStore('sync-metadata'), allRevisions);
+      const book = await tx.objectStore('books').get(bookId);
+      const embeddedByChapterId = new Map<string, Paragraph[]>();
+      for (const volume of book?.volumes ?? []) {
+        for (const ch of volume.chapters ?? []) {
+          if (ch.content !== undefined) {
+            embeddedByChapterId.set(ch.id, ch.content);
+          }
+        }
+      }
+      const changedIds: string[] = [];
+      for (const { record } of prepared) {
+        const { changed } = await putChapter(tx, record, {
+          content: embeddedByChapterId.get(record.chapterId),
+        });
+        if (changed) {
+          changedIds.push(record.chapterId);
+        }
+      }
+      if (changedIds.length > 0) {
+        await bumpBookRevision(tx.objectStore('book-revisions'), bookId);
+      }
+      return changedIds;
+    });
+  }
+
   static async deleteChapters(
     db: IDBPDatabase<TsukuyomiDB>,
     bookId: string,

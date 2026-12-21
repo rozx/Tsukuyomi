@@ -32,6 +32,7 @@ export function useSyncProvider() {
       settingsStore.isSyncing ||
       settingsStore.isRestoringSyncSnapshot ||
       cloudStore.isSyncing ||
+      cloudStore.isHydratingExport ||
       cloudStore.isBusy,
   );
 

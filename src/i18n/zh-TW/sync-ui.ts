@@ -288,7 +288,12 @@ export default {
       gistDesc: '使用個人 GitHub Token 同步至私人 Gist，支援修訂歷史恢復',
       switchedSummary: '已切換同步方式',
       cloudIncompleteWarning:
-        'Tsukuyomi Cloud 已鎖定；部分書籍仍有未快取的雲端章節或記憶，在切回雲端同步並解鎖補齊前，匯出備份或 Gist 同步會被阻止以避免資料殘缺。',
+        'Tsukuyomi Cloud 已鎖定；部分書籍仍有未快取的雲端章節或記憶，在切回雲端同步並解鎖補齊前，匯出備份或 Gist 同步會提示確認以避免靜默遺漏資料。',
+      incompleteBannerTitle: '發現 {count} 本書保留有舊的雲端未完整標記',
+      incompleteBannerDesc:
+        '若您確認本機資料已完整（或不再需要從 Tsukuyomi Cloud 補齊），可直接清除殘留標記，避免匯出或 Gist 同步時反覆提示。',
+      clearIncompleteBtn: '清除殘留標記',
+      clearIncompleteDone: '已清除殘留的未完整標記',
     },
     time: {
       never: '從未',
@@ -523,6 +528,36 @@ export default {
       rememberDeviceLabel: '在此裝置保持解鎖',
       rememberDeviceHint:
         '開啟後，重新整理或重啟應用程式時自動恢復解鎖狀態（桌面端透過系統鑰匙圈加密保存，網頁端使用不可匯出金鑰）；主密碼絕不上傳至伺服器，點擊「鎖定」將立即清除。',
+      cacheAllBtn: '快取全部雲端資料到本機',
+      cacheAllSucceeded: '雲端資料已全部快取到本機',
+      cacheAllSummary: '本次補齊 {chapters} 章正文與 {memories} 本書的歷史記憶',
+      cacheAllAlreadyComplete: '本機已包含全部雲端章節與記憶，無需額外下載',
+      incompleteDialog: {
+        eyebrow: 'CLOUD · SYNC',
+        switchHeader: '切換前偵測到雲端未快取資料',
+        switchDesc:
+          '偵測到 {books} 本書仍有雲端內容未快取到本機（{chapters} 章正文、{memories} 本書的歷史記憶）。切換離 Tsukuyomi Cloud 後，未快取的內容不會隨本機備份或 GitHub Gist 同步。',
+        switchHydrateBtn: '批次拉齊後再切換',
+        switchDirectBtn: '直接切換（僅保留本機已有資料）',
+        fallbackHeaderExport: '部分書籍存在未快取的雲端資料',
+        fallbackHeaderGist: 'Gist 同步前偵測到未完整標記',
+        reasonDisabled: '目前未登入 Tsukuyomi Cloud，無法自動補齊雲端未快取的內容。',
+        reasonLocked: 'Tsukuyomi Cloud 密文庫目前已鎖定，無法自動補齊雲端未快取的內容。',
+        reasonDifferentAccount:
+          '以下書籍的未快取標記歸屬於其他 Tsukuyomi Cloud 帳號，目前登入帳號無法代為補齊。',
+        summaryLine: '涉及 {books} 本書 · {chapters} 章未快取正文 · {memories} 本書的歷史記憶',
+        booksListMore: '等共 {count} 本書',
+        fallbackHintExport: '繼續匯出將只包含本機已快取的章節與記憶，不會影響遠端資料。',
+        fallbackHintGist:
+          '繼續同步將僅依據本機已有資料與 Gist 合併上傳；若您確認本機已是完整書庫，建議同時勾選清除殘留標記。',
+        clearMarkersLabel: '同時清除這些書籍的殘留未完整標記（之後不再重複提示）',
+        proceedLocalBtn: '仍然繼續（僅使用本機已有資料）',
+        cancelBtn: '取消',
+        hydratingFailed: '批次拉齊雲端資料失敗：{error}',
+        progressChecking: '正在驗證書籍清單 ({completed}/{total})…',
+        progressMemories: '正在拉取「{book}」的歷史記憶…',
+        progressChapters: '正在批次下載「{book}」章節 ({completed}/{total})…',
+      },
       errors: {
         badRequest: '請求參數有誤，請檢查後重試',
         validationError: '填寫的資訊格式有誤，請檢查電子郵件、驗證碼與密碼',
