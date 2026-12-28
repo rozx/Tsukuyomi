@@ -553,6 +553,15 @@
     }
   },
   {
+    "id": "v0.23.0",
+    "title": "v0.23.0",
+    "file": "RELEASE_NOTES_v0.23.0.md",
+    "path": "releaseNotes",
+    "category": "更新日志",
+    "description": "新增官方零知识端到端加密云同步 Tsukuyomi Cloud（两步注册、恢复密钥、设备保持解锁、按章按需加载、API 密钥同步开关、一键离线缓存与导出批量补齐）、N 选 1 互斥同步方式与自动同步重开补跑、书籍目录正序/倒序切换与滚动位置记忆，以及 WebMCP 延迟注入和多项云同步稳定性修复",
+    "categoryId": "release-notes"
+  },
+  {
     "id": "v0.22.1",
     "title": "v0.22.1",
     "file": "RELEASE_NOTES_v0.22.1.md",

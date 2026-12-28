@@ -87,7 +87,7 @@ The built-in assistant is named **Tsukuyomi (月詠)**, the application's moonli
 ### 🛠️ System bar {#front-page-section-11}
 
 - **Task center**: the chapter task queue (running / queued / finished) and other AI activity. Pause, stop, retry, and reorder tasks. With local embeddings enabled, it also has a "Background · Embeddings" section for inspecting and backfilling this book's chapter and memory vectors.
-- **Sync status**: Gist sync status and controls.
+- **Sync status**: Tsukuyomi Cloud or GitHub Gist sync status and controls (including inline vault unlock when Tsukuyomi Cloud is locked).
 - **Message history**: previous notifications.
 - **Tsukuyomi**: the assistant button in the system bar opens or closes the chat assistant on the right (on mobile, it is in the bottom tab bar).
 
@@ -96,7 +96,7 @@ The built-in assistant is named **Tsukuyomi (月詠)**, the application's moonli
 ### 💾 Data and sync {#front-page-section-12}
 
 - Data is stored locally in IndexedDB.
-- Optional GitHub Gist sync.
+- Optional **Tsukuyomi Cloud** (official zero-knowledge end-to-end encrypted cloud sync with on-demand chapter loading and optional API key sync) or **GitHub Gist** sync, chosen exclusively per device under **Settings → Sync**.
 - Import/export for backup and migration.
 
 > 💡 See [Settings](/help/settings-guide).

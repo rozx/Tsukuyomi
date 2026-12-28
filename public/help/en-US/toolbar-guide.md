@@ -42,13 +42,18 @@ From left to right:
 
 | State    | Display                   | Meaning                                                              |
 | :------- | :------------------------ | :------------------------------------------------------------------- |
-| Disabled | Cloud / Sync              | No Gist configuration or automatic sync disabled                     |
+| Disabled | Cloud / Sync              | Sync is off (**Disabled** selected under **Settings → Sync**)        |
+| Locked   | Lock / Locked             | Tsukuyomi Cloud is signed in, but the local vault key is locked      |
 | Unsynced | Clock / Not synced        | Local and remote state have not aligned                              |
 | Synced   | Check mark / countdown    | Time until the next sync                                             |
 | Pending  | Cloud upload / N changes  | Books, models, covers, settings, memories, or deletions await upload |
 | Syncing  | Rotating arrows / Syncing | Upload, download, or merge in progress                               |
 
-Click to open the "Sync status" panel: "Last synced", "Next sync", the "Pending changes" list, and "Remote data" counts (books / AI models). While syncing, it shows an "Overall progress" percentage and bar; the percentage never goes backwards. The current stage appears under the bar: "Preparing local data" / "Downloading" / "Uploading" / "Applying" / "Merging" / "Saving sync state". The bottom of the panel has a "Sync" button; turning on "Force push local data to remote (replace remote)" changes it to "Force push to remote". The button is unavailable when Gist sync is disabled, a sync is running, or deleted items are being restored.
+Click to open the **Sync status** panel, whose content adapts to the active sync method:
+
+- **Disabled**: shows that sync is off and provides **Open sync settings**.
+- **Tsukuyomi Cloud**: shows **Sign in in Settings** when signed out; lets you enter your master password and click **Unlock Vault** directly in the panel when locked; when unlocked, shows your email, **Cursor #seq**, **Cloud Storage Used** bar, **Last synced**, **Next sync** (with the actual scheduled clock time), **Pending changes**, and any error or circuit-breaker alert, with **Sync Now**, **Lock**, and **Sync settings** at the bottom.
+- **GitHub Gist**: shows **Last synced**, **Next sync** (with the actual scheduled clock time), the **Pending changes** list, and **Remote data** counts (books / AI models). While syncing, it shows an **Overall progress** percentage and bar; the percentage never goes backwards. The current stage appears under the bar: **Preparing local data** / **Downloading** / **Uploading** / **Applying** / **Merging** / **Saving sync state**. The bottom of the panel has a **Sync** button; turning on **Force push local data to remote (replace remote)** changes it to **Force push to remote**. The button is unavailable when Gist sync is disabled, a sync is running, or deleted items are being restored.
 
 - **Tsukuyomi**: 💬, after the divider. Click to open or close the Tsukuyomi assistant panel on the right; the button is highlighted while the panel is open. On the AI import page, the import assistant chat is always shown, so the button stays highlighted and clicking it does not close the chat.
 - **Message history**: 🔔 opens previous notifications. Unread counts above 99 show `99+`. Filter by error/warning/success/info, delete one or all messages, and undo supported actions.
@@ -131,7 +136,7 @@ A compact system bar plus a left navigation rail. There is no vertical tool rail
 ### System bar {#toolbar-guide-section-8}
 
 - **Left**: the book list toggle on the Books page or the contents toggle on book details (shown only on these two pages and taking no space elsewhere), followed by the brand and current version. In portrait, when space is tight, the brand text is truncated with an ellipsis.
-- **Right**: task center and sync chips, then, after a divider, Tsukuyomi and notifications, with the same behavior as desktop in a more compact form; Tsukuyomi shows only its icon. The sync chip shows "Sync", "Syncing", "N changes", or "Synced". The task center can also be pinned as a floating panel.
+- **Right**: task center and sync chips, then, after a divider, Tsukuyomi and notifications, with the same behavior as desktop in a more compact form; Tsukuyomi shows only its icon. The sync chip shows "Sync", "Locked", "Syncing", "N changes", or "Synced". The task center can also be pinned as a floating panel.
 
 ### Navigation and assistant {#toolbar-guide-section-9}
 
@@ -178,7 +183,7 @@ A minimal system bar, full-width content, and a bottom tab bar:
 - **Left**: logo, name, and version.
 - **Right**:
   - Task center (shows running and queued counts during tasks; opens as a bottom sheet, and tapping a task row opens full-screen details; it cannot be pinned or collapsed on mobile)
-  - Sync ("Syncing", "N changes", or "Synced" when applicable)
+  - Sync ("Locked", "Syncing", "N changes", or "Synced" when applicable)
   - Notifications
   - **Help**, a mobile-specific chip opening `/help`
 
@@ -210,8 +215,8 @@ A: Embedding progress and actions are now in the "Background · Embeddings" sect
 **Q: Where did the right icon rail go?**
 A: It was removed. The Tsukuyomi assistant now opens from the "Tsukuyomi" button in the top system bar. On tablet, the book list toggle on the Books page and the contents toggle on book details moved to the far left of the top system bar.
 
-**Q: Why does Syncing stay visible?**
-A: Check the Gist configuration, network, and token permissions. Open message history for the error.
+**Q: Why does Sync stay on "Syncing" or "Locked"?**
+A: "Locked" means Tsukuyomi Cloud is signed in but the local vault key is locked — click the Sync chip and enter your master password to unlock. If "Syncing" persists, check your network connection and active sync configuration (Tsukuyomi Cloud status or GitHub Gist token permissions), and inspect the sync panel or message history 🔔 for error details.
 
 **Q: Where did the old "AI thinking" and "Translation progress" entries go?**
 A: Both are merged into the task center ("Tasks") in the top bar. Click a chapter task there to see its progress, thinking, and output. Assistant chats, single-paragraph tasks, and similar items are under "Other AI activity" at the bottom of the task center.

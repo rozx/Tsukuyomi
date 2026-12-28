@@ -50,13 +50,13 @@
 
 更詳細的步驟見[快速開始](public/help/zh-TW/front-page.md)和 [AI 匯入工作台指南](public/help/zh-TW/import-guide.md)。
 
-## 🆕 v0.22.1 更新亮點
+## 🆕 v0.23.0 更新亮點
 
-- **翻譯效能與功耗**。章節快取保活與增量統計，翻譯期間自動暫緩背景向量化；可在[設定](public/help/zh-TW/settings-guide.md)的「本機嵌入」依裝置切換「WebGPU 功耗模式」。
-- **設定筆記與網格分頁**。術語、角色設定與記憶整合為統一「設定筆記」頁，桌面書庫與設定筆記卡片網格自動依整列分頁。
-- **平板目錄與全端動態背景**。重設計平板閱讀器與書庫兩處章節目錄，並將靜謐星點動態背景擴展至手機端。
+- **Tsukuyomi Cloud 零知識端對端加密雲端同步**。在[設定](public/help/zh-TW/settings-guide.md)的「同步設定」中選擇「Tsukuyomi Cloud」，書籍、譯文、記憶與設定均在本機加密後再上傳，支援按章按需載入、一次性恢復金鑰、「在此裝置保持解鎖」、API 金鑰同步開關與一鍵離線快取。
+- **互斥同步方式與自動同步補跑**。「不啟用」「Tsukuyomi Cloud」「GitHub Gist」依裝置三選一互斥切換並保留原憑據；重新開啟頁面或恢復連線後自動補跑逾期同步，「同步狀態」面板顯示下次排程時刻。
+- **書籍目錄排序與捲動位置記憶**。桌面、平板與手機端皆支援依書切換「正序 / 倒序」瀏覽目錄並記住捲動位置，倒序下自動停用拖曳與移動以防順序錯位。
 
-[閱讀 v0.22.1 發布說明（簡體中文）](public/releaseNotes/RELEASE_NOTES_v0.22.1.md) · [全部更新紀錄](https://github.com/rozx/Tsukuyomi/releases)
+[閱讀 v0.23.0 發布說明（簡體中文）](public/releaseNotes/RELEASE_NOTES_v0.23.0.md) · [全部更新紀錄](https://github.com/rozx/Tsukuyomi/releases)
 
 ## ✨ 特性
 
@@ -121,9 +121,9 @@
 </td>
 <td valign="top">
 
-☁️ **[本機優先，可選同步](public/help/zh-TW/settings-guide.md)**
+☁️ **[本機優先，可選端對端加密同步](public/help/zh-TW/settings-guide.md)**
 
-書籍和譯文儲存在本機，離線也能閱讀和編輯。換裝置時，可用自己的 GitHub Gist 同步書庫與設定。啟用前請先看[隱私與資料](#隱私與資料)。
+書籍和譯文儲存在本機，離線也能閱讀和編輯。換裝置時，可選官方零知識端對端加密雲端同步 **Tsukuyomi Cloud**（按章按需載入），或用自己的 **GitHub Gist** 同步。啟用前請先看[隱私與資料](#隱私與資料)。
 
 </td>
 </tr>
@@ -179,9 +179,9 @@
 
 - **本機儲存**：書籍、譯文、術語、記憶、設定和匯入任務儲存在目前瀏覽器或桌面版資料目錄的 IndexedDB 中。
 - **AI 請求**：翻譯、聊天和 AI 匯入會把所需文字傳送給你設定的模型服務。瀏覽器端的公網請求預設經過 CORS 代理，可以按模型關閉；桌面版直連。
-- **金鑰**：模型 API Key 隨模型設定儲存在本機，應用程式不會額外加密；開啟 Gist 同步後會隨模型設定一起上傳。GitHub 同步 Token 只留在目前的裝置。
-- **本地嵌入**：記憶與章節的語意檢索在瀏覽器或桌面版內部執行，不把文字上傳到外部嵌入服務。
-- **Gist 同步**：預設關閉。開啟後同步書籍、記憶、模型、封面和應用程式設定；AI 匯入任務與草稿只留在目前的裝置。
+- **金鑰**：模型 API Key 隨模型設定儲存在本機。開啟 **Tsukuyomi Cloud** 時，API Key 預設在本機端對端加密後上傳，也可在「設定 → 同步設定」中關閉「在雲端同步中包含 API 金鑰」並一鍵清除雲端金鑰；開啟 **GitHub Gist** 同步後會隨模型設定上傳，GitHub 同步 Token 只留在目前的裝置。
+- **本地嵌入**：記憶與章節的語意檢索在瀏覽器或桌面版內部執行，不把文字上傳到外部嵌入服務，向量不參與同步。
+- **雲端同步**：預設關閉，在「不啟用」「Tsukuyomi Cloud」「GitHub Gist」中依裝置三選一。**Tsukuyomi Cloud** 使用主密碼本機衍生的金鑰與 `AES-256-GCM` 端對端加密，伺服端無法解密任何內容，並支援本機鑰匙圈 / 不可匯出金鑰保持解鎖；AI 匯入任務與草稿只留在目前的裝置。
 
 <a name="docs"></a>
 
@@ -236,15 +236,15 @@ bun run dev
 <summary><b>技術棧</b></summary>
 <br />
 
-| 層級       | 技術                                                                                       |
-| :--------- | :----------------------------------------------------------------------------------------- |
-| 前端       | Vue 3.5 · Quasar 2 · TypeScript 5.9 · Pinia 3 · PrimeVue 4.5 · Tailwind CSS 3.4 · Vue-i18n |
-| 桌面       | Electron 45，與 Web SPA 共用同一份程式碼                                                   |
-| AI         | Vercel AI SDK（OpenAI 相容 · Google · Anthropic），工具呼叫迴圈                            |
-| 本地嵌入   | Transformers.js · `bekko-embedding-v1-a25m` · WebGPU 優先，WASM 備援                       |
-| 儲存與同步 | IndexedDB（`idb`）· GitHub Gist（`@octokit/rest`）· 基於雜湊清單的增量同步                 |
-| 擷取       | Puppeteer（桌面版）/ CORS 代理（網頁版），被攔截時改用 Firecrawl                           |
-| 測試與品質 | Vitest · ESLint · vue-tsc · Fallow                                                         |
+| 層級       | 技術                                                                                         |
+| :--------- | :------------------------------------------------------------------------------------------- |
+| 前端       | Vue 3.5 · Quasar 2 · TypeScript 5.9 · Pinia 3 · PrimeVue 4.5 · Tailwind CSS 3.4 · Vue-i18n   |
+| 桌面       | Electron 45，與 Web SPA 共用同一份程式碼                                                     |
+| AI         | Vercel AI SDK（OpenAI 相容 · Google · Anthropic），工具呼叫迴圈                              |
+| 本地嵌入   | Transformers.js · `bekko-embedding-v1-a25m` · WebGPU 優先，WASM 備援                         |
+| 儲存與同步 | IndexedDB（`idb`）· Tsukuyomi Cloud（WebCrypto 零知識 E2EE）· GitHub Gist（`@octokit/rest`） |
+| 擷取       | Puppeteer（桌面版）/ CORS 代理（網頁版），被攔截時改用 Firecrawl                             |
+| 測試與品質 | Vitest · ESLint · vue-tsc · Fallow                                                           |
 
 </details>
 

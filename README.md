@@ -50,13 +50,13 @@
 
 更详细的步骤见[快速开始](public/help/zh-CN/front-page.md)和 [AI 导入工作台指南](public/help/zh-CN/import-guide.md)。
 
-## 🆕 v0.22.1 更新亮点
+## 🆕 v0.23.0 更新亮点
 
-- **翻译性能与功耗**。章节缓存保活与增量统计，翻译期间自动暂缓后台向量化；在[设置](public/help/zh-CN/settings-guide.md)的「本地嵌入」中可按设备切换「WebGPU 功耗模式」。
-- **设定笔记与网格分页**。术语、角色设定与记忆整合为统一「设定笔记」页，桌面书库与设定笔记卡片网格自动按整行分页。
-- **平板目录与全端动态背景**。重设计平板阅读器与书库两处章节目录，并把静谧星点动态背景扩展到手机端。
+- **Tsukuyomi Cloud 零知识端到端加密云同步**。在[设置](public/help/zh-CN/settings-guide.md)的「同步设置」中选择「Tsukuyomi Cloud」，书籍、译文、记忆与设置均在本机加密后再上传，支持按章按需加载、一次性恢复密钥、「在此设备保持解锁」、API 密钥同步开关与一键离线缓存。
+- **互斥同步方式与自动同步补跑**。「不启用」「Tsukuyomi Cloud」「GitHub Gist」按设备三选一互斥切换并保留原凭据；重新打开页面或恢复联网后自动补跑逾期同步，「同步状态」面板展示下次计划时刻。
+- **书籍目录排序与滚动位置记忆**。桌面、平板与手机端均支持按书切换「正序 / 倒序」浏览目录并记住滚动位置，倒序下自动禁用拖拽与移动防止顺序错位。
 
-[阅读 v0.22.1 发布说明](public/releaseNotes/RELEASE_NOTES_v0.22.1.md) · [全部更新日志](https://github.com/rozx/Tsukuyomi/releases)
+[阅读 v0.23.0 发布说明](public/releaseNotes/RELEASE_NOTES_v0.23.0.md) · [全部更新日志](https://github.com/rozx/Tsukuyomi/releases)
 
 ## ✨ 特性
 
@@ -121,9 +121,9 @@
 </td>
 <td valign="top">
 
-☁️ **[本地优先，可选同步](public/help/zh-CN/settings-guide.md)**
+☁️ **[本地优先，可选端到端加密同步](public/help/zh-CN/settings-guide.md)**
 
-书籍和译文存放在本机，离线也能阅读和编辑。换设备时，可用自己的 GitHub Gist 同步书库和设置。开启前请先看[隐私与数据](#隐私与数据)。
+书籍和译文存放在本机，离线也能阅读和编辑。换设备时，可选官方零知识端到端加密云同步 **Tsukuyomi Cloud**（按章按需加载），或用自己的 **GitHub Gist** 同步。开启前请先看[隐私与数据](#隐私与数据)。
 
 </td>
 </tr>
@@ -179,9 +179,9 @@
 
 - **本地存储**：书籍、译文、术语、记忆、配置和导入任务保存在当前浏览器或桌面版数据目录的 IndexedDB 中。
 - **AI 请求**：翻译、聊天和 AI 导入会把所需文本发送给你配置的模型服务。浏览器端的公网请求默认经过 CORS 代理，可以按模型关闭；桌面版直连。
-- **密钥**：模型 API Key 随模型配置保存在本机，应用不会额外加密；开启 Gist 同步后会随模型配置一起上传。GitHub 同步 Token 只留在当前设备。
-- **本地嵌入**：记忆与章节的语义检索在浏览器或桌面版内部运行，不把文本上传到外部嵌入服务。
-- **Gist 同步**：默认关闭。开启后同步书籍、记忆、模型、封面和应用设置；AI 导入任务与草稿只留在当前设备。
+- **密钥**：模型 API Key 随模型配置保存在本机。开启 **Tsukuyomi Cloud** 时，API Key 默认在本地端到端加密后上传，也可在「设置 → 同步设置」中关闭「在云同步中包含 API 密钥」并一键清除云端密钥；开启 **GitHub Gist** 同步后会随模型配置上传，GitHub 同步 Token 只留在当前设备。
+- **本地嵌入**：记忆与章节的语义检索在浏览器或桌面版内部运行，不把文本上传到外部嵌入服务，向量不参与同步。
+- **云端同步**：默认关闭，在「不启用」「Tsukuyomi Cloud」「GitHub Gist」中按设备三选一。**Tsukuyomi Cloud** 使用主密码本地派生的密钥与 `AES-256-GCM` 端到端加密，服务端无法解密任何内容，并支持本机钥匙串 / 不可导出密钥保持解锁；AI 导入任务与草稿只留在当前设备。
 
 <a name="docs"></a>
 
@@ -236,15 +236,15 @@ bun run dev
 <summary><b>技术栈</b></summary>
 <br />
 
-| 层级       | 技术                                                                                       |
-| :--------- | :----------------------------------------------------------------------------------------- |
-| 前端       | Vue 3.5 · Quasar 2 · TypeScript 5.9 · Pinia 3 · PrimeVue 4.5 · Tailwind CSS 3.4 · Vue-i18n |
-| 桌面       | Electron 45，与 Web SPA 共用同一份代码                                                     |
-| AI         | Vercel AI SDK（OpenAI 兼容 · Google · Anthropic），工具调用循环                            |
-| 本地嵌入   | Transformers.js · `bekko-embedding-v1-a25m` · WebGPU 优先，WASM 回退                       |
-| 存储与同步 | IndexedDB（`idb`）· GitHub Gist（`@octokit/rest`）· 基于哈希清单的增量同步                 |
-| 抓取       | Puppeteer（桌面版）/ CORS 代理（网页版），被拦截时回退 Firecrawl                           |
-| 测试与质量 | Vitest · ESLint · vue-tsc · Fallow                                                         |
+| 层级       | 技术                                                                                         |
+| :--------- | :------------------------------------------------------------------------------------------- |
+| 前端       | Vue 3.5 · Quasar 2 · TypeScript 5.9 · Pinia 3 · PrimeVue 4.5 · Tailwind CSS 3.4 · Vue-i18n   |
+| 桌面       | Electron 45，与 Web SPA 共用同一份代码                                                       |
+| AI         | Vercel AI SDK（OpenAI 兼容 · Google · Anthropic），工具调用循环                              |
+| 本地嵌入   | Transformers.js · `bekko-embedding-v1-a25m` · WebGPU 优先，WASM 回退                         |
+| 存储与同步 | IndexedDB（`idb`）· Tsukuyomi Cloud（WebCrypto 零知识 E2EE）· GitHub Gist（`@octokit/rest`） |
+| 抓取       | Puppeteer（桌面版）/ CORS 代理（网页版），被拦截时回退 Firecrawl                             |
+| 测试与质量 | Vitest · ESLint · vue-tsc · Fallow                                                           |
 
 </details>
 

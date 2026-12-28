@@ -5128,6 +5128,7 @@ describe('useCloudSyncStore', () => {
         seq: 1,
         remoteNeedsFetch: false,
         dirty: false,
+        deletedLocally: false,
         memoriesHydrated: true,
         chaptersReconciled: true,
         remoteChapterIds: [chCorruptId, chEmptyId],
@@ -5144,6 +5145,7 @@ describe('useCloudSyncStore', () => {
         ciphertextSha256: 'sha-corrupt-1',
         remoteNeedsFetch: false,
         dirty: false,
+        deletedLocally: false,
         updatedAt: 1000,
       },
       {
@@ -5157,6 +5159,7 @@ describe('useCloudSyncStore', () => {
         ciphertextSha256: 'sha-empty-1',
         remoteNeedsFetch: false,
         dirty: false,
+        deletedLocally: false,
         updatedAt: 1000,
       },
     ]);
@@ -5436,6 +5439,7 @@ describe('useCloudSyncStore', () => {
         seq: 1,
         remoteNeedsFetch: false,
         dirty: false,
+        deletedLocally: false,
         memoriesHydrated: true,
         chaptersReconciled: true,
         remoteChapterIds: [chId],

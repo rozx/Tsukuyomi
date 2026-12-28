@@ -23,8 +23,8 @@ Core:
 Metadata:
 
 - Creation time
-- Last access time, which orders memories with equal relevance (more recently accessed first) and does not add to relevance. It is stored only on this device and never synced; Gist sync merges memories by content modification time, so reading, searching, or injecting a memory only updates the local access time and never triggers a sync or creates pending changes.
-- Local semantic vectors, stored only on this device and never synced; each device with local embeddings generates its own.
+- Last access time, which orders memories with equal relevance (more recently accessed first) and does not add to relevance. It is stored only on this device and never synced; both Tsukuyomi Cloud and Gist sync merge memories by content modification time, so reading, searching, or injecting a memory only updates the local access time and never triggers a sync or creates pending changes.
+- Local semantic vectors, stored only on this device and never synced; each device with local embeddings generates its own (cloud memory preloading preserves existing local vectors).
 
 ## 🚪 Open the panel {#book-details-memory-section-4}
 

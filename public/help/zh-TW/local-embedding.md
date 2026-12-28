@@ -1,6 +1,6 @@
 # 🧬 本地嵌入（Local Embedding） {#local-embedding-section-1}
 
-本地嵌入是 Tsukuyomi 的**離線語意檢索引擎**：完全在瀏覽器內執行嵌入模型，把記憶與章節內容映射成向量，讓 AI 能依語意而不是關鍵詞找到相關上下文。向量計算在本機完成，不消耗 AI API 額度。向量屬於**裝置本機狀態**：Gist 同步只上傳記憶內容，不上傳向量，每台裝置各自產生；實際傳送給 AI 的上下文仍依模型請求傳送，詳見本文隱私說明。
+本地嵌入是 Tsukuyomi 的**離線語意檢索引擎**：完全在瀏覽器內執行嵌入模型，把記憶與章節內容映射成向量，讓 AI 能依語意而不是關鍵詞找到相關上下文。向量計算在本機完成，不消耗 AI API 額度。向量屬於**裝置本機狀態**：雲端同步（Tsukuyomi Cloud 或 GitHub Gist）只同步記憶內容，不上傳向量，每台裝置各自產生；實際傳送給 AI 的上下文仍依模型請求傳送，詳見本文隱私說明。
 
 > 本指南面向想瞭解或排查本地嵌入功能的使用者。設定入口請見[設定說明](/help/settings-guide#settings-guide-section-30)，記憶相關用法見[記憶管理](/help/book-details-memory)。
 
@@ -198,7 +198,7 @@ UI 表現：同步期間任務中心「背景 · 向量化」區頭顯示「同�
 
 - 嵌入模型推理在瀏覽器 Worker 內執行，不呼叫外部嵌入 API。
 - 模型本身一次性下載到 Cache Storage，之後離線啟動也能使用。
-- Gist 同步會上傳記憶內容，但**上傳前會剝離記憶向量與模型版本標記**（詳見 [設定說明 → 資料同步](/help/settings-guide#settings-guide-section-19)）。向量只儲存在本機 IndexedDB 中，每台啟用本地嵌入的裝置各自產生；**Tsukuyomi 不持有任何中轉伺服器**。
+- 雲端同步（**Tsukuyomi Cloud** 端對端加密後上傳，或 **GitHub Gist**）會同步記憶內容，但**上傳前都會剝離記憶向量與模型版本標記**（詳見 [設定說明 → 同步設定](/help/settings-guide#settings-guide-section-19)）。向量只儲存在本機 IndexedDB 中，每台啟用本地嵌入的裝置各自產生，永不離開目前裝置。
 
 ---
 

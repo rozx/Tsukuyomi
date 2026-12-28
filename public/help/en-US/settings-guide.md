@@ -149,45 +149,79 @@ Apart from Firecrawl, fetches are queued per target site: one request at a time,
 - **Check credits** shows remaining/plan credits and the billing-period end for a saved key.
 - When credits run out, batch import/update checking stops but keeps fetched chapters. Continue later or after adding credits.
 
-With Gist sync enabled, Tavily and Firecrawl keys sync independently by each key's modification time. Clearing and saving a key also syncs. Switching settings tabs or changing other settings does not override key changes.
+When sync is enabled, Tavily and Firecrawl keys sync independently by each key's modification time, and clearing and saving a key also syncs; switching settings tabs or changing other settings does not override key changes. With **Tsukuyomi Cloud**, use **Include API keys in Cloud Sync** under **Settings → Sync** to control whether these keys are uploaded; with **GitHub Gist**, they are uploaded with app settings.
 
 ---
 
-## 5) 🔄 GitHub Gist sync {#settings-guide-section-19}
+## 5) 🔄 Sync {#settings-guide-section-19}
 
-Configure and run Gist sync.
+Choose a sync method and manage multi-device synchronization.
 
-### Configuration {#settings-guide-section-20}
+### Sync Method (pick one) {#settings-guide-sync-provider}
 
-- Enable Gist sync
+The **Sync Method** cards at the top pick the single active sync option on this device (stored locally per device and never overwritten by remote sync):
+
+- **Disabled**: keep all data on this device only, with no cloud sync.
+- **Tsukuyomi Cloud (Recommended)**: official zero-knowledge end-to-end encrypted cloud sync with on-demand chapter loading, multi-device incremental sync, and API key sync controls.
+- **GitHub Gist**: sync to a private GitHub Gist using a personal token, with revision history restore and leftover file cleanup.
+
+Switching methods automatically disables the previous method while preserving its saved credentials so you can switch back anytime. When switching away from an unlocked **Tsukuyomi Cloud** vault while some chapters or memories are not cached locally yet, a dialog lets you **Hydrate All & Switch** (batch-downloading all remaining cloud content with live progress first) or **Switch Directly (Local Data Only)**. If stale cloud incompleteness markers remain while another sync method is active, a banner at the top offers **Clear stale markers**.
+
+### Tsukuyomi Cloud (End-to-End Encrypted Sync) {#settings-guide-cloud-sync}
+
+Connects directly to the official cloud backend (`https://api.tsukuyomi.rozx.moe`). All books, chapters, translations, memories, and settings are compressed with Gzip and encrypted locally with a random 256-bit data encryption key (`AES-256-GCM`) before upload. Your master password derives keys locally via `PBKDF2-SHA256` (600,000 iterations) and `HKDF-SHA256`; the server never sees your plaintext master password, vault key, or library contents.
+
+- **Register, Sign In, and Recovery**:
+  - **Register**: split into two steps — **1. Verify Email** and **2. Set Master Password** — protected by Cloudflare Turnstile **Human Verification** (including a secure hosted challenge for the Electron desktop app). Enter your email and select **Send Code** (or **Already have a code?** if you already have one), then enter the 6-digit code and a strong master password (10–256 characters; under 16 characters requires at least two character classes from letters, numbers, and symbols, rejecting common weak passwords) and select **Register & Generate Recovery Key**. Copy the one-time 256-bit **Recovery Key** with **Copy Recovery Key**, store it safely offline, and select **I Have Saved It Safely**.
+  - **Sign In**: enter your email and master password, complete human verification, and select **Sign In & Unlock**.
+  - **Recovery Key**: if you forget your master password, switch to **Recovery Key**, enter your email, offline Recovery Key, and **New Master Password**, and select **Verify Recovery Key & Reset Password** to recover all cloud data without loss.
+- **Stay unlocked on this device**: enabled by default during registration, sign-in, recovery, and unlock so reload or restart restores the unlocked vault automatically and lets background auto sync run. Desktop (Electron) protects the key with the OS keychain (`safeStorage`, excluding plaintext Linux fallback), and web stores a non-extractable WebCrypto `CryptoKey` in IndexedDB. Clicking **Lock**, switching away from Tsukuyomi Cloud, or signing out clears the stored device key immediately. When locked, enter your master password here or in the system bar sync popover and select **Unlock Vault**.
+- **Daily actions and storage**:
+  - Shows your email, **Current Plan**, last sync time with **Cursor #seq**, and a **Cloud Storage Used** bar.
+  - Actions: **Sync Now**, **Cache All Cloud Data Locally** (batch-downloads all uncached cloud chapters and memories with a live progress bar), **Refresh Status**, **Lock**, **Change Master Password** (rewraps the vault key without re-encrypting the vault and revokes other devices), **Sign Out**, and **Sign Out All Devices**. **Active Device Sessions** below lets you **Revoke** individual devices.
+  - **On-demand loading and conflict merging**: fresh devices fetch settings, AI models, covers, and book metadata on cold start without eagerly downloading every chapter; opening a chapter fetches and caches it on demand, and opening a book preloads its memories while keeping local embedding vectors intact. Writes push in batches, concurrent paragraph edits merge automatically on conflict, and cloud deletion tombstones converge across devices so deleted books do not reappear. If the global 5 GB free-tier read-only circuit breaker activates, a red alert appears; reading and deleting books to free space continue working, and local edits remain safely queued.
+- **Privacy & API Key Sync**:
+  - **Include API keys in Cloud Sync** (on by default; applies to Tsukuyomi Cloud only and does not affect Gist sync): when enabled, AI model API keys and Tavily / Firecrawl keys are end-to-end encrypted locally before upload; when disabled, those keys are stripped from cloud uploads while model `customHeaders` and all local keys remain untouched.
+  - **Purge Remote API Keys**: turns the toggle off and immediately overwrites remote settings and model configs without API keys (and notifies other devices not to re-upload them) while preserving local keys and `customHeaders`.
+- **Cloud Data Cleanup & Account Deletion**:
+  - **Clear Cloud Vault**: requires your current master password; permanently deletes all encrypted books, chapters, memories, and settings in your cloud vault and frees your quota while keeping you signed in and keeping all local data intact.
+  - **Delete Cloud Account**: requires your current master password; permanently deletes your cloud account, all sessions, and all encrypted cloud data and signs out locally while keeping all local data intact.
+
+### GitHub Gist configuration {#settings-guide-section-20}
+
+Select **GitHub Gist** in **Sync Method** above to configure:
+
 - GitHub username
-- GitHub Personal Access Token
-- Gist ID (optional; upload can create one; letters, digits, `_` and `-` only)
+- GitHub Personal Access Token (requires the `gist` scope)
+- Gist ID (optional; leave empty to create one on first sync; letters, digits, `_`, and `-` only)
 
-> ⚠️ **Sync includes API keys**: model, Tavily, and Firecrawl keys are uploaded in plaintext. Created Gists are secret, but anyone with their URL can read them. Do not share the link. The GitHub token is not uploaded. Leave sync off if keys must stay on this device.
+> ⚠️ **Gist sync uploads API keys in plaintext**: model, Tavily, and Firecrawl keys are uploaded to your private Gist without end-to-end encryption. Created Gists are secret (unlisted), but anyone with their URL can read them; do not share the link. The GitHub token itself is never uploaded. Use **Tsukuyomi Cloud** if you want end-to-end encryption or the option to exclude API keys.
 >
-> Sync only works with secret Gists: if the Gist ID you enter points to a public Gist, upload and download are refused. Leave the field empty to let the app create one, or use a secret Gist.
+> Gist sync only works with secret Gists: if the Gist ID you enter points to a public Gist, upload and download are refused. Leave the field empty to let the app create one, or use a secret Gist.
 
-### Actions {#settings-guide-section-21}
+### GitHub Gist actions {#settings-guide-section-21}
 
-The sync tab is grouped into **Auto sync**, **Sync now**, and **Danger zone**, and its options are switches:
+The Gist view is organized into **Auto sync**, **Sync now**, **Clean up remote leftover files**, **Revision history**, and **Danger zone**:
 
-- **Validate token**
-- **Upload to Gist**
-- **Download from Gist** (requires a Gist ID)
+- **Validate token**: verify your GitHub username and Personal Access Token.
+- **Sync** (changes to **Force push to remote** when force push is toggled on): run a two-way incremental sync or overwrite the remote Gist.
+- **Delete current Gist**: permanently delete the remote Gist (local data is untouched; requires confirmation).
 
 ### Automatic sync {#settings-guide-section-22}
 
-- Enable automatic sync if desired.
-- Interval: **1–1440 minutes**.
-- Conditional requests check for remote changes first. An unchanged response does not consume GitHub API quota, allowing shorter intervals.
+Both Tsukuyomi Cloud and GitHub Gist support **Enable auto sync**:
+
+- Interval: **1–1440 minutes** (default 5 minutes).
+- Uses a wall-clock single-shot timer and listens for tab visibility and network recovery: reopening a closed page or waking from sleep/offline past the interval catches up immediately, and completing a manual sync reschedules the next run forward.
+- For GitHub Gist, conditional requests check for remote changes first; an unchanged response does not consume GitHub API quota.
 
 ### Sync progress {#settings-guide-sync-progress}
 
-While sync runs, the **Sync status** panel in the system bar (see [System bar and navigation](/help/toolbar-guide)) shows an **Overall progress** percentage and bar:
+While Gist sync runs, the **Sync status** panel in the system bar (see [System bar and navigation](/help/toolbar-guide)) shows an **Overall progress** percentage and bar:
 
 - Progress never goes backwards and stays at 99% or below until the sync state is saved.
 - The current stage appears below the bar: **Preparing local data**, **Downloading**, **Applying**, **Merging**, **Uploading**, or **Saving sync state**, followed by a description of the current step.
+- For Tsukuyomi Cloud, **Cache All Cloud Data Locally**, pre-switch hydration, and pre-export hydration display a live chapter and memory progress bar in the account panel or dialog.
 
 ### Incremental sync and concurrent changes {#settings-guide-section-23}
 
@@ -342,6 +376,8 @@ Local vectors support semantic memory search and `query_chapter`. See [Local emb
 
 Choose **Export data**; "Packaging data for export…" is shown until the file is saved as `tsukuyomi-settings-YYYY-MM-DD.json`.
 
+When signed in and unlocked with **Tsukuyomi Cloud**, any uncached cloud chapters and memories are batch-hydrated automatically before packaging (with live chapter and memory progress). If Tsukuyomi Cloud is signed out, locked, or stale incompleteness markers from another account remain, a confirmation dialog summarizes what is missing and lets you **Continue with Local Data Only** (optionally clearing the stale markers) or cancel.
+
 Includes:
 
 - AI models
@@ -365,7 +401,7 @@ Current behavior:
 - Current data is backed up locally first. If writing fails, the previous data is restored and the reason is shown.
 - The same rule applies to every part: if the file has the field, the local data is replaced with the file's contents (an empty array clears it); if the field is missing, the local data stays unchanged. A non-empty field with no valid entries (for example from an old or damaged backup) is treated as missing; when only some entries are invalid, the valid ones are imported.
 - Models: the file must include the models field (it may be an empty array); models are replaced by the rule above, so a models field with no valid entries leaves local models unchanged.
-- Books and cover history: replaced or kept unchanged by the rule above.
+- Books and cover history: replaced or kept unchanged by the rule above. Importing full books also clears stale cloud incompleteness markers for those books.
 - Memories: when the field is present, all local memories are cleared and rebuilt from the file (keeping IDs and timestamps).
 - Settings: processed by the settings importer.
 - Sync configuration: when the field is present, local sync configuration (including the Gist ID and token) is replaced, and an empty array clears it; without the field it stays unchanged, and only pending sync deletions for the imported books, models, and memories are removed so that the next sync does not delete what you just imported.
@@ -428,9 +464,9 @@ Set them in each model's edit dialog under AI models.
 
 Check the file structure and content. Always export current data first.
 
-### Why is Download disabled while sync is available? {#settings-guide-section-46}
+### Why do export or sync switching warn about uncached cloud data? {#settings-guide-section-46}
 
-Usually the Gist ID is missing or sync is in progress.
+Tsukuyomi Cloud fetches chapter bodies and memories on demand, so unopened chapters may exist only in the cloud. While unlocked, choose **Hydrate All & Switch** in the dialog or run **Cache All Cloud Data Locally** in the account view first. If your local library is already complete or you no longer use the old cloud account, check the option to clear stale markers in the dialog or click **Clear stale markers** at the top of **Settings → Sync**.
 
 ---
 

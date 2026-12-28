@@ -553,6 +553,15 @@
     }
   },
   {
+    "id": "v0.23.0",
+    "title": "v0.23.0",
+    "file": "RELEASE_NOTES_v0.23.0.md",
+    "path": "releaseNotes",
+    "category": "Release notes",
+    "description": "Added official zero-knowledge E2EE cloud sync (Tsukuyomi Cloud) with two-step registration, Recovery Key, stay-unlocked device key storage, on-demand chapter loading, API key opt-out, local caching and batch export hydration; mutually exclusive sync providers and overdue auto-sync catch-up on reopen; per-book catalog sort order and scroll position memory; plus deferred WebMCP relay injection and cloud sync reliability fixes",
+    "categoryId": "release-notes"
+  },
+  {
     "id": "v0.22.1",
     "title": "v0.22.1",
     "file": "RELEASE_NOTES_v0.22.1.md",
