@@ -9,12 +9,12 @@ Use the **External Agent Workbench** (`/mcp`) to connect local agents such as Cl
 - Binds strictly to `127.0.0.1` (default port `48321`), disabled by default until you turn it on from `/mcp`.
 - Enforces `Authorization: Bearer <token>`, loopback `Host`, and `Origin` checks against cross-site requests.
 - Serves both the stateless `2026-07-28` MCP revision (`server/discover`) and the legacy `2025-03-26` handshake (`initialize`) on the same `POST /mcp` endpoint.
-- Local port, Bearer token, toggles, and permission mode stay strictly on this device and are never uploaded to GitHub Gist or exported into backup files.
+- Local port, Bearer token, toggles, and permission mode stay strictly on this device and are never uploaded to Tsukuyomi Cloud or GitHub Gist or exported into backup files.
 
 ### Browser Build: WebMCP Local Relay {#agent-mcp-guide-section-4}
 
 - The browser build uses the **WebMCP local relay** (`@mcp-b/webmcp-local-relay`) so local agents such as Claude Code or Cursor can use the tools on this page. No experimental browser flag is needed.
-- Turning on WebMCP in the first step of the page registers the tools allowed by the active permission mode (plus the read-only `get_workflow_guide`) and connects to the relay running on your computer.
+- Turning on WebMCP in the first step of the page registers the tools allowed by the active permission mode (plus the read-only `get_workflow_guide`). The page probes for a running local relay first, attaches the relay bridge script directly to the detected endpoint only when a relay is present, and detaches it if the relay stops, avoiding idle local port scanning.
 - Add the relay to your agent client: for Claude Code run `claude mcp add webmcp-local-relay -- npx -y @mcp-b/webmcp-local-relay@latest --widget-origin <this page's address>`; for other clients merge the JSON shown on the page into the MCP configuration. Node.js 22 or later is required. The configuration shown on the page already contains this page's address, and the relay only accepts connections from it.
 - Once enabled, step 1 on the page shows whether the page is really connected to the local relay: connected, a relay is running but this page is not connected (usually the relay's `--widget-origin` does not match this page's address), or no relay found yet (the agent client has not started it).
 - Ask the agent to call `webmcp_list_sources`; seeing this page there means it is connected. If the page's tools are missing from the agent's tool list, list them with `webmcp_list_tools` and call them by name with `webmcp_call_tool`.

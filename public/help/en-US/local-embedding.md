@@ -1,6 +1,6 @@
 # 🧬 Local Embeddings {#local-embedding-section-1}
 
-Local embeddings are Tsukuyomi's **offline semantic retrieval engine**. A browser model turns memories and chapters into vectors so AI can find context by meaning rather than keywords. Vector computation stays on the device and consumes no AI API usage. Vectors are **local device state**: Gist sync uploads memory content but not vectors, so each device builds its own. Context selected for AI still goes to the configured model provider; see the privacy notes below.
+Local embeddings are Tsukuyomi's **offline semantic retrieval engine**. A browser model turns memories and chapters into vectors so AI can find context by meaning rather than keywords. Vector computation stays on the device and consumes no AI API usage. Vectors are **local device state**: cloud sync (Tsukuyomi Cloud or GitHub Gist) uploads memory content but not vectors, so each device builds its own. Context selected for AI still goes to the configured model provider; see the privacy notes below.
 
 > This guide is for users who want to understand or troubleshoot local embeddings. For controls, see [Settings → Local embeddings](/help/settings-guide#settings-guide-section-30). For memory workflows, see [Story memories](/help/book-details-memory).
 
@@ -198,7 +198,7 @@ This usually means a batch was running when you turned the switch off. The curre
 
 - Inference runs in a browser Worker without an external embedding API.
 - Model weights download once into Cache Storage and can load offline.
-- Gist sync uploads memory content, but **memory vectors and their model version tag are stripped before upload** (see [Sync settings](/help/settings-guide#settings-guide-section-19)). Vectors stay only in local IndexedDB, and each device with local embeddings enabled builds its own. **Tsukuyomi has no intermediary sync server.**
+- Cloud sync (end-to-end encrypted with **Tsukuyomi Cloud**, or **GitHub Gist**) syncs memory content, but **memory vectors and their model version tag are always stripped before upload** (see [Sync settings](/help/settings-guide#settings-guide-section-19)). Vectors stay strictly in local IndexedDB on each device with local embeddings enabled and never leave the device.
 
 ---
 

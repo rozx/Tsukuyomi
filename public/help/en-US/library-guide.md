@@ -1,6 +1,6 @@
 # 🏠 Library and Home {#library-guide-section-1}
 
-Home (`/`) is Tsukuyomi's workspace overview, with project statistics and shortcuts to common workflows. Data is stored in the browser's **IndexedDB**, with optional GitHub Gist sync.
+Home (`/`) is Tsukuyomi's workspace overview, with project statistics and shortcuts to common workflows. Data is stored in the browser's **IndexedDB**, with optional **Tsukuyomi Cloud** (end-to-end encrypted sync) or **GitHub Gist** sync.
 
 The initial interface language follows the system. Change and sync it under **Settings → General**. A new book gets the interface language as its target when actually created; existing targets remain independent in each book's translation settings.
 
@@ -146,8 +146,8 @@ Use the system bar navigation or main menu drawer to reach Books, AI settings, o
 
 Home does not manage sync directly:
 
-- **Manual backup**: **Settings → Import/export → Export data** produces `tsukuyomi-settings-YYYY-MM-DD.json`.
-- **Gist sync**: configure the token and Gist ID under **Settings → Sync**. The system bar shows sync status; see [System bar and navigation](/help/toolbar-guide).
+- **Manual backup**: **Settings → Import / export → Export data** produces `tsukuyomi-settings-YYYY-MM-DD.json`.
+- **Cloud sync**: under **Settings → Sync**, pick **Tsukuyomi Cloud** (official end-to-end encrypted cloud sync) or **GitHub Gist**. The system bar shows sync status; see [System bar and navigation](/help/toolbar-guide).
 
 ---
 

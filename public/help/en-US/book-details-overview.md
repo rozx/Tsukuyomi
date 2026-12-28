@@ -52,6 +52,7 @@ Cover, title, and volume/chapter/word counts. Click to edit title, author, descr
 - New volume/chapter buttons at the top.
 - Arrows expand/collapse volumes.
 - Drag chapters across volumes.
+- **Sort order and scroll memory**: toggle **Oldest first** / **Newest first** at the top of Contents (saved locally per book). Reverse order only flips the display order without changing previous/next chapter navigation, sync, exports, or batch queues, and automatically disables drag-and-drop and move up/down to prevent index mismatches. Switching books, returning from the reader, or reloading restores the last contents scroll position (toggling sort resets to the top).
 - Set chapter title translations independently.
 - Maintain chapter instructions through the menu/edit dialog.
 
@@ -76,7 +77,7 @@ Same sidebar/workspace structure, with:
 
 - Collapsible contents: the "Collapse contents" / "Expand contents" button at the far left of the top system bar opens or closes the volume and chapter contents. In portrait, the contents opens as a 20rem overlay drawer (up to 86% wide) and closes automatically when you pick a chapter, switch settings, or tap outside; in landscape, it docks at 18.5rem. There is no vertical toolbar on the right, so content extends to the right edge; Tsukuyomi opens from the top system bar.
 - Compact chapter toolbar with secondary actions in an overflow menu.
-- Full-width borderless contents tree (`VolumesListTablet`): volume headers show a collapse chevron and translated/total chapter counts; chapter rows indent along a tree guide line with up to two lines of title and a compact progress ring. A "Manage" / "Done" toggle in the contents header (mutually exclusive with "Select") keeps trailing `⋮` action buttons hidden during normal reading and disables chapter navigation while managing.
+- Full-width borderless contents tree (`VolumesListTablet`): volume headers show a collapse chevron and translated/total chapter counts; chapter rows indent along a tree guide line with up to two lines of title and a compact progress ring. A "Manage" / "Done" toggle in the contents header (mutually exclusive with "Select") keeps trailing `⋮` action buttons hidden during normal reading and disables chapter navigation while managing; per-book **Oldest first** / **Newest first** sorting and contents scroll memory are supported as well.
 - Settings expansion shared with desktop across breakpoint changes.
 
 ---
@@ -90,7 +91,7 @@ Two full-screen views:
 | `catalog` | Book card and chapter list |
 | `reader`  | Chapter content            |
 
-- Entering the book opens catalog; selecting a chapter opens reader.
+- Entering the book opens catalog; selecting a chapter opens reader. Both the overview Chapters tab and the reader chapter drawer include the **Oldest first** / **Newest first** toggle, and the overview Chapters tab remembers your scroll position per book.
 - Contents in the reader toolbar returns to catalog.
 
 > On mobile, overview segmented tabs switch between Chapters, Terms, Characters, and Memory, syncing with `/books/:id/settings/notes?tab=(terms|characters|memory)` (legacy URLs redirect automatically).

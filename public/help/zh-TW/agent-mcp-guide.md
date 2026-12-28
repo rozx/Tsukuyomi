@@ -9,12 +9,12 @@
 - 僅監聽本機迴路位址 `127.0.0.1`（預設連接埠 `48321`），預設關閉，需要在 `/mcp` 頁面手動開啟。
 - 強制驗證 `Authorization: Bearer <token>`、`Host` 與 `Origin`，防止跨站網頁誤存取。
 - 同一 `POST /mcp` 端點同時相容 `2026-07-28` 無狀態協定（`server/discover`）與 `2025-03-26` 握手協定（`initialize`）。
-- 本機連接埠、Bearer Token、服務開關與權限模式僅儲存在目前裝置，不會同步到 GitHub Gist，也不會包含在匯出備份檔案中。
+- 本機連接埠、Bearer Token、服務開關與權限模式僅儲存在目前裝置，不會同步到 Tsukuyomi Cloud 或 GitHub Gist，也不會包含在匯出備份檔案中。
 
 ### 瀏覽器版：WebMCP 本機中繼 {#agent-mcp-guide-section-4}
 
 - 瀏覽器版透過 **WebMCP 本機中繼**（`@mcp-b/webmcp-local-relay`）讓 Claude Code、Cursor 等本機 Agent 使用本頁的工具，不需要開啟瀏覽器的實驗開關。
-- 在頁面第一步開啟 WebMCP 後，應用會在本頁註冊目前權限允許的工具（含唯讀的工作流指南 `get_workflow_guide`），並連線到你電腦上執行的中繼。
+- 在頁面第一步開啟 WebMCP 後，應用會在本頁註冊目前權限允許的工具（含唯讀的工作流指南 `get_workflow_guide`），並先探測本機是否存在執行中的中繼，僅在偵測到中繼時掛載中繼腳本並定向連線，中繼離線時自動卸載，避免未啟動中繼時持續掃描本機連接埠。
 - 在 Agent 用戶端裡加入中繼：Claude Code 執行 `claude mcp add webmcp-local-relay -- npx -y @mcp-b/webmcp-local-relay@latest --widget-origin <本頁位址>`，其他用戶端把頁面給出的 JSON 合併到 MCP 設定裡。需要 Node.js 22 或更高版本。頁面給出的設定已經填好本頁位址，中繼只接受來自它的連線。
 - 開啟後，頁面第一步會顯示是否真的接上了本機中繼：已接上、本機有中繼但本頁沒有接上（多半是中繼的 `--widget-origin` 與本頁位址不一致），或還沒有找到中繼（Agent 用戶端還沒有啟動它）。
 - 讓 Agent 呼叫 `webmcp_list_sources`，能看到本頁就表示已連線。工具列表裡看不到本頁工具時，可用 `webmcp_list_tools` 列出、`webmcp_call_tool` 按名稱呼叫。

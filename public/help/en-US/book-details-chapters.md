@@ -56,25 +56,32 @@ Choose Delete and confirm. It is removed from its volume and cannot be undone.
 
 ## 🔄 Drag chapters {#book-details-chapters-section-9}
 
+Available while Contents is in **Oldest first** order:
+
 - Reorder within a volume.
 - Move to a position in another volume.
 - Dropping a chapter back onto its current position changes nothing.
 
 The dragged chapter becomes translucent; destination rows/lists highlight.
 
+> Switching Contents to **Newest first** only reverses how volumes and chapters are displayed (storage order, previous/next navigation, sync, exports, and batch queues are unchanged). Drag-and-drop and move up/down are disabled ("Reordering is disabled in reverse order") to prevent index mismatches, while editing, deleting, multi-select, and chapter navigation continue to work; switch back to **Oldest first** to reorder.
+
 ## ☑️ Multi-select and batch start {#book-details-chapters-batch}
 
 Choose "Select" next to the contents heading (on mobile, at the top of the Chapters tab) to enter selection mode. Checkboxes appear before chapters and volumes, each row ends with its translation completion or queue status, and drag ordering and inline edit/delete are hidden. Selected chapters can be translated, polished, or proofread together. Press Esc or ✕ to exit. See [Batch start](/help/book-details-translation#book-details-translation-batch).
 
-## 📂 Expand/collapse volumes {#book-details-chapters-section-10}
+## 📂 Expand/collapse volumes and contents state {#book-details-chapters-section-10}
 
-Use the arrow beside a volume title. Expansion state is saved locally per book.
+- Use the arrow beside a volume title to expand or collapse it.
+- Toggle **Oldest first** / **Newest first** at the top of Contents (and on mobile in both the overview Chapters tab and the reader chapter drawer).
+- Volume expansion, sort direction, and contents scroll position are saved locally per book; switching books, returning from the reader, or reloading restores the scroll position, while toggling sort resets to the top.
 
 ## 👀 List indicators {#book-details-chapters-section-11}
 
 - Selected chapter highlights.
 - On desktop, hover reveals edit/delete.
 - On tablet, the sidebar contents tree shows a compact progress ring per chapter and hides trailing `⋮` buttons during normal reading; tap "Manage" next to the contents heading to reveal volume/chapter `⋮` menus (edit, move up/down, delete) while disabling chapter navigation, and tap "Done" to exit (mutually exclusive with "Select").
+- With **Tsukuyomi Cloud** enabled, opening a chapter that is not cached locally yet fetches and caches its body from the cloud on demand.
 - Legacy summaries, if present, have an info icon with a preview.
 
 ## 🔄 Check updates and website import {#book-details-chapters-section-12}

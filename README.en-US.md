@@ -50,13 +50,13 @@ Should 銀河 and 天の川 both be “the&nbsp;Milky&nbsp;Way”?
 
 For a fuller walkthrough, see [Quick start](public/help/en-US/front-page.md) and the [AI import workspace guide](public/help/en-US/import-guide.md).
 
-## 🆕 What’s new in v0.22.1
+## 🆕 What’s new in v0.23.0
 
-- **Translation performance & power.** Keep chapter caches warm with incremental updates, pause background embeddings during translation, and switch **WebGPU power mode** per device in [Settings](public/help/en-US/settings-guide.md).
-- **Notes & lore and row-aligned grids.** Terms, characters, and memories are unified into one **Notes & lore** page, and desktop library and note grids align page sizes to whole rows.
-- **Tablet chapter lists & ambient skies.** Redesigned tablet reader and library chapter catalogs, refined tablet backgrounds, and a quiet ambient starfield across mobile pages.
+- **Tsukuyomi Cloud zero-knowledge E2EE sync.** Choose **Tsukuyomi Cloud** under [Settings](public/help/en-US/settings-guide.md) → **Sync** to encrypt books, translations, memories, and settings locally before upload, with on-demand chapter loading, a one-time Recovery Key, **Stay unlocked on this device**, optional API key sync, and one-click local caching.
+- **Exclusive sync methods & overdue auto-sync catch-up.** Pick **Disabled**, **Tsukuyomi Cloud**, or **GitHub Gist** per device while keeping saved credentials; reopening a closed page or regaining network catches up overdue auto-sync immediately, and **Sync status** displays the scheduled clock time.
+- **Book catalog sort & scroll memory.** Toggle **Oldest first** / **Newest first** per book on desktop, tablet, and phone with saved scroll positions and reorder protection while reversed.
 
-[Read the v0.22.1 release notes (Chinese)](public/releaseNotes/RELEASE_NOTES_v0.22.1.md) · [Full changelog](https://github.com/rozx/Tsukuyomi/releases)
+[Read the v0.23.0 release notes (Chinese)](public/releaseNotes/RELEASE_NOTES_v0.23.0.md) · [Full changelog](https://github.com/rozx/Tsukuyomi/releases)
 
 ## ✨ Features
 
@@ -121,9 +121,9 @@ Use OpenAI-compatible APIs, Gemini, or Anthropic. Choose different models for tr
 </td>
 <td valign="top">
 
-☁️ **[Local first, sync optional](public/help/en-US/settings-guide.md)**
+☁️ **[Local first, optional E2EE sync](public/help/en-US/settings-guide.md)**
 
-Read and edit saved books offline. To pick up on another device, sync your library and settings to your own GitHub Gist. Check [Privacy and data](#privacy-and-data) before enabling sync.
+Read and edit saved books offline. To pick up on another device, choose official zero-knowledge **Tsukuyomi Cloud** (with on-demand chapter loading) or your own **GitHub Gist**. Check [Privacy and data](#privacy-and-data) before enabling sync.
 
 </td>
 </tr>
@@ -179,9 +179,9 @@ Read and edit saved books offline. To pick up on another device, sync your libra
 
 - **Local storage**: books, translations, terms, memories, settings, and import tasks are stored in IndexedDB, in the current browser or the desktop app’s data directory.
 - **AI requests**: translation, chat, and AI import send the text they need to the model service you configured. In the browser, requests to public endpoints go through a CORS proxy by default, which you can turn off per model; the desktop app connects directly.
-- **Keys**: model API keys are stored on your device with the model settings and are not additionally encrypted; with Gist sync on, they are uploaded together with the model settings. The GitHub sync token never leaves the current device.
-- **On-device embeddings**: semantic search over memories and chapters runs inside the browser or desktop app, and no text is sent to an external embedding service.
-- **Gist sync**: off by default. When enabled, it syncs books, memories, models, covers, and app settings; AI import tasks and drafts stay on the current device.
+- **Keys**: model API keys are stored on your device with the model settings. With **Tsukuyomi Cloud**, API keys are end-to-end encrypted locally before upload by default, or you can disable **Include API keys in Cloud Sync** and purge remote keys under **Settings → Sync**; with **GitHub Gist** sync, they are uploaded with model settings while the GitHub sync token never leaves the current device.
+- **On-device embeddings**: semantic search over memories and chapters runs inside the browser or desktop app, no text is sent to an external embedding service, and vectors are never synced.
+- **Cloud sync**: off by default; pick **Disabled**, **Tsukuyomi Cloud**, or **GitHub Gist** per device. **Tsukuyomi Cloud** uses locally derived keys and `AES-256-GCM` end-to-end encryption so the server can never decrypt your data, with OS keychain / non-extractable key support to stay unlocked; AI import tasks and drafts stay on the current device.
 
 <a name="docs"></a>
 
@@ -236,15 +236,15 @@ The dev server runs at `http://localhost:9000` by default; set the `PORT` enviro
 <summary><b>Tech stack</b></summary>
 <br />
 
-| Layer                | Technology                                                                                 |
-| :------------------- | :----------------------------------------------------------------------------------------- |
-| Frontend             | Vue 3.5 · Quasar 2 · TypeScript 5.9 · Pinia 3 · PrimeVue 4.5 · Tailwind CSS 3.4 · Vue-i18n |
-| Desktop              | Electron 45, sharing one codebase with the web SPA                                         |
-| AI                   | Vercel AI SDK (OpenAI-compatible · Google · Anthropic) with a tool-calling loop            |
-| On-device embeddings | Transformers.js · `bekko-embedding-v1-a25m` · WebGPU first, WASM fallback                  |
-| Storage and sync     | IndexedDB (`idb`) · GitHub Gist (`@octokit/rest`) · incremental sync over a hash manifest  |
-| Scraping             | Puppeteer (desktop) / CORS proxy (web), falling back to Firecrawl when blocked             |
-| Testing and quality  | Vitest · ESLint · vue-tsc · Fallow                                                         |
+| Layer                | Technology                                                                                          |
+| :------------------- | :-------------------------------------------------------------------------------------------------- |
+| Frontend             | Vue 3.5 · Quasar 2 · TypeScript 5.9 · Pinia 3 · PrimeVue 4.5 · Tailwind CSS 3.4 · Vue-i18n          |
+| Desktop              | Electron 45, sharing one codebase with the web SPA                                                  |
+| AI                   | Vercel AI SDK (OpenAI-compatible · Google · Anthropic) with a tool-calling loop                     |
+| On-device embeddings | Transformers.js · `bekko-embedding-v1-a25m` · WebGPU first, WASM fallback                           |
+| Storage and sync     | IndexedDB (`idb`) · Tsukuyomi Cloud (WebCrypto zero-knowledge E2EE) · GitHub Gist (`@octokit/rest`) |
+| Scraping             | Puppeteer (desktop) / CORS proxy (web), falling back to Firecrawl when blocked                      |
+| Testing and quality  | Vitest · ESLint · vue-tsc · Fallow                                                                  |
 
 </details>
 

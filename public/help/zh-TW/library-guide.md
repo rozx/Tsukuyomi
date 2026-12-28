@@ -1,6 +1,6 @@
 # 🏠 書籍庫與主頁（Library & Home） {#library-guide-section-1}
 
-主頁（路由 `/`）是 Tsukuyomi 的工作台首頁，用於總覽項目狀態並快速進入常用流程。所有資料預設存儲在瀏覽器 **IndexedDB**，可選 GitHub Gist 同步。
+主頁（路由 `/`）是 Tsukuyomi 的工作台首頁，用於總覽項目狀態並快速進入常用流程。所有資料預設存儲在瀏覽器 **IndexedDB**，可選 **Tsukuyomi Cloud**（端對端加密雲端同步）或 **GitHub Gist** 同步。
 
 介面初始語言匹配系統，可在 **設定 → 一般設定** 更改並同步。新書在真正建立時以當前介面語言初始化目標；已有書籍的目標獨立儲存在書籍翻譯設定中。
 
@@ -147,7 +147,7 @@
 不論哪個變體，主頁都不直接管理同步：
 
 - **手動備份**：在**設定 → 匯入/匯出**點選「匯出資料」生成 `tsukuyomi-settings-YYYY-MM-DD.json`。
-- **GitHub Gist 同步**：在**設定 → 資料同步**配置 Gist Token 與 ID 即可啟用，狀態顯示在頂部 sysbar 的「同步」chip 上（詳見 [系統欄與導航](/help/toolbar-guide)）。
+- **雲端同步**：在**設定 → 同步設定**中可三選一啟用 **Tsukuyomi Cloud**（官方端對端加密雲端同步）或 **GitHub Gist** 同步，狀態顯示在頂部 sysbar 的「同步」chip 上（詳見 [系統欄與導航](/help/toolbar-guide)）。
 
 ---
 
