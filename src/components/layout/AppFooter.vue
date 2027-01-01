@@ -18,7 +18,7 @@ const updatesAvailable = Boolean(window.electronAPI?.updates);
     </div>
 
     <div class="dsk-statusbar-center">
-      <span class="dsk-statusbar-copy">© 2026 Tsukuyomi</span>
+      <span class="dsk-statusbar-copy">© 2027 Tsukuyomi</span>
     </div>
 
     <div class="dsk-statusbar-right">

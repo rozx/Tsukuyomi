@@ -859,7 +859,7 @@ function updateAboutPanel(): void {
     applicationName: 'Tsukuyomi - Moonlit Translator',
     applicationVersion: app.getVersion(),
     version: nativeText('native.version', { version: app.getVersion() }),
-    copyright: '© 2025 rozx',
+    copyright: '© 2027 rozx',
     credits: nativeText('native.credits'),
     website: 'https://github.com/rozx/Tsukuyomi',
   });
